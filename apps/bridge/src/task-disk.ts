@@ -138,6 +138,13 @@ export class TaskDiskMonitor {
     this.stale = true;
   }
 
+  /** Returns cached total task bytes only when the last project scan is fresh (not invalidated and within TTL). */
+  getFreshCachedTotalTaskBytes(): number | null {
+    if (this.stale || !this.cachedProjects) return null;
+    if (this.now() - this.cachedProjects.measuredAtMs >= this.ttlMs) return null;
+    return this.cachedProjects.totalTaskBytes;
+  }
+
   /** Fast drive capacity reading (`statfs` only). Never walks task directories. */
   async readDriveInfo(): Promise<TaskDiskDriveInfo | null> {
     const statTarget = nearestExistingPath(this.taskHome);
@@ -171,6 +178,10 @@ export class TaskDiskMonitor {
       }
       if (opts.awaitScan && this.inFlight) {
         await this.inFlight;
+        // If invalidate() ran while an earlier scan was already in flight, run one fresh post-invalidation scan.
+        if (opts.force && this.stale) {
+          await this.startProjectScan();
+        }
       }
     }
 

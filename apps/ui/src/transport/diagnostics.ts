@@ -16,7 +16,9 @@ import type {
   TaskDiskDriveInfo,
   TaskDiskProjectEntry,
   TaskDiskResponse,
+  TaskDiskStatus,
   TaskSweepResponse,
+  TaskSweepSkippedEntry,
 } from "../../../../shared/contracts/diagnostics";
 
 export type {
@@ -33,7 +35,9 @@ export type {
   TaskDiskDriveInfo,
   TaskDiskProjectEntry,
   TaskDiskResponse,
+  TaskDiskStatus,
   TaskSweepResponse,
+  TaskSweepSkippedEntry,
 };
 
 export type DiagnosticsClientErrorCode =
@@ -245,6 +249,19 @@ export function formatDiskBytes(bytes: number): string {
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
 }
 
+/** Extracts a concise drive label from a filesystem path (e.g., `C:` on Windows, `/` on POSIX). */
+export function formatDriveLabel(drivePath: string | null | undefined): string | null {
+  if (typeof drivePath !== "string") return null;
+  const trimmed = drivePath.trim();
+  if (!trimmed) return null;
+  const winDrive = /^([a-zA-Z]:)/.exec(trimmed);
+  if (winDrive?.[1]) return winDrive[1].toUpperCase();
+  const unc = /^(\\\\[^\\]+\\[^\\]+)/.exec(trimmed);
+  if (unc?.[1]) return unc[1];
+  if (trimmed.startsWith("/")) return "/";
+  return null;
+}
+
 function isNonNegativeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -317,12 +334,17 @@ export function parseTaskDiskResponse(body: unknown): TaskDiskResponse {
   };
 }
 
-/** Fired on `window` after a sweep completes so the cockpit warning banner refreshes immediately. */
+/** Fired on `window` after a sweep completes so the cockpit warning banner and panels refresh immediately. */
 export const TASK_DISK_CHANGED_EVENT = "meridian:task-disk-changed";
 
-export function notifyTaskDiskChanged(): void {
+export interface TaskDiskChangedDetail {
+  readonly disk?: TaskDiskResponse;
+}
+
+export function notifyTaskDiskChanged(disk?: TaskDiskResponse): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(TASK_DISK_CHANGED_EVENT));
+    const detail: TaskDiskChangedDetail | undefined = disk ? { disk } : undefined;
+    window.dispatchEvent(new CustomEvent<TaskDiskChangedDetail | undefined>(TASK_DISK_CHANGED_EVENT, { detail }));
   }
 }
 
@@ -368,8 +390,48 @@ export function parseTaskSweepResponse(body: unknown): TaskSweepResponse {
   ) {
     throw invalid();
   }
+  let removedCount = 0;
+  if (body.removedCount !== undefined) {
+    if (!isNonNegativeNumber(body.removedCount)) throw invalid();
+    removedCount = Math.floor(body.removedCount);
+  }
+  let prunedCount = Math.floor(body.prunedDirs);
+  if (body.prunedCount !== undefined) {
+    if (!isNonNegativeNumber(body.prunedCount)) throw invalid();
+    prunedCount = Math.floor(body.prunedCount);
+  }
+  let freedBytes = body.reclaimedBytes;
+  if (body.freedBytes !== undefined) {
+    if (!isNonNegativeNumber(body.freedBytes)) throw invalid();
+    freedBytes = body.freedBytes;
+  }
+  const skipped: TaskSweepSkippedEntry[] = [];
+  if (body.skipped !== undefined) {
+    if (!Array.isArray(body.skipped)) throw invalid();
+    for (const item of body.skipped) {
+      if (!isRecord(item) || typeof item.folder !== "string" || typeof item.reason !== "string") {
+        throw invalid();
+      }
+      skipped.push({
+        folder: item.folder,
+        reason: item.reason,
+        ...(typeof item.project === "string" ? { project: item.project } : {}),
+        ...(typeof item.session === "string" ? { session: item.session } : {}),
+        ...(typeof item.branch === "string" ? { branch: item.branch } : {}),
+      });
+    }
+  }
+  let disk: TaskDiskResponse | undefined;
+  if (body.disk !== undefined && body.disk !== null) {
+    disk = parseTaskDiskResponse(body.disk);
+  }
   return {
     ok: true,
+    removedCount,
+    prunedCount,
+    freedBytes,
+    skipped,
+    ...(disk ? { disk } : {}),
     sweptTasks: Math.floor(body.sweptTasks),
     prunedDirs: Math.floor(body.prunedDirs),
     reclaimedBytes: body.reclaimedBytes,
