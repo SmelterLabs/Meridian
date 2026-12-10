@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { claudeArgs } from "./acp.js";
+import { ChatBackendError, ChatExitError, claudeArgs, describeCliExit, sanitizeCliDiagnostic } from "./acp.js";
 import { createChatDriver, type ChatSpawnRequest } from "./cli-drivers.js";
 
 const tempDirs: string[] = [];
@@ -233,5 +233,134 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
 
     driver.close();
     await driver.exited;
+  });
+});
+
+describe("why a CLI ended reaches the chat", () => {
+  const callbacks = (closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }>) => ({
+    onMessageDelta: () => {},
+    onToolCall: () => {},
+    onPermission: () => {},
+    onSessionId: () => {},
+    onClose: (reason?: string, info?: { resumeRefused?: boolean | undefined }) => {
+      closed.push({ reason, resumeRefused: info?.resumeRefused });
+    },
+  });
+  const until = async (done: () => boolean) => {
+    for (let attempt = 0; !done(); attempt++) {
+      if (attempt > 500) throw new Error("Timed out.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  /** A real process running `source`, whatever CLI was asked for. */
+  const runs = (source: string) => (req: ChatSpawnRequest) =>
+    spawn(process.execPath, ["-e", source, req.resumeId ?? ""], { stdio: "pipe", cwd: req.cwd });
+
+  it("cleans what a CLI wrote before it is shown", () => {
+    expect(sanitizeCliDiagnostic("\u001b[31mError:\u001b[0m not signed in\r\n")).toBe("Error: not signed in");
+    expect(sanitizeCliDiagnostic("401 for Authorization: Bearer abcdefghijklmnop123456")).not.toContain("abcdefghijklmnop123456");
+    expect(sanitizeCliDiagnostic("bad key sk-ant-api03-AAAABBBBCCCCDDDD rejected")).toBe("bad key [redacted] rejected");
+    expect(sanitizeCliDiagnostic('{"api_key": "0123456789abcdef"}')).not.toContain("0123456789abcdef");
+    expect(sanitizeCliDiagnostic("cannot read C:\\Users\\somebody\\.claude\\session.json")).toBe("cannot read ~\\.claude\\session.json");
+    expect(sanitizeCliDiagnostic("cannot read /home/somebody/.claude/session.json")).toBe("cannot read ~/.claude/session.json");
+    // Only the end of a long output is kept, and never more than a few hundred characters.
+    expect(sanitizeCliDiagnostic("one\ntwo\nthree\nfour\nfive")).toBe("three four five");
+    expect(sanitizeCliDiagnostic("x".repeat(5000)).length).toBeLessThanOrEqual(400);
+    expect(sanitizeCliDiagnostic(" \n\t ")).toBe("");
+    expect(describeCliExit("Claude", { code: 3, stderr: "boom\n" })).toBe("Claude exited with code 3: boom");
+    expect(describeCliExit("Codex", { code: 0 })).toBe("Codex exited with code 0.");
+    expect(describeCliExit("Grok", { spawnError: "spawn grok ENOENT" })).toBe("Grok could not be started: spawn grok ENOENT");
+  });
+
+  it("ClaudeDriver reports the exit code and stderr of a process that dies mid-turn", async () => {
+    const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
+    const driver = await createChatDriver(
+      { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test" },
+      runs("process.stdin.once('data', () => { process.stderr.write('Invalid API key · Please run /login\\n'); process.exitCode = 7; process.stdin.destroy(); });"),
+      callbacks(closed),
+    );
+    const failure = await driver.send("hi", []).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(ChatExitError);
+    expect((failure as ChatExitError).said).toBe("Claude exited with code 7: Invalid API key · Please run /login");
+    // It was not a refused resume: the session, if any, is kept.
+    expect((failure as ChatExitError).resumeRefused).toBe(false);
+    await until(() => closed.length > 0);
+    expect(closed).toEqual([{ reason: "Claude exited with code 7: Invalid API key · Please run /login", resumeRefused: false }]);
+    await driver.exited;
+  });
+
+  it("ClaudeDriver marks a refused --resume, by Claude's own result frame and by a silent exit", async () => {
+    const refusal = [
+      "process.stdin.once('data', () => {",
+      "  const id = process.argv[1];",
+      "  console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: id, errors: ['No conversation found with session ID: ' + id], startup_failure_reason: 'resume_target_not_found' }));",
+      "  process.stderr.write('No conversation found with session ID: ' + id + '\\n');",
+      "  process.exitCode = 1; process.stdin.destroy();",
+      "});",
+    ].join("\n");
+    for (const [source, expected] of [
+      [refusal, "No conversation found with session ID: stale-1"],
+      ["process.stdin.once('data', () => { process.stderr.write('cannot load session\\n'); process.exitCode = 1; process.stdin.destroy(); });",
+        "Claude exited with code 1: cannot load session"],
+    ] as const) {
+      const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
+      const sessionIds: string[] = [];
+      const driver = await createChatDriver(
+        { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test", resumeId: "stale-1" },
+        runs(source),
+        { ...callbacks(closed), onSessionId: (id) => { sessionIds.push(id); } },
+      );
+      const failure = await driver.send("hi", []).then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(ChatExitError);
+      expect((failure as ChatExitError).said).toBe(expected);
+      expect((failure as ChatExitError).resumeRefused).toBe(true);
+      await until(() => closed.length > 0);
+      expect(closed[0]!.resumeRefused).toBe(true);
+      expect(closed[0]!.reason).toContain("Claude exited with code 1");
+      // The id Claude refused is not announced as this conversation's session.
+      expect(sessionIds).toEqual([]);
+      await driver.exited;
+    }
+  });
+
+  it("ClaudeDriver passes on a failed turn's own sentence without treating it as an exit", async () => {
+    const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
+    const driver = await createChatDriver(
+      { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test", resumeId: "live-1" },
+      runs([
+        "process.stdin.on('data', () => {",
+        "  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'live-1' }));",
+        "  console.log(JSON.stringify({ type: 'result', is_error: true, session_id: 'live-1', result: 'Credit balance is too low' }));",
+        "});",
+      ].join("\n")),
+      callbacks(closed),
+    );
+    const failure = await driver.send("hi", []).then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(ChatBackendError);
+    expect(failure).not.toBeInstanceOf(ChatExitError);
+    expect((failure as ChatBackendError).said).toBe("Credit balance is too low");
+    expect(closed).toEqual([]);
+    driver.close();
+    await driver.exited;
+  });
+
+  it("Codex and ACP drivers say how a CLI that dies while starting ended", async () => {
+    const dies = runs("process.stderr.write('fatal: not logged in. Run the login command.\\n'); process.exitCode = 4; process.stdin.destroy();");
+    for (const provider of ["codex", "grok"] as const) {
+      const label = provider === "codex" ? "Codex" : "Grok";
+      const failure = await createChatDriver(
+        { provider, cwd: makeTempDir(), env: process.env, modelId: "m" }, dies, callbacks([]),
+      ).then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(ChatExitError);
+      expect((failure as ChatExitError).said).toBe(`${label} exited with code 4: fatal: not logged in. Run the login command.`);
+    }
+    // A CLI that is not installed is said to be that, not "connection closed".
+    const missing = await createChatDriver(
+      { provider: "codex", cwd: makeTempDir(), env: process.env, modelId: "m" },
+      (req) => spawn(join(makeTempDir(), "no-such-cli"), [], { stdio: "pipe", cwd: req.cwd }),
+      callbacks([]),
+    ).then(() => null, (error: unknown) => error);
+    expect(missing).toBeInstanceOf(ChatExitError);
+    expect((missing as ChatExitError).said).toMatch(/^Codex could not be started: spawn .*no-such-cli ENOENT$/);
   });
 });

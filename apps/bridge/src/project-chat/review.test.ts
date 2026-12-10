@@ -1115,6 +1115,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(isFallbackEligibleReviewError("429 Too Many Requests: rate limit reached")).toBe(true);
     expect(isFallbackEligibleReviewError("Insufficient balance or no resource package")).toBe(true);
     expect(isFallbackEligibleReviewError("spawn claude ENOENT")).toBe(true);
+    // A reviewer CLI that died or would not start is reported with how it ended; that still offers the next model.
+    expect(isFallbackEligibleReviewError("Claude exited with code 1: Invalid API key")).toBe(true);
+    expect(isFallbackEligibleReviewError("Grok could not be started: spawn grok EACCES")).toBe(true);
+    expect(isFallbackEligibleReviewError("Codex closed its connection.")).toBe(true);
     expect(isFallbackEligibleReviewError("Unexpected JSON parse failure in reviewer output")).toBe(false);
     expect(isFallbackEligibleReviewError("")).toBe(false);
 
