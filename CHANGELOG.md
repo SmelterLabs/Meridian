@@ -6,11 +6,20 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **See where your build stands against both channels:** Settings → Updates now shows two rows whatever channel you are on: **Stable** (the release you are built on, and whether you are on it, ahead of it, or a newer release is out) and **Main** (up to date, commits behind, or commits ahead).
+- **One version string everywhere:** `Meridian v0.2.0` on a release, `Meridian v0.2.0+9 · 53ad2b14` when you are 9 commits past it. Shown on the Updates card, at the foot of Settings, in the update dialog and in the browser tab, always separate from CLI versions.
+- **Switch back to the latest release:** when you are ahead of the latest release, Settings offers a clearly labelled **Switch back to vX.Y.Z** with its own confirmation, saying how many newer commits leave the running app.
 - **Start a draft from its row:** the pencil on a draft task in the sidebar is now a button. Click it (or Tab to it and press Enter or Space) to start the draft with its saved brief and model, without opening it first. It shows a spinner while the task is being created, and a failed start leaves the draft in place with the reason shown.
 
 ### Changed
 
+- **Quieter update indicator:** the title-bar button is now a small **Update available** button styled like its neighbours, with a tooltip naming the newer release or the number of commits behind main. The update dialog refreshes before it shows, and lists which parts restart and what work is running.
 - **Task drive warning goes by free space:** the banner now appears when the task drive has under 50 GB free (or under 10% on a small drive) and reads **Task drive low: X GB free**, so a large drive that is mostly full but has plenty of room no longer warns all the time. Dismissing it is remembered across reloads until free space drops a further 10 GB or the warning clears and returns. **Sweep now** appears in the banner only when there is at least 1 GB of task copies to sweep, and the sweep result stays readable: a background refresh no longer clears it, and a sweep that found nothing says **Nothing to sweep**.
+
+### Fixed
+
+- **An update can no longer downgrade Meridian:** on the Stable channel, a build that was already ahead of the latest release was offered that release as an update, and applying it moved the app back and removed newer fixes. An update is now offered only when it is strictly newer than what is running, and the updater refuses any backwards move.
+- **Main channel no longer reports an update when you are only ahead of main:** a build with its own commits is shown as ahead, not as out of date.
 
 ## [0.2.0] - 2026-12-09
 

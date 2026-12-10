@@ -110,7 +110,7 @@ Open **Settings → Updates** to choose your update channel:
 - **Stable (Recommended, default):** Tracks official tagged GitHub Releases (`v0.2.0`, `v0.2.1`, …).
 - **Main (Latest commits):** Tracks `origin/main` directly for contributors and early adopters.
 
-Whenever an update is available on your chosen channel, a bright **Update Meridian** button appears in the top bar. Clicking it shows the exact version delta, release notes, what will rebuild/restart, and any active turns before applying.
+Whichever channel you pick, Settings shows exactly where your build stands against both: the release it is built on and how many commits past it you are (`Meridian v0.2.0+9 · 53ad2b14`), and how far you are from `main`. When your channel has something newer, a quiet **Update available** button appears in the title bar; clicking it shows running → target, release notes, what will rebuild and restart, and any work in flight before anything changes. An update never moves Meridian backwards: a build that is already ahead of the latest release is simply up to date.
 
 Updating your installed AI CLIs and provider model lists is handled separately under **CLI & Model Updates**.
 

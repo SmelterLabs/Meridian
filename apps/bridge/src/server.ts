@@ -181,7 +181,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const projects = createProjects(context);
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   const deploy = createDeployFeature(context, activeWork);
-  const appUpdate = createAppUpdateFeature(context, activeWork, deploy.onLanded);
+  const appUpdate = createAppUpdateFeature(
+    context,
+    () => ({ chatTurns: projectChat.activeTurns, reviews: review.activeRuns }),
+    deploy.onLanded,
+  );
   const github = createGitHubFeature(context);
   const projectChat = createProjectChatFeature(
     context,

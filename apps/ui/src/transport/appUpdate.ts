@@ -2,39 +2,50 @@ import { requestBridge } from "./http";
 import { HttpTransportError } from "./types";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
 
-export type AppUpdateChannel = "stable" | "main";
+import type {
+  AppUpdateApplyResponse,
+  AppUpdateChannel,
+  AppUpdateStatusResponse,
+  AppUpdateSwitchBack,
+} from "../../../../shared/contracts/app-update";
 
-export interface AppUpdateStatus {
-  readonly channel: AppUpdateChannel;
-  readonly currentVersion: string;
-  readonly currentSha: string;
-  readonly currentTag: string | null;
-  readonly targetVersion: string | null;
-  readonly targetRef: string | null;
-  readonly targetSha: string | null;
-  readonly commitsBehind: number;
-  readonly releaseUrl: string | null;
-  readonly releaseNotes: string | null;
-  readonly updateAvailable: boolean;
-  readonly checking: boolean;
-  readonly updating: boolean;
-  readonly checkedAt: string | null;
-  readonly lastError: string | null;
-  readonly dirtyWorkingTree: boolean;
-  readonly activeWork: number;
-  readonly willRestart: {
-    readonly ui: boolean;
-    readonly bridge: boolean;
-    readonly runtime: boolean;
-  };
+export type { AppUpdateApplyResponse, AppUpdateChannel, AppUpdateSwitchBack };
+/** The status as the cockpit holds it: the updater's status plus the work in flight. */
+export type AppUpdateStatus = AppUpdateStatusResponse;
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
 }
 
-export interface AppUpdateApplyResponse {
-  readonly ok: true;
-  readonly beforeSha: string;
-  readonly afterSha: string;
-  readonly layers: readonly ("ui" | "bridge" | "runtime")[];
-  readonly status: AppUpdateStatus;
+function text(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Fills in what an older Bridge does not send. The UI and the Bridge are released separately, so
+ * a page can meet a Bridge from before the two-channel position existed; it then shows "unknown"
+ * rather than failing, and never invents an update.
+ */
+export function normalizeAppUpdateStatus(raw: AppUpdateStatus): AppUpdateStatus {
+  const loose = raw as unknown as Record<string, unknown>;
+  const back = loose.switchBack as { tag?: unknown; commitsRemoved?: unknown } | null | undefined;
+  const backTag = back ? text(back.tag) : null;
+  const activeWork = count(loose.activeWork);
+  return {
+    ...raw,
+    lastStableTag: text(loose.lastStableTag),
+    commitsAheadOfStable: count(loose.commitsAheadOfStable),
+    latestStableTag: text(loose.latestStableTag),
+    behindLatestStable: loose.behindLatestStable === true,
+    mainSha: text(loose.mainSha),
+    commitsBehindMain: count(loose.commitsBehindMain),
+    commitsAheadOfMain: count(loose.commitsAheadOfMain),
+    commitsLostByUpdate: count(loose.commitsLostByUpdate),
+    switchBack: backTag && count(back?.commitsRemoved) > 0 ? { tag: backTag, commitsRemoved: count(back?.commitsRemoved) } : null,
+    activeWork,
+    activeChatTurns: loose.activeChatTurns === undefined ? activeWork : count(loose.activeChatTurns),
+    activeReviews: count(loose.activeReviews),
+  };
 }
 
 export interface AppUpdateRequestOptions {
@@ -82,21 +93,35 @@ async function callAppUpdate<T>(
   return (await response.json()) as T;
 }
 
+async function callStatus(path: string, method: "GET" | "POST" | "PUT", options: AppUpdateRequestOptions, body?: unknown): Promise<AppUpdateStatus> {
+  return normalizeAppUpdateStatus(await callAppUpdate<AppUpdateStatus>(path, method, options, body));
+}
+
+async function callMove(path: string, options: AppUpdateRequestOptions, body: unknown): Promise<AppUpdateApplyResponse> {
+  const res = await callAppUpdate<AppUpdateApplyResponse>(path, "POST", options, body);
+  return { ...res, status: normalizeAppUpdateStatus(res.status) };
+}
+
 export function getAppUpdateStatus(options: AppUpdateRequestOptions = {}): Promise<AppUpdateStatus> {
-  return callAppUpdate<AppUpdateStatus>("/app-update/status", "GET", options);
+  return callStatus("/app-update/status", "GET", options);
 }
 
 export function checkAppUpdate(options: AppUpdateRequestOptions = {}): Promise<AppUpdateStatus> {
-  return callAppUpdate<AppUpdateStatus>("/app-update/check", "POST", options, {});
+  return callStatus("/app-update/check", "POST", options, {});
 }
 
 export function setAppUpdateChannel(
   channel: AppUpdateChannel,
   options: AppUpdateRequestOptions = {},
 ): Promise<AppUpdateStatus> {
-  return callAppUpdate<AppUpdateStatus>("/app-update/channel", "PUT", options, { channel });
+  return callStatus("/app-update/channel", "PUT", options, { channel });
 }
 
 export function applyAppUpdate(options: AppUpdateRequestOptions = {}): Promise<AppUpdateApplyResponse> {
-  return callAppUpdate<AppUpdateApplyResponse>("/app-update/apply", "POST", options, {});
+  return callMove("/app-update/apply", options, {});
+}
+
+/** The explicit way back to the latest release; `tag` is the release the user confirmed. */
+export function switchBackAppUpdate(tag: string, options: AppUpdateRequestOptions = {}): Promise<AppUpdateApplyResponse> {
+  return callMove("/app-update/switch-back", options, { tag });
 }

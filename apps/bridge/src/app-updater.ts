@@ -10,6 +10,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type {
+  AppUpdateChannel,
+  AppUpdateStatus,
+  AppUpdateSwitchBack,
+} from "../../../shared/contracts/app-update.js";
+import { formatRunningVersion } from "../../../shared/app-version.js";
 import {
   classifyChangedPaths,
   runCommand,
@@ -19,33 +25,13 @@ import {
 } from "./post-merge-deploy.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
 
-export type AppUpdateChannel = "stable" | "main";
+export type { AppUpdateChannel, AppUpdateStatus, AppUpdateSwitchBack };
 
 export interface AppUpdateReleaseInfo {
   readonly tag: string;
   readonly version: string;
   readonly url: string | null;
   readonly notes: string | null;
-}
-
-export interface AppUpdateStatus {
-  readonly channel: AppUpdateChannel;
-  readonly currentVersion: string;
-  readonly currentSha: string;
-  readonly currentTag: string | null;
-  readonly targetVersion: string | null;
-  readonly targetRef: string | null;
-  readonly targetSha: string | null;
-  readonly commitsBehind: number;
-  readonly releaseUrl: string | null;
-  readonly releaseNotes: string | null;
-  readonly updateAvailable: boolean;
-  readonly checking: boolean;
-  readonly updating: boolean;
-  readonly checkedAt: string | null;
-  readonly lastError: string | null;
-  readonly dirtyWorkingTree: boolean;
-  readonly willRestart: { readonly ui: boolean; readonly bridge: boolean; readonly runtime: boolean };
 }
 
 export interface AppUpdateApplyResult {
@@ -81,6 +67,7 @@ export interface AppUpdaterDeps {
 }
 
 const DEFAULT_SERVED_REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const MAIN_REF = "refs/remotes/origin/main";
 
 export function normalizeSemver(raw: string): string {
   return raw.trim().replace(/^v/i, "");
@@ -95,6 +82,10 @@ export function compareSemver(a: string, b: string): number {
     if (diff !== 0) return diff;
   }
   return 0;
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 /** Extracts `owner/repo` from an HTTPS or SSH GitHub remote URL. */
@@ -204,13 +195,21 @@ export class AppUpdater {
       currentVersion: readPackageVersion(this.repoDir),
       currentSha: "",
       currentTag: null,
+      lastStableTag: null,
+      commitsAheadOfStable: 0,
+      latestStableTag: null,
+      behindLatestStable: false,
+      mainSha: null,
+      commitsBehindMain: 0,
+      commitsAheadOfMain: 0,
       targetVersion: null,
       targetRef: null,
       targetSha: null,
-      commitsBehind: 0,
       releaseUrl: null,
       releaseNotes: null,
       updateAvailable: false,
+      commitsLostByUpdate: 0,
+      switchBack: null,
       checking: false,
       updating: false,
       checkedAt: null,
@@ -233,126 +232,183 @@ export class AppUpdater {
     if (channel !== "stable" && channel !== "main") {
       throw new AppUpdateError("Channel must be 'stable' or 'main'.", 400, "invalid_channel");
     }
-    this.channel = channel;
-    saveChannel(this.settingsPath, channel);
-    this.cached = { ...this.cached, channel };
+    // A move in flight was decided for the channel it started on; the channel cannot change under it.
+    if (this.updating) {
+      throw new AppUpdateError("An update is in progress. Change the channel when it has finished.", 409, "update_in_progress");
+    }
+    if (channel !== this.channel) {
+      this.channel = channel;
+      saveChannel(this.settingsPath, channel);
+      // What the old channel offered says nothing about the new one: until the check for the new
+      // channel lands, the status keeps the position and offers no update.
+      this.cached = {
+        ...this.cached,
+        channel,
+        targetVersion: null,
+        targetRef: null,
+        targetSha: null,
+        releaseUrl: null,
+        releaseNotes: null,
+        updateAvailable: false,
+        commitsLostByUpdate: 0,
+        willRestart: { ui: false, bridge: false, runtime: false },
+      };
+    }
     return this.check();
   }
 
+  /**
+   * One check at a time; callers that arrive during one share its answer. The answer is always
+   * for the channel selected when it is given: a check that the channel changed under is thrown
+   * away and run again, so a caller never gets one channel's name on another channel's offer.
+   */
   async check(): Promise<AppUpdateStatus> {
+    // A move in flight owns the checkout and runs its own checks; a second fetch beside it adds nothing.
+    if (this.updating) return this.getStatus();
     if (this.checkInFlight) return this.checkInFlight;
-    const pending = this.performCheck().finally(() => {
+    const pending = (async () => {
+      let status = await this.performCheck();
+      while (status.channel !== this.channel) status = await this.performCheck();
+      // The answer is the finished check, so it does not describe itself as still checking.
+      return { ...status, checking: false };
+    })().finally(() => {
       if (this.checkInFlight === pending) this.checkInFlight = null;
     });
     this.checkInFlight = pending;
     return pending;
   }
 
+  /** Trimmed stdout of a git command, or null when it failed or printed nothing. */
+  private async gitText(args: readonly string[]): Promise<string | null> {
+    const res = await this.git([...args], this.repoDir);
+    const text = res.code === 0 ? res.stdout.trim() : "";
+    return text || null;
+  }
+
+  /** Commits in `range` (`a..b`: in b, not in a); 0 when git cannot answer. */
+  private async countCommits(range: string): Promise<number> {
+    const text = await this.gitText(["rev-list", "--count", range]);
+    return text ? Number.parseInt(text, 10) || 0 : 0;
+  }
+
+  /** True or false when git answers; null when it cannot (an unknown ref, for one). */
+  private async isAncestor(ancestor: string, descendant: string): Promise<boolean | null> {
+    const res = await this.git(["merge-base", "--is-ancestor", ancestor, descendant], this.repoDir);
+    return res.code === 0 ? true : res.code === 1 ? false : null;
+  }
+
+  private async restartLayers(targetRef: string): Promise<AppUpdateStatus["willRestart"]> {
+    const diffRes = await this.git(["diff", "--name-only", `HEAD..${targetRef}`], this.repoDir);
+    if (diffRes.code !== 0) return { ui: false, bridge: false, runtime: false };
+    const layers = classifyChangedPaths(diffRes.stdout.split(/\r?\n/).filter(Boolean));
+    return { ui: layers.has("ui"), bridge: layers.has("bridge"), runtime: layers.has("runtime") };
+  }
+
+  /** The newest published release: GitHub's latest release, else the highest `v*` tag fetched. */
+  private async latestRelease(ownerRepo: string | null): Promise<AppUpdateReleaseInfo | null> {
+    const published = ownerRepo ? await this.fetchLatestRelease(ownerRepo) : null;
+    if (published) return published;
+    const tags = await this.gitText(["tag", "-l", "v*", "--sort=-v:refname"]);
+    const firstTag = tags?.split(/\r?\n/).map((line) => line.trim()).find((line) => /^v\d+\.\d+\.\d+/.test(line));
+    if (!firstTag) return null;
+    return {
+      tag: firstTag,
+      version: normalizeSemver(firstTag),
+      url: ownerRepo ? `https://github.com/${ownerRepo}/releases/tag/${firstTag}` : null,
+      notes: null,
+    };
+  }
+
+  /**
+   * One check answers for both channels: it fetches the release tags and `origin/main` together
+   * and works out where the running commit stands against each, whichever channel is selected.
+   *
+   * Rule: an update never moves the running app backwards. `updateAvailable` is true only when
+   * the selected channel holds something strictly newer than HEAD. On Stable that means the
+   * latest release is not already part of HEAD and its version is greater than the last release
+   * HEAD is built on; on Main it means `origin/main` has commits HEAD lacks and HEAD has none
+   * that `origin/main` lacks. A build ahead of the latest release has no update, only the
+   * separately confirmed `switchBack`.
+   */
   private async performCheck(): Promise<AppUpdateStatus> {
     const channel = this.channel;
     const currentVersion = readPackageVersion(this.repoDir);
-    let currentSha = "";
-    let currentTag: string | null = null;
-    let dirtyWorkingTree = false;
-    let ownerRepo: string | null = null;
     let lastError: string | null = null;
 
-    const headRes = await this.git(["rev-parse", "--short=8", "HEAD"], this.repoDir);
-    if (headRes.code === 0) currentSha = headRes.stdout.trim();
-
-    const tagRes = await this.git(["describe", "--tags", "--exact-match", "--match", "v*"], this.repoDir);
-    if (tagRes.code === 0 && tagRes.stdout.trim()) currentTag = tagRes.stdout.trim();
-
+    const currentSha = (await this.gitText(["rev-parse", "--short=8", "HEAD"])) ?? "";
     const statusRes = await this.git(["status", "--porcelain"], this.repoDir);
-    if (statusRes.code === 0) dirtyWorkingTree = statusRes.stdout.trim().length > 0;
+    const dirtyWorkingTree = statusRes.code === 0 && statusRes.stdout.trim().length > 0;
+    const remoteUrl = await this.gitText(["remote", "get-url", "origin"]);
+    const ownerRepo = remoteUrl ? parseGitHubOwnerRepo(remoteUrl) : null;
 
-    const remoteRes = await this.git(["remote", "get-url", "origin"], this.repoDir);
-    if (remoteRes.code === 0) ownerRepo = parseGitHubOwnerRepo(remoteRes.stdout);
-
-    // Fetch latest refs from origin.
-    const fetchArgs = channel === "stable" ? ["fetch", "origin", "--tags", "--quiet"] : ["fetch", "origin", "main", "--quiet"];
-    const fetchRes = await this.git(fetchArgs, this.repoDir);
+    const fetchRes = await this.git(
+      ["fetch", "origin", "--tags", "--quiet", `+refs/heads/main:${MAIN_REF}`],
+      this.repoDir,
+    );
     if (fetchRes.code !== 0) {
       lastError = `Could not reach origin: ${(fetchRes.stderr || fetchRes.stdout).trim() || "git fetch failed"}`;
     }
 
+    // Position against Stable.
+    const currentTag = await this.gitText(["describe", "--tags", "--exact-match", "--match", "v*"]);
+    const lastStableTag = await this.gitText(["describe", "--tags", "--abbrev=0", "--match", "v*"]);
+    const commitsAheadOfStable = lastStableTag ? await this.countCommits(`refs/tags/${lastStableTag}..HEAD`) : 0;
+
+    const release = await this.latestRelease(ownerRepo);
+    const latestStableTag = release?.tag ?? null;
+    const latestRef = release ? `refs/tags/${release.tag}` : null;
+    const latestSha = latestRef ? await this.gitText(["rev-parse", "--short=8", `${latestRef}^{commit}`]) : null;
+    // Only a release whose tag is in this checkout can be compared, or applied.
+    const latestInHead = latestRef && latestSha ? await this.isAncestor(latestRef, "HEAD") : null;
+    let behindLatestStable = false;
+    let switchBack: AppUpdateSwitchBack | null = null;
+    if (release && latestRef && latestInHead === false) {
+      behindLatestStable = lastStableTag
+        ? compareSemver(release.version, lastStableTag) > 0
+        // No release under HEAD at all: the release is newer only if HEAD leads straight to it.
+        : (await this.isAncestor("HEAD", latestRef)) === true;
+    } else if (release && latestRef && latestInHead === true) {
+      const commitsRemoved = await this.countCommits(`${latestRef}..HEAD`);
+      if (commitsRemoved > 0) switchBack = { tag: release.tag, commitsRemoved };
+    }
+
+    // Position against Main.
+    const mainSha = await this.gitText(["rev-parse", "--short=8", `${MAIN_REF}^{commit}`]);
+    const commitsBehindMain = mainSha ? await this.countCommits(`HEAD..${MAIN_REF}`) : 0;
+    const commitsAheadOfMain = mainSha ? await this.countCommits(`${MAIN_REF}..HEAD`) : 0;
+
     let targetVersion: string | null = null;
     let targetRef: string | null = null;
     let targetSha: string | null = null;
-    let commitsBehind = 0;
     let releaseUrl: string | null = null;
     let releaseNotes: string | null = null;
     let updateAvailable = false;
-    let willRestart = { ui: false, bridge: false, runtime: false };
+    let commitsLostByUpdate = 0;
+    let willRestart: AppUpdateStatus["willRestart"] = { ui: false, bridge: false, runtime: false };
 
     if (channel === "stable") {
-      let release: AppUpdateReleaseInfo | null = null;
-      if (ownerRepo) {
-        release = await this.fetchLatestRelease(ownerRepo);
-      }
-      if (!release) {
-        // Fallback: latest local/fetched v* tag sorted by semver.
-        const tagsRes = await this.git(["tag", "-l", "v*", "--sort=-v:refname"], this.repoDir);
-        if (tagsRes.code === 0) {
-          const firstTag = tagsRes.stdout.split(/\r?\n/).map((line) => line.trim()).find((line) => /^v\d+\.\d+\.\d+/.test(line));
-          if (firstTag) {
-            release = {
-              tag: firstTag,
-              version: normalizeSemver(firstTag),
-              url: ownerRepo ? `https://github.com/${ownerRepo}/releases/tag/${firstTag}` : null,
-              notes: null,
-            };
-          }
-        }
-      }
-
-      if (release) {
+      if (release && latestRef) {
         targetVersion = release.version;
         targetRef = release.tag;
+        targetSha = latestSha;
         releaseUrl = release.url;
         releaseNotes = release.notes;
-        const shaRes = await this.git(["rev-parse", "--short=8", `refs/tags/${release.tag}^{commit}`], this.repoDir);
-        if (shaRes.code === 0) targetSha = shaRes.stdout.trim();
-
-        const semverDiff = compareSemver(release.version, currentVersion);
-        const differentCommit = Boolean(targetSha && currentSha && targetSha !== currentSha);
-        // Update available if release version is newer, or user switched onto Stable from a different commit.
-        updateAvailable = semverDiff > 0 || (differentCommit && currentTag !== release.tag);
-
-        if (updateAvailable && targetSha && currentSha) {
-          const diffRes = await this.git(["diff", "--name-only", `${currentSha}..${targetSha}`], this.repoDir);
-          if (diffRes.code === 0) {
-            const layers = classifyChangedPaths(diffRes.stdout.split(/\r?\n/).filter(Boolean));
-            willRestart = { ui: layers.has("ui"), bridge: layers.has("bridge"), runtime: layers.has("runtime") };
-          }
+        updateAvailable = behindLatestStable;
+        if (updateAvailable) {
+          commitsLostByUpdate = await this.countCommits(`${latestRef}..HEAD`);
+          willRestart = await this.restartLayers(latestRef);
         }
       }
-    } else {
-      // Main channel: compare HEAD to origin/main.
-      const mainShaRes = await this.git(["rev-parse", "--short=8", "origin/main"], this.repoDir);
-      if (mainShaRes.code === 0) {
-        targetSha = mainShaRes.stdout.trim();
-        targetRef = "origin/main";
-        targetVersion = `${currentVersion}-main`;
-        const behindRes = await this.git(["rev-list", "--count", "HEAD..origin/main"], this.repoDir);
-        if (behindRes.code === 0) {
-          commitsBehind = Number.parseInt(behindRes.stdout.trim(), 10) || 0;
-        }
-        updateAvailable = commitsBehind > 0 || (Boolean(currentSha && targetSha) && currentSha !== targetSha);
-        if (ownerRepo && currentSha && targetSha && currentSha !== targetSha) {
-          releaseUrl = `https://github.com/${ownerRepo}/compare/${currentSha}...${targetSha}`;
-        }
-        if (updateAvailable && currentSha && targetSha) {
-          const logRes = await this.git(["log", "--oneline", "-n", "12", `${currentSha}..origin/main`], this.repoDir);
-          if (logRes.code === 0 && logRes.stdout.trim()) {
-            releaseNotes = logRes.stdout.trim();
-          }
-          const diffRes = await this.git(["diff", "--name-only", `${currentSha}..origin/main`], this.repoDir);
-          if (diffRes.code === 0) {
-            const layers = classifyChangedPaths(diffRes.stdout.split(/\r?\n/).filter(Boolean));
-            willRestart = { ui: layers.has("ui"), bridge: layers.has("bridge"), runtime: layers.has("runtime") };
-          }
-        }
+    } else if (mainSha) {
+      targetRef = "origin/main";
+      targetSha = mainSha;
+      updateAvailable = commitsBehindMain > 0 && commitsAheadOfMain === 0;
+      if (ownerRepo && currentSha && currentSha !== mainSha) {
+        releaseUrl = `https://github.com/${ownerRepo}/compare/${currentSha}...${mainSha}`;
+      }
+      if (updateAvailable) {
+        releaseNotes = await this.gitText(["log", "--oneline", "-n", "12", `HEAD..${MAIN_REF}`]);
+        willRestart = await this.restartLayers(MAIN_REF);
       }
     }
 
@@ -361,13 +417,21 @@ export class AppUpdater {
       currentVersion,
       currentSha,
       currentTag,
+      lastStableTag,
+      commitsAheadOfStable,
+      latestStableTag,
+      behindLatestStable,
+      mainSha,
+      commitsBehindMain,
+      commitsAheadOfMain,
       targetVersion,
       targetRef,
       targetSha,
-      commitsBehind,
       releaseUrl,
       releaseNotes,
       updateAvailable,
+      commitsLostByUpdate,
+      switchBack,
       checking: false,
       updating: this.updating,
       checkedAt: this.now().toISOString(),
@@ -375,17 +439,37 @@ export class AppUpdater {
       dirtyWorkingTree,
       willRestart,
     };
-    this.cached = next;
-    return this.getStatus();
+    // Kept only if it is for the channel still selected; `check()` runs it again otherwise.
+    if (channel === this.channel) this.cached = next;
+    return { ...next, checking: this.checkInFlight !== null };
   }
 
-  async apply(): Promise<AppUpdateApplyResult> {
+  /** Applies the selected channel's update. Refuses anything that is not a move forward. */
+  apply(): Promise<AppUpdateApplyResult> {
+    return this.move(null);
+  }
+
+  /**
+   * The one deliberate way back: returns a build that is ahead of the latest release to that
+   * release. `tag` must be the release the user was shown and confirmed; it is never inferred.
+   */
+  switchBack(tag: string): Promise<AppUpdateApplyResult> {
+    return this.move(tag);
+  }
+
+  private async move(switchBackTag: string | null): Promise<AppUpdateApplyResult> {
     if (this.updating) {
       throw new AppUpdateError("An update is already in progress.", 409, "update_in_progress");
     }
     this.updating = true;
     try {
+      // A check already under way finishes before anything moves, so two git commands never
+      // work the checkout at once.
+      if (this.checkInFlight) await this.checkInFlight.catch(() => undefined);
+      // Refresh against the remote first: the decision is made on what is there now. Everything
+      // below reads the channel this check was made for, never the setting.
       const checked = await this.performCheck();
+      const channel = checked.channel;
       if (checked.dirtyWorkingTree) {
         throw new AppUpdateError(
           "Local repository has uncommitted changes. Commit or stash them before updating.",
@@ -393,8 +477,46 @@ export class AppUpdater {
           "dirty_working_tree",
         );
       }
-      if (!checked.updateAvailable || !checked.targetRef) {
+
+      if (switchBackTag !== null) {
+        if (!checked.switchBack || checked.switchBack.tag !== switchBackTag) {
+          throw new AppUpdateError(
+            `Switching back to ${switchBackTag} is not available: it is not the latest release behind the running build.`,
+            409,
+            "switch_back_unavailable",
+          );
+        }
+      } else if (!checked.updateAvailable || !checked.targetRef) {
+        if (channel === "stable" && checked.switchBack) {
+          throw new AppUpdateError(
+            `Meridian is ${plural(checked.switchBack.commitsRemoved, "commit")} ahead of ${checked.switchBack.tag}. ` +
+              "An update never moves the running app backwards; use Switch back in Settings to return to that release.",
+            409,
+            "would_move_backwards",
+          );
+        }
+        if (channel === "main" && checked.commitsBehindMain > 0 && checked.commitsAheadOfMain > 0) {
+          throw new AppUpdateError(
+            `The running build has ${plural(checked.commitsAheadOfMain, "commit")} that main does not, so main cannot be applied without removing them.`,
+            409,
+            "would_move_backwards",
+          );
+        }
         throw new AppUpdateError("Meridian is already up to date on this channel.", 409, "up_to_date");
+      }
+
+      const moveToTag = switchBackTag ?? (channel === "stable" ? checked.targetRef : null);
+      const destination = moveToTag ? `refs/tags/${moveToTag}` : MAIN_REF;
+      if (switchBackTag === null) {
+        // Asked again of git itself, immediately before anything moves: a destination already
+        // inside HEAD is a move backwards, and one git cannot place is not applied at all.
+        if ((await this.isAncestor(destination, "HEAD")) !== false) {
+          throw new AppUpdateError(
+            "This update would move the running app backwards, so it was not applied.",
+            409,
+            "would_move_backwards",
+          );
+        }
       }
 
       const beforeRes = await this.git(["rev-parse", "HEAD"], this.repoDir);
@@ -403,11 +525,11 @@ export class AppUpdater {
       }
       const beforeSha = beforeRes.stdout.trim();
 
-      if (this.channel === "stable") {
-        const co = await this.git(["checkout", "--detach", `refs/tags/${checked.targetRef}`], this.repoDir);
+      if (moveToTag) {
+        const co = await this.git(["checkout", "--detach", destination], this.repoDir);
         if (co.code !== 0) {
           throw new AppUpdateError(
-            `Failed to switch to ${checked.targetRef}: ${(co.stderr || co.stdout).trim()}`,
+            `Failed to switch to ${moveToTag}: ${(co.stderr || co.stdout).trim()}`,
             500,
             "git_checkout_failed",
           );
@@ -416,6 +538,16 @@ export class AppUpdater {
         // Ensure we are on local `main` and fast-forward to `origin/main`.
         const branchRes = await this.git(["branch", "--show-current"], this.repoDir);
         if (branchRes.stdout.trim() !== "main") {
+          // Leaving HEAD for a local main that cannot then fast-forward would strand the app on
+          // an older commit, so that is settled before the checkout.
+          const localMain = await this.gitText(["rev-parse", "--verify", "--quiet", "refs/heads/main"]);
+          if (localMain && (await this.isAncestor("refs/heads/main", MAIN_REF)) !== true) {
+            throw new AppUpdateError(
+              "The local main branch has commits that origin/main does not, so it cannot be fast-forwarded.",
+              409,
+              "would_move_backwards",
+            );
+          }
           const coMain = await this.git(["checkout", "main"], this.repoDir);
           if (coMain.code !== 0) {
             throw new AppUpdateError(
@@ -425,7 +557,7 @@ export class AppUpdater {
             );
           }
         }
-        const ff = await this.git(["merge", "--ff-only", "origin/main"], this.repoDir);
+        const ff = await this.git(["merge", "--ff-only", MAIN_REF], this.repoDir);
         if (ff.code !== 0) {
           throw new AppUpdateError(
             `Failed to fast-forward main: ${(ff.stderr || ff.stdout).trim()}`,
@@ -458,7 +590,16 @@ export class AppUpdater {
         this.onLanded({ folder: this.repoDir, beforeSha, afterSha });
       }
 
-      const status = await this.performCheck();
+      // The move is over by the time this answer is read.
+      const status = { ...(await this.performCheck()), updating: false };
+      this.log(
+        `app-update: ${switchBackTag ? "switched back" : "updated"} to ${formatRunningVersion({
+          lastStableTag: status.lastStableTag,
+          commitsAheadOfStable: status.commitsAheadOfStable,
+          sha: status.currentSha,
+          fallbackVersion: status.currentVersion,
+        })}`,
+      );
       return { ok: true, beforeSha, afterSha, layers, status };
     } catch (error) {
       if (error instanceof AppUpdateError) {

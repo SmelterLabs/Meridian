@@ -1,15 +1,23 @@
 import { join } from "node:path";
-import { AppUpdateError, AppUpdater, type AppUpdateChannel } from "../app-updater.js";
+import { AppUpdateError, AppUpdater, type AppUpdateChannel, type AppUpdateStatus } from "../app-updater.js";
+import type { AppUpdateStatusResponse } from "../../../../shared/contracts/app-update.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import type { LandedEvent } from "../post-merge-deploy.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
+/** Chat and task turns, and reviews, in flight on this Bridge. */
+export interface ActiveWorkCounts { readonly chatTurns: number; readonly reviews: number }
+
 /** `/app-update/*`: check for and apply Meridian self-updates (Stable or Main channel). */
 export function createAppUpdateFeature(
   { config, options, requireAuth, log }: FeatureContext,
-  chatTurns: () => number,
+  activeWork: () => ActiveWorkCounts,
   onLanded: (event: LandedEvent) => void,
 ) {
+  const respond = (status: AppUpdateStatus): AppUpdateStatusResponse => {
+    const { chatTurns, reviews } = activeWork();
+    return { ...status, activeWork: chatTurns + reviews, activeChatTurns: chatTurns, activeReviews: reviews };
+  };
   const updater = options.appUpdater ?? new AppUpdater({
     settingsPath: join(config.appDataDir, "app-update-settings.json"),
     onLanded,
@@ -52,11 +60,11 @@ export function createAppUpdateFeature(
     try {
       switch (path) {
         case "/app-update/status":
-          sendJson(res, 200, { ...updater.getStatus(), activeWork: chatTurns() });
+          sendJson(res, 200, { ...respond(updater.getStatus()) });
           return true;
         case "/app-update/check": {
           const status = await updater.check();
-          sendJson(res, 200, { ...status, activeWork: chatTurns() });
+          sendJson(res, 200, { ...respond(status) });
           return true;
         }
         case "/app-update/channel": {
@@ -66,12 +74,23 @@ export function createAppUpdateFeature(
             return true;
           }
           const status = await updater.setChannel(channel as AppUpdateChannel);
-          sendJson(res, 200, { ...status, activeWork: chatTurns() });
+          sendJson(res, 200, { ...respond(status) });
           return true;
         }
         case "/app-update/apply": {
           const result = await updater.apply();
-          sendJson(res, 200, { ...result, status: { ...result.status, activeWork: chatTurns() } });
+          sendJson(res, 200, { ...result, status: respond(result.status) });
+          return true;
+        }
+        case "/app-update/switch-back": {
+          // The tag is the release the user confirmed; the updater refuses any other.
+          const tag = typeof body.tag === "string" ? body.tag.trim() : "";
+          if (!tag) {
+            sendJson(res, 400, { error: "tag is required.", code: "invalid_tag" });
+            return true;
+          }
+          const result = await updater.switchBack(tag);
+          sendJson(res, 200, { ...result, status: respond(result.status) });
           return true;
         }
         default:
