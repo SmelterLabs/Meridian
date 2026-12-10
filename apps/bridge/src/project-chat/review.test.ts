@@ -3520,22 +3520,128 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
-  it("fails closed when git refs (HEAD, branches, tags) change during a review even with a clean worktree", async () => {
-    const dataDir = makeTempDir("meridian-review-refs-data-");
-    const taskDir = makeTempDir("meridian-review-refs-task-");
+  // Every task worktree in a project shares one repository. The harness below models that repository's refs
+  // and lets a case move some of them while the reviewer CLI runs.
+  interface SharedRepoState {
+    headSym: string;
+    headSha: string;
+    refs: Record<string, string>;
+  }
+
+  const OWN_BRANCH = "task/ref-guard";
+  const OWN_REF = `refs/heads/${OWN_BRANCH}`;
+
+  function initialRepoState(): SharedRepoState {
+    return {
+      headSym: OWN_REF,
+      headSha: "head123",
+      refs: {
+        [OWN_REF]: "head123",
+        "refs/heads/main": "main111",
+        "refs/heads/task/other-task-1a2b3c4d": "other111",
+        "refs/remotes/origin/main": "main111",
+      },
+    };
+  }
+
+  function sharedRepoGit(state: SharedRepoState): GitRunner {
+    return async (args) => {
+      if (args[0] === "symbolic-ref") {
+        return state.headSym ? { code: 0, stdout: `${state.headSym}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+      }
+      if (args[0] === "rev-parse") {
+        const ref = args.find((a) => a.startsWith("refs/"));
+        if (ref && !ref.includes("^")) {
+          const sha = state.refs[ref];
+          return sha ? { code: 0, stdout: `${sha}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+        }
+        return { code: 0, stdout: `${state.headSha}\n`, stderr: "" };
+      }
+      if (args[0] === "for-each-ref") {
+        const stdout = Object.entries(state.refs).map(([ref, sha]) => `${ref} ${sha}\n`).join("");
+        return { code: 0, stdout, stderr: "" };
+      }
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+  }
+
+  /** What parallel tasks and merges do to the shared repository: none of it is the reviewer's doing. */
+  function moveUnrelatedRefs(state: SharedRepoState): void {
+    state.refs["refs/heads/task/other-task-1a2b3c4d"] = "other222";
+    state.refs["refs/heads/task/brand-new-task-9f8e7d6c"] = "new111";
+    state.refs["refs/heads/main"] = "main222";
+    state.refs["refs/remotes/origin/main"] = "main222";
+    state.refs["refs/tags/v9.9.9"] = "main222";
+  }
+
+  const OWN_STATE_MUTATIONS: Array<{
+    name: string;
+    mutate: (state: SharedRepoState) => void;
+    expected: string[];
+  }> = [
+    {
+      name: "commits on the reviewed branch",
+      mutate: (s) => {
+        s.headSha = "head999";
+        s.refs[OWN_REF] = "head999";
+      },
+      expected: ["HEAD", OWN_REF],
+    },
+    {
+      name: "switches the worktree to another branch",
+      mutate: (s) => {
+        s.headSym = "refs/heads/main";
+        s.headSha = "main111";
+      },
+      expected: ["HEAD"],
+    },
+    {
+      name: "detaches HEAD at the same commit",
+      mutate: (s) => {
+        s.headSym = "";
+      },
+      expected: ["HEAD"],
+    },
+    {
+      name: "advances the task's own branch ref without moving HEAD",
+      mutate: (s) => {
+        s.refs[OWN_REF] = "head999";
+      },
+      expected: [OWN_REF],
+    },
+    {
+      name: "deletes the task's own branch ref",
+      mutate: (s) => {
+        delete s.refs[OWN_REF];
+      },
+      expected: [OWN_REF],
+    },
+  ];
+
+  function writeFakeReviewer(taskDir: string, summary: string): string {
     const scriptPath = join(taskDir, "fake-claude-refs.mjs");
     writeFileSync(
       scriptPath,
       [
         "import { createInterface } from 'node:readline';",
         "createInterface({ input: process.stdin }).on('line', () => {",
-        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Looks good.\",\"findings\":[]}\\n```';",
+        `  const block = '\`\`\`meridian-review\\n{"verdict":"approve","summary":"${summary}","findings":[]}\\n\`\`\`';`,
         "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-ref', content: [{ type: 'text', text: block }] } }));",
         "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
         "  process.exit(0);",
         "});",
       ].join("\n"),
     );
+    return scriptPath;
+  }
+
+  /** Runs a review (or a follow-up on a saved one) whose reviewer applies `mutate` to the repository while it runs. */
+  async function runWithRepoMutation(mode: "review" | "followUp", mutate: (state: SharedRepoState) => void) {
+    const dataDir = makeTempDir("meridian-review-refs-data-");
+    const taskDir = makeTempDir("meridian-review-refs-task-");
+    const scriptPath = writeFakeReviewer(taskDir, mode === "review" ? "Looks good." : "Revised to approve.");
 
     const settingsStore = new ReviewSettingsStore(dataDir);
     settingsStore.save({
@@ -3544,10 +3650,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       verifyUiByDefault: false,
       instructions: "",
     });
+    if (mode === "followUp") {
+      const reviewsDir = join(dataDir, REVIEWS_DIR_NAME);
+      mkdirSync(reviewsDir, { recursive: true });
+      writeFileSync(
+        join(reviewsDir, reviewFileName("proj\u0000sess-1")),
+        JSON.stringify([{
+          id: "rev-followup-refs",
+          round: 1,
+          commitSha: "head123",
+          model: "claude:claude-opus-4-6",
+          authorModel: "codex:gpt-5.4",
+          status: "completed",
+          verdict: "changes_requested",
+          summary: "Initial review found an issue.",
+          findings: [{ severity: "blocker", title: "Bug", detail: "Fix bug." }],
+          screenshots: [],
+          messages: [],
+          cliSessionId: "claude-sess-prev",
+          startedAt: "2026-12-09T10:00:00Z",
+          finishedAt: "2026-12-09T10:01:00Z",
+        }]),
+        "utf8",
+      );
+    }
+
     const taskState: TaskReviewInfo = {
       root: taskDir,
       folder: taskDir,
-      branch: "task/ref-guard",
+      branch: OWN_BRANCH,
       base: "base123",
       title: "Ref guard task",
       model: "codex:gpt-5.4",
@@ -3555,144 +3686,74 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       running: false,
     };
 
-    let forEachRefCalls = 0;
-    const git: GitRunner = async (args) => {
-      if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/task/ref-guard\n", stderr: "" };
-      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
-      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
-      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
-      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
-      if (args[0] === "for-each-ref") {
-        forEachRefCalls += 1;
-        // Reviewer created a tag / moved a branch while leaving git status clean.
-        return {
-          code: 0,
-          stdout: forEachRefCalls === 1
-            ? "refs/heads/task/ref-guard head123\n"
-            : "refs/heads/task/ref-guard head123\nrefs/tags/v-rogue head123\n",
-          stderr: "",
-        };
-      }
-      return { code: 0, stdout: "", stderr: "" };
-    };
-
+    const state = initialRepoState();
     const runner = new TaskReviewRunner(dataDir, settingsStore, {
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
-      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
-      git,
+      spawnCli: () => {
+        // The before-snapshot is taken before the CLI starts, so this lands between the two snapshots.
+        mutate(state);
+        return spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
+      },
+      git: sharedRepoGit(state),
     });
 
-    const started = await runner.start("proj", "sess-1");
+    if (mode === "review") await runner.start("proj", "sess-1");
+    else await runner.reply("proj", "sess-1", { reviewId: "rev-followup-refs", text: "Double-check." });
     let latest = (await runner.snapshot("proj", "sess-1")).latest;
-    for (let i = 0; i < 60 && latest?.status === "running"; i++) {
+    for (let i = 0; i < 100 && latest?.status === "running"; i++) {
       await new Promise((r) => setTimeout(r, 30));
       latest = (await runner.snapshot("proj", "sess-1")).latest;
     }
-
-    expect(latest?.id).toBe(started.reviewId);
-    expect(latest?.status).toBe("failed");
-    expect(latest?.verdict).toBeNull();
-    expect(latest?.dirtyWarning).toContain("modified git refs");
-    expect(latest?.dirtyWarning).toContain("refs/tags/v-rogue");
-    expect(latest?.error).toContain("refs/tags/v-rogue");
     await runner.dispose();
+    return latest;
+  }
+
+  it("does not fail a review when other tasks' branches, main, remotes or tags change in the shared repository", async () => {
+    const latest = await runWithRepoMutation("review", moveUnrelatedRefs);
+
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("approve");
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+    expect(latest?.error ?? null).toBeNull();
   });
 
-  it("discards verdict revision and flags error when git refs change during executeFollowUp", async () => {
-    const dataDir = makeTempDir("meridian-review-followup-refs-data-");
-    const taskDir = makeTempDir("meridian-review-followup-refs-task-");
-    const scriptPath = join(taskDir, "fake-claude-followup-refs.mjs");
-    writeFileSync(
-      scriptPath,
-      [
-        "import { createInterface } from 'node:readline';",
-        "createInterface({ input: process.stdin }).on('line', () => {",
-        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Revised to approve.\",\"findings\":[]}\\n```';",
-        "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'f-ref', content: [{ type: 'text', text: block }] } }));",
-        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
-        "  process.exit(0);",
-        "});",
-      ].join("\n"),
-    );
-
-    const settingsStore = new ReviewSettingsStore(dataDir);
-    const reviewsDir = join(dataDir, REVIEWS_DIR_NAME);
-    mkdirSync(reviewsDir, { recursive: true });
-    writeFileSync(
-      join(reviewsDir, reviewFileName("proj\u0000sess-1")),
-      JSON.stringify([{
-        id: "rev-followup-refs",
-        round: 1,
-        commitSha: "head123",
-        model: "claude:claude-opus-4-6",
-        authorModel: "codex:gpt-5.4",
-        status: "completed",
-        verdict: "changes_requested",
-        summary: "Initial review found an issue.",
-        findings: [{ severity: "blocker", title: "Bug", detail: "Fix bug." }],
-        screenshots: [],
-        messages: [],
-        cliSessionId: "claude-sess-prev",
-        startedAt: "2026-12-09T10:00:00Z",
-        finishedAt: "2026-12-09T10:01:00Z",
-      }]),
-      "utf8",
-    );
-
-    const taskState: TaskReviewInfo = {
-      root: taskDir,
-      folder: taskDir,
-      branch: "task/followup-refs",
-      base: "base123",
-      title: "Follow-up ref guard",
-      model: "codex:gpt-5.4",
-      landed: false,
-      running: false,
-    };
-
-    let forEachRefCalls = 0;
-    const git: GitRunner = async (args) => {
-      if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/task/followup-refs\n", stderr: "" };
-      if (args[0] === "rev-parse") return { code: 0, stdout: forEachRefCalls >= 2 ? "head999\n" : "head123\n", stderr: "" };
-      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
-      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
-      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
-      if (args[0] === "for-each-ref") {
-        forEachRefCalls += 1;
-        return {
-          code: 0,
-          stdout: forEachRefCalls === 1
-            ? "refs/heads/task/followup-refs head123\n"
-            : "refs/heads/task/followup-refs head999\n",
-          stderr: "",
-        };
-      }
-      return { code: 0, stdout: "", stderr: "" };
-    };
-
-    const runner = new TaskReviewRunner(dataDir, settingsStore, {
-      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
-      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
-      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
-      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
-      git,
+  it.each(OWN_STATE_MUTATIONS)("fails a review closed when the reviewer $name", async ({ mutate, expected }) => {
+    const latest = await runWithRepoMutation("review", (state) => {
+      moveUnrelatedRefs(state);
+      mutate(state);
     });
 
-    await runner.reply("proj", "sess-1", { reviewId: "rev-followup-refs", text: "Double-check." });
-    let snap = await runner.snapshot("proj", "sess-1");
-    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
-      await new Promise((r) => setTimeout(r, 30));
-      snap = await runner.snapshot("proj", "sess-1");
-    }
+    expect(latest?.status).toBe("failed");
+    expect(latest?.verdict).toBeNull();
+    expect(latest?.dirtyWarning).toContain("violated read-only rule and modified git refs");
+    const named = /modified git refs \(([^)]*)\)/.exec(latest?.dirtyWarning ?? "")?.[1]?.split(", ") ?? [];
+    expect(named).toEqual(expected);
+    expect(latest?.error).toContain(expected[0]);
+  });
 
-    expect(snap.latest?.status).toBe("completed");
-    expect(snap.latest?.verdict).toBe("changes_requested");
-    expect(snap.latest?.dirtyWarning).toContain("modified git refs");
-    expect(snap.latest?.dirtyWarning).toContain("refs/heads/task/followup-refs");
-    expect(snap.latest?.error).toContain("refs/heads/task/followup-refs");
-    await runner.dispose();
+  it("keeps a follow-up's revised verdict when only unrelated refs change in the shared repository", async () => {
+    const latest = await runWithRepoMutation("followUp", moveUnrelatedRefs);
+
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("approve");
+    expect(latest?.dirtyWarning ?? null).toBeNull();
+    expect(latest?.error ?? null).toBeNull();
+  });
+
+  it.each(OWN_STATE_MUTATIONS)("discards a follow-up's verdict revision when the reviewer $name", async ({ mutate, expected }) => {
+    const latest = await runWithRepoMutation("followUp", (state) => {
+      moveUnrelatedRefs(state);
+      mutate(state);
+    });
+
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBe("changes_requested");
+    expect(latest?.dirtyWarning).toContain("modified git refs");
+    const named = /modified git refs \(([^)]*)\)/.exec(latest?.dirtyWarning ?? "")?.[1]?.split(", ") ?? [];
+    expect(named).toEqual(expected);
+    expect(latest?.error).toContain(expected[0]);
   });
 });
 

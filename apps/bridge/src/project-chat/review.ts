@@ -209,24 +209,25 @@ async function readPorcelainLines(folder: string, git: GitRunner): Promise<strin
 
 type GitRefsSnapshot = Map<string, string>;
 
-async function readGitRefsSnapshot(folder: string, git: GitRunner): Promise<GitRefsSnapshot | null> {
-  const [headSym, headSha, refs] = await Promise.all([
+/**
+ * Snapshot of the reviewed worktree's own git state: where its HEAD points and the task's own branch.
+ * Every task worktree in a project shares one repository, so other refs (other tasks' branches, `main`,
+ * remotes, tags) move while a review runs and say nothing about what this reviewer did.
+ */
+async function readGitRefsSnapshot(folder: string, branch: string | null | undefined, git: GitRunner): Promise<GitRefsSnapshot | null> {
+  const branchRef = branch ? `refs/heads/${branch}` : null;
+  const [headSym, headSha, branchSha] = await Promise.all([
     git(["symbolic-ref", "--quiet", "HEAD"], folder, 15_000).catch(() => null),
     git(["rev-parse", "--verify", "--quiet", "HEAD"], folder, 15_000).catch(() => null),
-    git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"], folder, 15_000).catch(() => null),
+    branchRef ? git(["rev-parse", "--verify", "--quiet", branchRef], folder, 15_000).catch(() => null) : null,
   ]);
-  if (!headSha || headSha.code !== 0 || !refs || refs.code !== 0) return null;
+  if (!headSha || headSha.code !== 0) return null;
   const snapshot: GitRefsSnapshot = new Map();
   const sym = headSym && headSym.code === 0 ? headSym.stdout.trim() : "";
   const sha = headSha.stdout.trim();
   snapshot.set("HEAD", sym ? `${sym} ${sha}` : sha);
-  for (const line of refs.stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const sep = trimmed.indexOf(" ");
-    if (sep <= 0) continue;
-    snapshot.set(trimmed.slice(0, sep), trimmed.slice(sep + 1).trim());
-  }
+  // A branch that does not resolve is recorded as absent, so deleting or creating it still shows as a change.
+  if (branchRef) snapshot.set(branchRef, branchSha && branchSha.code === 0 ? branchSha.stdout.trim() : "");
   return snapshot;
 }
 
@@ -2902,7 +2903,7 @@ export class TaskReviewRunner {
         gatherReviewDiffContext(ctx.task.folder, ctx.baseRef, ctx.previous, git),
         git(["diff", "--name-status", `${ctx.baseRef}...HEAD`], ctx.task.folder, 30_000).catch(() => null),
         readPorcelainLines(ctx.task.folder, git),
-        readGitRefsSnapshot(ctx.task.folder, git),
+        readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
       ]);
       if (initialDirty) beforeDirty = new Set(initialDirty);
       beforeRefs = initialRefs;
@@ -3005,7 +3006,7 @@ export class TaskReviewRunner {
       }
       const [afterDirty, afterRefs] = await Promise.all([
         readPorcelainLines(ctx.task.folder, git),
-        readGitRefsSnapshot(ctx.task.folder, git),
+        readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
       ]);
       const integrityCheck = evaluateReadOnlyIntegrity(beforeDirty, afterDirty, beforeRefs, afterRefs);
       if (integrityCheck) {
@@ -3073,7 +3074,7 @@ export class TaskReviewRunner {
     const [headRes, initialDirty, beforeRefs] = await Promise.all([
       git(["rev-parse", "HEAD"], ctx.task.folder).catch(() => null),
       readPorcelainLines(ctx.task.folder, git),
-      readGitRefsSnapshot(ctx.task.folder, git),
+      readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
     ]);
     const staleHeadSha = headRes && headRes.code === 0 ? headRes.stdout.trim() || null : null;
     const beforeDirty = initialDirty ? new Set(initialDirty) : null;
@@ -3166,7 +3167,7 @@ export class TaskReviewRunner {
       await closeActiveDriver(active.timedOut);
       const [afterDirty, afterRefs] = await Promise.all([
         readPorcelainLines(ctx.task.folder, git),
-        readGitRefsSnapshot(ctx.task.folder, git),
+        readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
       ]);
       const integrityCheck = evaluateReadOnlyIntegrity(beforeDirty, afterDirty, beforeRefs, afterRefs);
       if (integrityCheck) {
