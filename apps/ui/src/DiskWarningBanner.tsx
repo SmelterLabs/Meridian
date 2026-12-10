@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { describeSweep } from "./diagnostics/TaskDiskPanel";
+import {
+  clearDismissedFreeBytes,
+  isDismissalActive,
+  readDismissedFreeBytes,
+  writeDismissedFreeBytes,
+} from "./diskWarningDismissal";
 import { createSequencedTick, startVisiblePoll } from "./mc/visiblePoll";
 import { openSettings } from "./settings/settingsStore";
 import {
@@ -17,6 +23,10 @@ import { isDocumentVisible, onVisibilityChange } from "./visibility";
 import "./DeployBanner.css";
 
 export const DISK_WARNING_POLL_MS = 60_000;
+/** A sweep result stays on screen at least this long, even when the sweep cleared the warning. */
+export const SWEEP_RESULT_MIN_VISIBLE_MS = 10_000;
+/** Sweep now is offered only when the cached scan shows at least this much in task copies. */
+export const SWEEP_WORTHWHILE_BYTES = 1024 ** 3;
 
 export interface DiskWarningBannerProps {
   /** Override poll interval (tests). */
@@ -29,9 +39,16 @@ export interface DiskWarningBannerProps {
 
 /**
  * Dismissible top cockpit warning banner shown when the drive holding
- * `MERIDIAN_TASK_HOME` reaches or exceeds 80% used (`GET /diagnostics/task-disk?driveOnly=1`).
- * Uses `driveOnly=1` so the banner answers in <1 ms from `statfs` and never
- * triggers a background directory walk.
+ * `MERIDIAN_TASK_HOME` is low on free space (`warning` from
+ * `GET /diagnostics/task-disk?driveOnly=1`). Uses `driveOnly=1` so the banner
+ * answers in <1 ms from `statfs` and never triggers a directory walk; the task
+ * copy total it shows, and the decision to offer Sweep now, come from whatever
+ * per-project scan the Bridge already has cached.
+ *
+ * A dismissal is remembered in localStorage against the free-space reading at
+ * the time (see `diskWarningDismissal.ts`). A sweep result is cleared only by
+ * the next sweep or a dismissal, never by a background refresh, and holds the
+ * banner open for `SWEEP_RESULT_MIN_VISIBLE_MS` when the sweep cleared the warning.
  */
 export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Element | null {
   const {
@@ -41,9 +58,11 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
   } = props;
 
   const [data, setData] = useState<TaskDiskResponse | null>(null);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedFreeBytes, setDismissedFreeBytes] = useState<number | null>(() => readDismissedFreeBytes());
   const [sweeping, setSweeping] = useState(false);
   const [sweepFeedback, setSweepFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  /** True once the current sweep result has been on screen for its minimum time. */
+  const [sweepFeedbackAged, setSweepFeedbackAged] = useState(false);
   const selfDispatchingRef = useRef(false);
 
   const fetchDrive = useCallback(async () => {
@@ -92,6 +111,35 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
     };
   }, [pollMs, clientOptions]);
 
+  // The warning cleared: forget the dismissal so a warning that comes back is shown again.
+  const warningCleared = data !== null && data.drive !== null && !data.warning;
+  useEffect(() => {
+    if (!warningCleared) return;
+    clearDismissedFreeBytes();
+    setDismissedFreeBytes(null);
+  }, [warningCleared]);
+
+  useEffect(() => {
+    setSweepFeedbackAged(false);
+    if (!sweepFeedback) return;
+    const timer = setTimeout(() => setSweepFeedbackAged(true), SWEEP_RESULT_MIN_VISIBLE_MS);
+    return () => clearTimeout(timer);
+  }, [sweepFeedback]);
+
+  // With no warning left, the result has had its time: drop it so it cannot
+  // reappear beside a later warning it has nothing to do with.
+  useEffect(() => {
+    if (sweepFeedbackAged && warningCleared) setSweepFeedback(null);
+  }, [sweepFeedbackAged, warningCleared]);
+
+  const handleDismiss = useCallback(() => {
+    setSweepFeedback(null);
+    if (data?.drive && data.warning) {
+      writeDismissedFreeBytes(data.drive.freeBytes);
+      setDismissedFreeBytes(data.drive.freeBytes);
+    }
+  }, [data]);
+
   const handleSweep = useCallback(async () => {
     if (sweeping) return;
     setSweeping(true);
@@ -122,16 +170,21 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
     }
   }, [sweeping, clientOptions, fetchDrive, data]);
 
-  if (!data || !data.drive || dismissed || (!data.warning && !sweepFeedback)) {
-    return null;
-  }
+  if (!data || !data.drive) return null;
+  const warningShown = data.warning && !isDismissalActive(dismissedFreeBytes, data.drive.freeBytes);
+  // A sweep can only be started from a visible banner, so its result is always
+  // shown, including for its minimum time after the sweep cleared the warning.
+  if (!warningShown && !sweepFeedback) return null;
 
   const driveLabel = formatDriveLabel(data.drive.path);
-  const drivePrefix = driveLabel ? `${driveLabel} drive` : "Task drive";
   const hasTaskSize = data.projectsMeasuredAt !== null;
-  const labelText = hasTaskSize
-    ? `${drivePrefix} is ${data.drive.usedPercent}% full · ${formatDiskBytes(data.totalTaskBytes)} in Meridian tasks`
-    : `${drivePrefix} is ${data.drive.usedPercent}% full (${formatDiskBytes(data.drive.freeBytes)} free)`;
+  const freeText = `${formatDiskBytes(data.drive.freeBytes)} free`;
+  const labelText =
+    (data.warning ? `Task drive low: ${freeText}` : `Task drive: ${freeText}`) +
+    (hasTaskSize ? ` · ${formatDiskBytes(data.totalTaskBytes)} in Meridian tasks` : "");
+  // Task copies are often a sliver of the drive: only offer the sweep when the
+  // cached scan says there is something worth sweeping. Not measured yet = no button.
+  const sweepCanHelp = hasTaskSize && data.totalTaskBytes >= SWEEP_WORTHWHILE_BYTES;
 
   return (
     <div
@@ -144,7 +197,7 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
           <span className="disk-warning-dot" aria-hidden="true" />
           <span
             className="deploy-banner-label"
-            title={`${formatDiskBytes(data.drive.freeBytes)} free of ${formatDiskBytes(data.drive.totalBytes)}`}
+            title={`${driveLabel ? `${driveLabel} ` : ""}${freeText} of ${formatDiskBytes(data.drive.totalBytes)}`}
           >
             {labelText}
           </span>
@@ -157,23 +210,25 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
               {sweepFeedback.text}
             </span>
           ) : null}
-          <button
-            type="button"
-            className="deploy-banner-btn deploy-banner-btn--primary"
-            data-testid="disk-warning-sweep"
-            disabled={sweeping}
-            aria-busy={sweeping || undefined}
-            onClick={() => void handleSweep()}
-          >
-            {sweeping ? (
-              <>
-                <span className="sweep-spinner" aria-hidden="true" />
-                Sweeping…
-              </>
-            ) : (
-              "Sweep now"
-            )}
-          </button>
+          {sweepCanHelp || sweeping ? (
+            <button
+              type="button"
+              className="deploy-banner-btn deploy-banner-btn--primary"
+              data-testid="disk-warning-sweep"
+              disabled={sweeping}
+              aria-busy={sweeping || undefined}
+              onClick={() => void handleSweep()}
+            >
+              {sweeping ? (
+                <>
+                  <span className="sweep-spinner" aria-hidden="true" />
+                  Sweeping…
+                </>
+              ) : (
+                "Sweep now"
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             className="deploy-banner-btn"
@@ -190,7 +245,7 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
             className="deploy-banner-dismiss"
             data-testid="disk-warning-dismiss"
             aria-label="Dismiss disk space warning"
-            onClick={() => setDismissed(true)}
+            onClick={handleDismiss}
           >
             ×
           </button>

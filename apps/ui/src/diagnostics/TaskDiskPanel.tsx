@@ -162,9 +162,9 @@ export function describeSweep(
       `Pruned ${pruned} build ${pruned === 1 ? "cache" : "caches"} across ${result.sweptTasks} ${result.sweptTasks === 1 ? "task" : "tasks"}${freedSuffix}.`,
     );
   } else if (remainingBytes > 0) {
-    parts.push(`Nothing to clean — remaining ${formatDiskBytes(remainingBytes)} is in active tasks.`);
+    parts.push(`Nothing to sweep: the remaining ${formatDiskBytes(remainingBytes)} is in active tasks.`);
   } else {
-    parts.push("Nothing to clean — no finished task folders or idle caches found.");
+    parts.push("Nothing to sweep: no finished task folders or idle build caches found.");
   }
 
   if (result.skipped.length > 0) {
@@ -270,7 +270,7 @@ export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanel
             </span>
             {data.warning ? (
               <span className="diagnostics-pill is-stale" data-testid="task-disk-warning-pill">
-                ≥ {data.warningThresholdPercent}% full
+                Low: under {formatDiskBytes(data.warningThresholdBytes)} free
               </span>
             ) : (
               <span className="diagnostics-pill is-ok">ok</span>

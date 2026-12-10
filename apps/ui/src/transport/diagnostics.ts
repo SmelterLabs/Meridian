@@ -313,7 +313,7 @@ export function parseTaskDiskResponse(body: unknown): TaskDiskResponse {
   }
   if (
     typeof body.warning !== "boolean" ||
-    !isNonNegativeNumber(body.warningThresholdPercent) ||
+    !isNonNegativeNumber(body.warningThresholdBytes) ||
     typeof body.measuredAt !== "string" ||
     !(body.projectsMeasuredAt === undefined || body.projectsMeasuredAt === null || typeof body.projectsMeasuredAt === "string") ||
     typeof body.refreshing !== "boolean"
@@ -327,7 +327,7 @@ export function parseTaskDiskResponse(body: unknown): TaskDiskResponse {
     totalCopies: Math.floor(body.totalCopies),
     drive,
     warning: body.warning,
-    warningThresholdPercent: body.warningThresholdPercent,
+    warningThresholdBytes: body.warningThresholdBytes,
     measuredAt: body.measuredAt,
     projectsMeasuredAt: typeof body.projectsMeasuredAt === "string" ? body.projectsMeasuredAt : null,
     refreshing: body.refreshing,
