@@ -17,7 +17,8 @@ import { requestBridge } from "../transport/http";
 import { markTaskReviewSentBack } from "../transport/review";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
-  isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone, taskStatus,
+  isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
+  startDraftSession, taskStatus,
   type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
@@ -41,7 +42,7 @@ import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
-  closeTaskAsking, draftFiles, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  closeTaskAsking, draftFiles, draftStartBusyKey, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
@@ -152,6 +153,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [draftProjectKey, setDraftProjectKey] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const draftStartRef = useRef<string | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
@@ -505,7 +507,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
   }
 
-  function handleDraftStarted(proj: RegisteredProject, started: ChatSessionSummary, sentPrompt: string) {
+  /** `select: false` leaves the view where it is: a draft started from its sidebar row must not pull the user out of
+   *  the task they are reading. A draft that was open simply becomes its conversation, since its row is no longer a draft. */
+  function handleDraftStarted(proj: RegisteredProject, started: ChatSessionSummary, sentPrompt: string, opts: { select?: boolean } = {}) {
     setSessionsByProject((prev) => {
       const rows = prev[proj.key];
       if (!rows) return prev;
@@ -514,8 +518,39 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if (sentPrompt.trim()) {
       setFirstMessage({ key: `${proj.key}\u0000${started.id}`, text: sentPrompt.trim(), attachments: [] });
     }
-    selectTask(proj.key, started.id, proj.folder);
+    if (opts.select !== false) selectTask(proj.key, started.id, proj.folder);
     if (projects) void refreshAll(projects);
+  }
+
+  /** The one request that turns a draft into a running task, whichever control asked: the draft editor's Start task or
+   *  the pencil on the draft's sidebar row. It marks the workspace busy for that draft, so each control disables the other. */
+  async function requestDraftStart(
+    proj: RegisteredProject,
+    sessionId: string,
+    fields: { title?: string; prompt?: string; model?: string } = {},
+  ): Promise<ChatSessionSummary> {
+    const key = draftStartBusyKey(proj.key, sessionId);
+    draftStartRef.current = key;
+    setBusy(key);
+    try {
+      return await startDraftSession(proj.key, sessionId, fields);
+    } finally {
+      draftStartRef.current = null;
+      setBusy(null);
+    }
+  }
+
+  /** Starts a draft from its sidebar row with what was last saved for it (no fields sent, so the Bridge uses its own copy). */
+  async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
+    // The ref catches a second click that arrives before the busy state has rendered.
+    if (!row.draft || busy || draftStartRef.current) return;
+    setError(null);
+    try {
+      const started = await requestDraftStart(proj, row.id);
+      handleDraftStarted(proj, started, row.draftPrompt ?? "", { select: false });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
+    }
   }
 
   function handleDraftDeleted(proj: RegisteredProject, sessionId: string) {
@@ -851,6 +886,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onToggleTaskDone={(proj, row) => void toggleTaskDone(proj, row)}
         onMarkTasksDone={(items) => void markTasksDone(items)}
         onCloseTask={(proj, row) => void closeTask(proj, row)}
+        onStartDraft={(proj, row) => void startDraftFromSidebar(proj, row)}
         onToggleProjectPin={(proj) => void toggleProjectPin(proj)}
         onMoveProjectBy={(proj, delta) => void moveProjectBy(proj, delta)}
         onReorderPinnedProject={(sourceKey, targetKey, placement) => void reorderPinnedProject(sourceKey, targetKey, placement)}
@@ -881,6 +917,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           models={models}
           onUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           onStarted={(started, sentPrompt) => handleDraftStarted(activeProject, started, sentPrompt)}
+          startRequest={(fields) => requestDraftStart(activeProject, currentTask.id, fields)}
+          startingElsewhere={busy === draftStartBusyKey(activeProject.key, currentTask.id)}
           onDeleted={() => handleDraftDeleted(activeProject, currentTask.id)}
           headerActions={(
             <button

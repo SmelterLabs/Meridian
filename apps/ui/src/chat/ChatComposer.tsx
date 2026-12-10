@@ -372,12 +372,18 @@ export function DraftTaskEditor({
   onDeleted,
   onClose,
   headerActions,
+  startRequest,
+  startingElsewhere = false,
 }: {
   project: { key: string; name: string };
   task: ChatSessionSummary;
   models: ProjectChatModel[];
   onUpdated: (updated: ChatSessionSummary) => void;
   onStarted: (started: ChatSessionSummary, sentPrompt: string) => void;
+  /** Sends the start request. A host that can also start this draft from elsewhere passes its own, so both share one guard. */
+  startRequest?: (fields: { title: string; prompt: string; model?: string }) => Promise<ChatSessionSummary>;
+  /** True while the host is starting this draft from outside the editor. */
+  startingElsewhere?: boolean;
   onDeleted: () => void;
   onClose?: (() => void) | undefined;
   headerActions?: ReactNode;
@@ -441,7 +447,7 @@ export function DraftTaskEditor({
     }, 450);
   }, [flushSave]);
 
-  const busy = starting || deleting;
+  const busy = starting || deleting || startingElsewhere;
 
   async function handleStart() {
     if (busy) return;
@@ -453,11 +459,8 @@ export function DraftTaskEditor({
     setError(null);
     try {
       const trimmedTitle = title.trim() || task.title || "New task";
-      const started = await startDraftSession(project.key, task.id, {
-        title: trimmedTitle,
-        prompt,
-        ...(model ? { model } : {}),
-      });
+      const fields = { title: trimmedTitle, prompt, ...(model ? { model } : {}) };
+      const started = await (startRequest ? startRequest(fields) : startDraftSession(project.key, task.id, fields));
       if (!mountedRef.current) return;
       onStarted(started, prompt.trim());
     } catch (failure) {
@@ -586,7 +589,7 @@ export function DraftTaskEditor({
                 disabled={busy}
                 onClick={() => void handleStart()}
               >
-                {starting ? "Starting task…" : "Start task"}
+                {starting || startingElsewhere ? "Starting task…" : "Start task"}
               </button>
             </div>
           </div>
