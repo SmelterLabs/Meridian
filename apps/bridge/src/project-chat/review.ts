@@ -72,7 +72,8 @@ export const REVIEW_DIFF_EXCLUDE_PATHSPECS: readonly string[] = [
   ":(glob,exclude)**/*.min.js",
   ":(glob,exclude)**/*.min.css",
 ];
-const REVIEW_DIFF_NOISE_FILE_RE = /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock)$|\.min\.(?:js|css)$/i;
+const LOCKFILE_NAMES = String.raw`pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock`;
+const REVIEW_DIFF_NOISE_FILE_RE = new RegExp(String.raw`(?:^|\/)(?:${LOCKFILE_NAMES})$|\.min\.(?:js|css)$`, "i");
 
 /** Returns true when a repo-relative path is a lockfile or minified asset excluded from preloaded diffs. */
 export function isReviewDiffNoiseFile(filePath: string): boolean {
@@ -93,8 +94,11 @@ const CANCEL_ESCALATION_MS = 3_000;
 const TIMED_OUT_TEARDOWN_WAIT_MS = 5_000;
 const MAX_CHANGE_GROUPS = 8;
 export const DEFAULT_REVIEW_EFFORT: TaskReviewEffort = "standard";
-/** Diff size threshold (added + deleted lines) above which Meridian suggests a deep review. */
-export const DEEP_REVIEW_LINE_THRESHOLD = 500;
+/**
+ * Diff size threshold (added + deleted source lines) above which Meridian suggests a deep review.
+ * Tests, docs, lockfiles and snapshots are not counted (`countsTowardReviewSize`).
+ */
+export const DEEP_REVIEW_LINE_THRESHOLD = 800;
 
 export function isValidReviewEffort(raw: unknown): raw is TaskReviewEffort {
   return raw === "standard" || raw === "deep";
@@ -626,7 +630,37 @@ const HIGH_RISK_PATH_GROUPS: readonly { readonly label: string; readonly re: Reg
   },
 ];
 
-/** Sums added and deleted line counts from `git diff --numstat` output (skipping binary `-` rows). */
+/** Documentation, lockfiles and snapshot files: volume that does not make a change riskier to review. */
+const NON_SOURCE_FILE_PATTERN = new RegExp(
+  String.raw`\.mdx?$|(?:^|\/)docs\/|(?:^|\/)(?:${LOCKFILE_NAMES})$|\.snap$`,
+  "i",
+);
+
+/** The path a `git diff --numstat` row ends up at: `old => new` and `dir/{old => new}/file` give the new path. */
+function numstatNewPath(numstatPath: string): string {
+  const path = numstatPath.replace(/\\/g, "/").trim();
+  if (!path.includes(" => ")) return path;
+  if (/\{[^{}]* => [^{}]*\}/.test(path)) {
+    return path.replace(/\{[^{}]* => ([^{}]*)\}/g, "$1").replace(/\/{2,}/g, "/");
+  }
+  return path.slice(path.lastIndexOf(" => ") + 4).trim();
+}
+
+/**
+ * Returns true when a changed file's lines count toward the deep-review size rule. Tests, documentation,
+ * lockfiles and snapshots do not: they are low-risk volume. Accepts a plain repo-relative path or the
+ * path column of a `git diff --numstat` row, where a rename is classified by its new path.
+ */
+export function countsTowardReviewSize(numstatPath: string): boolean {
+  const path = numstatNewPath(numstatPath);
+  if (!path) return false;
+  return !TEST_FILE_PATTERN.test(path) && !NON_SOURCE_FILE_PATTERN.test(path);
+}
+
+/**
+ * Sums added and deleted source-line counts from `git diff --numstat` output. Binary `-` rows and
+ * files that do not count toward the review size (`countsTowardReviewSize`) are skipped.
+ */
 export function parseNumstatChangedLines(numstatOutput: string): number {
   let total = 0;
   for (const rawLine of numstatOutput.split(/\r?\n/)) {
@@ -634,6 +668,7 @@ export function parseNumstatChangedLines(numstatOutput: string): number {
     if (!line) continue;
     const parts = line.split("\t");
     if (parts.length < 3) continue;
+    if (!countsTowardReviewSize(parts.slice(2).join("\t"))) continue;
     const added = Number(parts[0]);
     const deleted = Number(parts[1]);
     if (Number.isFinite(added) && added > 0) total += added;
@@ -642,10 +677,13 @@ export function parseNumstatChangedLines(numstatOutput: string): number {
   return total;
 }
 
-/** Suggests `"deep"` review effort when a diff touches high-risk paths or exceeds the line threshold. */
+/**
+ * Suggests `"deep"` review effort when any changed file (tests included) touches a high-risk path, or
+ * the changed source lines exceed the threshold.
+ */
 export function assessSuggestedEffort(
   files: readonly string[],
-  changedLines: number,
+  changedSourceLines: number,
 ): { suggestedEffort: TaskReviewEffort; suggestedEffortReason: string | null } {
   const matchedLabels: string[] = [];
   for (const group of HIGH_RISK_PATH_GROUPS) {
@@ -655,7 +693,7 @@ export function assessSuggestedEffort(
     });
     if (matched) matchedLabels.push(group.label);
   }
-  const exceedsSize = changedLines > DEEP_REVIEW_LINE_THRESHOLD;
+  const exceedsSize = changedSourceLines > DEEP_REVIEW_LINE_THRESHOLD;
   if (matchedLabels.length === 0 && !exceedsSize) {
     return { suggestedEffort: DEFAULT_REVIEW_EFFORT, suggestedEffortReason: null };
   }
@@ -664,7 +702,7 @@ export function assessSuggestedEffort(
     reasons.push(`Touches high-risk paths (${matchedLabels.join(", ")})`);
   }
   if (exceedsSize) {
-    reasons.push(`Large diff (${changedLines} changed lines)`);
+    reasons.push(`Large diff (${changedSourceLines} changed source lines)`);
   }
   return {
     suggestedEffort: "deep",
@@ -2294,8 +2332,8 @@ export class TaskReviewRunner {
     ]);
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
     const files = diffRes.code === 0 ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
-    const changedLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
-    const { suggestedEffort, suggestedEffortReason } = assessSuggestedEffort(files, changedLines);
+    const changedSourceLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
+    const { suggestedEffort, suggestedEffortReason } = assessSuggestedEffort(files, changedSourceLines);
     return {
       headSha,
       diffBase,
