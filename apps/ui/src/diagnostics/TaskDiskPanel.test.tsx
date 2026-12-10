@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TaskDiskPanel } from "./TaskDiskPanel";
+import { describeSweep, TaskDiskPanel } from "./TaskDiskPanel";
 
 class TestNode {
   readonly namespaceURI = "http://www.w3.org/1999/xhtml";
@@ -176,7 +176,44 @@ describe("TaskDiskPanel", () => {
 
     const status = container.find(byTestId("task-disk-sweep-status"));
     expect(status?.textContent).toContain("Pruned 3 build caches across 2 tasks (freed 512 MB).");
+    expect(status?.textContent).toContain("2 active skipped.");
     expect(status?.textContent).toContain("1 in use skipped.");
     expect(status?.textContent).toContain("atlas/t1: could not fully remove target");
+  });
+
+  it("scopes remaining active bytes to the target project for project-scoped sweeps and preserves active-skipped counts", () => {
+    const disk = {
+      taskHome: "C:\\Dev\\.meridian-tasks",
+      projects: [
+        { projectKey: "atlas", copyCount: 3, bytes: 6 * 1024 * 1024 * 1024 },
+        { projectKey: "small", copyCount: 1, bytes: 200 * 1024 * 1024 },
+      ],
+      totalTaskBytes: 6.2 * 1024 * 1024 * 1024,
+      totalCopies: 4,
+      drive: null,
+      warning: false,
+      warningThresholdPercent: 80,
+      measuredAt: "2026-12-09T12:00:00.000Z",
+      projectsMeasuredAt: "2026-12-09T12:00:00.000Z",
+      refreshing: false,
+    };
+    const sweepResult = {
+      ok: true as const,
+      removedCount: 0,
+      prunedCount: 0,
+      freedBytes: 0,
+      skipped: [],
+      disk,
+      sweptTasks: 0,
+      prunedDirs: 0,
+      reclaimedBytes: 0,
+      skippedInUse: 0,
+      skippedActive: 1,
+      errors: [],
+    };
+    const scoped = describeSweep(sweepResult, disk, { projectKey: "small" });
+    expect(scoped).toContain("Nothing to clean — remaining 200 MB is in active tasks.");
+    expect(scoped).not.toContain("6.2 GB");
+    expect(scoped).toContain("1 active skipped.");
   });
 });

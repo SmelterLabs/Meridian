@@ -122,7 +122,7 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
     }
   }, [sweeping, clientOptions, fetchDrive, data]);
 
-  if (!data || !data.warning || !data.drive || dismissed) {
+  if (!data || !data.drive || dismissed || (!data.warning && !sweepFeedback)) {
     return null;
   }
 

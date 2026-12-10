@@ -644,6 +644,90 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     });
   });
 
+  it("POST /diagnostics/sweep-tasks does not fabricate freedBytes from a stale cached task total when drive delta is 0", async () => {
+    const projectDir = join(taskHome, "demo");
+    const closedEarlierDir = join(projectDir, "closed-earlier");
+    const activeDir = join(projectDir, "active-task");
+    mkdirSync(closedEarlierDir, { recursive: true });
+    mkdirSync(activeDir, { recursive: true });
+    writeFileSync(join(closedEarlierDir, "old.bin"), "x".repeat(8000));
+    writeFileSync(join(activeDir, "keep.bin"), "y".repeat(2000));
+
+    let clock = 1_000_000;
+    const monitor = new TaskDiskMonitor({
+      taskHome,
+      ttlMs: 60_000,
+      now: () => clock,
+      // Simulate unchanged freeBytes (e.g. concurrent writes on the drive) so driveDelta === 0.
+      statfsFn: async () => ({ bsize: 1000, blocks: 1000, bavail: 150 }),
+    });
+    const initial = await monitor.getSnapshot({ awaitScan: true });
+    expect(initial.totalTaskBytes).toBe(10_000);
+
+    // Out-of-band removal happens, and cache expires past TTL before the sweep runs.
+    rmSync(closedEarlierDir, { recursive: true, force: true });
+    clock += 120_000;
+
+    let statusCode = 0;
+    let body = "";
+    const fakeResObj = {
+      headersSent: false,
+      writableEnded: false,
+      setHeader() {},
+      writeHead(code: number) { statusCode = code; return this; },
+      end(chunk?: string) { if (chunk) body += chunk; fakeResObj.writableEnded = true; },
+    };
+
+    const feature = createSeatDiagnostics(
+      {
+        options: { taskDiskMonitor: monitor } as never,
+        config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
+        token: "t",
+        termhostOrigin: "http://127.0.0.1:8750",
+        log: () => {},
+        requireAuth: () => true,
+        originInput: () => ({} as never),
+        isClosing: () => false,
+      },
+      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
+      createWorkerActivityStore(dataDir),
+      async () => ({
+        sweptTasks: 1,
+        prunedDirs: 1,
+        reclaimedBytes: 0,
+        skippedInUse: 0,
+        skippedActive: 0,
+        errors: [],
+      }),
+      async () => ({
+        startedAt: "2026-12-09T12:00:00Z",
+        finishedAt: "2026-12-09T12:00:01Z",
+        projectsScanned: 1,
+        cleaned: [],
+        skipped: [],
+      }),
+    );
+
+    await feature.handle(
+      Object.assign(Readable.from([]), { headers: {} }) as unknown as IncomingMessage,
+      fakeResObj as unknown as ServerResponse,
+      { method: "POST", path: "/diagnostics/sweep-tasks", url: new URL("http://127.0.0.1/diagnostics/sweep-tasks") },
+    );
+    expect(statusCode).toBe(200);
+    const json = JSON.parse(body) as Record<string, unknown>;
+    expect(json).toMatchObject({
+      ok: true,
+      prunedCount: 1,
+      freedBytes: 0,
+      reclaimedBytes: 0,
+      disk: {
+        totalCopies: 1,
+        totalTaskBytes: 2000,
+        refreshing: false,
+      },
+    });
+  });
+
   it("retries cleanup for pr.state === 'merged' && !landed tasks once blocking processes exit and rotates capped open-PR checks", async () => {
     const runningProcs = new Map<string, ProcessCheckResult>();
     const checkedPrUrls: string[] = [];

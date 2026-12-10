@@ -129,13 +129,25 @@ function summarizeSkipped(skipped: readonly TaskSweepSkippedEntry[]): string {
   return `Skipped ${skipped.length}${detail}.`;
 }
 
-export function describeSweep(result: TaskSweepResponse, disk?: TaskDiskResponse | null): string {
+export function describeSweep(
+  result: TaskSweepResponse,
+  disk?: TaskDiskResponse | null,
+  options?: { readonly projectKey?: string },
+): string {
   const parts: string[] = [];
   const removed = result.removedCount;
   const pruned = result.prunedCount;
   const freed = result.freedBytes;
   const freedSuffix = freed > 0 ? ` (freed ${formatDiskBytes(freed)})` : "";
   const effectiveDisk = result.disk ?? disk ?? null;
+  const remainingBytes = (() => {
+    if (!effectiveDisk || effectiveDisk.projectsMeasuredAt === null) return 0;
+    if (options?.projectKey) {
+      const target = options.projectKey.toLowerCase();
+      return effectiveDisk.projects.find((entry) => entry.projectKey.toLowerCase() === target)?.bytes ?? 0;
+    }
+    return effectiveDisk.totalTaskBytes;
+  })();
 
   if (removed > 0 && pruned > 0) {
     parts.push(
@@ -149,14 +161,17 @@ export function describeSweep(result: TaskSweepResponse, disk?: TaskDiskResponse
     parts.push(
       `Pruned ${pruned} build ${pruned === 1 ? "cache" : "caches"} across ${result.sweptTasks} ${result.sweptTasks === 1 ? "task" : "tasks"}${freedSuffix}.`,
     );
-  } else if (effectiveDisk && effectiveDisk.projectsMeasuredAt !== null && effectiveDisk.totalTaskBytes > 0) {
-    parts.push(`Nothing to clean — remaining ${formatDiskBytes(effectiveDisk.totalTaskBytes)} is in active tasks.`);
+  } else if (remainingBytes > 0) {
+    parts.push(`Nothing to clean — remaining ${formatDiskBytes(remainingBytes)} is in active tasks.`);
   } else {
     parts.push("Nothing to clean — no finished task folders or idle caches found.");
   }
 
   if (result.skipped.length > 0) {
     parts.push(summarizeSkipped(result.skipped));
+  }
+  if (result.skippedActive > 0) {
+    parts.push(`${result.skippedActive} active skipped.`);
   }
   if (result.skippedInUse > 0) {
     parts.push(`${result.skippedInUse} in use skipped.`);

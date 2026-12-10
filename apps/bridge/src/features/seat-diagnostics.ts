@@ -362,11 +362,8 @@ export function createSeatDiagnostics(
               return true;
             }
           }
-          const priorSnapshot = await taskDiskMonitor.getSnapshot({ driveOnly: true }).catch(() => null);
-          const driveBefore = priorSnapshot?.drive ?? (await taskDiskMonitor.readDriveInfo());
-          const prevTaskBytes = priorSnapshot && priorSnapshot.projectsMeasuredAt !== null
-            ? priorSnapshot.totalTaskBytes
-            : null;
+          const driveBefore = await taskDiskMonitor.readDriveInfo();
+          const prevTaskBytes = taskDiskMonitor.getFreshCachedTotalTaskBytes();
           const result = sweepIdleTasks
             ? await sweepIdleTasks(projectFilter)
             : { sweptTasks: 0, prunedDirs: 0, reclaimedBytes: 0, skippedInUse: 0, skippedActive: 0, errors: [] };

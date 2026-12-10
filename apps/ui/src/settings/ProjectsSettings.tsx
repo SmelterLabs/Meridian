@@ -85,7 +85,7 @@ export function ProjectsSettings({
       setDiskSweepStatus({
         projectKey,
         tone: result.errors.length > 0 ? "error" : "ok",
-        text: describeSweep(result, result.disk ?? taskDisk),
+        text: describeSweep(result, result.disk ?? taskDisk, { projectKey }),
       });
     } catch (failure) {
       setDiskSweepStatus({

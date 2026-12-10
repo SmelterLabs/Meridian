@@ -365,4 +365,75 @@ describe("DiskWarningBanner", () => {
     // Disk size remains visible on error.
     expect(container.find(byTestId("disk-warning-banner"))?.textContent).toContain("18.0 GB in Meridian tasks");
   });
+
+  it("keeps the banner visible with the sweep result when the sweep drops drive usage below 80%", async () => {
+    const beforeDisk = makeDisk({
+      totalTaskBytes: 12 * 1024 * 1024 * 1024,
+      drive: {
+        path: "C:\\Dev\\.meridian-tasks",
+        totalBytes: 500 * 1024 * 1024 * 1024,
+        freeBytes: 95 * 1024 * 1024 * 1024,
+        usedBytes: 405 * 1024 * 1024 * 1024,
+        usedPercent: 81,
+      },
+      warning: true,
+    });
+    const afterDisk = makeDisk({
+      totalTaskBytes: 2 * 1024 * 1024 * 1024,
+      totalCopies: 1,
+      drive: {
+        path: "C:\\Dev\\.meridian-tasks",
+        totalBytes: 500 * 1024 * 1024 * 1024,
+        freeBytes: 110 * 1024 * 1024 * 1024,
+        usedBytes: 390 * 1024 * 1024 * 1024,
+        usedPercent: 78,
+      },
+      warning: false,
+    });
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/diagnostics/sweep-tasks")) {
+        return jsonResponse({
+          ok: true,
+          removedCount: 3,
+          prunedCount: 0,
+          freedBytes: 10 * 1024 * 1024 * 1024,
+          skipped: [],
+          disk: afterDisk,
+          sweptTasks: 0,
+          prunedDirs: 0,
+          reclaimedBytes: 10 * 1024 * 1024 * 1024,
+          skippedInUse: 0,
+          skippedActive: 0,
+          errors: [],
+        });
+      }
+      return jsonResponse(beforeDisk);
+    });
+
+    await act(async () => {
+      root.render(
+        <DiskWarningBanner
+          pollMs={60_000}
+          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(container.find(byTestId("disk-warning-banner"))?.textContent).toContain("C: drive is 81% full");
+
+    await click(container.find(byTestId("disk-warning-sweep"))!);
+    await flushMicrotasks();
+
+    // Even though warning is now false, the banner stays visible so the user sees what was cleaned.
+    const bannerAfter = container.find(byTestId("disk-warning-banner"));
+    expect(bannerAfter).toBeDefined();
+    expect(bannerAfter!.textContent).toContain("C: drive is 78% full · 2.0 GB in Meridian tasks");
+    expect(container.find(byTestId("disk-warning-sweep-status"))?.textContent).toContain(
+      "Cleaned 3 finished task folders (freed 10.0 GB).",
+    );
+
+    await click(container.find(byTestId("disk-warning-dismiss"))!);
+    expect(container.find(byTestId("disk-warning-banner"))).toBeUndefined();
+  });
 });
