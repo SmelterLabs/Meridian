@@ -142,12 +142,12 @@ describe("TaskDiskPanel", () => {
         drive: {
           path: "C:\\Dev\\.meridian-tasks",
           totalBytes: 500 * 1024 * 1024 * 1024,
-          freeBytes: 80 * 1024 * 1024 * 1024,
-          usedBytes: 420 * 1024 * 1024 * 1024,
-          usedPercent: 84,
+          freeBytes: 40 * 1024 * 1024 * 1024,
+          usedBytes: 460 * 1024 * 1024 * 1024,
+          usedPercent: 92,
         },
         warning: true,
-        warningThresholdPercent: 80,
+        warningThresholdBytes: 50 * 1024 * 1024 * 1024,
         measuredAt: "2026-12-09T12:00:00.000Z",
         projectsMeasuredAt: "2026-12-09T12:00:00.000Z",
         refreshing: false,
@@ -163,7 +163,7 @@ describe("TaskDiskPanel", () => {
     });
     await flushMicrotasks();
 
-    expect(container.find(byTestId("task-disk-warning-pill"))).toBeDefined();
+    expect(container.find(byTestId("task-disk-warning-pill"))?.textContent).toBe("Low: under 50.0 GB free");
     expect(container.find(byTestId("task-disk-drive"))?.textContent).toContain("Drive (C:)");
     const projects = container.find(byTestId("task-disk-projects"));
     expect(projects?.textContent).toContain("atlas");
@@ -192,7 +192,7 @@ describe("TaskDiskPanel", () => {
       totalCopies: 4,
       drive: null,
       warning: false,
-      warningThresholdPercent: 80,
+      warningThresholdBytes: 0,
       measuredAt: "2026-12-09T12:00:00.000Z",
       projectsMeasuredAt: "2026-12-09T12:00:00.000Z",
       refreshing: false,
@@ -212,7 +212,7 @@ describe("TaskDiskPanel", () => {
       errors: [],
     };
     const scoped = describeSweep(sweepResult, disk, { projectKey: "small" });
-    expect(scoped).toContain("Nothing to clean — remaining 200 MB is in active tasks.");
+    expect(scoped).toContain("Nothing to sweep: the remaining 200 MB is in active tasks.");
     expect(scoped).not.toContain("6.2 GB");
     expect(scoped).toContain("1 active skipped.");
   });

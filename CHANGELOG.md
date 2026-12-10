@@ -14,6 +14,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 ### Changed
 
 - **Quieter update indicator:** the title-bar button is now a small **Update available** button styled like its neighbours, with a tooltip naming the newer release or the number of commits behind main. The update dialog refreshes before it shows, and lists which parts restart and what work is running.
+- **Task drive warning goes by free space:** the banner now appears when the task drive has under 50 GB free (or under 10% on a small drive) and reads **Task drive low: X GB free**, so a large drive that is mostly full but has plenty of room no longer warns all the time. Dismissing it is remembered across reloads until free space drops a further 10 GB or the warning clears and returns. **Sweep now** appears in the banner only when there is at least 1 GB of task copies to sweep, and the sweep result stays readable: a background refresh no longer clears it, and a sweep that found nothing says **Nothing to sweep**.
 
 ### Fixed
 
