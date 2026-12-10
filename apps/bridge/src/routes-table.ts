@@ -35,6 +35,7 @@ export const DEPLOY_PATHS = [
 
 export const APP_UPDATE_PATHS = [
   "/app-update/status", "/app-update/check", "/app-update/channel", "/app-update/apply",
+  "/app-update/switch-back",
 ] as const;
 
 export const GITHUB_PATHS = [
@@ -97,6 +98,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/app-update/check", methods: ["POST"] },
   { path: "/app-update/channel", methods: ["PUT"] },
   { path: "/app-update/apply", methods: ["POST"] },
+  { path: "/app-update/switch-back", methods: ["POST"] },
   ...GITHUB_PATHS.map((path) => ({ path, methods: [GITHUB_GET_PATHS.includes(path) ? "GET" : "POST"] })),
   { path: "/review/settings", methods: ["GET", "PUT"] },
   { path: "/project-chat/review", methods: ["GET"] },

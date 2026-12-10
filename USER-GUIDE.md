@@ -4,7 +4,7 @@ Meridian is your coding cockpit. It runs in your browser as a grid of terminal t
 
 Cheaper models run in the worker tiles inside Meridian to do the coding.
 
-**Settings.** The gear at the right of the title bar opens one window for everything you set up rather than use all day: **Projects** (every project and its workers), **Accounts**, **Workers** (the Fast switches), **Appearance**, **Updates** and **Diagnostics**. Escape or the close button shuts it. The version and build codes are at the foot of its section list.
+**Settings.** The gear at the right of the title bar opens one window for everything you set up rather than use all day: **Projects** (every project and its workers), **Accounts**, **Workers** (the Fast switches), **Appearance**, **Updates** and **Diagnostics**. Escape or the close button shuts it. Meridian's version and the build codes of its parts are at the foot of its section list (see "Updating Meridian").
 
 **Look and feel.** **Settings → Appearance** offers three looks: **Celestial Light** (warm and light) and **Dusk Glass** (calm indigo dark) share one sleek shape: rounded tile cards, almost no lines, frosted menus. **Night Circuit** is the neon dark look with its boxed panels. The choice is remembered per browser.
 
@@ -59,6 +59,41 @@ If a registered worker is already running, Open/Reopen shows its existing proces
 If stopping a process cannot be confirmed, Meridian keeps the terminal tracked and shows the failure so you can retry Close. A successful API request alone is not treated as proof that the process stopped.
 
 If an older saved worker cannot be identified safely, Meridian leaves that entry closed and shows a notice. Use **Open/Reopen** to make an explicit new start when it is safe.
+
+---
+
+## Updating Meridian
+
+Open **Settings → Updates**. The top card, **Meridian App Updates**, is about Meridian itself; the coding CLIs and model lists are separate, below it.
+
+**The version.** Meridian shows its own version the same way everywhere (the Updates card, the foot of the Settings list, the update dialog, the browser tab):
+
+- `Meridian v0.2.0` means the running app is exactly that release.
+- `Meridian v0.2.0+9 · 53ad2b14` means it is 9 commits newer than release v0.2.0, and `53ad2b14` is the exact commit it is running.
+
+This is only ever Meridian's version. The `ui` and `bridge` build codes under it, and each CLI's version further down, are separate lines.
+
+**The two rows.** Whichever channel you have chosen, the card shows where the running app stands against both:
+
+| Row | It can say | Meaning |
+|---|---|---|
+| **Stable: v0.2.0** | you are on this release | The running app is exactly the release named. |
+| | you are 9 commits ahead of it | The running app is that release plus 9 newer commits. Nothing to do. |
+| | newer release v0.2.1 available | A release newer than the running app has been published. |
+| **Main: 53ad2b14** | up to date | The running app has everything on the main branch, whose latest commit is the one named. |
+| | 4 commits behind | The main branch has 4 commits the running app does not. |
+| | 2 commits ahead (unpushed) | The running app has 2 commits that the main branch does not. |
+
+**The channel** decides what counts as an update for you:
+
+- **Stable (Recommended, the default):** published releases only. You are offered an update when a release newer than the running app exists.
+- **Main (Latest commits):** every commit on the main branch. You are offered an update whenever the running app is behind it.
+
+**An update never moves Meridian backwards.** If the running app is already newer than the latest release (for example you are on Stable but running commits from the main branch), there is no update and no indicator, and nothing will take those commits away.
+
+**When there is an update,** a small **Update available** button appears in the title bar and an **Update Meridian** button on the card. Hover the title-bar button to see which release is newer (Stable) or how many commits you are behind (Main). Clicking either opens a dialog before anything changes. It shows the running version and the target, what will happen (the new code is pulled, what changed is rebuilt and relaunched), which parts restart (UI, Bridge, Runtime) and whether any chat, task or review is running. The Bridge waits for running chats, tasks and reviews to finish before it restarts; a Runtime restart is manual and closes open terminal tiles. Meridian will not update over uncommitted changes in its own folder.
+
+**Going back to the latest release.** If the running app is ahead of the latest release and you want exactly that release, use **Switch back to v0.2.0 (removes 9 newer commits from the running app)** on the card. It has its own confirmation and is never presented as an update. Nothing is deleted: the commits stay on the main branch, and the Main channel brings them back.
 
 ---
 

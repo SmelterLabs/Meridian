@@ -14,7 +14,7 @@ import { FAST_CAPABLE_HARNESSES, readFastMode, subscribeFastMode, writeFastMode,
 import { getTheme, setTheme, subscribeTheme, THEMES, THEME_LABELS } from "../theme/theme";
 import { overflowMenuLayer } from "../mc/overflowMenu";
 import { FleetSection } from "../fleet/FleetPanel";
-import { AppUpdateSection } from "../appUpdate/AppUpdatePanel";
+import { AppUpdateSection, runningVersionLabel } from "../appUpdate/AppUpdatePanel";
 import { appUpdateController } from "../appUpdate/controller";
 import { DiagnosticsSection } from "../diagnostics/DiagnosticsSection";
 import { cliUpdatesController } from "../cliUpdates/controller";
@@ -212,7 +212,9 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
             </button>
           ))}
           <div className="settings-build">
-            {buildInfo.version ? <div>{buildInfo.version}{buildInfo.date ? ` · updated ${buildInfo.date}` : ""}</div> : null}
+            {/* Meridian's own version on its own line; the build codes of its parts sit below it. */}
+            <div data-testid="settings-running-version">{runningVersionLabel(appUpdateState.status)}</div>
+            {buildInfo.date ? <div>updated {buildInfo.date}</div> : null}
             {buildInfo.sha ? <div>ui {buildInfo.sha}</div> : null}
             {daemonSha ? (
               <div>bridge {bridgeIdentity.dirty === true ? `${daemonSha}-dirty` : daemonSha}</div>

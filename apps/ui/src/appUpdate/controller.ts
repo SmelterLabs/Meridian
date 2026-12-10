@@ -3,10 +3,12 @@ import {
   checkAppUpdate,
   getAppUpdateStatus,
   setAppUpdateChannel,
+  switchBackAppUpdate,
   type AppUpdateApplyResponse,
   type AppUpdateChannel,
   type AppUpdateStatus,
 } from "../transport/appUpdate";
+import { syncTabTitle } from "./runningVersion";
 
 export interface AppUpdateViewState {
   readonly status: AppUpdateStatus | null;
@@ -15,6 +17,8 @@ export interface AppUpdateViewState {
   readonly switchingChannel: boolean;
   readonly applying: boolean;
   readonly dialogOpen: boolean;
+  /** The separate confirmation for going back to the latest release. */
+  readonly switchBackOpen: boolean;
   readonly error: string | null;
   readonly appliedMessage: string | null;
 }
@@ -24,6 +28,7 @@ export interface AppUpdateClient {
   check: () => Promise<AppUpdateStatus>;
   setChannel: (channel: AppUpdateChannel) => Promise<AppUpdateStatus>;
   apply: () => Promise<AppUpdateApplyResponse>;
+  switchBack: (tag: string) => Promise<AppUpdateApplyResponse>;
 }
 
 const defaultClient: AppUpdateClient = {
@@ -31,6 +36,7 @@ const defaultClient: AppUpdateClient = {
   check: () => checkAppUpdate(),
   setChannel: (channel) => setAppUpdateChannel(channel),
   apply: () => applyAppUpdate(),
+  switchBack: (tag) => switchBackAppUpdate(tag),
 };
 
 const INITIAL_STATE: AppUpdateViewState = {
@@ -40,6 +46,7 @@ const INITIAL_STATE: AppUpdateViewState = {
   switchingChannel: false,
   applying: false,
   dialogOpen: false,
+  switchBackOpen: false,
   error: null,
   appliedMessage: null,
 };
@@ -55,7 +62,11 @@ export class AppUpdateController {
   private initialized = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly client: AppUpdateClient = defaultClient) {}
+  constructor(
+    private readonly client: AppUpdateClient = defaultClient,
+    /** Told of every status that arrives; the app's own controller keeps the tab title in step. */
+    private readonly onStatus?: (status: AppUpdateStatus) => void,
+  ) {}
 
   getSnapshot = (): AppUpdateViewState => this.state;
 
@@ -71,6 +82,7 @@ export class AppUpdateController {
 
   private setState(patch: Partial<AppUpdateViewState>): void {
     this.state = { ...this.state, ...patch };
+    if (patch.status) this.onStatus?.(patch.status);
     for (const listener of this.listeners) listener();
   }
 
@@ -128,27 +140,46 @@ export class AppUpdateController {
     }
   }
 
+  /** Opens the pre-update dialog and refreshes against the remote, so it shows what is there now. */
   openDialog = (): void => {
-    this.setState({ dialogOpen: true, error: null, appliedMessage: null });
+    this.setState({ dialogOpen: true, switchBackOpen: false, error: null, appliedMessage: null });
+    void this.check(true);
+  };
+
+  openSwitchBack = (): void => {
+    this.setState({ switchBackOpen: true, dialogOpen: false, error: null, appliedMessage: null });
+    void this.check(true);
   };
 
   closeDialog = (): void => {
     if (this.state.applying) return;
-    this.setState({ dialogOpen: false });
+    this.setState({ dialogOpen: false, switchBackOpen: false });
   };
 
-  async apply(): Promise<void> {
+  apply(): Promise<void> {
+    return this.move(() => this.client.apply(), "Meridian is now up to date.");
+  }
+
+  /** Goes back to the release the open confirmation names; a no-op when there is none. */
+  switchBack(): Promise<void> {
+    const tag = this.state.status?.switchBack?.tag;
+    if (!tag) return Promise.resolve();
+    return this.move(() => this.client.switchBack(tag), `Meridian is now on ${tag}.`);
+  }
+
+  private async move(request: () => Promise<AppUpdateApplyResponse>, doneText: string): Promise<void> {
     if (this.state.applying) return;
     this.setState({ applying: true, error: null, appliedMessage: null });
     try {
-      const res = await this.client.apply();
+      const res = await request();
       const layerText = res.layers.length > 0
         ? `Rebuilding ${res.layers.join(", ")}. Reload or restart when the build finishes.`
-        : "Meridian is now up to date.";
+        : doneText;
       this.setState({
         status: res.status,
         applying: false,
         dialogOpen: false,
+        switchBackOpen: false,
         error: null,
         appliedMessage: layerText,
       });
@@ -158,4 +189,4 @@ export class AppUpdateController {
   }
 }
 
-export const appUpdateController = new AppUpdateController();
+export const appUpdateController = new AppUpdateController(defaultClient, syncTabTitle);
