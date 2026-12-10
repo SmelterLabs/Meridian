@@ -18,6 +18,7 @@ import type { GitRunner } from "../sessions/worktree.js";
 import type { ChatSpawnFn, ChatSpawnRequest } from "./cli-drivers.js";
 import {
   assessSuggestedEffort,
+  countsTowardReviewSize,
   buildReviewPrompt,
   DEEP_REVIEW_LINE_THRESHOLD,
   detectTestTampering,
@@ -3768,19 +3769,110 @@ describe("Standard / Deep review effort", () => {
     expect(parseNumstatChangedLines("apps/ui/src/App.tsx\n")).toBe(0);
   });
 
-  it("suggests deep effort on high-risk paths or diffs exceeding 500 changed lines", () => {
+  it("counts only source files toward the review size", () => {
+    for (const path of [
+      "src/foo.ts",
+      "apps/runtime/src/main.rs",
+      "apps/ui/src/latest.tsx",
+      "scripts/gate.mjs",
+      "src/contest/entry.ts",
+      "package.json",
+    ]) {
+      expect(countsTowardReviewSize(path), path).toBe(true);
+    }
+    for (const path of [
+      "src/foo.test.ts",
+      "src/foo.spec.tsx",
+      "src/__tests__/foo.ts",
+      "tests/helpers.ts",
+      "apps/ui/test/setup.ts",
+      "apps/runtime/tests/pty.rs",
+      "README.md",
+      "guide/intro.mdx",
+      "docs/diagram.svg",
+      "apps/ui/docs/notes.txt",
+      "pnpm-lock.yaml",
+      "apps/ui/package-lock.json",
+      "yarn.lock",
+      "apps/runtime/Cargo.lock",
+      "src/__snapshots__/Panel.tsx.snap",
+      "src\\foo.test.ts",
+      "",
+    ]) {
+      expect(countsTowardReviewSize(path), path).toBe(false);
+    }
+  });
+
+  it("classifies numstat rename rows by the new path", () => {
+    expect(countsTowardReviewSize("src/foo.test.ts => src/foo.ts")).toBe(true);
+    expect(countsTowardReviewSize("src/foo.ts => src/foo.test.ts")).toBe(false);
+    expect(countsTowardReviewSize("src/{tests => lib}/foo.ts")).toBe(true);
+    expect(countsTowardReviewSize("src/{lib => tests}/foo.ts")).toBe(false);
+    expect(countsTowardReviewSize("{docs => src}/notes.ts")).toBe(true);
+    expect(countsTowardReviewSize("src/{ => tests}/foo.ts")).toBe(false);
+    expect(countsTowardReviewSize("src/{tests => }/foo.ts")).toBe(true);
+    expect(countsTowardReviewSize("src/foo.{test.ts => ts}")).toBe(true);
+
+    expect(
+      parseNumstatChangedLines(
+        [
+          "10\t5\tsrc/foo.test.ts => src/foo.ts",
+          "20\t0\tsrc/{lib => tests}/bar.ts",
+          "7\t3\t{docs => src}/notes.ts",
+          "-\t-\tassets/{old => new}.png",
+        ].join("\n"),
+      ),
+    ).toBe(25);
+  });
+
+  it("suggests effort from source lines only, ignoring tests, docs, lockfiles and snapshots", () => {
+    const suggest = (numstat: string) => {
+      const files = numstat.split("\n").filter(Boolean).map((row) => row.split("\t")[2]!);
+      return assessSuggestedEffort(files, parseNumstatChangedLines(numstat));
+    };
+    const standard = { suggestedEffort: "standard", suggestedEffortReason: null };
+
+    // 400 source + 900 test lines
+    expect(suggest("300\t100\tsrc/feature.ts\n700\t200\tsrc/feature.test.ts\n")).toEqual(standard);
+    // Exactly 800 source lines stays standard, 801 suggests deep
+    expect(suggest("600\t200\tsrc/feature.ts\n")).toEqual(standard);
+    expect(suggest("600\t201\tsrc/feature.ts\n")).toEqual({
+      suggestedEffort: "deep",
+      suggestedEffortReason: "Large diff (801 changed source lines)",
+    });
+    // Only tests, docs, a lockfile and a snapshot: standard at any size
+    expect(
+      suggest(
+        [
+          "9000\t4000\tsrc/feature.test.ts",
+          "5000\t0\tapps/runtime/tests/pty.rs",
+          "3000\t1000\tTECHNICAL-GUIDE.md",
+          "2000\t0\tdocs/specs/design.txt",
+          "40000\t30000\tpnpm-lock.yaml",
+          "6000\t0\tsrc/__snapshots__/Panel.tsx.snap",
+        ].join("\n"),
+      ),
+    ).toEqual(standard);
+    // A high-risk path still suggests deep on a tiny diff, even when the file is a test
+    expect(suggest("2\t1\tapps/bridge/src/auth/login.ts\n").suggestedEffort).toBe("deep");
+    const riskyTest = suggest("3\t0\tapps/bridge/src/auth/login.test.ts\n");
+    expect(riskyTest).toEqual({ suggestedEffort: "deep", suggestedEffortReason: "Touches high-risk paths (auth)" });
+  });
+
+  it("suggests deep effort on high-risk paths or diffs exceeding the source-line threshold", () => {
+    expect(DEEP_REVIEW_LINE_THRESHOLD).toBe(800);
     expect(assessSuggestedEffort(["apps/ui/src/Button.tsx"], 120)).toEqual({
       suggestedEffort: "standard",
       suggestedEffortReason: null,
     });
-    // Boundary: exactly 500 lines stays standard, 501 suggests deep
+    // Boundary: exactly the threshold stays standard, one more suggests deep
     expect(assessSuggestedEffort(["src/utils.ts"], DEEP_REVIEW_LINE_THRESHOLD)).toEqual({
       suggestedEffort: "standard",
       suggestedEffortReason: null,
     });
     expect(assessSuggestedEffort(["src/utils.ts"], DEEP_REVIEW_LINE_THRESHOLD + 1)).toEqual({
       suggestedEffort: "deep",
-      suggestedEffortReason: `Large diff (${DEEP_REVIEW_LINE_THRESHOLD + 1} changed lines)`,
+      suggestedEffortReason: `Large diff (${DEEP_REVIEW_LINE_THRESHOLD + 1} changed source lines)`,
     });
 
     const authHit = assessSuggestedEffort(["apps/bridge/src/auth/login.ts"], 25);
@@ -3803,10 +3895,10 @@ describe("Standard / Deep review effort", () => {
     expect(gateHit.suggestedEffort).toBe("deep");
     expect(gateHit.suggestedEffortReason).toContain("CI/hooks/gates");
 
-    const combined = assessSuggestedEffort(["apps/bridge/src/auth/token.ts"], 640);
+    const combined = assessSuggestedEffort(["apps/bridge/src/auth/token.ts"], 940);
     expect(combined.suggestedEffort).toBe("deep");
     expect(combined.suggestedEffortReason).toContain("auth");
-    expect(combined.suggestedEffortReason).toContain("640 changed lines");
+    expect(combined.suggestedEffortReason).toContain("940 changed source lines");
   });
 
   it("adds a deep-review directive in buildReviewPrompt only when effort is deep", () => {
@@ -3896,12 +3988,17 @@ describe("Standard / Deep review effort", () => {
     expect(highRiskSnap.suggestedEffort).toBe("deep");
     expect(highRiskSnap.suggestedEffortReason).toContain("auth");
 
-    // >500 changed lines on a normal path also triggers deep suggestion
-    diffFiles = "src/feature.ts\n";
-    numstat = "350\t200\tsrc/feature.ts\n";
+    // More than 800 changed source lines on a normal path also triggers deep suggestion; test lines are not counted
+    diffFiles = "src/feature.ts\nsrc/feature.test.ts\n";
+    numstat = "500\t350\tsrc/feature.ts\n900\t0\tsrc/feature.test.ts\n";
     const largeSnap = await runner.snapshot("proj", "sess-effort");
     expect(largeSnap.suggestedEffort).toBe("deep");
-    expect(largeSnap.suggestedEffortReason).toContain("550 changed lines");
+    expect(largeSnap.suggestedEffortReason).toContain("850 changed source lines");
+
+    // A large diff that is mostly tests suggests standard
+    numstat = "300\t100\tsrc/feature.ts\n900\t0\tsrc/feature.test.ts\n";
+    const mostlyTestsSnap = await runner.snapshot("proj", "sess-effort");
+    expect(mostlyTestsSnap.suggestedEffort).toBe("standard");
 
     // Small normal diff suggests standard
     numstat = "25\t10\tsrc/feature.ts\n";
