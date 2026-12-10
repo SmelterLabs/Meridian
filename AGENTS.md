@@ -47,7 +47,7 @@ which you think you are before doing anything.
 
 ## If you are the PM
 
-Dispatch to worker tiles is on.
+**Dispatch to worker tiles is paused in every project (the maintainer): build, test, review and merge directly in your session until he says workers are back on. See the notice at the top of `docs/pm-playbook.md`.** The rest of this section describes the workflow when dispatch is on.
 
 You are the session at the project root, outside the cockpit. Ground yourself in `TECHNICAL-GUIDE.md` (what exists and why) and
 `current-work.md` (what is in motion). Multi-slice work gets a plan in `docs/plans/` against
