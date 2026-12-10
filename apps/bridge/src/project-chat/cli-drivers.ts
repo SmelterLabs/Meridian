@@ -201,9 +201,12 @@ export class ClaudeDriver implements ChatDriver {
       if (this.child !== child) return;
       this.child = null;
       this.childClosed = undefined;
-      // A resumed process that ends without one frame of output, or after saying it has no such session,
-      // never took the session up: starting it again with the same id would end the same way.
-      const resumeRefused = launch.refused || (launch.resumed && !launch.spoke && ended.code !== 0);
+      // A resumed process that ends with an error code without one frame of output, or after saying it has
+      // no such session, never took the session up: starting it again with the same id would end the same
+      // way. A process that could not be started, or was killed by a signal, says nothing about the
+      // session, which is kept.
+      const exitedWithError = ended.spawnError === undefined && typeof ended.code === "number" && ended.code !== 0;
+      const resumeRefused = launch.refused || (launch.resumed && !launch.spoke && exitedWithError);
       const said = describeCliExit("Claude", { ...ended, stderr: stderrTail.toString() });
       if (this.currentTurn) {
         const turn = this.currentTurn;
@@ -382,7 +385,9 @@ export class ClaudeDriver implements ChatDriver {
         this.sessionId = frame.session_id;
         this.cb.onSessionId(frame.session_id);
       }
-      if (!failed) this.launch.spoke = true;
+      // Any other result, failed or not, is the process speaking about something else (a quota, a sign-in):
+      // its exit afterwards is not a refused resume.
+      if (!refused) this.launch.spoke = true;
       const turn = this.currentTurn;
       this.currentTurn = null;
       this.streamedReplies.clear();

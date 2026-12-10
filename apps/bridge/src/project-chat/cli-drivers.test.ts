@@ -323,6 +323,39 @@ describe("why a CLI ended reaches the chat", () => {
     }
   });
 
+  it("ClaudeDriver keeps a resumed session when the failure says nothing about the session", async () => {
+    const kill = "process.stdin.once('data', () => { process.kill(process.pid, 'SIGKILL'); });";
+    const authThenExit = [
+      "process.stdin.once('data', () => {",
+      "  console.log(JSON.stringify({ type: 'result', is_error: true, session_id: process.argv[1], result: 'Invalid API key · Please run /login' }));",
+      "  process.exitCode = 1; process.stdin.destroy();",
+      "});",
+    ].join("\n");
+    const cases: Array<[string, (req: ChatSpawnRequest) => ReturnType<typeof spawn>, RegExp]> = [
+      // The CLI is not installed: nothing was learned about the session.
+      ["missing", (req) => spawn(join(makeTempDir(), "no-such-cli"), [], { stdio: "pipe", cwd: req.cwd }), /^Claude could not be started: spawn .*ENOENT$/],
+      // Killed before it wrote anything (no exit code on POSIX, a non-zero one on Windows without a word either way).
+      ...(process.platform === "win32" ? [] : [["killed", runs(kill), /^Claude was stopped by SIGKILL\.$/] as [string, ReturnType<typeof runs>, RegExp]]),
+      // A failed result with no init frame that is not a refusal, then exit 1: a sign-in problem, not the session.
+      ["auth", runs(authThenExit), /^Invalid API key · Please run \/login$/],
+    ];
+    for (const [name, spawnCli, said] of cases) {
+      const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
+      const driver = await createChatDriver(
+        { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test", resumeId: "live-1" },
+        spawnCli as never,
+        callbacks(closed),
+      );
+      const failure = await driver.send("hi", []).then(() => null, (error: unknown) => error);
+      expect(failure, name).toBeInstanceOf(ChatBackendError);
+      expect((failure as ChatBackendError).said, name).toMatch(said);
+      expect((failure as { resumeRefused?: boolean }).resumeRefused ?? false, name).toBe(false);
+      await until(() => closed.length > 0);
+      expect(closed.map(({ resumeRefused }) => resumeRefused), name).toEqual([false]);
+      await driver.exited;
+    }
+  });
+
   it("ClaudeDriver passes on a failed turn's own sentence without treating it as an exit", async () => {
     const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
     const driver = await createChatDriver(

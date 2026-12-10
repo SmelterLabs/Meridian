@@ -81,7 +81,7 @@ function setup() {
   const starts: Array<{ resumeId: string | undefined; prompts: string[] }> = [];
   let sessions = 0;
   /** How a start behaves; the default is a CLI that works and resumes whatever it is asked to. */
-  let behave: (resumeId: string | undefined) => "ok" | "refuse" | "vanish" | "signed-out" | "turn-error" = () => "ok";
+  let behave: (resumeId: string | undefined) => "ok" | "refuse" | "vanish" | "signed-out" | "turn-error" | "unstartable" | "killed" = () => "ok";
   const spawnCli: ChatSpawnFn = (req) => {
     const start = { resumeId: req.resumeId, prompts: [] as string[] };
     starts.push(start);
@@ -91,6 +91,10 @@ function setup() {
     const session = () => sessionId ||= req.resumeId ?? `session-${++sessions}`;
     return fakeClaude((text, emit, child) => {
       start.prompts.push(text);
+      // A CLI that is not there: Node reports a spawn error and no exit code.
+      if (mode === "unstartable") { setTimeout(() => child.emit("error", new Error("spawn claude ENOENT")), 5); return; }
+      // Killed from outside before it wrote anything: a signal and no exit code.
+      if (mode === "killed") { setTimeout(() => child.emit("close", null, "SIGKILL"), 5); return; }
       if (mode === "refuse") {
         // What the Claude CLI prints for a `--resume` id it has no conversation for, before exiting 1.
         emit({
@@ -225,6 +229,36 @@ describe("ProjectChat: a CLI session that will not resume", () => {
     setBehave(() => "ok");
     expect((await second.turn("now?")).state).toBe("finished");
     expect(starts.at(-1)!.resumeId).toBeUndefined();
+  });
+});
+
+describe("ProjectChat: a resumed CLI that fails for another reason keeps its session", () => {
+  it("does not start a new session, hand anything over or forget the id when the CLI cannot be started or is killed", async () => {
+    const { starts, bridge, setBehave } = setup();
+    const first = await bridge();
+    await first.turn("hello");
+    await first.chat.dispose();
+
+    setBehave(() => "unstartable");
+    const second = await bridge();
+    const turn = await second.turn("anyone?");
+    expect(turn.state).toBe("failed");
+    // One start, no retry, and no line claiming the session was replaced.
+    expect(starts.map(({ resumeId }) => resumeId)).toEqual([undefined, "session-1"]);
+    expect(errors(turn.events).at(-1)).toBe("Could not complete the turn: Claude could not be started: spawn claude ENOENT");
+    expect((await second.transcript()).join("\n")).not.toContain("could not resume");
+    // Killed by a signal before a word of output: the same. Nothing was learned about the session.
+    setBehave(() => "killed");
+    const killed = await second.turn("still?");
+    expect(killed.state).toBe("failed");
+    expect(starts.map(({ resumeId }) => resumeId)).toEqual([undefined, "session-1", "session-1"]);
+    expect(errors(killed.events).at(-1)).toBe("Could not complete the turn: Claude was stopped by SIGKILL.");
+    expect((await second.transcript()).join("\n")).not.toContain("could not resume");
+    // Once the CLI works again the saved session is still the one resumed, with nothing handed over.
+    setBehave(() => "ok");
+    expect((await second.turn("now?")).state).toBe("finished");
+    expect(starts.at(-1)!.resumeId).toBe("session-1");
+    expect(starts.at(-1)!.prompts[0]).not.toContain("Continuing this conversation");
   });
 });
 
