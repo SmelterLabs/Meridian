@@ -2443,6 +2443,29 @@ a.project-chat-pill-btn { text-decoration: none; }
   padding-right: 28px;
 }
 
+/* A draft row's pencil starts the draft. It sits over the row's status-icon slot, beside the row button and not in it. */
+.project-chat-draft-start {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  width: 22px;
+  height: 22px;
+}
+
+.project-chat-draft-start:hover:enabled {
+  color: var(--accent);
+}
+
+/* Drawn inside the button: the title starts two pixels to its right and an outer ring would run into it. */
+.project-chat .project-chat-draft-start:focus-visible {
+  outline-offset: -2px;
+}
+
+/* While this draft is starting the spinner is the message, so it is not dimmed like the other disabled buttons. */
+.project-chat-draft-start[aria-busy="true"] {
+  opacity: 1;
+}
+
 .project-chat-task {
   position: relative;
   min-width: 0;

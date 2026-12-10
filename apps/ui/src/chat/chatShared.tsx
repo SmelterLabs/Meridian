@@ -38,6 +38,8 @@ export const MAX_CONFLICT_FILES = 6;
 /** Unsent text and attachments per task, so switching tasks does not lose a half-written message. */
 export const drafts = new Map<string, string>();
 export const draftFiles = new Map<string, File[]>();
+/** Per-draft key while a draft is being started; the sidebar row and the draft editor both read it. */
+export const draftStartBusyKey = (projectKey: string, sessionId: string) => `${projectKey}:${sessionId}:start`;
 /** Past this many ignored files, the close is not offered from here: nobody reads a list that long. */
 export const MAX_CONFIRM_IGNORED = 40;
 export const LEGACY_RESTART_NOTICE = "Bridge restarted while this turn was running.";

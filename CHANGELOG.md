@@ -2,6 +2,12 @@
 
 All notable user-facing changes to Meridian are documented here, newest first.
 
+## [Unreleased]
+
+### Added
+
+- **Start a draft from its row:** the pencil on a draft task in the sidebar is now a button. Click it (or Tab to it and press Enter or Space) to start the draft with its saved brief and model, without opening it first. It shows a spinner while the task is being created, and a failed start leaves the draft in place with the reason shown.
+
 ## [0.2.0] - 2026-12-09
 
 First public release of **Meridian** — the multi-agent coding cockpit.
