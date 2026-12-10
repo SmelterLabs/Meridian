@@ -1,0 +1,320 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ProjectChatPullRequest, ProjectChatStatus } from "../../../../shared/contracts/project-chat";
+import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
+import * as httpTransport from "../transport/http";
+import * as reviewTransport from "../transport/review";
+import * as chatClient from "./chatClient";
+import { TaskDetailsDrawer } from "./DetailsRail";
+import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
+import { byTestId, findAll, installTestDom, type TestNode } from "./reviewTestDom";
+
+const HEAD = "abcdef1234567890";
+
+function makeTask(overrides: Partial<chatClient.ChatSessionSummary> = {}): chatClient.ChatSessionSummary {
+  return {
+    id: "sess-1",
+    title: "Add a thing",
+    model: "claude:claude-opus-5-5",
+    provider: "claude",
+    kind: "task",
+    branch: "task/add-a-thing",
+    folder: "/tasks/add-a-thing",
+    running: false,
+    commits: 2,
+    pr: null,
+    landed: false,
+    latestReview: null,
+    createdAt: "2026-12-08T10:00:00Z",
+    updatedAt: "2026-12-08T10:05:00Z",
+    ...overrides,
+  };
+}
+
+function makeRun(overrides: Partial<TaskReviewRun> = {}): TaskReviewRun {
+  return {
+    id: "rev-1",
+    round: 1,
+    commitSha: HEAD,
+    model: "codex:gpt-6.2-sol",
+    authorModel: "claude:claude-opus-5-5",
+    status: "completed",
+    verdict: "approve",
+    summary: "Clean.",
+    findings: [],
+    screenshots: [],
+    messages: [],
+    startedAt: "2026-12-08T10:06:00Z",
+    finishedAt: "2026-12-08T10:07:00Z",
+    ...overrides,
+  };
+}
+
+function makeSnapshot(latest: TaskReviewRun | null, overrides: Partial<TaskReviewSnapshot> = {}): TaskReviewSnapshot {
+  return {
+    latest,
+    history: latest ? [latest] : [],
+    suggestedModel: "codex:gpt-6.2-sol",
+    authorModel: "claude:claude-opus-5-5",
+    headSha: HEAD,
+    uiFilesTouched: false,
+    stale: false,
+    ...overrides,
+  };
+}
+
+function makeStatus(taskOverrides: Partial<NonNullable<ProjectChatStatus["task"]>> = {}): ProjectChatStatus {
+  return {
+    project: { key: "proj", folder: "/projects/proj", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+    task: {
+      id: "sess-1",
+      title: "Add a thing",
+      branch: "task/add-a-thing",
+      folder: "/tasks/add-a-thing",
+      landed: false,
+      pr: null,
+      commits: [{ sha: "abcdef1", subject: "Add a thing" }],
+      changedFiles: [],
+      uncommitted: [],
+      behindCount: 0,
+      ...taskOverrides,
+    },
+  };
+}
+
+function summaryOf(overrides: Partial<TaskReviewSummary> = {}): TaskReviewSummary {
+  return {
+    id: "rev-1",
+    commitSha: HEAD,
+    model: "codex:gpt-6.2-sol",
+    status: "completed",
+    verdict: "approve",
+    findingCount: 0,
+    blockerCount: 0,
+    warningCount: 0,
+    stale: false,
+    finishedAt: "2026-12-08T10:07:00Z",
+    ...overrides,
+  };
+}
+
+const blocker = { severity: "blocker" as const, title: "Crash on empty input", detail: "Guard the empty case." };
+
+let container: TestNode;
+let root: Root | null = null;
+
+beforeEach(() => {
+  ({ container } = installTestDom());
+});
+
+afterEach(async () => {
+  if (root) {
+    act(() => root?.unmount());
+    root = null;
+  }
+  await flush(2);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function flush(ticks = 6) {
+  for (let i = 0; i < ticks; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+/** Mounts the task's rail on the given state; `show` re-renders it on a new state. */
+async function mountRail(opts: {
+  task: chatClient.ChatSessionSummary;
+  status?: ProjectChatStatus;
+  snapshot?: TaskReviewSnapshot;
+}) {
+  let status = opts.status ?? makeStatus();
+  let snapshot = opts.snapshot ?? makeSnapshot(null);
+  vi.spyOn(chatClient, "fetchChatStatus").mockImplementation(async () => status);
+  vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue({
+    rankedModels: ["codex:gpt-6.2-sol"], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "",
+  });
+  vi.spyOn(reviewTransport, "getTaskReview").mockImplementation(async () => snapshot);
+  // The review's live stream: a new review state reaches the panel the way the Bridge sends it.
+  const encoder = new TextEncoder();
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+  vi.spyOn(httpTransport, "requestBridge").mockImplementation(async () => new Response(
+    new ReadableStream<Uint8Array>({ start(ctrl) { streamController = ctrl; } }),
+  ));
+
+  const pressed: string[] = [];
+  const record = (name: string) => async () => { pressed.push(name); throw new Error(`${name} must not run by itself`); };
+  vi.spyOn(chatClient, "shipChatPullRequest").mockImplementation(record("ship"));
+  vi.spyOn(chatClient, "openChatPullRequest").mockImplementation(record("open"));
+  vi.spyOn(chatClient, "resolveChatPullRequestConflicts").mockImplementation(record("resolve"));
+  vi.spyOn(reviewTransport, "startTaskReview").mockImplementation(record("review"));
+  vi.spyOn(reviewTransport, "markTaskReviewSentBack").mockImplementation(record("send-back"));
+
+  let signal = 0;
+  const render = (task: chatClient.ChatSessionSummary) => (
+    <TaskDetailsDrawer
+      project={{ key: "proj", name: "Proj", folder: "/projects/proj" }}
+      sessionId="sess-1"
+      task={task}
+      models={[{ id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" }]}
+      signalKey={`signal-${signal}`}
+      onInsertComposerText={() => {}}
+      onClose={() => {}}
+    />
+  );
+  root = createRoot(container as unknown as Element);
+  act(() => root!.render(render(opts.task)));
+  await flush();
+  return {
+    pressed: () => pressed,
+    async show(next: { task: chatClient.ChatSessionSummary; status?: ProjectChatStatus; snapshot?: TaskReviewSnapshot }) {
+      if (next.status) status = next.status;
+      if (next.snapshot) {
+        snapshot = next.snapshot;
+        streamController?.enqueue(encoder.encode(`${JSON.stringify({ type: "snapshot", snapshot })}\n`));
+      }
+      signal += 1;
+      act(() => root!.render(render(next.task)));
+      await flush();
+    },
+  };
+}
+
+const lines = () => findAll(container, (n) => n.getAttribute("data-testid") === "next-action-recommendation");
+const recommended = () => findAll(container, (n) => n.tagName === "BUTTON" && n.getAttribute("data-recommended") === "true");
+const button = (text: string) => findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
+
+describe("recommended next action in the task rail", () => {
+  it("shows one line above the buttons, marks the recommended button, and follows the task's state", async () => {
+    // 1. Commits that were never reviewed: Run Review.
+    const rail = await mountRail({ task: makeTask() });
+    const never = "Recommended: Run Review. This task has changes that have never been reviewed.";
+    // The same line sits above the Pull Request buttons and above the Review buttons.
+    expect(lines().map((n) => n.textContent)).toEqual([never, never]);
+    expect(lines().every((n) => n.getAttribute("title") === never)).toBe(true);
+    expect(lines().every((n) => n.getAttribute("data-action") === "run_review")).toBe(true);
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-run-btn"]);
+    // Ship & Merge is still there and still works; it only steps back from the primary style.
+    const ship = byTestId(container, "pr-ship-btn");
+    expect(ship.textContent).toBe("Ship & Merge");
+    expect(ship.disabled).toBe(false);
+    expect(ship.getAttribute("class")).toBe("project-chat-pill-btn");
+    expect(button("Open PR")).toBeDefined();
+
+    // 2. The review came back with a blocker, and the reviewer said what to do: Send findings.
+    const changes = makeRun({
+      verdict: "changes_requested",
+      summary: "One crash.",
+      findings: [blocker],
+      recommendation: { action: "send_findings", reason: "The empty case crashes and needs a guard." },
+    });
+    await rail.show({
+      task: makeTask({ updatedAt: "2026-12-08T10:08:00Z" }),
+      snapshot: makeSnapshot(changes),
+    });
+    const send = "Recommended: Send findings to task. The empty case crashes and needs a guard.";
+    expect(lines().map((n) => n.textContent)).toEqual([send, send]);
+    expect(lines()[0]!.getAttribute("data-source")).toBe("reviewer");
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-lifecycle-send-back-btn"]);
+    expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
+    expect(byTestId(container, "pr-ship-btn").disabled).toBe(false);
+    expect(byTestId(container, "review-run-btn").disabled).toBe(false);
+
+    // 3. A later round approved, and the branch is level with main: Ship & Merge.
+    await rail.show({
+      task: makeTask({ updatedAt: "2026-12-08T10:20:00Z" }),
+      snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 })),
+    });
+    const shipLine = "Recommended: Ship & Merge. The review approved and the branch is up to date with main.";
+    expect(lines().map((n) => n.textContent)).toEqual([shipLine, shipLine]);
+    expect(lines()[0]!.getAttribute("data-source")).toBe("rule");
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-ship-btn"]);
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn project-chat-pr-primary");
+
+    // 4. The code changed after the approval: Review updates (the re-review button's own wording).
+    await rail.show({
+      task: makeTask({ commits: 3, updatedAt: "2026-12-08T10:30:00Z" }),
+      snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 }), { headSha: "fedcba9876543210", stale: true }),
+    });
+    const stale = "Recommended: Review updates. The code changed since the last approved review.";
+    expect(lines().map((n) => n.textContent)).toEqual([stale, stale]);
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-stale-rerun-btn"]);
+    expect(recommended()[0]!.textContent).toBe("Review updates");
+    expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
+
+    // 5. An open pull request that clashes with main: Resolve conflicts.
+    const pr: ProjectChatPullRequest = { number: 7, url: "https://example.test/o/r/pull/7", state: "open", base: "main", conflicted: true };
+    await rail.show({
+      task: makeTask({ commits: 3, pr, updatedAt: "2026-12-08T10:31:00Z" }),
+      status: makeStatus({ pr, behindCount: 2 }),
+    });
+    const conflict = "Recommended: Resolve conflicts. This task's changes clash with main, and it cannot merge until that is sorted out.";
+    expect(lines().map((n) => n.textContent)).toEqual([conflict, conflict]);
+    expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-resolve-btn"]);
+    expect(byTestId(container, "review-stale-rerun-btn").disabled).toBe(false);
+
+    // Advice only: through every state, nothing was pressed on the user's behalf.
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("shows no line when there is nothing to decide", async () => {
+    // No commits yet.
+    const rail = await mountRail({ task: makeTask({ commits: 0 }), status: makeStatus({ commits: [] }) });
+    expect(lines()).toHaveLength(0);
+    expect(recommended()).toHaveLength(0);
+
+    // A review is running.
+    const running = makeRun({ status: "running", verdict: null, finishedAt: null, summary: "" });
+    await rail.show({
+      task: makeTask({ latestReview: summaryOf({ status: "running", verdict: null, finishedAt: null }) }),
+      status: makeStatus(),
+      snapshot: makeSnapshot(running),
+    });
+    expect(lines()).toHaveLength(0);
+    expect(recommended()).toHaveLength(0);
+    expect(button("Ship & Merge")).toBeDefined();
+
+    // Already merged.
+    const merged: ProjectChatPullRequest = { number: 7, url: "https://example.test/o/r/pull/7", state: "merged", base: "main" };
+    await rail.show({
+      task: makeTask({ pr: merged, latestReview: summaryOf() }),
+      status: makeStatus({ pr: merged }),
+      snapshot: makeSnapshot(makeRun()),
+    });
+    expect(lines()).toHaveLength(0);
+    expect(recommended()).toHaveLength(0);
+  });
+
+  it("words the line with the real button's label and never with an identifier", () => {
+    const openPr = { state: "open" as const, base: "main" };
+    // An open pull request merges with "Merge PR", not "Ship & Merge".
+    expect(recommendForTask({ commits: 2, pr: openPr, behindCount: 0, review: summaryOf() })?.text)
+      .toBe("Recommended: Merge PR. The review approved and the branch is up to date with main.");
+    expect(recommendedButtonLabel("re_review", { commits: 2, review: summaryOf({ status: "failed", verdict: null }) }))
+      .toBe("Re-review");
+    expect(recommendedButtonLabel("re_review", {
+      commits: 2, review: summaryOf({ stale: true, sentBackAt: "2026-12-08T10:10:00Z" }),
+    })).toBe("Review fixes");
+    // A summary from an older Bridge has one finding count: "changes requested" reads as blockers.
+    expect(recommendForTask({
+      commits: 2,
+      review: { ...summaryOf({ verdict: "changes_requested", findingCount: 2 }), blockerCount: undefined, warningCount: undefined } as TaskReviewSummary,
+    })?.text).toBe("Recommended: Send findings to task. 2 blockers need fixing before this can merge.");
+    // A stale or conflicted state never reads "Ship & Merge", whatever the reviewer suggested.
+    const shipIt = { action: "ship_merge" as const, reason: "All good." };
+    expect(recommendForTask({ commits: 2, review: summaryOf({ stale: true, recommendation: shipIt }) })?.action).toBe("re_review");
+    expect(recommendForTask({
+      commits: 2, pr: { ...openPr, conflicted: true }, review: summaryOf({ recommendation: shipIt }),
+    })?.action).toBe("resolve_conflicts");
+    for (const text of [
+      recommendForTask({ commits: 2 })?.text,
+      recommendForTask({ commits: 2, review: summaryOf({ stale: true }) })?.text,
+    ]) {
+      expect(text).not.toMatch(/[0-9a-f]{7,}|rev-1|sess-1/);
+    }
+  });
+});

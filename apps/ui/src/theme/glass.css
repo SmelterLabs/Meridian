@@ -880,6 +880,19 @@
   background: var(--glass-pill-hover);
 }
 
+/* The recommended next action keeps its accent border and ring on glass, hovered or not. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn[data-recommended="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn[data-recommended="true"]:hover:enabled {
+  border-color: var(--accent);
+  box-shadow: var(--g-pill-shadow), 0 0 0 2px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn.project-chat-pr-danger[data-recommended="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn.project-chat-pr-danger[data-recommended="true"]:hover:enabled {
+  border-color: var(--err);
+  box-shadow: var(--g-pill-shadow), 0 0 0 2px color-mix(in srgb, var(--err) 34%, transparent);
+}
+
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-message[data-role="user"] {
   border-color: transparent;
   background: var(--glass-bubble);

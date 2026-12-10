@@ -1,0 +1,221 @@
+// @ts-check
+/**
+ * The one rule for "which button should be pressed next" on a task's Pull Request and Review
+ * sections, imported by the cockpit (apps/ui) and the Bridge (apps/bridge) alike. Plain JavaScript
+ * (ES module) with a hand-written `review-recommendation.d.ts` beside it, so the Bridge's tsc and
+ * Vite both import this one file with no build step.
+ *
+ * Advice only: nothing here presses a button. `recommendNextAction` maps a task's state to at
+ * most one action and a one-sentence reason. A reviewer may supply its own action and reason with
+ * a finished review; that suggestion is used only while it cannot contradict the state (see
+ * `reviewerRecommendationAllowed`), and the deterministic rule answers everywhere else.
+ *
+ * No imports and no model call.
+ */
+
+/** Every action a recommendation can name. Each one is a real button in the rail. */
+export const REVIEW_NEXT_ACTIONS = Object.freeze([
+  "run_review",
+  "re_review",
+  "send_findings",
+  "ship_merge",
+  "resolve_conflicts",
+]);
+
+/** Longest reviewer-written reason that is kept. */
+export const MAX_RECOMMENDATION_REASON_LENGTH = 200;
+
+/** A commit id, or anything that looks like one: 7 to 40 hex characters with a digit and a letter. */
+const SHA_LIKE = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+/** A file path or file name with an extension. */
+const PATH_LIKE = /(?:[\w.-]+[\\/])+[\w.-]+|\b[\w-]+\.(?:tsx?|jsx?|mjs|cjs|json|rs|py|css|md|ya?ml|toml|html|sh|go|java|cs)\b/i;
+
+/** @param {unknown} value */
+export function isReviewNextAction(value) {
+  return typeof value === "string" && REVIEW_NEXT_ACTIONS.includes(value);
+}
+
+/**
+ * A reviewer-written reason, made safe for a one-line label: one line, plain words, no commit ids,
+ * file paths or code. Returns `null` when it cannot be shown as written.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function sanitizeRecommendationReason(value) {
+  if (typeof value !== "string") return null;
+  let text = value.replace(/\s+/g, " ").trim();
+  text = text.replace(/^recommended\s*:\s*/i, "").trim();
+  if (!text || text.length > MAX_RECOMMENDATION_REASON_LENGTH) return null;
+  if (text.includes("`") || SHA_LIKE.test(text) || PATH_LIKE.test(text)) return null;
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * Validates the `recommendation` object of a reviewer's structured result. An unknown action
+ * drops the whole suggestion; an unusable reason drops only the reason, and the rule supplies one.
+ * @param {unknown} raw
+ * @returns {{ action: string, reason?: string } | null}
+ */
+export function normalizeReviewerRecommendation(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const action = typeof obj.action === "string" ? obj.action.trim().toLowerCase() : "";
+  if (!isReviewNextAction(action)) return null;
+  const reason = sanitizeRecommendationReason(obj.reason);
+  return reason ? { action, reason } : { action };
+}
+
+/**
+ * May a reviewer's suggested action stand, given what its own review found? Only the two actions
+ * a finished review can lead to are ever accepted, and Ship & Merge never with a blocker open or
+ * against a "changes requested" verdict.
+ * @param {unknown} action
+ * @param {{ verdict?: string | null, blockerCount?: number, warningCount?: number }} review
+ */
+export function reviewerRecommendationAllowed(action, review) {
+  const blockers = Math.max(0, review.blockerCount ?? 0);
+  const warnings = Math.max(0, review.warningCount ?? 0);
+  if (action === "ship_merge") {
+    return blockers === 0 && review.verdict !== "changes_requested";
+  }
+  if (action === "send_findings") {
+    return blockers + warnings > 0 || review.verdict === "changes_requested";
+  }
+  return false;
+}
+
+/** @param {number} n @param {string} one @param {string} many */
+function count(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] */
+function rec(action, reason, source = "rule") {
+  return { action, reason, source };
+}
+
+/**
+ * The recommendation for a task's state, or `null` when there is nothing to decide.
+ * @param {import("./review-recommendation.js").RecommendationState} state
+ * @returns {import("./review-recommendation.js").ReviewRecommendation | null}
+ */
+export function recommendNextAction(state) {
+  const base = (state.baseBranch && state.baseBranch.trim()) || "main";
+  const review = state.review ?? null;
+  const prOpen = state.pr?.state === "open";
+  const conflicted = Boolean(prOpen && state.pr?.conflicted);
+
+  // Nothing to decide: the work is finished, or something is in flight and its buttons are off.
+  if (state.merged || state.pr?.state === "merged") return null;
+  if (review?.status === "running") return null;
+  if (state.taskRunning || state.merging || state.resolvingConflicts) return null;
+  if (state.commits <= 0 && !prOpen) return null;
+
+  const blockers = Math.max(0, review?.blockerCount ?? 0);
+  const warnings = Math.max(0, review?.warningCount ?? 0);
+  const completed = review?.status === "completed";
+  const fresh = Boolean(completed && !review?.stale);
+  const sentBack = Boolean(review?.sentBack);
+  const hasFindingsToSend = blockers + warnings > 0 || review?.verdict === "changes_requested";
+
+  // A finished, current review with findings nobody has sent yet: send them before anything else,
+  // because resolving a conflict changes the code and the findings could no longer be sent.
+  if (fresh && !sentBack && hasFindingsToSend) {
+    if (review?.repeatedFindings) {
+      return rec(
+        "send_findings",
+        "The same problems came back after another round, so add your own decision to the message before sending it.",
+      );
+    }
+    const suggested = review?.recommendation ?? null;
+    if (suggested && suggested.action === "send_findings" && reviewerRecommendationAllowed("send_findings", {
+      verdict: review?.verdict ?? null, blockerCount: blockers, warningCount: warnings,
+    }) && suggested.reason) {
+      return rec("send_findings", suggested.reason, "reviewer");
+    }
+    // The reviewer judged its warnings safe to merge with: allowed only with no blocker and no
+    // "changes requested" verdict, and never over a conflict.
+    if (suggested && suggested.action === "ship_merge" && !conflicted && reviewerRecommendationAllowed("ship_merge", {
+      verdict: review?.verdict ?? null, blockerCount: blockers, warningCount: warnings,
+    })) {
+      return rec(
+        "ship_merge",
+        suggested.reason ?? "The reviewer judged the remaining warnings safe to merge with.",
+        suggested.reason ? "reviewer" : "rule",
+      );
+    }
+    if (blockers > 0) {
+      return rec(
+        "send_findings",
+        `${count(blockers, "blocker needs", "blockers need")} fixing before this can merge.`,
+      );
+    }
+    if (warnings > 0) {
+      return rec(
+        "send_findings",
+        `${count(warnings, "warning is", "warnings are")} worth fixing before this merges.`,
+      );
+    }
+    return rec("send_findings", "The reviewer asked for changes before this merges.");
+  }
+
+  // A conflict blocks every merge and changes the code once resolved, so it comes before a review.
+  if (conflicted) {
+    return rec(
+      "resolve_conflicts",
+      `This task's changes clash with ${base}, and it cannot merge until that is sorted out.`,
+    );
+  }
+
+  if (!review) {
+    return rec("run_review", "This task has changes that have never been reviewed.");
+  }
+
+  if (review.status === "failed" || review.status === "canceled") {
+    return rec(
+      "re_review",
+      review.status === "failed"
+        ? "The last review did not finish, so these changes are still unchecked."
+        : "The last review was stopped before it finished, so these changes are still unchecked.",
+    );
+  }
+
+  if (sentBack) {
+    if (review.stale || (state.hasUncommitted && state.repliedAfterSendBack)) {
+      return rec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
+    }
+    if (state.repliedAfterSendBack) {
+      return rec("re_review", "The task answered the findings without changing any code, so a fresh review settles whether they still stand.");
+    }
+    // Sent, and the task has not answered yet: the next move is the task's, not a button's.
+    return null;
+  }
+
+  if (review.stale) {
+    return rec(
+      "re_review",
+      review.verdict === "approve" && blockers + warnings === 0
+        ? "The code changed since the last approved review."
+        : "The code changed since the last review.",
+    );
+  }
+
+  // Finished, current, nothing to send: ready to merge.
+  const suggested = review.recommendation ?? null;
+  if (suggested && suggested.action === "ship_merge" && suggested.reason && reviewerRecommendationAllowed("ship_merge", {
+    verdict: review.verdict ?? null, blockerCount: blockers, warningCount: warnings,
+  })) {
+    return rec("ship_merge", suggested.reason, "reviewer");
+  }
+  const outcome = review.verdict === "approve"
+    ? ((review.nitCount ?? 0) > 0 ? "The review approved with only minor notes" : "The review approved")
+    : "The review raised nothing that needs fixing";
+  const behind = state.behindCount;
+  if (typeof behind === "number" && behind > 0) {
+    return rec("ship_merge", `${outcome}. Merging brings in newer work from ${base} first.`);
+  }
+  if (behind === 0) {
+    return rec("ship_merge", `${outcome} and the branch is up to date with ${base}.`);
+  }
+  return rec("ship_merge", `${outcome}.`);
+}

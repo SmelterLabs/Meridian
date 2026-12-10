@@ -1,4 +1,7 @@
 import type { ProjectChatMessage } from "./project-chat.js";
+import type { ReviewerRecommendation } from "../review-recommendation.js";
+
+export type { ReviewNextAction, ReviewerRecommendation } from "../review-recommendation.js";
 
 export type TaskReviewBrowserMode = "headless" | "visible";
 
@@ -64,6 +67,9 @@ export interface TaskReviewRun {
   changeGroups?: TaskReviewChangeGroup[];
   /** Deterministic pre-review integrity warnings (deleted tests, modified CI/hooks/gates, newly skipped tests). */
   tamperWarnings?: string[];
+  /** The reviewer's own suggested next action and one-sentence reason, validated by the Bridge.
+   *  Absent when the reviewer gave none or it contradicted the review's own findings. */
+  recommendation?: ReviewerRecommendation;
   uiVerified?: boolean;
   uiChecks?: string[];
   /** Requested Playwright browser mode when live UI verification is enabled (defaults to `"visible"`). */
@@ -104,6 +110,11 @@ export interface TaskReviewSummary {
   findingCount: number;
   blockerCount?: number;
   warningCount?: number;
+  nitCount?: number;
+  /** The reviewer's validated suggestion for the next action (see `TaskReviewRun.recommendation`). */
+  recommendation?: ReviewerRecommendation;
+  /** Set by the cockpit from the round history: consecutive rounds keep raising the same points. */
+  repeatedFindings?: boolean;
   /** 1-indexed review round number (total review runs for this task). */
   round?: number;
   stale: boolean;

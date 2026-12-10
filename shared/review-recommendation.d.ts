@@ -1,0 +1,81 @@
+/**
+ * Types for `review-recommendation.js` (hand-written; the module is plain JavaScript so the
+ * Bridge's tsc and Vite import it with no build step). Keep every export here in step with the
+ * `.js` file.
+ */
+
+/** Every action a recommendation can name. Each one is a real button in the rail. */
+export type ReviewNextAction =
+  | "run_review"
+  | "re_review"
+  | "send_findings"
+  | "ship_merge"
+  | "resolve_conflicts";
+
+export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
+export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
+
+/** What a reviewer suggested with its finished review, after validation. Persisted with the round. */
+export interface ReviewerRecommendation {
+  action: ReviewNextAction;
+  /** One plain-English sentence. Absent when the reviewer's wording could not be shown as written. */
+  reason?: string;
+}
+
+/** The one line shown above the buttons. */
+export interface ReviewRecommendation {
+  action: ReviewNextAction;
+  /** One plain-English sentence, ending in a full stop. */
+  reason: string;
+  /** `reviewer`: the reviewer's own suggestion passed the guard. `rule`: derived from state. */
+  source: "reviewer" | "rule";
+}
+
+/** The latest review round, as far as the recommendation needs it. */
+export interface RecommendationReviewState {
+  status: "running" | "completed" | "failed" | "canceled";
+  verdict?: "approve" | "changes_requested" | "comment" | null;
+  blockerCount?: number;
+  warningCount?: number;
+  nitCount?: number;
+  /** The reviewed code is no longer what the task holds. */
+  stale?: boolean;
+  /** The findings of this round were sent back to the task. */
+  sentBack?: boolean;
+  /** Consecutive rounds keep raising the same points. */
+  repeatedFindings?: boolean;
+  recommendation?: ReviewerRecommendation | null;
+}
+
+export interface RecommendationState {
+  /** Commits on the task's branch. */
+  commits: number;
+  /** The pull request merged, or the task's copy was landed. */
+  merged?: boolean;
+  /** A task turn is running. */
+  taskRunning?: boolean;
+  /** A merge is in flight. */
+  merging?: boolean;
+  /** A conflict-resolution turn is in flight. */
+  resolvingConflicts?: boolean;
+  pr?: { state: "open" | "merged" | "closed"; conflicted?: boolean } | null;
+  /** The branch this task merges into, for wording. Defaults to `main`. */
+  baseBranch?: string | null;
+  /** Commits the base branch is ahead of the task. `undefined` when unknown. */
+  behindCount?: number | undefined;
+  /** The task's copy has uncommitted changes. */
+  hasUncommitted?: boolean;
+  /** The task finished a turn after the findings were sent back. */
+  repliedAfterSendBack?: boolean;
+  /** The latest review round, or none. */
+  review?: RecommendationReviewState | null;
+}
+
+export declare function isReviewNextAction(value: unknown): value is ReviewNextAction;
+export declare function sanitizeRecommendationReason(value: unknown): string | null;
+export declare function normalizeReviewerRecommendation(raw: unknown): ReviewerRecommendation | null;
+export declare function reviewerRecommendationAllowed(
+  action: unknown,
+  review: { verdict?: string | null; blockerCount?: number; warningCount?: number },
+): boolean;
+export declare function recommendNextAction(state: RecommendationState): ReviewRecommendation | null;
