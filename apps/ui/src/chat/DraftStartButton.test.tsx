@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import * as httpTransport from "../transport/http";
 import * as chatClient from "./chatClient";
+import { SESSION_POLL_MS } from "./chatShared";
 import { ProjectChat } from "./ProjectChat";
 import { TestNode, findAll, findOne, findOptional, installTestDom } from "./testDom";
 
@@ -10,6 +11,7 @@ import { TestNode, findAll, findOne, findOptional, installTestDom } from "./test
 
 const PROJECT = { key: "project-a", name: "Project A", folder: "C:/Projects/A" };
 const DRAFT_TITLE = "Queued follow-up";
+const SECOND_DRAFT_TITLE = "Second follow-up";
 
 function summary(overrides: Partial<chatClient.ChatSessionSummary>): chatClient.ChatSessionSummary {
   return {
@@ -21,9 +23,14 @@ function summary(overrides: Partial<chatClient.ChatSessionSummary>): chatClient.
 }
 
 const draft = summary({ id: "draft-1", title: DRAFT_TITLE, kind: "task", draft: true, draftPrompt: "Implement lightweight drafts." });
+const draftTwo = summary({ id: "draft-2", title: SECOND_DRAFT_TITLE, kind: "task", draft: true, draftPrompt: "Second brief." });
 const started = summary({
   id: "draft-1", title: DRAFT_TITLE, kind: "task", branch: "task/queued-follow-up",
   folder: "C:/Tasks/project-a/queued-follow-up", running: true,
+});
+const startedTwo = summary({
+  id: "draft-2", title: SECOND_DRAFT_TITLE, kind: "task", branch: "task/second-follow-up",
+  folder: "C:/Tasks/project-a/second-follow-up", running: true,
 });
 
 let container: TestNode;
@@ -31,11 +38,31 @@ let root: Root | null = null;
 const storageMap = new Map<string, string>();
 /** What the Bridge would list: a start that succeeds swaps the draft for the started task. */
 let sessions: chatClient.ChatSessionSummary[];
+let listSpy: MockInstance<typeof chatClient.listChatSessions>;
 let startSpy: MockInstance<typeof chatClient.startDraftSession>;
+let updateSpy: MockInstance<typeof chatClient.updateDraftSession>;
 let settleStart: { resolve: (row: chatClient.ChatSessionSummary) => void; reject: (failure: Error) => void }[];
+let settleUpdate: { resolve: (row: chatClient.ChatSessionSummary) => void; reject: (failure: Error) => void }[];
 
 async function flush(ticks = 6) {
   for (let i = 0; i < ticks; i++) await act(async () => { await Promise.resolve(); });
+}
+
+async function mountWorkspace(initialSessions: chatClient.ChatSessionSummary[] = [summary({}), draft]) {
+  if (root) {
+    act(() => root?.unmount());
+    root = null;
+    await flush(2);
+  }
+  sessions = [...initialSessions];
+  settleStart = [];
+  settleUpdate = [];
+  listSpy.mockClear();
+  startSpy.mockClear();
+  updateSpy.mockClear();
+  root = createRoot(container as unknown as Element);
+  act(() => root!.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await flush();
 }
 
 beforeEach(async () => {
@@ -43,9 +70,13 @@ beforeEach(async () => {
   ({ container } = installTestDom(storageMap));
   sessions = [summary({}), draft];
   settleStart = [];
-  vi.spyOn(chatClient, "listChatSessions").mockImplementation(async () => [...sessions]);
+  settleUpdate = [];
+  listSpy = vi.spyOn(chatClient, "listChatSessions").mockImplementation(async () => [...sessions]);
   startSpy = vi.spyOn(chatClient, "startDraftSession").mockImplementation(
     () => new Promise((resolve, reject) => { settleStart.push({ resolve, reject }); }),
+  );
+  updateSpy = vi.spyOn(chatClient, "updateDraftSession").mockImplementation(
+    () => new Promise((resolve, reject) => { settleUpdate.push({ resolve, reject }); }),
   );
   vi.spyOn(httpTransport, "requestBridge").mockImplementation(async (url) => (
     String(url).endsWith("/projects")
@@ -59,6 +90,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   if (root) {
     act(() => root?.unmount());
     root = null;
@@ -69,13 +101,43 @@ afterEach(async () => {
 });
 
 const labelled = (label: string) => (node: TestNode) => node.getAttribute("aria-label") === label;
-const startButton = () => findOptional(container, labelled(`Start draft ${DRAFT_TITLE}`));
-const startingButton = () => findOptional(container, labelled(`Starting ${DRAFT_TITLE}…`));
-const draftRow = () => findOne(container, (node) => node.tagName === "LI" && node.textContent.includes(DRAFT_TITLE));
-const rowButton = () => findOne(draftRow(), (node) => node.getAttribute("class") === "project-chat-session");
+const startButton = (title = DRAFT_TITLE) => findOptional(container, labelled(`Start draft ${title}`));
+const startingButton = (title = DRAFT_TITLE) => findOptional(container, labelled(`Starting ${title}…`));
+const draftRow = (title = DRAFT_TITLE) => findOne(container, (node) => node.tagName === "LI" && node.textContent.includes(title));
+const rowButton = (title = DRAFT_TITLE) => findOne(draftRow(title), (node) => node.getAttribute("class") === "project-chat-session");
 const editor = () => findOptional(container, labelled("Draft task editor"));
 const clickEvent = () => new Event("click", { bubbles: true, cancelable: true });
 const click = (node: TestNode) => act(() => { node.dispatchEvent(clickEvent()); });
+const keyEvent = (type: "keydown" | "keyup", key: string) =>
+  Object.assign(new Event(type, { bubbles: true, cancelable: true }), { key });
+
+function pressKey(node: TestNode, key: string) {
+  act(() => {
+    node.focus();
+    node.dispatchEvent(keyEvent("keydown", key));
+    node.dispatchEvent(keyEvent("keyup", key));
+  });
+}
+
+function fireReactProp(node: TestNode, propName: string, event: Record<string, unknown>) {
+  const key = Object.keys(node).find((k) => k.startsWith("__reactProps$"));
+  const props = key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : undefined;
+  const handler = props?.[propName];
+  if (typeof handler !== "function") throw new Error(`Missing React prop ${propName} on ${node.tagName}`);
+  act(() => {
+    (handler as (ev: Record<string, unknown>) => void)(event);
+  });
+}
+
+function setTextareaValue(node: TestNode, next: string) {
+  node.value = next;
+  fireReactProp(node, "onChange", { target: node, currentTarget: node });
+}
+
+function blurNode(node: TestNode) {
+  node.blur();
+  fireReactProp(node, "onBlur", { target: node, currentTarget: node });
+}
 
 async function succeed() {
   sessions = [summary({}), started];
@@ -95,11 +157,11 @@ describe("draft row start button", () => {
     expect(draftRow().contains(button)).toBe(true);
   });
 
-  it("starts the draft once with what was saved for it, showing it as busy until the task exists", async () => {
+  it("starts the draft once with its saved model, showing it as busy until the task exists", async () => {
     click(startButton()!);
     expect(startSpy).toHaveBeenCalledTimes(1);
-    // No title, prompt or model is sent: the Bridge starts the draft from its own saved copy.
-    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", {});
+    // The saved model is sent explicitly so the Bridge enforces it instead of silently falling back.
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", { model: "codex:gpt" });
 
     const busy = startingButton()!;
     expect(busy.disabled).toBe(true);
@@ -175,24 +237,185 @@ describe("draft row start button", () => {
     expect(draftRow().getAttribute("data-draft")).toBeNull();
   });
 
-  it("is activated from the keyboard as a native button", async () => {
-    // Enter and Space reach a focusable native button as a click, which the browser makes; this test environment has
-    // no browser, so it checks what that depends on: a focusable, enabled <button> whose keys nothing swallows.
-    const button = startButton()!;
-    expect(button.tagName).toBe("BUTTON");
-    expect(button.getAttribute("tabindex")).toBeNull();
-    expect(button.disabled).toBe(false);
-    for (const key of ["Enter", " "]) {
-      const keydown = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), { key });
-      act(() => { button.dispatchEvent(keydown); });
-      expect(keydown.defaultPrevented).toBe(false);
-    }
-    expect(startSpy).not.toHaveBeenCalled();
+  it("honors the saved model and leaves the draft intact when that model is unavailable", async () => {
+    const removedModelDraft = summary({
+      id: "draft-1", title: DRAFT_TITLE, kind: "task", draft: true,
+      draftPrompt: "Use the retired model.", model: "codex:retired-model",
+    });
+    await mountWorkspace([summary({}), removedModelDraft]);
 
-    click(button); // the click the browser sends for Enter or Space
+    click(startButton()!);
     expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", { model: "codex:retired-model" });
+
+    await act(async () => { settleStart[0]!.reject(new Error("Unknown model.")); });
+    await flush();
+
+    const alert = findOne(container, (node) => node.getAttribute("role") === "alert");
+    expect(alert.textContent).toBe("Unknown model.");
+    expect(draftRow().getAttribute("data-draft")).toBe("true");
+    expect(startButton()!.disabled).toBe(false);
+  });
+
+  it("activates the focused pencil with Enter without selecting the row", async () => {
+    const button = startButton()!;
+    pressKey(button, "Enter");
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", { model: "codex:gpt" });
+    expect(editor()).toBeUndefined();
+    expect(rowButton().getAttribute("aria-current")).toBeNull();
     await succeed();
     expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("activates the focused pencil with Space on keyup without selecting the row", async () => {
+    const button = startButton()!;
+    act(() => {
+      button.focus();
+      button.dispatchEvent(keyEvent("keydown", " "));
+    });
+    // Native Space activates on keyup, not keydown.
+    expect(startSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      button.dispatchEvent(keyEvent("keyup", " "));
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", { model: "codex:gpt" });
+    expect(editor()).toBeUndefined();
+    expect(rowButton().getAttribute("aria-current")).toBeNull();
+    await succeed();
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for an in-flight blur save and starts an open draft with the edited brief", async () => {
+    click(rowButton());
+    const promptInput = findOne(editor()!, labelled("Task prompt"));
+    setTextareaValue(promptInput, "Updated brief before clicking pencil.");
+    blurNode(promptInput);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    // Click the pencil while the blur save is still pending.
+    click(startButton()!);
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(startingButton()!.disabled).toBe(true);
+
+    // Once the save completes, the start fires with the edited brief.
+    const savedDraft = { ...draft, draftPrompt: "Updated brief before clicking pencil." };
+    await act(async () => { settleUpdate[0]!.resolve(savedDraft); });
+    await flush();
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", {
+      title: DRAFT_TITLE,
+      prompt: "Updated brief before clicking pencil.",
+      model: "codex:gpt",
+    });
+
+    await succeed();
+    expect(editor()).toBeUndefined();
+  });
+
+  it("aborts starting an open draft and preserves edits when an in-flight blur save fails", async () => {
+    click(rowButton());
+    const promptInput = findOne(editor()!, labelled("Task prompt"));
+    setTextareaValue(promptInput, "Edits that failed to save.");
+    blurNode(promptInput);
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    click(startButton()!);
+    expect(startSpy).not.toHaveBeenCalled();
+
+    await act(async () => { settleUpdate[0]!.reject(new Error("Could not save draft.")); });
+    await flush();
+
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(editor()).toBeDefined();
+    expect(findOne(editor()!, labelled("Task prompt")).value).toBe("Edits that failed to save.");
+    expect(startButton()!.disabled).toBe(false);
+    expect(findAll(container, (node) => node.getAttribute("role") === "alert").some((n) => n.textContent.includes("Could not save draft."))).toBe(true);
+  });
+
+  it("retains a pending draft row, spinner, and open selection across session polls while worktree creation runs", async () => {
+    vi.useFakeTimers();
+    await mountWorkspace([summary({}), draft]);
+
+    click(rowButton());
+    expect(editor()).toBeDefined();
+
+    // Start the draft; Bridge hides `creating` rows from listSessions while the worktree is being created.
+    click(startButton()!);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startingButton()!.disabled).toBe(true);
+
+    sessions = [summary({})];
+    const pollsBefore = listSpy.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SESSION_POLL_MS);
+    });
+    await flush();
+
+    expect(listSpy.mock.calls.length).toBeGreaterThan(pollsBefore);
+    // The pending draft row and spinner remain visible and the open editor stays selected.
+    expect(draftRow().getAttribute("data-draft")).toBe("true");
+    expect(startingButton()!.disabled).toBe(true);
+    expect(editor()).toBeDefined();
+    expect(rowButton().getAttribute("aria-current")).toBe("true");
+
+    // If the start fails, the draft remains visible and retryable even before the next poll.
+    await act(async () => { settleStart[0]!.reject(new Error("Worktree creation failed.")); });
+    await flush();
+    expect(draftRow().getAttribute("data-draft")).toBe("true");
+    expect(startButton()!.disabled).toBe(false);
+    expect(editor()).toBeDefined();
+
+    // Retrying succeeds and replaces the pending draft with the started task.
+    click(startButton()!);
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    sessions = [summary({}), started];
+    await act(async () => { settleStart[1]!.resolve(started); });
+    await flush();
+    expect(draftRow().getAttribute("data-draft")).toBeNull();
+    expect(draftRow().getAttribute("data-status")).toBe("working");
+    expect(editor()).toBeUndefined();
+  });
+
+  it("tracks pending starts per draft so finishing one does not clear another draft's double-click guard", async () => {
+    await mountWorkspace([summary({}), draft, draftTwo]);
+
+    // Leave draft B open, click draft A's pencil, then start draft B from its editor.
+    click(rowButton(SECOND_DRAFT_TITLE));
+    const editorStart = () => findOne(editor()!, (node) => node.getAttribute("class")?.includes("project-chat-draft-start-btn") ?? false);
+
+    click(startButton(DRAFT_TITLE)!);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenNthCalledWith(1, PROJECT.key, "draft-1", { model: "codex:gpt" });
+    expect(startingButton(DRAFT_TITLE)!.disabled).toBe(true);
+
+    click(editorStart());
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(startSpy).toHaveBeenNthCalledWith(2, PROJECT.key, "draft-2", {
+      title: SECOND_DRAFT_TITLE, prompt: "Second brief.", model: "codex:gpt",
+    });
+    expect(startingButton(SECOND_DRAFT_TITLE)!.disabled).toBe(true);
+
+    // Draft B finishes first: draft A must remain guarded and disabled until its own start settles.
+    sessions = [summary({}), draft, startedTwo];
+    await act(async () => { settleStart[1]!.resolve(startedTwo); });
+    await flush();
+
+    expect(startingButton(DRAFT_TITLE)!.disabled).toBe(true);
+    click(startingButton(DRAFT_TITLE)!);
+    expect(startSpy).toHaveBeenCalledTimes(2);
+
+    // Draft A finishes cleanly with no duplicate request.
+    sessions = [summary({}), started, startedTwo];
+    await act(async () => { settleStart[0]!.resolve(started); });
+    await flush();
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(draftRow(DRAFT_TITLE).getAttribute("data-draft")).toBeNull();
+    expect(draftRow(SECOND_DRAFT_TITLE).getAttribute("data-draft")).toBeNull();
   });
 
   it("shares one guard with the draft editor's Start task, in both directions", async () => {

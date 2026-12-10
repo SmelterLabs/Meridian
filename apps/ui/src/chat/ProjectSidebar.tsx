@@ -203,6 +203,7 @@ export function ProjectSidebar({
   activeProjectChatKey,
   draftProjectKey,
   busy,
+  startingDrafts,
   error,
   sidebarWidth,
   chatAttention,
@@ -231,6 +232,7 @@ export function ProjectSidebar({
   activeProjectChatKey: string | null;
   draftProjectKey: string | null;
   busy: string | null;
+  startingDrafts: ReadonlySet<string>;
   error: string | null;
   sidebarWidth: number;
   chatAttention: ProjectChatAttentionMap;
@@ -695,7 +697,7 @@ export function ProjectSidebar({
                       : status.label;
               const displayTitle = opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
-              const startingDraft = isDraft && busy === draftStartBusyKey(proj.key, row.id);
+              const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
               const rowTooltip = opts?.projectChatRow
                 ? `${proj.name} — Project chat (works in the project folder)`
                 : row.draft
@@ -789,7 +791,7 @@ export function ProjectSidebar({
                         aria-label={startingDraft ? `Starting ${row.title}…` : `Start draft ${row.title}`}
                         title={startingDraft ? "Starting task…" : "Start this draft"}
                         aria-busy={startingDraft ? "true" : undefined}
-                        disabled={busy !== null}
+                        disabled={startingDraft || busy !== null}
                         onClick={(event) => { event.stopPropagation(); onStartDraft(proj, row); }}
                         onDoubleClick={(event) => event.stopPropagation()}
                       >
@@ -830,7 +832,7 @@ export function ProjectSidebar({
                           className="project-chat-icon-btn project-chat-session-close"
                           aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
                           title={row.draft ? "Delete draft" : "Close task"}
-                          disabled={busy !== null || row.running || row.merging}
+                          disabled={busy !== null || row.running || row.merging || startingDraft}
                           onClick={() => onCloseTask(proj, row)}
                         >
                           <IconClose />

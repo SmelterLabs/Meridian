@@ -363,6 +363,14 @@ export function DraftTaskComposer({ projects, projectKey, models, model, busy, e
   );
 }
 
+export type OpenDraftStartResult =
+  | { ok: true; fields: { title: string; prompt: string; model?: string } }
+  | { ok: false; error: string };
+
+export type OpenDraftStartHandle = {
+  prepareForStart: () => OpenDraftStartResult | Promise<OpenDraftStartResult>;
+};
+
 export function DraftTaskEditor({
   project,
   task,
@@ -374,6 +382,7 @@ export function DraftTaskEditor({
   headerActions,
   startRequest,
   startingElsewhere = false,
+  onRegisterStartHandle,
 }: {
   project: { key: string; name: string };
   task: ChatSessionSummary;
@@ -381,9 +390,11 @@ export function DraftTaskEditor({
   onUpdated: (updated: ChatSessionSummary) => void;
   onStarted: (started: ChatSessionSummary, sentPrompt: string) => void;
   /** Sends the start request. A host that can also start this draft from elsewhere passes its own, so both share one guard. */
-  startRequest?: (fields: { title: string; prompt: string; model?: string }) => Promise<ChatSessionSummary>;
+  startRequest?: (fields: { title: string; prompt: string; model?: string }) => Promise<ChatSessionSummary | null>;
   /** True while the host is starting this draft from outside the editor. */
   startingElsewhere?: boolean;
+  /** Registers a handle while open so a sidebar start can await any in-flight save and use current edits. */
+  onRegisterStartHandle?: (handle: OpenDraftStartHandle | null) => void;
   onDeleted: () => void;
   onClose?: (() => void) | undefined;
   headerActions?: ReactNode;
@@ -396,6 +407,9 @@ export function DraftTaskEditor({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savedRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model });
+  const fieldsRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model });
+  fieldsRef.current = { title, prompt, model };
+  const inFlightSaveRef = useRef<Promise<{ ok: true } | { ok: false; error: string }> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
 
@@ -412,33 +426,74 @@ export function DraftTaskEditor({
     return model ? [{ id: model, label: formatProviderModelLabel(model) }] : [];
   }, [models, model]);
 
-  const flushSave = useCallback(async (nextTitle: string, nextPrompt: string, nextModel: string) => {
+  const flushSave = useCallback(async (
+    nextTitle: string,
+    nextPrompt: string,
+    nextModel: string,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const prev = savedRef.current;
     const trimmedTitle = nextTitle.trim() || "Draft task";
-    if (trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model) return;
+    if (trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model) {
+      return { ok: true };
+    }
     setSaving(true);
     setError(null);
-    try {
-      const updated = await updateDraftSession(project.key, task.id, {
-        title: trimmedTitle,
-        prompt: nextPrompt,
-        ...(nextModel ? { model: nextModel } : {}),
-      });
-      if (!mountedRef.current) return;
-      savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model };
-      onUpdated(updated);
-    } catch (failure) {
-      if (mountedRef.current) {
-        setError(failure instanceof Error ? failure.message : "Couldn’t save the draft.");
+    let promise!: Promise<{ ok: true } | { ok: false; error: string }>;
+    promise = (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        const updated = await updateDraftSession(project.key, task.id, {
+          title: trimmedTitle,
+          prompt: nextPrompt,
+          ...(nextModel ? { model: nextModel } : {}),
+        });
+        savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model };
+        if (mountedRef.current) onUpdated(updated);
+        return { ok: true };
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : "Couldn’t save the draft.";
+        if (mountedRef.current) setError(message);
+        return { ok: false, error: message };
+      } finally {
+        if (inFlightSaveRef.current === promise) inFlightSaveRef.current = null;
+        if (mountedRef.current) setSaving(false);
       }
-    } finally {
-      if (mountedRef.current) setSaving(false);
-    }
+    })();
+    inFlightSaveRef.current = promise;
+    return promise;
   }, [project.key, task.id, onUpdated]);
+
+  useEffect(() => {
+    if (!onRegisterStartHandle) return;
+    const readCurrentFields = (): OpenDraftStartResult => {
+      const current = fieldsRef.current;
+      const trimmedTitle = current.title.trim() || task.title || "New task";
+      return {
+        ok: true,
+        fields: {
+          title: trimmedTitle,
+          prompt: current.prompt,
+          ...(current.model ? { model: current.model } : {}),
+        },
+      };
+    };
+    const handle: OpenDraftStartHandle = {
+      prepareForStart: () => {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        const pendingSave = inFlightSaveRef.current;
+        if (!pendingSave) return readCurrentFields();
+        return pendingSave.then((result) => (result.ok ? readCurrentFields() : result));
+      },
+    };
+    onRegisterStartHandle(handle);
+    return () => onRegisterStartHandle(null);
+  }, [onRegisterStartHandle, task.title]);
 
   const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -462,6 +517,10 @@ export function DraftTaskEditor({
       const fields = { title: trimmedTitle, prompt, ...(model ? { model } : {}) };
       const started = await (startRequest ? startRequest(fields) : startDraftSession(project.key, task.id, fields));
       if (!mountedRef.current) return;
+      if (!started) {
+        setStarting(false);
+        return;
+      }
       onStarted(started, prompt.trim());
     } catch (failure) {
       if (mountedRef.current) {
@@ -527,6 +586,7 @@ export function DraftTaskEditor({
               disabled={busy}
               onChange={(event) => {
                 const next = event.target.value;
+                fieldsRef.current = { title: next, prompt, model };
                 setTitle(next);
                 scheduleSave(next, prompt, model);
               }}
@@ -544,6 +604,7 @@ export function DraftTaskEditor({
               disabled={busy}
               onChange={(event) => {
                 const next = event.target.value;
+                fieldsRef.current = { title, prompt: next, model };
                 setPrompt(next);
                 scheduleSave(title, next, model);
               }}
@@ -565,6 +626,7 @@ export function DraftTaskEditor({
                   disabled={busy}
                   placement="up"
                   onSelect={(nextModel) => {
+                    fieldsRef.current = { title, prompt, model: nextModel };
                     setModel(nextModel);
                     void flushSave(title, prompt, nextModel);
                   }}

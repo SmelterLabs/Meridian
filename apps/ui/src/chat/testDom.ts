@@ -26,6 +26,7 @@ export class TestNode extends EventTarget {
   focused = false;
   scrolledIntoView = false;
   rectHeight = 240;
+  private spacePressed = false;
 
   get selected(): boolean {
     return this._selected;
@@ -135,6 +136,14 @@ export class TestNode extends EventTarget {
     this.ownerDocument.activeElement = this;
   }
 
+  blur() {
+    this.focused = false;
+    this.spacePressed = false;
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
   scrollIntoView() {
     this.scrolledIntoView = true;
   }
@@ -171,6 +180,9 @@ export class TestNode extends EventTarget {
   }
 
   dispatchEvent(event: Event): boolean {
+    if (event.type === "click" && this.tagName === "BUTTON" && this.disabled) {
+      return false;
+    }
     let current: TestNode | null = this;
     const origTarget = Object.getOwnPropertyDescriptor(event, "target");
     if (!origTarget) {
@@ -179,12 +191,35 @@ export class TestNode extends EventTarget {
     while (current) {
       Object.defineProperty(event, "currentTarget", { configurable: true, value: current });
       super.dispatchEvent.call(current, event);
-      if (!event.bubbles) break;
+      if (!event.bubbles || event.cancelBubble) break;
       current = current.parentNode;
     }
-    if (event.bubbles) {
+    if (event.bubbles && !event.cancelBubble) {
       Object.defineProperty(event, "currentTarget", { configurable: true, value: this.ownerDocument });
       this.ownerDocument.dispatchEvent(event);
+    }
+    // Model native HTML <button> keyboard activation: Enter activates on non-prevented keydown;
+    // Space activates on non-prevented keyup only after a non-prevented keydown on the same focused button.
+    if (this.tagName === "BUTTON") {
+      const key = (event as { key?: string }).key;
+      const isSpace = key === " " || key === "Spacebar";
+      if (event.type === "keydown") {
+        if (!event.defaultPrevented && !this.disabled && this.ownerDocument.activeElement === this) {
+          if (key === "Enter") {
+            this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+          } else if (isSpace) {
+            this.spacePressed = true;
+          }
+        } else if (isSpace) {
+          this.spacePressed = false;
+        }
+      } else if (event.type === "keyup" && isSpace) {
+        const wasPressed = this.spacePressed;
+        this.spacePressed = false;
+        if (wasPressed && !event.defaultPrevented && !this.disabled && this.ownerDocument.activeElement === this) {
+          this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+        }
+      }
     }
     return !event.defaultPrevented;
   }

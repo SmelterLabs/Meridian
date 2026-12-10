@@ -30,7 +30,7 @@ import {
 } from "./projectChatAttention";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
-import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews } from "./ChatComposer";
+import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
@@ -153,7 +153,10 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [draftProjectKey, setDraftProjectKey] = useState<string | null>(null);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const draftStartRef = useRef<string | null>(null);
+  const [startingDrafts, setStartingDrafts] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingDraftStartsRef = useRef<Map<string, { projectKey: string; row: ChatSessionSummary }>>(new Map());
+  const openDraftEditorRef = useRef<{ key: string; handle: OpenDraftStartHandle } | null>(null);
+  const refreshSeqRef = useRef(0);
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
@@ -253,6 +256,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }, [attempt, selectTask]);
 
   const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
+    const seq = ++refreshSeqRef.current;
     const entries = await Promise.all(list.map(async (proj) => {
       try {
         const rows = await listChatSessions(proj.key, signal);
@@ -261,11 +265,26 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return null;
       }
     }));
-    if (signal?.aborted) return;
+    if (signal?.aborted || seq !== refreshSeqRef.current) return;
     setSessionsByProject((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
-        if (entry) next[entry[0]] = entry[1];
+        if (!entry) continue;
+        const [projKey, polledRows] = entry;
+        const prevRows = prev[projKey] ?? [];
+        let merged = polledRows;
+        for (const pending of pendingDraftStartsRef.current.values()) {
+          if (pending.projectKey !== projKey) continue;
+          if (merged.some((r) => r.id === pending.row.id)) continue;
+          const existingIdx = prevRows.findIndex((r) => r.id === pending.row.id);
+          const retained = existingIdx >= 0 ? prevRows[existingIdx]! : pending.row;
+          if (merged === polledRows) merged = polledRows.slice();
+          const insertAt = existingIdx >= 0 && existingIdx <= merged.length
+            ? existingIdx
+            : merged.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
+          merged.splice(Math.min(insertAt, merged.length), 0, retained);
+        }
+        next[projKey] = merged;
       }
       return next;
     });
@@ -507,13 +526,27 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
   }
 
+  const activeDraftEditorKey = draftProjectKey === null && activeProject && currentTask?.draft
+    ? `${activeProject.key}\u0000${currentTask.id}`
+    : null;
+  const registerOpenDraftStartHandle = useCallback((handle: OpenDraftStartHandle | null) => {
+    if (!activeDraftEditorKey) return;
+    if (handle) openDraftEditorRef.current = { key: activeDraftEditorKey, handle };
+    else if (openDraftEditorRef.current?.key === activeDraftEditorKey) openDraftEditorRef.current = null;
+  }, [activeDraftEditorKey]);
+
   /** `select: false` leaves the view where it is: a draft started from its sidebar row must not pull the user out of
    *  the task they are reading. A draft that was open simply becomes its conversation, since its row is no longer a draft. */
   function handleDraftStarted(proj: RegisteredProject, started: ChatSessionSummary, sentPrompt: string, opts: { select?: boolean } = {}) {
+    refreshSeqRef.current++;
     setSessionsByProject((prev) => {
       const rows = prev[proj.key];
       if (!rows) return prev;
-      return { ...prev, [proj.key]: rows.map((row) => row.id === started.id ? started : row) };
+      if (rows.some((row) => row.id === started.id)) {
+        return { ...prev, [proj.key]: rows.map((row) => row.id === started.id ? started : row) };
+      }
+      const insertAt = rows.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
+      return { ...prev, [proj.key]: [...rows.slice(0, insertAt), started, ...rows.slice(insertAt)] };
     });
     if (sentPrompt.trim()) {
       setFirstMessage({ key: `${proj.key}\u0000${started.id}`, text: sentPrompt.trim(), attachments: [] });
@@ -523,31 +556,67 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }
 
   /** The one request that turns a draft into a running task, whichever control asked: the draft editor's Start task or
-   *  the pencil on the draft's sidebar row. It marks the workspace busy for that draft, so each control disables the other. */
+   *  the pencil on the draft's sidebar row. Pending starts are tracked per draft so overlapping starts cannot clear
+   *  each other's double-click guard, and session polls retain pending drafts while the Bridge hides `creating` rows. */
   async function requestDraftStart(
     proj: RegisteredProject,
-    sessionId: string,
-    fields: { title?: string; prompt?: string; model?: string } = {},
-  ): Promise<ChatSessionSummary> {
-    const key = draftStartBusyKey(proj.key, sessionId);
-    draftStartRef.current = key;
-    setBusy(key);
+    row: ChatSessionSummary,
+    fields?: { title?: string; prompt?: string; model?: string },
+  ): Promise<{ started: ChatSessionSummary; sentPrompt: string } | null> {
+    const key = draftStartBusyKey(proj.key, row.id);
+    if (pendingDraftStartsRef.current.has(key)) return null;
+    pendingDraftStartsRef.current.set(key, { projectKey: proj.key, row });
+    setStartingDrafts((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+    let succeeded = false;
     try {
-      return await startDraftSession(proj.key, sessionId, fields);
+      let effectiveFields: { title?: string; prompt?: string; model?: string };
+      let sentPrompt = fields?.prompt ?? row.draftPrompt ?? "";
+      const openEditor = openDraftEditorRef.current;
+      if (openEditor && openEditor.key === `${proj.key}\u0000${row.id}`) {
+        const preparedOrPromise = openEditor.handle.prepareForStart();
+        const prepared = "then" in preparedOrPromise ? await preparedOrPromise : preparedOrPromise;
+        if (!prepared.ok) throw new Error(prepared.error);
+        effectiveFields = fields ?? prepared.fields;
+        sentPrompt = effectiveFields.prompt ?? prepared.fields.prompt;
+      } else {
+        effectiveFields = fields ?? (row.model ? { model: row.model } : {});
+      }
+      const started = await startDraftSession(proj.key, row.id, effectiveFields);
+      succeeded = true;
+      return { started, sentPrompt };
     } finally {
-      draftStartRef.current = null;
-      setBusy(null);
+      pendingDraftStartsRef.current.delete(key);
+      setStartingDrafts((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+      if (!succeeded) {
+        refreshSeqRef.current++;
+        setSessionsByProject((prev) => {
+          const rows = prev[proj.key];
+          if (!rows || rows.some((item) => item.id === row.id)) return prev;
+          const insertAt = rows.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
+          return { ...prev, [proj.key]: [...rows.slice(0, insertAt), row, ...rows.slice(insertAt)] };
+        });
+      }
     }
   }
 
-  /** Starts a draft from its sidebar row with what was last saved for it (no fields sent, so the Bridge uses its own copy). */
+  /** Starts a draft from its sidebar row: uses the open editor's current edits when open (awaiting any in-flight save),
+   *  otherwise sends the draft's saved model explicitly so the Bridge rejects unavailable models instead of falling back. */
   async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
-    // The ref catches a second click that arrives before the busy state has rendered.
-    if (!row.draft || busy || draftStartRef.current) return;
+    if (!row.draft || busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
     setError(null);
     try {
-      const started = await requestDraftStart(proj, row.id);
-      handleDraftStarted(proj, started, row.draftPrompt ?? "", { select: false });
+      const result = await requestDraftStart(proj, row);
+      if (!result) return;
+      handleDraftStarted(proj, result.started, result.sentPrompt, { select: false });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
     }
@@ -624,7 +693,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }
 
   async function closeTask(proj: RegisteredProject, row: ChatSessionSummary) {
-    if (busy) return;
+    if (busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
     try {
       const closed = await closeTaskAsking(confirm, proj.key, row, () => {
         setBusy(`${proj.key}:${row.id}`);
@@ -875,6 +944,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         activeProjectChatKey={activeProjectChatKey}
         draftProjectKey={draftProjectKey}
         busy={busy}
+        startingDrafts={startingDrafts}
         error={error}
         sidebarWidth={sidebarWidth}
         chatAttention={chatAttention}
@@ -917,8 +987,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           models={models}
           onUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           onStarted={(started, sentPrompt) => handleDraftStarted(activeProject, started, sentPrompt)}
-          startRequest={(fields) => requestDraftStart(activeProject, currentTask.id, fields)}
-          startingElsewhere={busy === draftStartBusyKey(activeProject.key, currentTask.id)}
+          startRequest={async (fields) => {
+            const result = await requestDraftStart(activeProject, currentTask, fields);
+            return result?.started ?? null;
+          }}
+          startingElsewhere={startingDrafts.has(draftStartBusyKey(activeProject.key, currentTask.id))}
+          onRegisterStartHandle={registerOpenDraftStartHandle}
           onDeleted={() => handleDraftDeleted(activeProject, currentTask.id)}
           headerActions={(
             <button
