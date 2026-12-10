@@ -1,0 +1,281 @@
+import { describe, expect, it } from "vitest";
+import {
+  REVIEW_NEXT_ACTIONS,
+  recommendNextAction,
+  type RecommendationReviewState,
+  type RecommendationState,
+} from "../../../shared/review-recommendation.js";
+
+/** A task with commits, no pull request, nothing in flight. */
+function state(overrides: Partial<RecommendationState> = {}): RecommendationState {
+  return { commits: 2, pr: null, review: null, ...overrides };
+}
+
+function review(overrides: Partial<RecommendationReviewState> = {}): RecommendationReviewState {
+  return { status: "completed", verdict: "approve", blockerCount: 0, warningCount: 0, nitCount: 0, stale: false, ...overrides };
+}
+
+const openPr = { state: "open" as const };
+const conflictedPr = { state: "open" as const, conflicted: true };
+
+describe("recommendNextAction: the deterministic rule for every state", () => {
+  it("shows nothing when there is nothing to decide", () => {
+    // No commits yet: every decision button is off.
+    expect(recommendNextAction(state({ commits: 0 }))).toBeNull();
+    // A review is running.
+    expect(recommendNextAction(state({ review: review({ status: "running", verdict: null }) }))).toBeNull();
+    // Already merged, by pull request state or by the task's own flag.
+    expect(recommendNextAction(state({ merged: true, review: review() }))).toBeNull();
+    expect(recommendNextAction(state({ pr: { state: "merged" }, review: review() }))).toBeNull();
+    // A task turn, a merge or a conflict resolution is in flight.
+    expect(recommendNextAction(state({ taskRunning: true }))).toBeNull();
+    expect(recommendNextAction(state({ merging: true, review: review() }))).toBeNull();
+    expect(recommendNextAction(state({ resolvingConflicts: true, pr: conflictedPr }))).toBeNull();
+    // Findings were sent and the task has not answered: the next move is the task's.
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 1, sentBack: true }),
+    }))).toBeNull();
+  });
+
+  it("never reviewed: Run review", () => {
+    expect(recommendNextAction(state())).toEqual({
+      action: "run_review",
+      reason: "This task has changes that have never been reviewed.",
+      source: "rule",
+    });
+    // The same with an open, mergeable pull request.
+    expect(recommendNextAction(state({ pr: openPr }))?.action).toBe("run_review");
+  });
+
+  it("approved and up to date with main: Ship & Merge", () => {
+    expect(recommendNextAction(state({ review: review(), behindCount: 0 }))).toEqual({
+      action: "ship_merge",
+      reason: "The review approved and the branch is up to date with main.",
+      source: "rule",
+    });
+    // Unknown distance from main: the sentence claims nothing about it.
+    expect(recommendNextAction(state({ review: review() }))?.reason).toBe("The review approved.");
+    // A base branch other than main is named as it is.
+    expect(recommendNextAction(state({ review: review(), behindCount: 0, baseBranch: "develop" }))?.reason)
+      .toBe("The review approved and the branch is up to date with develop.");
+  });
+
+  it("approved with only nits: Ship & Merge, and says so", () => {
+    expect(recommendNextAction(state({ review: review({ nitCount: 2 }), behindCount: 0 }))).toMatchObject({
+      action: "ship_merge",
+      reason: "The review approved with only minor notes and the branch is up to date with main.",
+    });
+  });
+
+  it("an incomplete or comment-only review with nothing to fix: Re-review, never Ship & Merge", () => {
+    expect(recommendNextAction(state({ review: review({ verdict: "comment" }), behindCount: 0 }))).toEqual({
+      action: "re_review",
+      reason: "The last review could not be completed, so these changes still need a full check.",
+      source: "rule",
+    });
+    expect(recommendNextAction(state({ review: review({ verdict: null }), behindCount: 0 }))).toEqual({
+      action: "re_review",
+      reason: "The last review could not be completed, so these changes still need a full check.",
+      source: "rule",
+    });
+    // Even if a stored suggestion asked to merge, an incomplete review must be re-reviewed.
+    expect(recommendNextAction(state({
+      review: review({
+        verdict: "comment",
+        recommendation: { action: "ship_merge", reason: "Looks fine." },
+      }),
+      behindCount: 0,
+    }))?.action).toBe("re_review");
+  });
+
+  it("behind main but cleanly syncable: still Ship & Merge, and says the merge catches it up", () => {
+    expect(recommendNextAction(state({ review: review(), behindCount: 3 }))).toMatchObject({
+      action: "ship_merge",
+      reason: "The review approved. Merging brings in newer work from main first.",
+      source: "rule",
+    });
+    // Overrides a saved reviewer reason claiming the branch is up to date.
+    expect(recommendNextAction(state({
+      review: review({
+        recommendation: { action: "ship_merge", reason: "The branch is up to date with main." },
+      }),
+      behindCount: 2,
+    }))).toEqual({
+      action: "ship_merge",
+      reason: "The review approved. Merging brings in newer work from main first.",
+      source: "rule",
+    });
+  });
+
+  it("changes requested with blockers: Send findings to task, with the count", () => {
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 2, warningCount: 1 }),
+    }))).toEqual({
+      action: "send_findings",
+      reason: "2 blockers need fixing before this can merge.",
+      source: "rule",
+    });
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 1 }),
+    }))?.reason).toBe("1 blocker needs fixing before this can merge.");
+  });
+
+  it("warnings only: Send findings to task", () => {
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", warningCount: 2 }),
+    }))).toMatchObject({ action: "send_findings", reason: "2 warnings are worth fixing before this merges." });
+    expect(recommendNextAction(state({
+      review: review({ verdict: "comment", warningCount: 1 }),
+    }))).toMatchObject({ action: "send_findings", reason: "1 warning is worth fixing before this merges." });
+    // "Changes requested" with no listed finding still has something to send.
+    expect(recommendNextAction(state({ review: review({ verdict: "changes_requested" }) })))
+      .toMatchObject({ action: "send_findings", reason: "The reviewer asked for changes before this merges." });
+  });
+
+  it("the same findings round after round: Send findings, with the owner's decision added", () => {
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 1, repeatedFindings: true }),
+    }))).toMatchObject({
+      action: "send_findings",
+      reason: "The same problems came back after another round, so add your own decision to the message before sending it.",
+    });
+  });
+
+  it("review stale because the code changed: Re-review", () => {
+    expect(recommendNextAction(state({ review: review({ stale: true }) }))).toEqual({
+      action: "re_review",
+      reason: "The code changed since the last approved review.",
+      source: "rule",
+    });
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 1, stale: true }),
+    }))).toMatchObject({ action: "re_review", reason: "The code changed since the last review." });
+  });
+
+  it("review failed, timed out or was stopped: Re-review", () => {
+    expect(recommendNextAction(state({ review: review({ status: "failed", verdict: null }) }))).toMatchObject({
+      action: "re_review",
+      reason: "The last review did not finish, so these changes are still unchecked.",
+    });
+    expect(recommendNextAction(state({ review: review({ status: "canceled", verdict: null }) }))).toMatchObject({
+      action: "re_review",
+      reason: "The last review was stopped before it finished, so these changes are still unchecked.",
+    });
+  });
+
+  it("after findings were sent back: Re-review once the task has answered", () => {
+    const sent = { verdict: "changes_requested" as const, blockerCount: 1, sentBack: true };
+    expect(recommendNextAction(state({ review: review({ ...sent, stale: true }) }))).toMatchObject({
+      action: "re_review",
+      reason: "The task changed its work after the findings were sent back, and the new version has not been checked.",
+    });
+    expect(recommendNextAction(state({
+      review: review(sent), hasUncommitted: true, repliedAfterSendBack: true,
+    }))?.action).toBe("re_review");
+    expect(recommendNextAction(state({ review: review(sent), repliedAfterSendBack: true }))).toMatchObject({
+      action: "re_review",
+      reason: "The task answered the findings without changing any code, so a fresh review settles whether they still stand.",
+    });
+  });
+
+  it("merge conflict with main: Resolve conflicts, ahead of a review or a merge", () => {
+    const expected = {
+      action: "resolve_conflicts",
+      reason: "This task's changes clash with main, and it cannot merge until that is sorted out.",
+      source: "rule",
+    };
+    expect(recommendNextAction(state({ pr: conflictedPr }))).toEqual(expected);
+    expect(recommendNextAction(state({ pr: conflictedPr, review: review() }))).toEqual(expected);
+    expect(recommendNextAction(state({ pr: conflictedPr, review: review({ stale: true }) }))).toEqual(expected);
+    expect(recommendNextAction(state({ pr: conflictedPr, review: review({ status: "failed", verdict: null }) })))
+      .toEqual(expected);
+  });
+
+  it("a conflict and unsent findings: the findings go first, while they can still be sent", () => {
+    expect(recommendNextAction(state({
+      pr: conflictedPr,
+      review: review({ verdict: "changes_requested", blockerCount: 1 }),
+    }))?.action).toBe("send_findings");
+  });
+
+  it("local unresolved conflicts before opening a PR: never recommends Ship & Merge", () => {
+    expect(recommendNextAction(state({
+      hasLocalConflicts: true,
+      review: review({ recommendation: { action: "ship_merge", reason: "Looks good." } }),
+      behindCount: 0,
+    }))).toEqual({
+      action: "resolve_conflicts",
+      reason: "This task's copy has unresolved merge conflicts; ask the task in chat to finish resolving them before merging.",
+      source: "rule",
+      blocked: true,
+    });
+  });
+
+  it("no reviewer model available: marks review actions blocked and explains what is needed", () => {
+    expect(recommendNextAction(state({ reviewerAvailable: false }))).toEqual({
+      action: "run_review",
+      reason: "Make a reviewer model available in Settings before reviewing these changes.",
+      source: "rule",
+      blocked: true,
+    });
+    expect(recommendNextAction(state({
+      review: review({ stale: true }),
+      reviewerAvailable: false,
+    }))).toEqual({
+      action: "re_review",
+      reason: "Make a reviewer model available in Settings before re-reviewing these changes.",
+      source: "rule",
+      blocked: true,
+    });
+    // Non-review actions (like Ship & Merge on an approved review) are unaffected.
+    expect(recommendNextAction(state({ review: review(), behindCount: 0, reviewerAvailable: false }))).toEqual({
+      action: "ship_merge",
+      reason: "The review approved and the branch is up to date with main.",
+      source: "rule",
+    });
+  });
+
+  it("only ever names a real button, in one sentence with no identifiers", () => {
+    const reviews: (RecommendationReviewState | null)[] = [
+      null,
+      review(),
+      review({ nitCount: 1 }),
+      review({ verdict: "comment" }),
+      review({ verdict: "changes_requested", blockerCount: 1 }),
+      review({ verdict: "changes_requested", warningCount: 1 }),
+      review({ stale: true }),
+      review({ status: "failed", verdict: null }),
+      review({ status: "canceled", verdict: null }),
+      review({ verdict: "changes_requested", blockerCount: 1, sentBack: true, stale: true }),
+    ];
+    const prs = [null, openPr, conflictedPr];
+    for (const r of reviews) {
+      for (const pr of prs) {
+        for (const behindCount of [undefined, 0, 4]) {
+          for (const hasLocalConflicts of [false, true]) {
+            for (const reviewerAvailable of [true, false]) {
+              const got = recommendNextAction(state({ review: r, pr, behindCount, hasLocalConflicts, reviewerAvailable }));
+              expect(got).not.toBeNull();
+              expect(REVIEW_NEXT_ACTIONS).toContain(got!.action);
+              expect(got!.reason).toMatch(/^[A-Z0-9].*\.$/);
+              expect(got!.reason).not.toMatch(/[`\n]|[0-9a-f]{7,}/);
+              expect(got!.reason.length).toBeLessThanOrEqual(150);
+              // The state never contradicts the advice.
+              if (got!.action === "ship_merge") {
+                expect(r?.status).toBe("completed");
+                expect(r?.verdict).toBe("approve");
+                expect(r?.stale ?? false).toBe(false);
+                expect(r?.blockerCount ?? 0).toBe(0);
+                expect(pr === conflictedPr).toBe(false);
+                expect(hasLocalConflicts).toBe(false);
+              }
+              if ((got!.action === "run_review" || got!.action === "re_review") && !reviewerAvailable) {
+                expect(got!.blocked).toBe(true);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+});

@@ -34,6 +34,7 @@ import {
   subscribeReducedMotion,
   type ShownImage,
 } from "./chatShared";
+import { RecommendationLine, type ShownRecommendation } from "./reviewRecommendation";
 import {
   ImageLightbox,
   MessageRow,
@@ -191,6 +192,7 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
   const latest = snapshot?.latest;
   if (!latest) return null;
   const counts = countActionableFindings(latest.findings);
+  const repeatedFindings = detectReviewDeadlock(snapshot.history) !== null;
   return {
     id: latest.id,
     commitSha: latest.commitSha,
@@ -200,6 +202,9 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
     findingCount: counts.actionableCount,
     blockerCount: counts.blockerCount,
     warningCount: counts.warningCount,
+    nitCount: counts.nitCount,
+    ...(latest.status === "completed" && latest.recommendation ? { recommendation: latest.recommendation } : {}),
+    ...(repeatedFindings ? { repeatedFindings: true } : {}),
     round: runRoundNumber(latest, snapshot.history, 0),
     stale: Boolean(snapshot.stale),
     ...(snapshot.syncedWithBase ? { syncedWithBase: true } : {}),
@@ -862,12 +867,18 @@ export interface TaskReviewPanelProps {
   readonly task: ChatSessionSummary;
   readonly merged?: boolean;
   readonly hasUncommitted?: boolean;
+  /** The task's one recommended next action, computed by the drawer from the whole task state.
+   *  Shown above this panel's buttons when `showRecommendation` is true; the button it names gets a quiet emphasis. */
+  readonly recommendation?: ShownRecommendation | null | undefined;
+  /** Whether to render the recommendation line inside this panel (defaults to true). */
+  readonly showRecommendation?: boolean | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
   readonly onSendFindings?: ((formattedText: string, reviewId?: string) => void) | undefined;
   /** When true, the host composer calls `/project-chat/review/send-back` only when the message is actually sent. */
   readonly deferSendBackUntilSent?: boolean;
   readonly onSummaryChange?: ((summary: TaskReviewSummary | null) => void) | undefined;
   readonly onSummaryRelease?: (() => void) | undefined;
+  readonly onReviewerAvailableChange?: ((available: boolean) => void) | undefined;
 }
 
 export function TaskReviewPanel({
@@ -876,11 +887,14 @@ export function TaskReviewPanel({
   task,
   merged,
   hasUncommitted = false,
+  recommendation = null,
+  showRecommendation = true,
   availableModels = [],
   onSendFindings,
   deferSendBackUntilSent = false,
   onSummaryChange,
   onSummaryRelease,
+  onReviewerAvailableChange,
 }: TaskReviewPanelProps) {
   const [snapshot, setSnapshot] = useState<TaskReviewSnapshot | null>(null);
   const [verifyUiByDefault, setVerifyUiByDefault] = useState(false);
@@ -1050,6 +1064,9 @@ export function TaskReviewPanel({
   );
 
   const effectiveModel = selectedModelOverride ?? snapshot?.suggestedModel ?? modelOptions[0]?.id ?? "";
+  useEffect(() => {
+    onReviewerAvailableChange?.(Boolean(effectiveModel));
+  }, [effectiveModel, onReviewerAvailableChange]);
   const suggestedEffort: TaskReviewEffort = snapshot?.suggestedEffort === "deep" ? "deep" : "standard";
   const effectiveEffort: TaskReviewEffort = effortOverride ?? suggestedEffort;
   const defaultVerifyUi = Boolean(snapshot?.uiFilesTouched && verifyUiByDefault);
@@ -1368,9 +1385,19 @@ export function TaskReviewPanel({
     ? (selectedCounts.blockerCount > 0 ? "danger" : selectedCounts.warningCount > 0 ? "warn" : "neutral")
     : undefined;
   const isRunBtnPrimary = !lifecycle;
+  // Which of this panel's buttons the recommendation names. One button at most carries the mark:
+  // the banner's when it shows one, otherwise the control's own.
+  const recommendsReview = Boolean(
+    !recommendation?.blocked && (recommendation?.action === "run_review" || recommendation?.action === "re_review"),
+  );
+  const recommendsSend = Boolean(!recommendation?.blocked && recommendation?.action === "send_findings");
+  const bannerShowsSend = Boolean(
+    lifecycle?.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt,
+  );
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
+      {showRecommendation && <RecommendationLine recommendation={recommendation} />}
       {/* Top Review Lifecycle Banner */}
       {lifecycle && (
         <section
@@ -1420,6 +1447,7 @@ export function TaskReviewPanel({
                 className="project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"
                 data-testid="review-stale-rerun-btn"
                 data-prominence="primary"
+                data-recommended={recommendsReview && canStart ? "true" : undefined}
                 disabled={!canStart}
                 title={disabledReason ?? undefined}
                 onClick={() => void handleStart()}
@@ -1435,6 +1463,7 @@ export function TaskReviewPanel({
                   : "project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"}
                 data-testid="review-lifecycle-send-back-btn"
                 data-prominence={isDeadlocked ? "secondary" : "primary"}
+                data-recommended={recommendsSend ? "true" : undefined}
                 disabled={sendingBack}
                 onClick={() => void handleSendBack(latestRun)}
               >
@@ -1640,6 +1669,7 @@ export function TaskReviewPanel({
                 : "project-chat-pill-btn task-review-run-btn task-review-run-btn-secondary"}
               data-testid="review-run-btn"
               data-prominence={isRunBtnPrimary ? "primary" : "secondary"}
+              data-recommended={recommendsReview && !lifecycle?.showRerun && canStart ? "true" : undefined}
               disabled={!canStart}
               title={disabledReason ?? rerunUnchangedWarning ?? undefined}
               onClick={() => void handleStart()}
@@ -2057,6 +2087,7 @@ export function TaskReviewPanel({
                       className={sendBtnClass}
                       data-testid="review-send-findings-btn"
                       data-prominence={sendDemoted ? "secondary" : "primary"}
+                      data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !selectedRun.sentBackAt && !sendSuperseded ? "true" : undefined}
                       data-sent-back={selectedRun.sentBackAt ? "true" : undefined}
                       data-superseded-send={sendSuperseded ? "true" : undefined}
                       disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded || sendingBack}

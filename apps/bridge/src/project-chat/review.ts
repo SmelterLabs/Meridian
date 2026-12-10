@@ -20,6 +20,11 @@ import type {
   TaskReviewSummary,
   TaskReviewVerdict,
 } from "../../../../shared/contracts/review.js";
+import {
+  normalizeReviewerRecommendation,
+  reviewerRecommendationAllowed,
+  type ReviewerRecommendation,
+} from "../../../../shared/review-recommendation.js";
 import type { AccountId } from "../account-types.js";
 import { isTaskMerged, ProjectChatError } from "../project-chat.js";
 import {
@@ -728,6 +733,8 @@ export interface ParsedReviewVerdict {
   changeGroups?: TaskReviewChangeGroup[];
   uiVerified?: boolean;
   uiChecks?: string[];
+  /** The reviewer's suggested next action, kept only when valid and consistent with its findings. */
+  recommendation?: ReviewerRecommendation;
 }
 
 const VALID_VERDICTS = new Set<TaskReviewVerdict>(["approve", "changes_requested", "comment"]);
@@ -829,6 +836,14 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
       .filter((item): item is TaskReviewChangeGroup => item !== null)
       .slice(0, MAX_CHANGE_GROUPS);
     if (groups.length > 0) result.changeGroups = groups;
+  }
+  const recommendation = normalizeReviewerRecommendation(obj.recommendation);
+  if (recommendation && reviewerRecommendationAllowed(recommendation.action, {
+    verdict,
+    blockerCount: findings.filter((f) => f.severity === "blocker").length,
+    warningCount: findings.filter((f) => f.severity === "warning").length,
+  })) {
+    result.recommendation = recommendation;
   }
   if (typeof obj.uiVerified === "boolean") result.uiVerified = obj.uiVerified;
   if (Array.isArray(obj.uiChecks)) {
@@ -1097,6 +1112,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "",
     "### Required Final Output",
     "Include `riskLevel` (`low`, `medium`, or `high`) and 2–5 plain-English `changeGroups` so a non-developer can understand what changed without reading the raw diff.",
+    "Include `recommendation`: the one button the task's owner should press next, and one short plain-English sentence saying why, written for someone who is not an engineer (no file names, commit ids or code). Use `ship_merge` when nothing needs fixing before this merges, and `send_findings` when the author should fix your findings first. Never recommend `ship_merge` with a blocker open.",
     "Finish your reply with a fenced JSON block tagged `meridian-review` matching this exact schema:",
     "```meridian-review",
     JSON.stringify(
@@ -1120,6 +1136,10 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
             detail: "The input or steps that trigger it, what happens, what should happen, and a suggested fix.",
           },
         ],
+        recommendation: {
+          action: "ship_merge | send_findings",
+          reason: "One short plain-English sentence saying why.",
+        },
         ...(opts.verifyUi ? { uiVerified: true, uiChecks: ["Verified flow X with zero console errors"] } : {}),
       },
       null,
@@ -1632,6 +1652,8 @@ interface CachedReviewSummary {
   readonly verdict: TaskReviewVerdict | null;
   readonly blockerCount: number;
   readonly warningCount: number;
+  readonly nitCount: number;
+  readonly recommendation?: ReviewerRecommendation | undefined;
   readonly round: number;
   readonly finishedAt: string | null;
   readonly sentBackAt?: string | undefined;
@@ -1643,10 +1665,18 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
   if (!latest) return null;
   let blockerCount = 0;
   let warningCount = 0;
+  let nitCount = 0;
   for (const finding of latest.findings) {
     if (finding.severity === "blocker") blockerCount += 1;
     else if (finding.severity === "warning") warningCount += 1;
+    else nitCount += 1;
   }
+  // A stored suggestion is checked again on every read: a file written by hand or by an older
+  // build never puts an invalid or contradictory action on the task list.
+  const stored = latest.status === "completed" ? normalizeReviewerRecommendation(latest.recommendation) : null;
+  const recommendation = stored && reviewerRecommendationAllowed(stored.action, {
+    verdict: latest.verdict, blockerCount, warningCount,
+  }) ? stored : null;
   return {
     id: latest.id,
     commitSha: latest.commitSha,
@@ -1657,6 +1687,8 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     verdict: latest.verdict,
     blockerCount,
     warningCount,
+    nitCount,
+    ...(recommendation ? { recommendation } : {}),
     round: latest.round && latest.round > 0 ? latest.round : runs.length,
     finishedAt: latest.finishedAt,
     ...(latest.sentBackAt ? { sentBackAt: latest.sentBackAt } : {}),
@@ -2190,6 +2222,8 @@ export class TaskReviewRunner {
       findingCount: latest.blockerCount + latest.warningCount,
       blockerCount: latest.blockerCount,
       warningCount: latest.warningCount,
+      nitCount: latest.nitCount,
+      ...(latest.recommendation ? { recommendation: latest.recommendation } : {}),
       round: latest.round,
       stale,
       ...(syncedWithBase ? { syncedWithBase: true } : {}),
@@ -2943,6 +2977,7 @@ export class TaskReviewRunner {
         run.summary = parsed.summary;
         run.findings = parsed.findings;
         if (parsed.riskLevel !== undefined) run.riskLevel = parsed.riskLevel;
+        if (parsed.recommendation !== undefined) run.recommendation = parsed.recommendation;
         if (parsed.changeGroups !== undefined) run.changeGroups = parsed.changeGroups;
         if (parsed.uiVerified !== undefined) run.uiVerified = parsed.uiVerified;
         if (parsed.uiChecks !== undefined) run.uiChecks = parsed.uiChecks;
@@ -2978,6 +3013,7 @@ export class TaskReviewRunner {
         if (integrityCheck.violatedReadOnly && finalStatus === "completed") {
           finalStatus = "failed";
           run.verdict = null;
+          delete run.recommendation;
           run.error = run.dirtyWarning;
           this.publish(key, { type: "error", reviewId: run.id, message: run.error });
         }
@@ -3148,6 +3184,9 @@ export class TaskReviewRunner {
         run.summary = revised.summary;
         run.findings = revised.findings;
         if (revised.riskLevel !== undefined) run.riskLevel = revised.riskLevel;
+        // A revised verdict carries its own suggestion, or none: the earlier one no longer applies.
+        if (revised.recommendation !== undefined) run.recommendation = revised.recommendation;
+        else delete run.recommendation;
         if (revised.changeGroups !== undefined) run.changeGroups = revised.changeGroups;
         if (revised.uiVerified !== undefined) run.uiVerified = revised.uiVerified;
         if (revised.uiChecks !== undefined) run.uiChecks = revised.uiChecks;

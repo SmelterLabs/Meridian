@@ -142,11 +142,13 @@ export function RightRailSectionStack({
   storageKey = RIGHT_PANEL_SECTIONS_KEY,
   focusRequest = null,
   reducedMotion = false,
+  onCollapsedChange,
 }: {
   sections: readonly RightRailSectionConfig[];
   storageKey?: string;
   focusRequest?: RightRailFocusRequest | null;
   reducedMotion?: boolean;
+  onCollapsedChange?: ((collapsed: Record<string, boolean>) => void) | undefined;
 }) {
   const baseId = useId();
   const [state, setState] = useState<RightRailSectionsState>(() => readRightPanelSectionsState(storageKey));
@@ -233,6 +235,10 @@ export function RightRailSectionStack({
       document.body.style.cursor = prevCursor;
     };
   }, [draggingKey]);
+
+  useEffect(() => {
+    onCollapsedChange?.(state.collapsed);
+  }, [state.collapsed, onCollapsedChange]);
 
   useEffect(() => {
     return () => {

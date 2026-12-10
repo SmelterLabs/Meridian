@@ -7,11 +7,13 @@ import {
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
+  readRightPanelSectionsState,
   RightRailSectionStack,
   type RightRailFocusRequest,
   type RightRailSectionConfig,
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
+import { RecommendationLine, recommendationSection, recommendForTask } from "./reviewRecommendation";
 import { TaskReviewPanel, describeReviewStatus } from "./TaskReviewPanel";
 import {
   DETAILS_CHAT_MIN_WIDTH, DETAILS_DEFAULT_WIDTH, DETAILS_EXPANDED_WIDTH, DETAILS_MAX_WIDTH,
@@ -91,6 +93,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onClose: () => void;
 }) {
   const [liveReviewBySession, setLiveReviewBySession] = useState<Record<string, TaskReviewSummary | null>>({});
+  const [reviewerAvailableBySession, setReviewerAvailableBySession] = useState<Record<string, boolean>>({});
+  const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(
+    () => readRightPanelSectionsState().collapsed,
+  );
   const [focusRequest, setFocusRequest] = useState<RightRailFocusRequest | null>(null);
   const { confirm: confirmPr, dialog: prConfirmDialog } = useConfirmDialog();
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
@@ -213,6 +219,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         current?.findingCount === summary?.findingCount &&
         current?.blockerCount === summary?.blockerCount &&
         current?.warningCount === summary?.warningCount &&
+        current?.nitCount === summary?.nitCount &&
+        current?.recommendation?.action === summary?.recommendation?.action &&
+        current?.recommendation?.reason === summary?.recommendation?.reason &&
+        current?.repeatedFindings === summary?.repeatedFindings &&
         current?.round === summary?.round &&
         current?.stale === summary?.stale &&
         current?.sentBackAt === summary?.sentBackAt &&
@@ -232,6 +242,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       delete next[sessionKey];
       return next;
     });
+  }, [sessionKey]);
+
+  const handleReviewerAvailableChange = useCallback((available: boolean) => {
+    setReviewerAvailableBySession((prev) => (prev[sessionKey] === available ? prev : { ...prev, [sessionKey]: available }));
   }, [sessionKey]);
 
   const focusReviewSection = useCallback(() => {
@@ -259,6 +273,39 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const prBase = pr?.base || status?.project.branch || "main";
   const progress = task ? taskProgress({ commits: task.commits, pr, landed: task.landed }) : null;
   const canAct = Boolean(task && !task.running && !task.merging && !isMerged) && currentActing === null;
+  const reviewerAvailable = sessionKey in reviewerAvailableBySession
+    ? reviewerAvailableBySession[sessionKey]
+    : models.length > 0;
+  // Advice only: which of this task's buttons to press next. It changes no button's behaviour.
+  const recommendation = task
+    ? recommendForTask({
+      commits: task.commits,
+      taskRunning: task.running,
+      merging: Boolean(task.merging) || currentActing !== null,
+      merged: isMerged,
+      pr,
+      hasLocalConflicts: conflictingFiles.length > 0,
+      reviewerAvailable,
+      resolvingConflicts: Boolean(resolving),
+      baseBranch: prBase,
+      behindCount,
+      hasUncommitted,
+      repliedAfterSendBack,
+      review: effectiveReviewSummary,
+    })
+    : null;
+  const recommendsMerge = recommendation?.action === "ship_merge" && !recommendation.blocked;
+  // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
+  const mergeBtnClass = !recommendation || recommendsMerge
+    ? "project-chat-pill-btn project-chat-pr-primary"
+    : "project-chat-pill-btn";
+  const recSection = recommendation ? recommendationSection(recommendation.action) : null;
+  const prCollapsed = Boolean(sectionCollapsed.pr);
+  const reviewCollapsed = Boolean(sectionCollapsed.review);
+  const prActionsVisible = Boolean(status?.task && progress?.action && progress.action !== "view");
+  const showRecommendationInPr = Boolean(recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
+  const showRecommendationInReview = Boolean(recommendation && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
+  const showRecommendationAtRailTop = Boolean(recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
     if (isMergePrAction(action) && effectiveReviewSummary?.status === "running") {
@@ -527,11 +574,21 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {progress?.action && progress.action !== "view" && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
+              {showRecommendationInPr && (
+                <RecommendationLine recommendation={recommendation} />
+              )}
               {progress?.action && progress.action !== "view" && (
                 <div className="project-chat-pr-actions">
                   {progress.action === "ship" && (
                     <>
-                      <button type="button" className="project-chat-pill-btn project-chat-pr-primary" disabled={!canAct} onClick={() => void act("ship")}>
+                      <button
+                        type="button"
+                        className={mergeBtnClass}
+                        data-testid="pr-ship-btn"
+                        data-recommended={recommendsMerge ? "true" : undefined}
+                        disabled={!canAct}
+                        onClick={() => void act("ship")}
+                      >
                         {label("ship", "Ship & Merge")}
                       </button>
                       <button type="button" className="project-chat-pill-btn" disabled={!canAct} onClick={() => void act("open")}>
@@ -540,12 +597,26 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     </>
                   )}
                   {progress.action === "merge" && (
-                    <button type="button" className="project-chat-pill-btn project-chat-pr-primary" disabled={!canAct} onClick={() => void act("merge")}>
+                    <button
+                      type="button"
+                      className={mergeBtnClass}
+                      data-testid="pr-merge-btn"
+                      data-recommended={recommendsMerge ? "true" : undefined}
+                      disabled={!canAct}
+                      onClick={() => void act("merge")}
+                    >
                       {label("merge", "Merge PR")}
                     </button>
                   )}
                   {progress.action === "resolve" && (
-                    <button type="button" className="project-chat-pill-btn project-chat-pr-danger" disabled={!canAct} onClick={() => void act("resolve")}>
+                    <button
+                      type="button"
+                      className="project-chat-pill-btn project-chat-pr-danger"
+                      data-testid="pr-resolve-btn"
+                      data-recommended={recommendation?.action === "resolve_conflicts" && !recommendation.blocked ? "true" : undefined}
+                      disabled={!canAct}
+                      onClick={() => void act("resolve")}
+                    >
                       {label("resolve", "Resolve conflicts")}
                     </button>
                   )}
@@ -671,11 +742,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           task={task}
           merged={isMerged}
           hasUncommitted={hasUncommitted}
+          recommendation={recommendation}
+          showRecommendation={showRecommendationInReview}
           availableModels={models}
           onSendFindings={onInsertComposerText}
           deferSendBackUntilSent={Boolean(onInsertComposerText)}
           onSummaryChange={handleReviewSummaryChange}
           onSummaryRelease={handleReviewSummaryRelease}
+          onReviewerAvailableChange={handleReviewerAvailableChange}
         />
       ),
     });
@@ -837,11 +911,18 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         {!isWorktreeTask && !status && loading && (
           <p className="project-chat-details-muted project-chat-details-loading" role="status">Loading…</p>
         )}
+        {showRecommendationAtRailTop && (
+          <RecommendationLine
+            recommendation={recommendation}
+            className="project-chat-recommendation-rail-top"
+          />
+        )}
         {sections.length > 0 && (
           <RightRailSectionStack
             sections={sections}
             focusRequest={focusRequest}
             reducedMotion={reducedMotion}
+            onCollapsedChange={setSectionCollapsed}
           />
         )}
       </div>
