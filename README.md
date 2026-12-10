@@ -85,6 +85,24 @@ pnpm --filter @meridian/bridge start
 
 ---
 
+## Use on Your Phone or Tablet (PWA)
+
+Meridian's web UI is a responsive **Progressive Web App (PWA)** — you can use it full-screen from your phone or tablet with no separate mobile app to install or update.
+
+1. **Connect your devices with [Tailscale](https://tailscale.com)** (free for personal use) on both your computer and your phone/tablet.
+2. **Expose Meridian privately to your tailnet** with one command on your computer:
+   ```bash
+   tailscale serve --bg http://127.0.0.1:8740
+   ```
+   Then set `MERIDIAN_BRIDGE_SERVED_ORIGIN` to the HTTPS URL Tailscale prints (for example `https://my-laptop.tailnet.ts.net`) and restart the Bridge so it trusts your private HTTPS origin.
+3. **Add to your Home Screen:**
+   - **Android (Chrome):** Open your Tailscale URL → tap **⋮ → Add to Home screen → Install**.
+   - **iPhone / iPad (Safari):** Open your Tailscale URL → tap **Share → Add to Home Screen**.
+
+Because the phone/tablet app loads straight from your computer's Bridge, it **updates automatically** every time you update Meridian on your computer.
+
+---
+
 ## Staying Up to Date
 
 Open **Settings → Updates** to choose your update channel:
