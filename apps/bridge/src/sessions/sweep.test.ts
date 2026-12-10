@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSeatDiagnostics } from "../features/seat-diagnostics.js";
 import { ProjectChat } from "../project-chat.js";
+import { TaskDiskMonitor } from "../task-disk.js";
 import { createWorkerActivityStore } from "../worker-activity.js";
 import { TaskWorktreeSweeper } from "./sweep.js";
 import { runGit, type GitRunner, type ProcessCheckResult, type ProcessInFolder } from "./worktree.js";
@@ -525,7 +526,122 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     );
     expect(handledPost).toBe(true);
     expect(statusCode).toBe(200);
-    expect(JSON.parse(body)).toMatchObject({ ok: true, reconciliation: fakeReport });
+    expect(JSON.parse(body)).toMatchObject({
+      ok: true,
+      removedCount: 0,
+      prunedCount: 0,
+      freedBytes: 0,
+      skipped: [],
+      reconciliation: fakeReport,
+    });
+  });
+
+  it("POST /diagnostics/sweep-tasks returns structured counts, freedBytes, skipped entries, and refreshes task-disk snapshot", async () => {
+    const projectDir = join(taskHome, "demo");
+    const removedDir = join(projectDir, "done-task-1");
+    const activeDir = join(projectDir, "active-task-2");
+    mkdirSync(removedDir, { recursive: true });
+    mkdirSync(activeDir, { recursive: true });
+    writeFileSync(join(removedDir, "artifact.bin"), "x".repeat(4000));
+    writeFileSync(join(activeDir, "keep.bin"), "y".repeat(1500));
+
+    let freeBlocks = 140; // 86% used before sweep
+    const monitor = new TaskDiskMonitor({
+      taskHome,
+      statfsFn: async () => ({ bsize: 1000, blocks: 1000, bavail: freeBlocks }),
+    });
+    // Prime the cached task-disk snapshot before sweep.
+    const beforeDisk = await monitor.getSnapshot({ awaitScan: true });
+    expect(beforeDisk.totalCopies).toBe(2);
+    expect(beforeDisk.totalTaskBytes).toBe(5500);
+    expect(beforeDisk.drive?.usedPercent).toBe(86);
+
+    const makeRes = () => {
+      let statusCode = 0;
+      let body = "";
+      const obj = {
+        headersSent: false,
+        writableEnded: false,
+        setHeader() {},
+        writeHead(code: number) { statusCode = code; return this; },
+        end(chunk?: string) { if (chunk) body += chunk; obj.writableEnded = true; },
+      };
+      return {
+        res: obj as unknown as ServerResponse,
+        result: () => ({ statusCode, json: JSON.parse(body) as Record<string, unknown> }),
+      };
+    };
+
+    const feature = createSeatDiagnostics(
+      {
+        options: { taskDiskMonitor: monitor } as never,
+        config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
+        token: "t",
+        termhostOrigin: "http://127.0.0.1:8750",
+        log: () => {},
+        requireAuth: () => true,
+        originInput: () => ({} as never),
+        isClosing: () => false,
+      },
+      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
+      createWorkerActivityStore(dataDir),
+      async () => ({
+        sweptTasks: 1,
+        prunedDirs: 2,
+        reclaimedBytes: 0,
+        skippedInUse: 0,
+        skippedActive: 1,
+        errors: [],
+      }),
+      async () => {
+        rmSync(removedDir, { recursive: true, force: true });
+        freeBlocks = 144; // +4000 bytes freed on drive
+        return {
+          startedAt: "2026-12-09T12:00:00Z",
+          finishedAt: "2026-12-09T12:00:01Z",
+          projectsScanned: 1,
+          cleaned: [{ project: "demo", folder: removedDir, kind: "landed-leftover", branch: "task/done-1" }],
+          skipped: [{ project: "demo", folder: activeDir, reason: "uncommitted changes (app.ts)" }],
+        };
+      },
+    );
+
+    const sweepCall = makeRes();
+    await feature.handle(
+      Object.assign(Readable.from([]), { headers: {} }) as unknown as IncomingMessage,
+      sweepCall.res,
+      { method: "POST", path: "/diagnostics/sweep-tasks", url: new URL("http://127.0.0.1/diagnostics/sweep-tasks") },
+    );
+    const { statusCode, json } = sweepCall.result();
+    expect(statusCode).toBe(200);
+    expect(json).toMatchObject({
+      ok: true,
+      removedCount: 1,
+      prunedCount: 2,
+      freedBytes: 4000,
+      reclaimedBytes: 4000,
+      skipped: [{ project: "demo", folder: activeDir, reason: "uncommitted changes (app.ts)" }],
+      disk: {
+        totalCopies: 1,
+        totalTaskBytes: 1500,
+        refreshing: false,
+      },
+    });
+    expect((json.disk as { drive: { usedPercent: number } }).drive.usedPercent).toBe(85.6);
+
+    // Subsequent GET /diagnostics/task-disk?driveOnly=1 serves the refreshed cached snapshot immediately.
+    const diskCall = makeRes();
+    await feature.handle(
+      {} as IncomingMessage,
+      diskCall.res,
+      { method: "GET", path: "/diagnostics/task-disk", url: new URL("http://127.0.0.1/diagnostics/task-disk?driveOnly=1") },
+    );
+    expect(diskCall.result().statusCode).toBe(200);
+    expect(diskCall.result().json).toMatchObject({
+      totalCopies: 1,
+      totalTaskBytes: 1500,
+      refreshing: false,
+    });
   });
 
   it("retries cleanup for pr.state === 'merged' && !landed tasks once blocking processes exit and rotates capped open-PR checks", async () => {

@@ -57,7 +57,7 @@ export function ProjectsSettings({
   const [creating, setCreating] = useState(false);
   const [rosterFolder, setRosterFolder] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
-  const { data: taskDisk, reload: reloadTaskDisk } = useTaskDisk();
+  const { data: taskDisk, reload: reloadTaskDisk, applyDisk: applyTaskDisk } = useTaskDisk();
   const [sweepingDisk, setSweepingDisk] = useState(false);
   const [diskSweepStatus, setDiskSweepStatus] = useState<{ projectKey: string; tone: "ok" | "error"; text: string } | null>(null);
   const dragSource = useRef<string | null>(null);
@@ -75,13 +75,18 @@ export function ProjectsSettings({
     setDiskSweepStatus(null);
     try {
       const result = await sweepTasks({ project: projectKey });
+      if (result.disk) {
+        applyTaskDisk(result.disk);
+        notifyTaskDiskChanged(result.disk);
+      } else {
+        notifyTaskDiskChanged();
+        await reloadTaskDisk(true);
+      }
       setDiskSweepStatus({
         projectKey,
         tone: result.errors.length > 0 ? "error" : "ok",
-        text: describeSweep(result),
+        text: describeSweep(result, result.disk ?? taskDisk),
       });
-      notifyTaskDiskChanged();
-      await reloadTaskDisk(true);
     } catch (failure) {
       setDiskSweepStatus({
         projectKey,

@@ -164,6 +164,7 @@ describe("TaskDiskPanel", () => {
     await flushMicrotasks();
 
     expect(container.find(byTestId("task-disk-warning-pill"))).toBeDefined();
+    expect(container.find(byTestId("task-disk-drive"))?.textContent).toContain("Drive (C:)");
     const projects = container.find(byTestId("task-disk-projects"));
     expect(projects?.textContent).toContain("atlas");
     expect(projects?.textContent).toContain("4.0 GB");
@@ -174,8 +175,7 @@ describe("TaskDiskPanel", () => {
     await flushMicrotasks();
 
     const status = container.find(byTestId("task-disk-sweep-status"));
-    expect(status?.textContent).toContain("Swept 2 tasks, pruned 3 build cache dirs, ~512 MB freed.");
-    expect(status?.textContent).toContain("2 active skipped.");
+    expect(status?.textContent).toContain("Pruned 3 build caches across 2 tasks (freed 512 MB).");
     expect(status?.textContent).toContain("1 in use skipped.");
     expect(status?.textContent).toContain("atlas/t1: could not fully remove target");
   });

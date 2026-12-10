@@ -171,6 +171,10 @@ export class TaskDiskMonitor {
       }
       if (opts.awaitScan && this.inFlight) {
         await this.inFlight;
+        // If invalidate() ran while an earlier scan was already in flight, run one fresh post-invalidation scan.
+        if (opts.force && this.stale) {
+          await this.startProjectScan();
+        }
       }
     }
 

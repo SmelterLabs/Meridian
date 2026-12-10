@@ -232,6 +232,12 @@
   border-bottom: 1px solid var(--panel-border);
 }
 
+.diagnostics-sweep-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .diagnostics-task-disk-title {
   margin: var(--dt-space-1) 0;
   color: var(--ink);

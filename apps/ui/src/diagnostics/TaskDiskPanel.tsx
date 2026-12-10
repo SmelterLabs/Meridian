@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import {
   formatDiskBytes,
+  formatDriveLabel,
   getTaskDisk,
   notifyTaskDiskChanged,
   sweepTasks,
+  TASK_DISK_CHANGED_EVENT,
   type DiagnosticsClientOptions,
+  type TaskDiskChangedDetail,
   type TaskDiskResponse,
   type TaskSweepResponse,
+  type TaskSweepSkippedEntry,
 } from "../transport/diagnostics";
 import "./diagnostics.css";
 
@@ -32,6 +36,7 @@ export function useTaskDisk(
   readonly loading: boolean;
   readonly error: string | null;
   readonly reload: (refresh?: boolean) => Promise<void>;
+  readonly applyDisk: (disk: TaskDiskResponse) => void;
 } {
   const [data, setData] = useState<TaskDiskResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,6 +44,12 @@ export function useTaskDisk(
   const [pollTick, setPollTick] = useState(0);
   const optionsRef = useRef(clientOptions);
   optionsRef.current = clientOptions;
+
+  const applyDisk = (disk: TaskDiskResponse) => {
+    setData(disk);
+    setError(null);
+    setLoading(false);
+  };
 
   const load = async (refresh = false, signal?: AbortSignal) => {
     setLoading(true);
@@ -62,6 +73,19 @@ export function useTaskDisk(
   }, [clientOptions, refreshNonce]);
 
   useEffect(() => {
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<TaskDiskChangedDetail | undefined>).detail;
+      if (detail?.disk) {
+        setData(detail.disk);
+        setError(null);
+        setLoading(false);
+      }
+    };
+    window.addEventListener(TASK_DISK_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(TASK_DISK_CHANGED_EVENT, onChanged);
+  }, []);
+
+  useEffect(() => {
     if (!data?.refreshing) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -77,21 +101,62 @@ export function useTaskDisk(
   }, [data?.refreshing, data?.measuredAt, pollTick, clientOptions]);
 
   const reload = (refresh = false) => load(refresh);
-  return { data, loading, error, reload };
+  return { data, loading, error, reload, applyDisk };
 }
 
-export function describeSweep(result: TaskSweepResponse): string {
-  const parts: string[] = [];
-  if (result.prunedDirs > 0) {
-    const reclaimed = result.reclaimedBytes > 0 ? `, ~${formatDiskBytes(result.reclaimedBytes)} freed` : "";
-    parts.push(
-      `Swept ${result.sweptTasks} ${result.sweptTasks === 1 ? "task" : "tasks"}, pruned ${result.prunedDirs} build cache ${result.prunedDirs === 1 ? "dir" : "dirs"}${reclaimed}.`,
-    );
-  } else {
-    parts.push("No idle build caches to prune.");
+function summarizeSkipped(skipped: readonly TaskSweepSkippedEntry[]): string {
+  let uncommitted = 0;
+  let processes = 0;
+  let unpushed = 0;
+  const otherReasons: string[] = [];
+  for (const item of skipped) {
+    if (/uncommitted|ignored files|non-disposable/i.test(item.reason)) {
+      uncommitted++;
+    } else if (/PID \d+|in use|running process|process/i.test(item.reason)) {
+      processes++;
+    } else if (/unpushed/i.test(item.reason)) {
+      unpushed++;
+    } else if (!otherReasons.includes(item.reason)) {
+      otherReasons.push(item.reason);
+    }
   }
-  if (result.skippedActive > 0) {
-    parts.push(`${result.skippedActive} active skipped.`);
+  const clauses: string[] = [];
+  if (uncommitted > 0) clauses.push(`${uncommitted} with uncommitted work`);
+  if (processes > 0) clauses.push(`${processes} with running processes`);
+  if (unpushed > 0) clauses.push(`${unpushed} with unpushed commits`);
+  if (otherReasons.length > 0) clauses.push(otherReasons.slice(0, 2).join("; "));
+  const detail = clauses.length > 0 ? ` (${clauses.join(", ")})` : "";
+  return `Skipped ${skipped.length}${detail}.`;
+}
+
+export function describeSweep(result: TaskSweepResponse, disk?: TaskDiskResponse | null): string {
+  const parts: string[] = [];
+  const removed = result.removedCount;
+  const pruned = result.prunedCount;
+  const freed = result.freedBytes;
+  const freedSuffix = freed > 0 ? ` (freed ${formatDiskBytes(freed)})` : "";
+  const effectiveDisk = result.disk ?? disk ?? null;
+
+  if (removed > 0 && pruned > 0) {
+    parts.push(
+      `Cleaned ${removed} finished task ${removed === 1 ? "folder" : "folders"} and pruned ${pruned} build ${pruned === 1 ? "cache" : "caches"}${freedSuffix}.`,
+    );
+  } else if (removed > 0) {
+    parts.push(
+      `Cleaned ${removed} finished task ${removed === 1 ? "folder" : "folders"}${freedSuffix}.`,
+    );
+  } else if (pruned > 0) {
+    parts.push(
+      `Pruned ${pruned} build ${pruned === 1 ? "cache" : "caches"} across ${result.sweptTasks} ${result.sweptTasks === 1 ? "task" : "tasks"}${freedSuffix}.`,
+    );
+  } else if (effectiveDisk && effectiveDisk.projectsMeasuredAt !== null && effectiveDisk.totalTaskBytes > 0) {
+    parts.push(`Nothing to clean — remaining ${formatDiskBytes(effectiveDisk.totalTaskBytes)} is in active tasks.`);
+  } else {
+    parts.push("Nothing to clean — no finished task folders or idle caches found.");
+  }
+
+  if (result.skipped.length > 0) {
+    parts.push(summarizeSkipped(result.skipped));
   }
   if (result.skippedInUse > 0) {
     parts.push(`${result.skippedInUse} in use skipped.`);
@@ -107,7 +172,7 @@ export function describeSweep(result: TaskSweepResponse): string {
  * Sweep now action (`POST /diagnostics/sweep-tasks`) inside Settings → Diagnostics.
  */
 export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanelProps) {
-  const { data, loading, error, reload } = useTaskDisk(clientOptions, refreshNonce);
+  const { data, loading, error, reload, applyDisk } = useTaskDisk(clientOptions, refreshNonce);
   const [sweeping, setSweeping] = useState(false);
   const [sweepStatus, setSweepStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
@@ -117,12 +182,17 @@ export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanel
     setSweepStatus(null);
     try {
       const result = await sweepTasks(clientOptions);
+      if (result.disk) {
+        applyDisk(result.disk);
+        notifyTaskDiskChanged(result.disk);
+      } else {
+        notifyTaskDiskChanged();
+        await reload(true);
+      }
       setSweepStatus({
         tone: result.errors.length > 0 ? "error" : "ok",
-        text: describeSweep(result),
+        text: describeSweep(result, result.disk ?? data),
       });
-      notifyTaskDiskChanged();
-      await reload(true);
     } catch (failure) {
       setSweepStatus({
         tone: "error",
@@ -132,6 +202,8 @@ export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanel
       setSweeping(false);
     }
   };
+
+  const driveLabel = formatDriveLabel(data?.drive?.path);
 
   return (
     <section className="diagnostics diagnostics-task-disk" aria-label="Task disk usage" data-testid="task-disk-panel">
@@ -157,19 +229,27 @@ export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanel
         </div>
         <button
           type="button"
-          className="mc-insight-button"
+          className="mc-insight-button diagnostics-sweep-button"
           data-testid="task-disk-sweep"
           disabled={sweeping}
+          aria-busy={sweeping || undefined}
           onClick={() => void handleSweep()}
         >
-          {sweeping ? "Sweeping…" : "Sweep now"}
+          {sweeping ? (
+            <>
+              <span className="sweep-spinner" aria-hidden="true" />
+              Sweeping…
+            </>
+          ) : (
+            "Sweep now"
+          )}
         </button>
       </header>
 
       {data?.drive ? (
         <div className="diagnostics-drive" data-testid="task-disk-drive">
           <div className="diagnostics-drive-row">
-            <span className="diagnostics-label">Drive</span>
+            <span className="diagnostics-label">Drive{driveLabel ? ` (${driveLabel})` : ""}</span>
             <span className="diagnostics-value">
               {data.drive.usedPercent}% used ({formatDiskBytes(data.drive.freeBytes)} free of {formatDiskBytes(data.drive.totalBytes)})
             </span>
