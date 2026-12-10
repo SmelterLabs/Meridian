@@ -49,10 +49,16 @@
 }
 
 .disk-warning-item {
+  flex-wrap: wrap;
   border-color: color-mix(in srgb, var(--warn) 50%, transparent);
   background: var(--warn-soft);
   color: var(--warn-text);
   padding-right: 6px;
+}
+
+.disk-warning-note--error {
+  color: var(--err-text);
+  font-weight: 500;
 }
 
 .disk-warning-dot {
@@ -114,6 +120,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   height: 22px;
   padding: 0 10px;
   border: 1px solid var(--panel-border);
@@ -195,6 +202,23 @@
   outline-offset: 1px;
 }
 
+.sweep-spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  animation: sweep-spin 0.75s linear infinite;
+}
+
+@keyframes sweep-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @keyframes deploy-banner-pulse {
   0%, 100% {
     opacity: 0.45;
@@ -205,7 +229,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .deploy-banner-dot {
+  .deploy-banner-dot,
+  .sweep-spinner {
     animation: none;
   }
 }

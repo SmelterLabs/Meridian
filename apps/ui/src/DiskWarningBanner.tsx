@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import { describeSweep } from "./diagnostics/TaskDiskPanel";
 import { createSequencedTick, startVisiblePoll } from "./mc/visiblePoll";
 import { openSettings } from "./settings/settingsStore";
 import {
   formatDiskBytes,
+  formatDriveLabel,
   getTaskDisk,
   notifyTaskDiskChanged,
   sweepTasks,
   TASK_DISK_CHANGED_EVENT,
   type DiagnosticsClientOptions,
+  type TaskDiskChangedDetail,
   type TaskDiskResponse,
 } from "./transport/diagnostics";
 import { isDocumentVisible, onVisibilityChange } from "./visibility";
@@ -41,14 +43,17 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
   const [data, setData] = useState<TaskDiskResponse | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [sweeping, setSweeping] = useState(false);
-  const [sweepNote, setSweepNote] = useState<string | null>(null);
+  const [sweepFeedback, setSweepFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const selfDispatchingRef = useRef(false);
 
   const fetchDrive = useCallback(async () => {
     try {
       const next = await getTaskDisk({ ...clientOptions, driveOnly: true });
       setData(next);
+      return next;
     } catch {
       // Silent: older Bridge without /diagnostics/task-disk or temporary disconnect.
+      return null;
     }
   }, [clientOptions]);
 
@@ -58,7 +63,6 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
         const next = await getTaskDisk({ ...clientOptions, driveOnly: true });
         if (isLatest()) {
           setData(next);
-          setSweepNote(null);
         }
       } catch {
         // Silent on 404 or transient disconnect.
@@ -71,7 +75,15 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
       onVisibilityChange,
       pollMs,
     });
-    const onChanged = () => sequencer.run();
+    const onChanged = (event: Event) => {
+      if (selfDispatchingRef.current) return;
+      const detail = (event as CustomEvent<TaskDiskChangedDetail | undefined>).detail;
+      if (detail?.disk) {
+        setData(detail.disk);
+      } else {
+        sequencer.run();
+      }
+    };
     window.addEventListener(TASK_DISK_CHANGED_EVENT, onChanged);
     return () => {
       window.removeEventListener(TASK_DISK_CHANGED_EVENT, onChanged);
@@ -83,27 +95,43 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
   const handleSweep = useCallback(async () => {
     if (sweeping) return;
     setSweeping(true);
-    setSweepNote(null);
+    setSweepFeedback(null);
     try {
       const result = await sweepTasks(clientOptions);
-      notifyTaskDiskChanged();
-      await fetchDrive();
-      setSweepNote(describeSweep(result));
+      const updatedDisk = result.disk ?? (await fetchDrive()) ?? data;
+      if (result.disk) {
+        setData(result.disk);
+      }
+      setSweepFeedback({
+        tone: result.errors.length > 0 ? "error" : "ok",
+        text: describeSweep(result, updatedDisk),
+      });
+      selfDispatchingRef.current = true;
+      try {
+        notifyTaskDiskChanged(result.disk);
+      } finally {
+        selfDispatchingRef.current = false;
+      }
     } catch (failure) {
-      setSweepNote(failure instanceof Error && failure.message ? failure.message : "Sweep failed");
+      setSweepFeedback({
+        tone: "error",
+        text: failure instanceof Error && failure.message ? failure.message : "Sweep failed.",
+      });
     } finally {
       setSweeping(false);
     }
-  }, [sweeping, clientOptions, fetchDrive]);
+  }, [sweeping, clientOptions, fetchDrive, data]);
 
-  if (!data || !data.warning || !data.drive || dismissed) {
+  if (!data || !data.drive || dismissed || (!data.warning && !sweepFeedback)) {
     return null;
   }
 
-  const showTaskSize = data.projectsMeasuredAt !== null && data.totalTaskBytes > 0;
-  const noteParts: string[] = [];
-  if (showTaskSize) noteParts.push(`Task copies: ${formatDiskBytes(data.totalTaskBytes)}`);
-  if (sweepNote) noteParts.push(sweepNote);
+  const driveLabel = formatDriveLabel(data.drive.path);
+  const drivePrefix = driveLabel ? `${driveLabel} drive` : "Task drive";
+  const hasTaskSize = data.projectsMeasuredAt !== null;
+  const labelText = hasTaskSize
+    ? `${drivePrefix} is ${data.drive.usedPercent}% full · ${formatDiskBytes(data.totalTaskBytes)} in Meridian tasks`
+    : `${drivePrefix} is ${data.drive.usedPercent}% full (${formatDiskBytes(data.drive.freeBytes)} free)`;
 
   return (
     <div
@@ -114,20 +142,37 @@ export function DiskWarningBanner(props: DiskWarningBannerProps = {}): JSX.Eleme
       <div className="deploy-banner-items">
         <div className="deploy-banner-item disk-warning-item">
           <span className="disk-warning-dot" aria-hidden="true" />
-          <span className="deploy-banner-label">
-            Task drive {data.drive.usedPercent}% full ({formatDiskBytes(data.drive.freeBytes)} free)
+          <span
+            className="deploy-banner-label"
+            title={`${formatDiskBytes(data.drive.freeBytes)} free of ${formatDiskBytes(data.drive.totalBytes)}`}
+          >
+            {labelText}
           </span>
-          {noteParts.length > 0 ? (
-            <span className="deploy-banner-note">{noteParts.join(" · ")}</span>
+          {sweepFeedback ? (
+            <span
+              className={`deploy-banner-note${sweepFeedback.tone === "error" ? " disk-warning-note--error" : ""}`}
+              data-testid="disk-warning-sweep-status"
+              role={sweepFeedback.tone === "error" ? "alert" : "status"}
+            >
+              {sweepFeedback.text}
+            </span>
           ) : null}
           <button
             type="button"
             className="deploy-banner-btn deploy-banner-btn--primary"
             data-testid="disk-warning-sweep"
             disabled={sweeping}
+            aria-busy={sweeping || undefined}
             onClick={() => void handleSweep()}
           >
-            {sweeping ? "Sweeping…" : "Sweep now"}
+            {sweeping ? (
+              <>
+                <span className="sweep-spinner" aria-hidden="true" />
+                Sweeping…
+              </>
+            ) : (
+              "Sweep now"
+            )}
           </button>
           <button
             type="button"

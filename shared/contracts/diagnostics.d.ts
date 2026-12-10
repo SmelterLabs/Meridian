@@ -104,9 +104,31 @@ export interface TaskDiskResponse {
   readonly refreshing: boolean;
 }
 
+/** Alias for `TaskDiskResponse`. */
+export type TaskDiskStatus = TaskDiskResponse;
+
+/** A finished or orphan task folder skipped during a reconciliation sweep. */
+export interface TaskSweepSkippedEntry {
+  readonly folder: string;
+  readonly reason: string;
+  readonly project?: string;
+  readonly session?: string;
+  readonly branch?: string;
+}
+
 /** POST /diagnostics/sweep-tasks response. */
 export interface TaskSweepResponse {
   readonly ok: true;
+  /** Number of finished/orphan task folders removed by reconciliation. */
+  readonly removedCount: number;
+  /** Number of idle build cache directories pruned across task copies. */
+  readonly prunedCount: number;
+  /** Estimated bytes freed by the sweep. */
+  readonly freedBytes: number;
+  /** Folders skipped during reconciliation with human-readable reasons. */
+  readonly skipped: readonly TaskSweepSkippedEntry[];
+  /** Refreshed task-disk snapshot measured after the sweep finishes. */
+  readonly disk?: TaskDiskResponse;
   readonly sweptTasks: number;
   readonly prunedDirs: number;
   readonly reclaimedBytes: number;

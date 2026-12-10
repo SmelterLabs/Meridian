@@ -18,7 +18,16 @@ import { createWorkerActivityStore } from "../worker-activity.js";
 import type { TaskSweepReport } from "../sessions/sweep.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 import type { PortProbe } from "../server.js";
-import type { TaskSweepResponse } from "../../../../shared/contracts/diagnostics.js";
+import type { TaskDiskResponse, TaskSweepResponse, TaskSweepSkippedEntry } from "../../../../shared/contracts/diagnostics.js";
+
+export interface IdleCacheSweepResult {
+  readonly sweptTasks: number;
+  readonly prunedDirs: number;
+  readonly reclaimedBytes: number;
+  readonly skippedInUse: number;
+  readonly skippedActive: number;
+  readonly errors: readonly string[];
+}
 
 /**
  * Fixed defensive ceiling for a serialized GET /project-overlaps body. An
@@ -103,7 +112,7 @@ export function createSeatDiagnostics(
   { config, options, log, termhostOrigin, requireAuth }: FeatureContext,
   projectOverlapsGit: ProjectOverlapsGit,
   workerActivity: ReturnType<typeof createWorkerActivityStore>,
-  sweepIdleTasks?: (projectKey?: string) => Promise<Omit<TaskSweepResponse, "ok">>,
+  sweepIdleTasks?: (projectKey?: string) => Promise<IdleCacheSweepResult>,
   sweepReconcileTasks?: () => Promise<TaskSweepReport>,
 ) {
   const seatChangesGit = options.seatChangesGit ?? options.registryRouteDeps?.setupDeps.git;
@@ -354,27 +363,50 @@ export function createSeatDiagnostics(
             }
           }
           const driveBefore = await taskDiskMonitor.readDriveInfo();
+          const prevTaskBytes = taskDiskMonitor.getFreshCachedTotalTaskBytes();
           const result = sweepIdleTasks
             ? await sweepIdleTasks(projectFilter)
             : { sweptTasks: 0, prunedDirs: 0, reclaimedBytes: 0, skippedInUse: 0, skippedActive: 0, errors: [] };
           const reconciliation = !projectFilter && sweepReconcileTasks
             ? await sweepReconcileTasks()
             : undefined;
-          const driveAfter = await taskDiskMonitor.readDriveInfo();
-          const measuredDelta = driveBefore && driveAfter
+          const removedCount = reconciliation ? reconciliation.cleaned.length : 0;
+          const prunedCount = result.prunedDirs;
+          const cleanedAny = removedCount > 0 || prunedCount > 0;
+          taskDiskMonitor.invalidate();
+          let disk: TaskDiskResponse | undefined;
+          try {
+            disk = await taskDiskMonitor.getSnapshot({ force: true, awaitScan: true });
+          } catch {
+            // Fall back to drive-only if a directory walk fails; sweep result still succeeds.
+            disk = await taskDiskMonitor.getSnapshot({ driveOnly: true }).catch(() => undefined);
+          }
+          const driveAfter = disk?.drive ?? (await taskDiskMonitor.readDriveInfo());
+          const driveDelta = driveBefore && driveAfter
             ? Math.max(0, driveAfter.freeBytes - driveBefore.freeBytes)
             : 0;
-          const cleanedAny = result.prunedDirs > 0 || Boolean(reconciliation && reconciliation.cleaned.length > 0);
-          const reclaimedBytes = cleanedAny
-            ? (result.reclaimedBytes > 0 ? result.reclaimedBytes : measuredDelta)
+          const taskDelta = prevTaskBytes !== null && disk && disk.projectsMeasuredAt !== null
+            ? Math.max(0, prevTaskBytes - disk.totalTaskBytes)
             : 0;
-          if (cleanedAny) {
-            taskDiskMonitor.invalidate();
-          }
+          const freedBytes = cleanedAny
+            ? (result.reclaimedBytes > 0 ? result.reclaimedBytes : (driveDelta > 0 ? driveDelta : taskDelta))
+            : 0;
+          const skipped: TaskSweepSkippedEntry[] = (reconciliation?.skipped ?? []).map((item) => ({
+            folder: item.folder,
+            reason: item.reason,
+            project: item.project,
+            ...(item.session ? { session: item.session } : {}),
+            ...(item.branch ? { branch: item.branch } : {}),
+          }));
           const body: TaskSweepResponse & { reconciliation?: TaskSweepReport } = {
             ok: true,
+            removedCount,
+            prunedCount,
+            freedBytes,
+            skipped,
+            ...(disk ? { disk } : {}),
             ...result,
-            reclaimedBytes,
+            reclaimedBytes: freedBytes,
             ...(reconciliation ? { reconciliation } : {}),
           };
           sendJson(res, 200, body as unknown as Record<string, unknown>);
