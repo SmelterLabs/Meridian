@@ -20,6 +20,8 @@ export interface TaskRecommendationInput {
   readonly merging?: boolean | undefined;
   readonly merged?: boolean | undefined;
   readonly pr?: Pick<ProjectChatPullRequest, "state" | "conflicted" | "base"> | null | undefined;
+  readonly hasLocalConflicts?: boolean | undefined;
+  readonly reviewerAvailable?: boolean | undefined;
   readonly resolvingConflicts?: boolean | undefined;
   readonly baseBranch?: string | null | undefined;
   readonly behindCount?: number | undefined;
@@ -28,8 +30,21 @@ export interface TaskRecommendationInput {
   readonly review?: TaskReviewSummary | null | undefined;
 }
 
+/** Which right-rail section owns the button an action points at. */
+export function recommendationSection(action: ReviewNextAction): "pr" | "review" {
+  return action === "ship_merge" || action === "resolve_conflicts" ? "pr" : "review";
+}
+
 /** The label of the button an action points at, in the state the rail is showing. */
-export function recommendedButtonLabel(action: ReviewNextAction, input: TaskRecommendationInput): string {
+export function recommendedButtonLabel(
+  action: ReviewNextAction,
+  input: TaskRecommendationInput,
+  blocked = false,
+): string {
+  if (blocked) {
+    if (action === "run_review" || action === "re_review") return "Add a reviewer model";
+    if (action === "resolve_conflicts") return "Resolve conflicts in chat";
+  }
   switch (action) {
     case "run_review":
       return "Run Review";
@@ -63,6 +78,8 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
     merging: Boolean(input.merging),
     resolvingConflicts: Boolean(input.resolvingConflicts),
     pr: input.pr ? { state: input.pr.state, conflicted: Boolean(input.pr.conflicted) } : null,
+    hasLocalConflicts: Boolean(input.hasLocalConflicts),
+    ...(input.reviewerAvailable !== undefined ? { reviewerAvailable: input.reviewerAvailable } : {}),
     baseBranch: input.baseBranch ?? input.pr?.base ?? null,
     behindCount: input.behindCount,
     hasUncommitted: Boolean(input.hasUncommitted),
@@ -87,20 +104,28 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
       : null,
   });
   if (!recommendation) return null;
-  const label = recommendedButtonLabel(recommendation.action, input);
+  const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked));
   return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}` };
 }
 
 /** The single advice line above a group of decision buttons. One line; the tooltip carries the
  *  whole sentence when a narrow rail cuts it short. */
-export function RecommendationLine({ recommendation }: { recommendation: ShownRecommendation | null | undefined }) {
+export function RecommendationLine({
+  recommendation,
+  className,
+}: {
+  recommendation: ShownRecommendation | null | undefined;
+  className?: string | undefined;
+}) {
   if (!recommendation) return null;
+  const cls = className ? `project-chat-recommendation ${className}` : "project-chat-recommendation";
   return (
     <p
-      className="project-chat-recommendation"
+      className={cls}
       data-testid="next-action-recommendation"
       data-action={recommendation.action}
       data-source={recommendation.source}
+      data-blocked={recommendation.blocked ? "true" : undefined}
       title={recommendation.text}
     >
       <span className="project-chat-recommendation-label">Recommended: {recommendation.label}.</span>

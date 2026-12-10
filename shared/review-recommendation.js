@@ -76,7 +76,7 @@ export function reviewerRecommendationAllowed(action, review) {
   const blockers = Math.max(0, review.blockerCount ?? 0);
   const warnings = Math.max(0, review.warningCount ?? 0);
   if (action === "ship_merge") {
-    return blockers === 0 && review.verdict !== "changes_requested";
+    return blockers === 0 && review.verdict === "approve";
   }
   if (action === "send_findings") {
     return blockers + warnings > 0 || review.verdict === "changes_requested";
@@ -89,9 +89,9 @@ function count(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] */
-function rec(action, reason, source = "rule") {
-  return { action, reason, source };
+/** @param {string} action @param {string} reason @param {"reviewer" | "rule"} [source] @param {boolean} [blocked] */
+function rec(action, reason, source = "rule", blocked = false) {
+  return blocked ? { action, reason, source, blocked: true } : { action, reason, source };
 }
 
 /**
@@ -103,13 +103,32 @@ export function recommendNextAction(state) {
   const base = (state.baseBranch && state.baseBranch.trim()) || "main";
   const review = state.review ?? null;
   const prOpen = state.pr?.state === "open";
-  const conflicted = Boolean(prOpen && state.pr?.conflicted);
+  const prConflicted = Boolean(prOpen && state.pr?.conflicted);
+  const localConflicted = Boolean(state.hasLocalConflicts);
+  const conflicted = prConflicted || localConflicted;
+  const reviewerAvailable = state.reviewerAvailable !== false;
+  const behind = state.behindCount;
 
   // Nothing to decide: the work is finished, or something is in flight and its buttons are off.
   if (state.merged || state.pr?.state === "merged") return null;
   if (review?.status === "running") return null;
   if (state.taskRunning || state.merging || state.resolvingConflicts) return null;
   if (state.commits <= 0 && !prOpen) return null;
+
+  /** @param {"run_review" | "re_review"} action @param {string} reason */
+  const reviewRec = (action, reason) => {
+    if (!reviewerAvailable) {
+      return rec(
+        action,
+        action === "run_review"
+          ? "Make a reviewer model available in Settings before reviewing these changes."
+          : "Make a reviewer model available in Settings before re-reviewing these changes.",
+        "rule",
+        true,
+      );
+    }
+    return rec(action, reason);
+  };
 
   const blockers = Math.max(0, review?.blockerCount ?? 0);
   const warnings = Math.max(0, review?.warningCount ?? 0);
@@ -133,11 +152,17 @@ export function recommendNextAction(state) {
     }) && suggested.reason) {
       return rec("send_findings", suggested.reason, "reviewer");
     }
-    // The reviewer judged its warnings safe to merge with: allowed only with no blocker and no
-    // "changes requested" verdict, and never over a conflict.
+    // The reviewer judged its warnings safe to merge with: allowed only on an approved review with
+    // no blocker and never over a conflict. Check current distance from base before saved wording.
     if (suggested && suggested.action === "ship_merge" && !conflicted && reviewerRecommendationAllowed("ship_merge", {
       verdict: review?.verdict ?? null, blockerCount: blockers, warningCount: warnings,
     })) {
+      if (typeof behind === "number" && behind > 0) {
+        return rec(
+          "ship_merge",
+          `The reviewer judged the remaining warnings safe to merge with. Merging brings in newer work from ${base} first.`,
+        );
+      }
       return rec(
         "ship_merge",
         suggested.reason ?? "The reviewer judged the remaining warnings safe to merge with.",
@@ -161,18 +186,26 @@ export function recommendNextAction(state) {
 
   // A conflict blocks every merge and changes the code once resolved, so it comes before a review.
   if (conflicted) {
+    if (prConflicted) {
+      return rec(
+        "resolve_conflicts",
+        `This task's changes clash with ${base}, and it cannot merge until that is sorted out.`,
+      );
+    }
     return rec(
       "resolve_conflicts",
-      `This task's changes clash with ${base}, and it cannot merge until that is sorted out.`,
+      "This task's copy has unresolved merge conflicts; ask the task in chat to finish resolving them before merging.",
+      "rule",
+      true,
     );
   }
 
   if (!review) {
-    return rec("run_review", "This task has changes that have never been reviewed.");
+    return reviewRec("run_review", "This task has changes that have never been reviewed.");
   }
 
   if (review.status === "failed" || review.status === "canceled") {
-    return rec(
+    return reviewRec(
       "re_review",
       review.status === "failed"
         ? "The last review did not finish, so these changes are still unchecked."
@@ -182,17 +215,17 @@ export function recommendNextAction(state) {
 
   if (sentBack) {
     if (review.stale || (state.hasUncommitted && state.repliedAfterSendBack)) {
-      return rec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
+      return reviewRec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
     }
     if (state.repliedAfterSendBack) {
-      return rec("re_review", "The task answered the findings without changing any code, so a fresh review settles whether they still stand.");
+      return reviewRec("re_review", "The task answered the findings without changing any code, so a fresh review settles whether they still stand.");
     }
     // Sent, and the task has not answered yet: the next move is the task's, not a button's.
     return null;
   }
 
   if (review.stale) {
-    return rec(
+    return reviewRec(
       "re_review",
       review.verdict === "approve" && blockers + warnings === 0
         ? "The code changed since the last approved review."
@@ -200,19 +233,25 @@ export function recommendNextAction(state) {
     );
   }
 
-  // Finished, current, nothing to send: ready to merge.
+  // An inconclusive or incomplete verdict (such as `comment` or a malformed verdict block) never
+  // authorizes merging: re-review so the changes actually get checked.
+  if (review.verdict !== "approve") {
+    return reviewRec("re_review", "The last review could not be completed, so these changes still need a full check.");
+  }
+
+  // Finished, current, approved, nothing to send: ready to merge. Check current distance from base
+  // before reusing saved reviewer wording so an older "up to date" claim cannot contradict main.
+  const outcome = (review.nitCount ?? 0) > 0
+    ? "The review approved with only minor notes"
+    : "The review approved";
+  if (typeof behind === "number" && behind > 0) {
+    return rec("ship_merge", `${outcome}. Merging brings in newer work from ${base} first.`);
+  }
   const suggested = review.recommendation ?? null;
   if (suggested && suggested.action === "ship_merge" && suggested.reason && reviewerRecommendationAllowed("ship_merge", {
     verdict: review.verdict ?? null, blockerCount: blockers, warningCount: warnings,
   })) {
     return rec("ship_merge", suggested.reason, "reviewer");
-  }
-  const outcome = review.verdict === "approve"
-    ? ((review.nitCount ?? 0) > 0 ? "The review approved with only minor notes" : "The review approved")
-    : "The review raised nothing that needs fixing";
-  const behind = state.behindCount;
-  if (typeof behind === "number" && behind > 0) {
-    return rec("ship_merge", `${outcome}. Merging brings in newer work from ${base} first.`);
   }
   if (behind === 0) {
     return rec("ship_merge", `${outcome} and the branch is up to date with ${base}.`);

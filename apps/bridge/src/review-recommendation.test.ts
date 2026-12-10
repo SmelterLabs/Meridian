@@ -67,17 +67,43 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     });
   });
 
-  it("a comment-only review with nothing to fix: Ship & Merge", () => {
-    expect(recommendNextAction(state({ review: review({ verdict: "comment" }), behindCount: 0 }))).toMatchObject({
-      action: "ship_merge",
-      reason: "The review raised nothing that needs fixing and the branch is up to date with main.",
+  it("an incomplete or comment-only review with nothing to fix: Re-review, never Ship & Merge", () => {
+    expect(recommendNextAction(state({ review: review({ verdict: "comment" }), behindCount: 0 }))).toEqual({
+      action: "re_review",
+      reason: "The last review could not be completed, so these changes still need a full check.",
+      source: "rule",
     });
+    expect(recommendNextAction(state({ review: review({ verdict: null }), behindCount: 0 }))).toEqual({
+      action: "re_review",
+      reason: "The last review could not be completed, so these changes still need a full check.",
+      source: "rule",
+    });
+    // Even if a stored suggestion asked to merge, an incomplete review must be re-reviewed.
+    expect(recommendNextAction(state({
+      review: review({
+        verdict: "comment",
+        recommendation: { action: "ship_merge", reason: "Looks fine." },
+      }),
+      behindCount: 0,
+    }))?.action).toBe("re_review");
   });
 
   it("behind main but cleanly syncable: still Ship & Merge, and says the merge catches it up", () => {
     expect(recommendNextAction(state({ review: review(), behindCount: 3 }))).toMatchObject({
       action: "ship_merge",
       reason: "The review approved. Merging brings in newer work from main first.",
+      source: "rule",
+    });
+    // Overrides a saved reviewer reason claiming the branch is up to date.
+    expect(recommendNextAction(state({
+      review: review({
+        recommendation: { action: "ship_merge", reason: "The branch is up to date with main." },
+      }),
+      behindCount: 2,
+    }))).toEqual({
+      action: "ship_merge",
+      reason: "The review approved. Merging brings in newer work from main first.",
+      source: "rule",
     });
   });
 
@@ -172,6 +198,43 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     }))?.action).toBe("send_findings");
   });
 
+  it("local unresolved conflicts before opening a PR: never recommends Ship & Merge", () => {
+    expect(recommendNextAction(state({
+      hasLocalConflicts: true,
+      review: review({ recommendation: { action: "ship_merge", reason: "Looks good." } }),
+      behindCount: 0,
+    }))).toEqual({
+      action: "resolve_conflicts",
+      reason: "This task's copy has unresolved merge conflicts; ask the task in chat to finish resolving them before merging.",
+      source: "rule",
+      blocked: true,
+    });
+  });
+
+  it("no reviewer model available: marks review actions blocked and explains what is needed", () => {
+    expect(recommendNextAction(state({ reviewerAvailable: false }))).toEqual({
+      action: "run_review",
+      reason: "Make a reviewer model available in Settings before reviewing these changes.",
+      source: "rule",
+      blocked: true,
+    });
+    expect(recommendNextAction(state({
+      review: review({ stale: true }),
+      reviewerAvailable: false,
+    }))).toEqual({
+      action: "re_review",
+      reason: "Make a reviewer model available in Settings before re-reviewing these changes.",
+      source: "rule",
+      blocked: true,
+    });
+    // Non-review actions (like Ship & Merge on an approved review) are unaffected.
+    expect(recommendNextAction(state({ review: review(), behindCount: 0, reviewerAvailable: false }))).toEqual({
+      action: "ship_merge",
+      reason: "The review approved and the branch is up to date with main.",
+      source: "rule",
+    });
+  });
+
   it("only ever names a real button, in one sentence with no identifiers", () => {
     const reviews: (RecommendationReviewState | null)[] = [
       null,
@@ -189,18 +252,27 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     for (const r of reviews) {
       for (const pr of prs) {
         for (const behindCount of [undefined, 0, 4]) {
-          const got = recommendNextAction(state({ review: r, pr, behindCount }));
-          expect(got).not.toBeNull();
-          expect(REVIEW_NEXT_ACTIONS).toContain(got!.action);
-          expect(got!.reason).toMatch(/^[A-Z0-9].*\.$/);
-          expect(got!.reason).not.toMatch(/[`\n]|[0-9a-f]{7,}/);
-          expect(got!.reason.length).toBeLessThanOrEqual(150);
-          // The state never contradicts the advice.
-          if (got!.action === "ship_merge") {
-            expect(r?.status).toBe("completed");
-            expect(r?.stale ?? false).toBe(false);
-            expect(r?.blockerCount ?? 0).toBe(0);
-            expect(pr === conflictedPr).toBe(false);
+          for (const hasLocalConflicts of [false, true]) {
+            for (const reviewerAvailable of [true, false]) {
+              const got = recommendNextAction(state({ review: r, pr, behindCount, hasLocalConflicts, reviewerAvailable }));
+              expect(got).not.toBeNull();
+              expect(REVIEW_NEXT_ACTIONS).toContain(got!.action);
+              expect(got!.reason).toMatch(/^[A-Z0-9].*\.$/);
+              expect(got!.reason).not.toMatch(/[`\n]|[0-9a-f]{7,}/);
+              expect(got!.reason.length).toBeLessThanOrEqual(150);
+              // The state never contradicts the advice.
+              if (got!.action === "ship_merge") {
+                expect(r?.status).toBe("completed");
+                expect(r?.verdict).toBe("approve");
+                expect(r?.stale ?? false).toBe(false);
+                expect(r?.blockerCount ?? 0).toBe(0);
+                expect(pr === conflictedPr).toBe(false);
+                expect(hasLocalConflicts).toBe(false);
+              }
+              if ((got!.action === "run_review" || got!.action === "re_review") && !reviewerAvailable) {
+                expect(got!.blocked).toBe(true);
+              }
+            }
           }
         }
       }

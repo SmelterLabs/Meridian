@@ -190,19 +190,19 @@ Every task's right-side Details drawer has a **Review** tab alongside **PR**. It
 - **Follow-up questions:** After a review finishes, use the follow-up box directly under the verdict card to ask why something was flagged or push back on a finding. The reviewer answers read-only in place and can revise its verdict and findings if convinced.
 - **Retry with next model:** If a review fails because of a provider quota limit, rate limit, or CLI startup/process error, the error banner offers a one-click **Retry with `<next model>`** button from your ranked ladder, skipping models already tried on that commit.
 - **Send findings & Post to PR:** Click **Send findings to task** to copy actionable findings into the task's chat box, or **Post to PR `#N`** (when the task has an open GitHub pull request) to publish the review as a PR comment.
-- **Recommended next step:** Above the buttons in both the **Pull Request** and **Review** sections, one line says which button to press next and why, for example *Recommended: Send findings to task. 2 blockers need fixing before this can merge.* The button it names gets a soft highlight. It is advice only: every other button still works, nothing is pressed for you, and every confirmation still asks. In a wide panel it is one line; a narrow panel wraps it to at most three lines and cuts anything longer short with "…" (hover it to read the whole sentence). What it says in each situation:
+- **Recommended next step:** Directly above the section that owns the next button (**Pull Request** or **Review** — or at the top of the panel when that section is collapsed), one line says which action to take next and why, for example *Recommended: Send findings to task. 2 blockers need fixing before this can merge.* The enabled button it names gets a soft highlight. It is advice only: every other button still works, nothing is pressed for you, and every confirmation still asks. In a narrow panel the line stays on one line and ends with "…" (hover it to read the whole sentence). What it says in each situation:
 
   | Situation | Recommended | Why |
   |---|---|---|
-  | Changes that were never reviewed | **Run Review** | Nothing has checked them yet. |
+  | Changes that were never reviewed | **Run Review** | Nothing has checked them yet. If no reviewer model is available, it asks you to make one available in Settings first. |
   | Review found blockers or warnings | **Send findings to task** | They need fixing before the merge. When a review has just finished, the sentence is the reviewer's own. |
   | The same findings came back round after round | **Send findings to task** | Add your own decision to the message first, so the task and the reviewer stop going in circles. |
   | Review approved, or approved with only nits | **Ship & Merge** (or **Merge PR** when a pull request is open) | Nothing needs fixing. If newer work has been merged into main since, the merge brings that in first. |
   | The code changed since the last review | **Re-review** (shown as **Review updates** or **Review fixes**) | The review no longer covers what would merge. |
-  | The last review failed, timed out or was stopped | **Re-review** | The changes are still unchecked. |
-  | The pull request conflicts with main | **Resolve conflicts** | It cannot merge until that is sorted out. If there are findings not yet sent, sending them comes first. |
+  | The last review was incomplete, failed, timed out or was stopped | **Re-review** | The changes are still unchecked. |
+  | The pull request or task copy has merge conflicts | **Resolve conflicts** (or **Resolve conflicts in chat** before a pull request opens) | It cannot merge until that is sorted out. If there are findings not yet sent, sending them comes first. |
 
-  There is no line when there is nothing to decide: no commits yet, a review or a task turn or a merge is running, findings were sent and the task has not answered, or the task is already merged. The line never recommends **Ship & Merge** while a blocker is open, the review is out of date, or there is a conflict, even if the reviewer suggested it.
+  There is no line when there is nothing to decide: no commits yet, a review or a task turn or a merge is running, findings were sent and the task has not answered, or the task is already merged. The line never recommends **Ship & Merge** while a blocker is open, the review is incomplete or out of date, or there is a conflict, even if the reviewer suggested it.
 - **After merge:** Once a task's pull request has merged, review controls, stale-commit prompts, send-back buttons, and the follow-up box are hidden while earlier review rounds and transcripts remain readable.
 
 ### Task Storage, Build-Cache Pruning & `sccache`

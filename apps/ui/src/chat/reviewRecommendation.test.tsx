@@ -4,11 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatPullRequest, ProjectChatStatus } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import * as httpTransport from "../transport/http";
+import * as modelFleetTransport from "../transport/modelFleet";
 import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { byTestId, findAll, installTestDom, type TestNode } from "./reviewTestDom";
+
+function click(node: TestNode) {
+  node.dispatchEvent(new Event("click", { bubbles: true }));
+}
 
 const HEAD = "abcdef1234567890";
 
@@ -131,12 +136,15 @@ async function mountRail(opts: {
   task: chatClient.ChatSessionSummary;
   status?: ProjectChatStatus;
   snapshot?: TaskReviewSnapshot;
+  models?: { id: string; label: string }[];
 }) {
   let status = opts.status ?? makeStatus();
   let snapshot = opts.snapshot ?? makeSnapshot(null);
+  const models = opts.models ?? [{ id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" }];
   vi.spyOn(chatClient, "fetchChatStatus").mockImplementation(async () => status);
+  vi.spyOn(modelFleetTransport, "getModelFleet").mockResolvedValue({ providers: [] } as never);
   vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue({
-    rankedModels: ["codex:gpt-6.2-sol"], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "",
+    rankedModels: models.map((m) => m.id), excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "",
   });
   vi.spyOn(reviewTransport, "getTaskReview").mockImplementation(async () => snapshot);
   // The review's live stream: a new review state reaches the panel the way the Bridge sends it.
@@ -160,7 +168,7 @@ async function mountRail(opts: {
       project={{ key: "proj", name: "Proj", folder: "/projects/proj" }}
       sessionId="sess-1"
       task={task}
-      models={[{ id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" }]}
+      models={models}
       signalKey={`signal-${signal}`}
       onInsertComposerText={() => {}}
       onClose={() => {}}
@@ -184,19 +192,20 @@ async function mountRail(opts: {
   };
 }
 
-const lines = () => findAll(container, (n) => n.getAttribute("data-testid") === "next-action-recommendation");
+const lines = (rootNode: TestNode = container) => findAll(rootNode, (n) => n.getAttribute("data-testid") === "next-action-recommendation");
 const recommended = () => findAll(container, (n) => n.tagName === "BUTTON" && n.getAttribute("data-recommended") === "true");
 const button = (text: string) => findAll(container, (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
 
 describe("recommended next action in the task rail", () => {
-  it("shows one line above the buttons, marks the recommended button, and follows the task's state", async () => {
-    // 1. Commits that were never reviewed: Run Review.
+  it("shows one line beside its target control, marks the recommended button, and follows the task's state", async () => {
+    // 1. Commits that were never reviewed: Run Review (rendered once, inside the Review section).
     const rail = await mountRail({ task: makeTask() });
     const never = "Recommended: Run Review. This task has changes that have never been reviewed.";
-    // The same line sits above the Pull Request buttons and above the Review buttons.
-    expect(lines().map((n) => n.textContent)).toEqual([never, never]);
-    expect(lines().every((n) => n.getAttribute("title") === never)).toBe(true);
-    expect(lines().every((n) => n.getAttribute("data-action") === "run_review")).toBe(true);
+    expect(lines().map((n) => n.textContent)).toEqual([never]);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
+    expect(lines()[0]!.getAttribute("title")).toBe(never);
+    expect(lines()[0]!.getAttribute("data-action")).toBe("run_review");
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-run-btn"]);
     // Ship & Merge is still there and still works; it only steps back from the primary style.
     const ship = byTestId(container, "pr-ship-btn");
@@ -217,48 +226,129 @@ describe("recommended next action in the task rail", () => {
       snapshot: makeSnapshot(changes),
     });
     const send = "Recommended: Send findings to task. The empty case crashes and needs a guard.";
-    expect(lines().map((n) => n.textContent)).toEqual([send, send]);
+    expect(lines().map((n) => n.textContent)).toEqual([send]);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(lines()[0]!.getAttribute("data-source")).toBe("reviewer");
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-lifecycle-send-back-btn"]);
     expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
     expect(byTestId(container, "pr-ship-btn").disabled).toBe(false);
     expect(byTestId(container, "review-run-btn").disabled).toBe(false);
 
-    // 3. A later round approved, and the branch is level with main: Ship & Merge.
+    // 3. A later round approved, and the branch is level with main: Ship & Merge (rendered once, inside PR).
     await rail.show({
       task: makeTask({ updatedAt: "2026-12-08T10:20:00Z" }),
       snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 })),
     });
     const shipLine = "Recommended: Ship & Merge. The review approved and the branch is up to date with main.";
-    expect(lines().map((n) => n.textContent)).toEqual([shipLine, shipLine]);
+    expect(lines().map((n) => n.textContent)).toEqual([shipLine]);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(lines()[0]!.getAttribute("data-source")).toBe("rule");
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-ship-btn"]);
     expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn project-chat-pr-primary");
 
-    // 4. The code changed after the approval: Review updates (the re-review button's own wording).
+    // 4. The code changed after the approval: Review updates (rendered once, inside Review).
     await rail.show({
       task: makeTask({ commits: 3, updatedAt: "2026-12-08T10:30:00Z" }),
       snapshot: makeSnapshot(makeRun({ id: "rev-2", round: 2 }), { headSha: "fedcba9876543210", stale: true }),
     });
     const stale = "Recommended: Review updates. The code changed since the last approved review.";
-    expect(lines().map((n) => n.textContent)).toEqual([stale, stale]);
+    expect(lines().map((n) => n.textContent)).toEqual([stale]);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["review-stale-rerun-btn"]);
     expect(recommended()[0]!.textContent).toBe("Review updates");
     expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
 
-    // 5. An open pull request that clashes with main: Resolve conflicts.
+    // 5. An open pull request that clashes with main: Resolve conflicts (rendered once, inside PR).
     const pr: ProjectChatPullRequest = { number: 7, url: "https://example.test/o/r/pull/7", state: "open", base: "main", conflicted: true };
     await rail.show({
       task: makeTask({ commits: 3, pr, updatedAt: "2026-12-08T10:31:00Z" }),
       status: makeStatus({ pr, behindCount: 2 }),
     });
     const conflict = "Recommended: Resolve conflicts. This task's changes clash with main, and it cannot merge until that is sorted out.";
-    expect(lines().map((n) => n.textContent)).toEqual([conflict, conflict]);
+    expect(lines().map((n) => n.textContent)).toEqual([conflict]);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
     expect(recommended().map((n) => n.getAttribute("data-testid"))).toEqual(["pr-resolve-btn"]);
     expect(byTestId(container, "review-stale-rerun-btn").disabled).toBe(false);
 
     // Advice only: through every state, nothing was pressed on the user's behalf.
     expect(rail.pressed()).toEqual([]);
+  });
+
+  it("keeps one visible recommendation at the top of the rail when its target section is collapsed", async () => {
+    const rail = await mountRail({ task: makeTask() });
+    // Target is Review (`run_review`), initially expanded: 1 line inside Review.
+    expect(lines()).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+
+    // Collapse Review: still 1 visible line, now at the top of the rail outside the collapsed section.
+    await act(async () => {
+      click(byTestId(container, "right-rail-toggle-review"));
+    });
+    await flush();
+    expect(lines()).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(0);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
+    expect(lines()[0]!.getAttribute("class")).toContain("project-chat-recommendation-rail-top");
+
+    // Re-expand Review: moves back inside Review, still 1 line total.
+    await act(async () => {
+      click(byTestId(container, "right-rail-toggle-review"));
+    });
+    await flush();
+    expect(lines()).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-review"))).toHaveLength(1);
+
+    // Switch to approved (`ship_merge`, target is PR), then collapse PR: 1 line moves to rail top.
+    await rail.show({
+      task: makeTask({ updatedAt: "2026-12-08T10:20:00Z" }),
+      snapshot: makeSnapshot(makeRun()),
+    });
+    expect(lines()).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(1);
+
+    await act(async () => {
+      click(byTestId(container, "right-rail-toggle-pr"));
+    });
+    await flush();
+    expect(lines()).toHaveLength(1);
+    expect(lines(byTestId(container, "right-rail-section-pr"))).toHaveLength(0);
+    expect(lines()[0]!.getAttribute("class")).toContain("project-chat-recommendation-rail-top");
+  });
+
+  it("never recommends Ship & Merge when the task copy has local unresolved conflicts before a PR opens", async () => {
+    await mountRail({
+      task: makeTask(),
+      status: makeStatus({ pr: null, conflictingFiles: ["src/app.ts"], behindCount: 0 }),
+      snapshot: makeSnapshot(makeRun()),
+    });
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.getAttribute("data-action")).toBe("resolve_conflicts");
+    expect(lines()[0]!.getAttribute("data-blocked")).toBe("true");
+    expect(lines()[0]!.textContent).toContain("Recommended: Resolve conflicts in chat.");
+    expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBeNull();
+    expect(byTestId(container, "pr-ship-btn").getAttribute("class")).toBe("project-chat-pill-btn");
+    expect(recommended()).toHaveLength(0);
+  });
+
+  it("never highlights Run Review when no reviewer model is available", async () => {
+    await mountRail({
+      task: makeTask(),
+      models: [],
+      snapshot: makeSnapshot(null, { suggestedModel: null }),
+    });
+    const runBtn = byTestId(container, "review-run-btn");
+    expect(runBtn.disabled).toBe(true);
+    expect(runBtn.getAttribute("data-recommended")).toBeNull();
+    expect(recommended()).toHaveLength(0);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]!.getAttribute("data-blocked")).toBe("true");
+    expect(lines()[0]!.textContent).toBe(
+      "Recommended: Add a reviewer model. Make a reviewer model available in Settings before reviewing these changes.",
+    );
   });
 
   it("shows no line when there is nothing to decide", async () => {

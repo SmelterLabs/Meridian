@@ -29,6 +29,8 @@ export interface ReviewRecommendation {
   reason: string;
   /** `reviewer`: the reviewer's own suggestion passed the guard. `rule`: derived from state. */
   source: "reviewer" | "rule";
+  /** True when the recommended rail button is unavailable or disabled and the user must unblock it first. */
+  blocked?: boolean;
 }
 
 /** The latest review round, as far as the recommendation needs it. */
@@ -59,6 +61,10 @@ export interface RecommendationState {
   /** A conflict-resolution turn is in flight. */
   resolvingConflicts?: boolean;
   pr?: { state: "open" | "merged" | "closed"; conflicted?: boolean } | null;
+  /** The task copy has local unresolved merge conflicts (e.g. `status.task.conflictingFiles.length > 0`). */
+  hasLocalConflicts?: boolean;
+  /** Whether a reviewer model is currently available to start a review. Defaults to `true`. */
+  reviewerAvailable?: boolean;
   /** The branch this task merges into, for wording. Defaults to `main`. */
   baseBranch?: string | null;
   /** Commits the base branch is ahead of the task. `undefined` when unknown. */

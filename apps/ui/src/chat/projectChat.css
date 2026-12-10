@@ -1196,21 +1196,23 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
 }
 
-/* The one advice line above a group of decision buttons. One line where the rail is wide enough;
-   a narrow rail wraps it to at most three lines and then cuts it short with an ellipsis (the
-   tooltip carries the whole sentence), so the reason stays readable at the default width. */
+/* The one advice line above a group of decision buttons. Single line with ellipsis in a narrow
+   rail; the tooltip carries the whole sentence. */
 .project-chat-recommendation {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  display: block;
   margin: 0 0 6px;
   min-width: 0;
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--text-dim);
+  white-space: nowrap;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+.project-chat-recommendation-rail-top {
+  margin: 0 0 8px;
+  padding: 0 2px;
 }
 
 .project-chat-recommendation-label {

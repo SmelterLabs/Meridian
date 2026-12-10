@@ -148,7 +148,9 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
     expect(reviewerRecommendationAllowed("ship_merge", { verdict: "approve", blockerCount: 1 })).toBe(false);
     expect(reviewerRecommendationAllowed("ship_merge", { verdict: "changes_requested", blockerCount: 0 })).toBe(false);
     expect(reviewerRecommendationAllowed("ship_merge", { verdict: "approve", blockerCount: 0 })).toBe(true);
-    expect(reviewerRecommendationAllowed("ship_merge", { verdict: "comment", warningCount: 2 })).toBe(true);
+    // An incomplete (`comment`) review may never recommend merging.
+    expect(reviewerRecommendationAllowed("ship_merge", { verdict: "comment", warningCount: 0 })).toBe(false);
+    expect(reviewerRecommendationAllowed("ship_merge", { verdict: "comment", warningCount: 2 })).toBe(false);
     // Send findings needs findings to send.
     expect(reviewerRecommendationAllowed("send_findings", { verdict: "approve" })).toBe(false);
     expect(reviewerRecommendationAllowed("send_findings", { verdict: "comment", warningCount: 1 })).toBe(true);
@@ -160,6 +162,33 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
       verdict: "approve", summary: "Clean.", findings: [], recommendation: { action: "send_findings", reason: "Fix things." },
     }));
     expect(sendWithNothing.recommendation).toBeUndefined();
+
+    // A missing or malformed verdict block falls back to `comment`, which recommends Re-review, never Ship & Merge.
+    const malformed = parseReviewVerdictBlock("Could not finish reviewing because the command timed out.");
+    expect(malformed.verdict).toBe("comment");
+    expect(malformed.recommendation).toBeUndefined();
+    expect(recommendNextAction({
+      commits: 1,
+      behindCount: 0,
+      review: { status: "completed", verdict: malformed.verdict, blockerCount: 0, warningCount: 0, stale: false },
+    })).toEqual({
+      action: "re_review",
+      reason: "The last review could not be completed, so these changes still need a full check.",
+      source: "rule",
+    });
+
+    // A `comment` verdict with a warning and a `ship_merge` suggestion drops the merge suggestion and sends findings.
+    const commentWithWarning = parseReviewVerdictBlock(reply({
+      verdict: "comment",
+      summary: "Partial review.",
+      findings: [warning],
+      recommendation: { action: "ship_merge" },
+    }));
+    expect(commentWithWarning.recommendation).toBeUndefined();
+    expect(recommendNextAction({
+      commits: 1,
+      review: review({ verdict: "comment", warningCount: 1, recommendation: { action: "ship_merge" } }),
+    })).toMatchObject({ action: "send_findings", source: "rule" });
   });
 
   it("uses the reviewer's wording while the state agrees with it", () => {
@@ -175,12 +204,36 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
       review: review({ verdict: "changes_requested", blockerCount: 1, recommendation: sendIt }),
     })).toEqual({ ...sendIt, source: "reviewer" });
 
-    // Warnings the reviewer judged safe to merge with, on a review that did not ask for changes.
+    // Warnings the reviewer judged safe to merge with on an approved review, when not behind main.
     const acceptable = { action: "ship_merge" as const, reason: "The two warnings are judgement calls, not defects." };
     expect(recommendNextAction({
       commits: 1,
-      review: review({ verdict: "comment", warningCount: 2, recommendation: acceptable }),
+      behindCount: 0,
+      review: review({ verdict: "approve", warningCount: 2, recommendation: acceptable }),
     })).toEqual({ ...acceptable, source: "reviewer" });
+
+    // Once main advances (behindCount > 0), the deterministic behind-main explanation overrides saved wording.
+    expect(recommendNextAction({
+      commits: 1,
+      behindCount: 2,
+      review: review({
+        verdict: "approve",
+        recommendation: { action: "ship_merge", reason: "The branch is up to date with main." },
+      }),
+    })).toEqual({
+      action: "ship_merge",
+      reason: "The review approved. Merging brings in newer work from main first.",
+      source: "rule",
+    });
+    expect(recommendNextAction({
+      commits: 1,
+      behindCount: 2,
+      review: review({ verdict: "approve", warningCount: 2, recommendation: acceptable }),
+    })).toEqual({
+      action: "ship_merge",
+      reason: "The reviewer judged the remaining warnings safe to merge with. Merging brings in newer work from main first.",
+      source: "rule",
+    });
   });
 
   it("overrides the reviewer when the state contradicts it: blockers, stale, conflict, sent back", () => {
