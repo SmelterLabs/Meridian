@@ -16,10 +16,10 @@ import {
 } from "./projectChatAttention";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
-  IconCheck, IconChevron, IconClose, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
+  IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
   TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
-  TaskStatusIcon, closeTaskAsking, shortModel, sidebarSessionRows,
+  TaskStatusIcon, closeTaskAsking, draftStartBusyKey, shortModel, sidebarSessionRows,
   type RegisteredProject,
 } from "./chatShared";
 
@@ -203,6 +203,7 @@ export function ProjectSidebar({
   activeProjectChatKey,
   draftProjectKey,
   busy,
+  startingDrafts,
   error,
   sidebarWidth,
   chatAttention,
@@ -214,6 +215,7 @@ export function ProjectSidebar({
   onToggleTaskDone,
   onMarkTasksDone,
   onCloseTask,
+  onStartDraft,
   onToggleProjectPin,
   onMoveProjectBy,
   onReorderPinnedProject,
@@ -230,6 +232,7 @@ export function ProjectSidebar({
   activeProjectChatKey: string | null;
   draftProjectKey: string | null;
   busy: string | null;
+  startingDrafts: ReadonlySet<string>;
   error: string | null;
   sidebarWidth: number;
   chatAttention: ProjectChatAttentionMap;
@@ -241,6 +244,7 @@ export function ProjectSidebar({
   onToggleTaskDone: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onMarkTasksDone: (items: ReadonlyArray<{ proj: RegisteredProject; row: ChatSessionSummary }>) => void;
   onCloseTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
+  onStartDraft: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onToggleProjectPin: (proj: RegisteredProject) => void;
   onMoveProjectBy: (proj: RegisteredProject, delta: -1 | 1) => void;
   onReorderPinnedProject?: (sourceKey: string, targetKey: string, placement: DropPlacement) => void;
@@ -292,7 +296,7 @@ export function ProjectSidebar({
   const isClickSuppressed = () => suppressClickRef.current;
 
   const isActionDragTarget = (target: EventTarget | null) =>
-    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-pin, .project-chat-row-actions"));
+    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-pin, .project-chat-row-actions, .project-chat-draft-start"));
 
   const pinnedDragSourceProps = (proj: RegisteredProject) => {
     if (!proj.pinned || !canDragPinned) return {};
@@ -692,6 +696,8 @@ export function ProjectSidebar({
                       ? `${status.label} · ${progress}`
                       : status.label;
               const displayTitle = opts?.projectChatRow ? proj.name : row.title;
+              const isDraft = !isMain && Boolean(row.draft);
+              const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
               const rowTooltip = opts?.projectChatRow
                 ? `${proj.name} — Project chat (works in the project folder)`
                 : row.draft
@@ -724,7 +730,10 @@ export function ProjectSidebar({
                       onDoubleClick={() => { if (!isMain) onRenameTask(proj, row); }}
                     >
                       <span className="project-chat-row-line1">
-                        <TaskStatusIcon row={row} unread={unread} />
+                        {isDraft
+                          // The pencil is the start button below: a button cannot sit inside this one, so this keeps its place.
+                          ? <span className="project-chat-task-status" aria-hidden="true" />
+                          : <TaskStatusIcon row={row} unread={unread} />}
                         <span className="project-chat-session-title">{displayTitle}</span>
                         {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
                         {hasPr && row.pr && (
@@ -775,6 +784,20 @@ export function ProjectSidebar({
                         )}
                       </span>
                     </button>
+                    {isDraft && (
+                      <button
+                        type="button"
+                        className="project-chat-icon-btn project-chat-draft-start"
+                        aria-label={startingDraft ? `Starting ${row.title}…` : `Start draft ${row.title}`}
+                        title={startingDraft ? "Starting task…" : "Start this draft"}
+                        aria-busy={startingDraft ? "true" : undefined}
+                        disabled={startingDraft || busy !== null}
+                        onClick={(event) => { event.stopPropagation(); onStartDraft(proj, row); }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        {startingDraft ? <span className="project-chat-task-spinner" /> : <IconDraft />}
+                      </button>
+                    )}
                     {showPinBtn && (
                       <button
                         type="button"
@@ -809,7 +832,7 @@ export function ProjectSidebar({
                           className="project-chat-icon-btn project-chat-session-close"
                           aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
                           title={row.draft ? "Delete draft" : "Close task"}
-                          disabled={busy !== null || row.running || row.merging}
+                          disabled={busy !== null || row.running || row.merging || startingDraft}
                           onClick={() => onCloseTask(proj, row)}
                         >
                           <IconClose />

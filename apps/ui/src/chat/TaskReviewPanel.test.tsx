@@ -12,6 +12,7 @@ import * as httpTransport from "../transport/http";
 import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
 import { drafts } from "./chatShared";
+import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "./testDom";
 import { ProjectChat, TaskDetailsDrawer, mergeComposerInsert } from "./ProjectChat";
 import {
   TaskReviewPanel,
@@ -24,16 +25,13 @@ import {
   formatFindingsForTask,
   mergeReviewSnapshot,
 } from "./TaskReviewPanel";
+function byTestId(root: TestNode, id: string): TestNode {
+  return findOne(root, (n) => n.getAttribute("data-testid") === id);
+}
 
-import {
-  TestDocument,
-  TestNode,
-  byTestId,
-  byTestIdOptional,
-  findAll,
-  findOne,
-  findOptional,
-} from "./reviewTestDom";
+function byTestIdOptional(root: TestNode, id: string): TestNode | undefined {
+  return findOptional(root, (n) => n.getAttribute("data-testid") === id);
+}
 
 function click(node: TestNode) {
   act(() => {
@@ -229,36 +227,8 @@ let root: Root | null = null;
 const storageMap = new Map<string, string>();
 
 beforeEach(() => {
-  doc = new TestDocument();
-  container = doc.createElement("div");
-  doc.body.appendChild(container);
   storageMap.clear();
-  const win = Object.assign(new EventTarget(), {
-    innerWidth: 1400,
-    innerHeight: 900,
-    Element: TestNode,
-    HTMLElement: TestNode,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    Node: TestNode,
-    matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }),
-    requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
-    cancelAnimationFrame: () => {},
-  });
-  doc.defaultView = win;
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("document", doc);
-  vi.stubGlobal("window", win);
-  vi.stubGlobal("Element", TestNode);
-  vi.stubGlobal("HTMLElement", TestNode);
-  vi.stubGlobal("HTMLIFrameElement", win.HTMLIFrameElement);
-  vi.stubGlobal("Node", TestNode);
-  vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame);
-  vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame);
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storageMap.get(key) ?? null,
-    setItem: (key: string, value: string) => { storageMap.set(key, value); },
-    removeItem: (key: string) => { storageMap.delete(key); },
-  });
+  ({ doc, container } = installTestDom(storageMap));
 });
 
 afterEach(async () => {

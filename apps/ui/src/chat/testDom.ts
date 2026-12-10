@@ -1,12 +1,6 @@
-/**
- * A small DOM stand-in for mounting the review rail in Vitest's Node environment, shared by the
- * rail's test files. Only what React and these tests touch is implemented.
- */
+/** A minimal DOM for mounted React tests in the repository's Node test environment: enough for React DOM to render,
+ *  bubble real events through, and for a test to find nodes. Shared by the chat test files that mount components. */
 import { vi } from "vitest";
-
-/* ------------------------------------------------------------------ */
-/*  Lightweight DOM stub for Node Vitest environment                   */
-/* ------------------------------------------------------------------ */
 
 export class TestNode extends EventTarget {
   readonly nodeType: number;
@@ -32,6 +26,7 @@ export class TestNode extends EventTarget {
   focused = false;
   scrolledIntoView = false;
   rectHeight = 240;
+  private spacePressed = false;
 
   get selected(): boolean {
     return this._selected;
@@ -141,6 +136,14 @@ export class TestNode extends EventTarget {
     this.ownerDocument.activeElement = this;
   }
 
+  blur() {
+    this.focused = false;
+    this.spacePressed = false;
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+    }
+  }
+
   scrollIntoView() {
     this.scrolledIntoView = true;
   }
@@ -177,6 +180,9 @@ export class TestNode extends EventTarget {
   }
 
   dispatchEvent(event: Event): boolean {
+    if (event.type === "click" && this.tagName === "BUTTON" && this.disabled) {
+      return false;
+    }
     let current: TestNode | null = this;
     const origTarget = Object.getOwnPropertyDescriptor(event, "target");
     if (!origTarget) {
@@ -185,12 +191,35 @@ export class TestNode extends EventTarget {
     while (current) {
       Object.defineProperty(event, "currentTarget", { configurable: true, value: current });
       super.dispatchEvent.call(current, event);
-      if (!event.bubbles) break;
+      if (!event.bubbles || event.cancelBubble) break;
       current = current.parentNode;
     }
-    if (event.bubbles) {
+    if (event.bubbles && !event.cancelBubble) {
       Object.defineProperty(event, "currentTarget", { configurable: true, value: this.ownerDocument });
       this.ownerDocument.dispatchEvent(event);
+    }
+    // Model native HTML <button> keyboard activation: Enter activates on non-prevented keydown;
+    // Space activates on non-prevented keyup only after a non-prevented keydown on the same focused button.
+    if (this.tagName === "BUTTON") {
+      const key = (event as { key?: string }).key;
+      const isSpace = key === " " || key === "Spacebar";
+      if (event.type === "keydown") {
+        if (!event.defaultPrevented && !this.disabled && this.ownerDocument.activeElement === this) {
+          if (key === "Enter") {
+            this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+          } else if (isSpace) {
+            this.spacePressed = true;
+          }
+        } else if (isSpace) {
+          this.spacePressed = false;
+        }
+      } else if (event.type === "keyup" && isSpace) {
+        const wasPressed = this.spacePressed;
+        this.spacePressed = false;
+        if (wasPressed && !event.defaultPrevented && !this.disabled && this.ownerDocument.activeElement === this) {
+          this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
+        }
+      }
     }
     return !event.defaultPrevented;
   }
@@ -269,20 +298,11 @@ export function findOptional(root: TestNode, predicate: (node: TestNode) => bool
   return findAll(root, predicate)[0];
 }
 
-export function byTestId(root: TestNode, id: string): TestNode {
-  return findOne(root, (n) => n.getAttribute("data-testid") === id);
-}
-
-export function byTestIdOptional(root: TestNode, id: string): TestNode | undefined {
-  return findOptional(root, (n) => n.getAttribute("data-testid") === id);
-}
-
-/** Installs the stand-in document, window and localStorage as globals; returns a mount point. */
-export function installTestDom(): { doc: TestDocument; container: TestNode } {
+/** Stubs the browser globals React and the chat components read, on a fresh document. Undo with `vi.unstubAllGlobals()`. */
+export function installTestDom(storageMap: Map<string, string>): { doc: TestDocument; container: TestNode } {
   const doc = new TestDocument();
   const container = doc.createElement("div");
   doc.body.appendChild(container);
-  const storage = new Map<string, string>();
   const win = Object.assign(new EventTarget(), {
     innerWidth: 1400,
     innerHeight: 900,
@@ -305,9 +325,9 @@ export function installTestDom(): { doc: TestDocument; container: TestNode } {
   vi.stubGlobal("requestAnimationFrame", win.requestAnimationFrame);
   vi.stubGlobal("cancelAnimationFrame", win.cancelAnimationFrame);
   vi.stubGlobal("localStorage", {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => { storage.set(key, value); },
-    removeItem: (key: string) => { storage.delete(key); },
+    getItem: (key: string) => storageMap.get(key) ?? null,
+    setItem: (key: string, value: string) => { storageMap.set(key, value); },
+    removeItem: (key: string) => { storageMap.delete(key); },
   });
   return { doc, container };
 }

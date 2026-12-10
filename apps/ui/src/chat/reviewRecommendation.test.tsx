@@ -9,7 +9,11 @@ import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
-import { byTestId, findAll, installTestDom, type TestNode } from "./reviewTestDom";
+import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
+
+function byTestId(root: TestNode, id: string): TestNode {
+  return findOne(root, (n) => n.getAttribute("data-testid") === id);
+}
 
 function click(node: TestNode) {
   node.dispatchEvent(new Event("click", { bubbles: true }));
@@ -110,7 +114,7 @@ let container: TestNode;
 let root: Root | null = null;
 
 beforeEach(() => {
-  ({ container } = installTestDom());
+  ({ container } = installTestDom(new Map()));
 });
 
 afterEach(async () => {
