@@ -1,0 +1,129 @@
+/* The cockpit's confirm question (ConfirmDialog.tsx). Colours come from the
+   active theme's tokens only; Dusk and Celestial add glass in theme/glass.css. */
+.meridian-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-modal);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+  backdrop-filter: blur(8px);
+  animation: meridian-confirm-fade 140ms ease-out;
+}
+
+.meridian-confirm-dialog {
+  box-sizing: border-box;
+  width: min(440px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 20px 20px 16px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  box-shadow: var(--dt-elevation-3);
+  animation: meridian-confirm-rise 160ms ease-out;
+}
+
+.meridian-confirm-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.meridian-confirm-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.meridian-confirm-detail {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.meridian-confirm-path {
+  display: block;
+  max-height: 180px;
+  overflow: auto;
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.meridian-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.meridian-confirm-actions button {
+  min-height: 30px;
+  padding: 5px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.meridian-confirm-cancel {
+  color: var(--text);
+  background: var(--panel-subtle);
+}
+
+.meridian-confirm-cancel:hover {
+  background: var(--control-hover);
+}
+
+.meridian-confirm-ok {
+  color: var(--panel);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.meridian-confirm-dialog.is-danger .meridian-confirm-ok {
+  background: var(--err);
+  border-color: var(--err);
+}
+
+.meridian-confirm-ok:hover {
+  filter: brightness(1.08);
+}
+
+.meridian-confirm-actions button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@keyframes meridian-confirm-fade {
+  from { opacity: 0; }
+}
+
+@keyframes meridian-confirm-rise {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meridian-confirm-backdrop,
+  .meridian-confirm-dialog {
+    animation: none;
+  }
+}

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Refuse a commit on main. Land the change through a pull request.
+branch=$(git branch --show-current 2>/dev/null || true)
+if [ "$branch" = "main" ]; then
+  printf '%s\n' "Refusing commit on main. Land the change through a pull request." >&2
+  exit 1
+fi
+if [ -f scripts/check_private_terms.py ]; then
+  python scripts/check_private_terms.py --staged || exit 1
+fi
+exit 0

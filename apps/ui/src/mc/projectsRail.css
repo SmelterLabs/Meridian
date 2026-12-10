@@ -1,0 +1,283 @@
+.mc-project-history-divider {
+  height: 1px;
+  margin: 4px 8px 4px 0;
+  background: color-mix(in srgb, var(--panel-border) 70%, transparent);
+}
+
+.mc-project-history-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.mc-project-history-row:hover {
+  color: var(--text);
+  background: var(--accent-soft);
+}
+
+.mc-project-history-icon,
+.mc-project-history-age,
+.mc-project-history-sep {
+  flex: 0 0 auto;
+}
+
+.mc-project-history-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-project-history-empty {
+  opacity: 0.7;
+}
+
+/* 159px rail: primary is Worker N + model on one line (no wrap, no
+   ellipsis). Idle/harness are a second line; dot and close are out of flow. */
+.mc-projects-section .mc-project-sublist {
+  padding-left: 0;
+}
+
+.mc-projects-section .mc-project-subrow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  padding: 3px 2px 3px 9px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+
+.mc-projects-section .mc-project-subdot {
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 5px;
+  height: 5px;
+}
+
+.mc-projects-section .mc-project-sublabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.mc-projects-section .mc-project-subprimary {
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.mc-projects-section .mc-project-subsecondary {
+  font-size: 9px;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mc-projects-section .mc-project-subclose {
+  position: absolute;
+  right: 0;
+  top: 2px;
+  z-index: 1;
+}
+
+.mc-projects-current {
+  padding: 6px 12px 8px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mc-projects-empty {
+  margin: 4px 8px 8px;
+  padding: 8px 10px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px dashed var(--panel-border);
+  border-radius: 6px;
+}
+
+.mc-projects-error-hint {
+  margin-top: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* A read the Bridge could not stand behind. Solid error border on purpose:
+   the dashed empty state below it is a different answer (200 []), and the two
+   must not be confusable in the 159px rail. */
+.mc-projects-load-error {
+  margin: 4px 8px 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, var(--err) 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+}
+
+.mc-projects-load-error-title {
+  color: var(--err);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mc-projects-load-error-detail {
+  margin-top: 2px;
+  color: var(--text-dim);
+  word-break: break-word;
+}
+
+.mc-projects-load-error-path {
+  margin-top: 4px;
+  color: var(--text);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.mc-projects-load-error-retry {
+  margin-top: 6px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mc-projects-load-error-retry:hover {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 55%, transparent);
+}
+
+.mc-homebase-header {
+  padding: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--panel-border) 72%, transparent);
+}
+
+/* Delete project — hover-reveal like close; pin-sized glyph */
+.mc-project-delete-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 3px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.mc-project-row:hover .mc-project-delete-btn,
+.mc-project-row:focus-within .mc-project-delete-btn,
+.mc-project-delete-btn:focus-visible {
+  opacity: 1;
+}
+
+.mc-project-delete-btn:hover {
+  color: var(--err);
+}
+
+.mc-project-delete-btn:focus-visible {
+  color: var(--err);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* In-app delete confirmation. Replaces the Tauri dialog plugin's confirm(),
+   which threw (no `dialog:allow-confirm` capability) and does not exist at all
+   in the browser cockpit. Works on both surfaces. */
+.mc-project-delete-confirm {
+  border: 1px solid var(--err);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin: 4px 6px 6px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+}
+
+.mc-project-delete-warning {
+  color: var(--err);
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.mc-project-delete-detail {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.mc-project-delete-path {
+  color: var(--text-dim);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.mc-project-delete-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.mc-project-delete-actions button {
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 3px 10px;
+}
+
+.mc-project-delete-cancel {
+  background: transparent;
+  border: 1px solid var(--panel-border);
+  color: var(--text);
+}
+
+.mc-project-delete-go {
+  background: var(--err);
+  border: 1px solid var(--err);
+  color: var(--chrome-close-text);
+}
+
+/* Drag and drop for project rows */
+.mc-project-row[draggable="true"] {
+  cursor: grab;
+}
+
+.mc-project-row.dragging {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+
+.mc-project-row.drop-target {
+  background: var(--accent-soft);
+  border-top: 2px solid var(--accent);
+}

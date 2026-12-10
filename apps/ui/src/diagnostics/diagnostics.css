@@ -1,0 +1,299 @@
+/* Read-only diagnostics dashboard. Theme tokens only, so Atlas Celestial
+   and Night Circuit both apply; state pills in theme washes carry the
+   verdicts. Desktop shows a two-column section grid, narrow phones stack. */
+
+.diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dt-space-3);
+  padding: var(--dt-space-4);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-tile);
+  font-family: var(--font);
+}
+
+.diagnostics-header {
+  padding-bottom: var(--dt-space-3);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.diagnostics-eyebrow {
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.diagnostics-title {
+  margin: var(--dt-space-1) 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.diagnostics-generated {
+  margin: 0;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.diagnostics-mismatch {
+  margin: 0;
+  padding: var(--dt-space-2) var(--dt-space-3);
+  color: var(--err-text);
+  background: var(--err-soft);
+  border-radius: var(--dt-radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.diagnostics-stale {
+  margin: 0;
+  padding: var(--dt-space-2);
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border-radius: var(--dt-radius-sm);
+  font-size: 13px;
+}
+
+.diagnostics-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--dt-space-3);
+}
+
+.diagnostics-section h3 {
+  margin: 0 0 var(--dt-space-2);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.diagnostics-section ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diagnostics-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--dt-space-1) var(--dt-space-2);
+  padding: var(--dt-space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.diagnostics-row:last-child {
+  border-bottom: none;
+}
+
+.diagnostics-label {
+  min-width: 7em;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.diagnostics-value {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.diagnostics-sub {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.diagnostics-pills {
+  display: inline-flex;
+  gap: var(--dt-space-1);
+}
+
+.diagnostics-pill {
+  display: inline-block;
+  padding: 1px var(--dt-space-2);
+  border-radius: var(--dt-radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.diagnostics-pill.is-ok,
+.diagnostics-pill.is-stamped,
+.diagnostics-pill.is-clean {
+  color: var(--ok-text);
+  background: var(--ok-soft);
+}
+
+.diagnostics-pill.is-stale,
+.diagnostics-pill.is-unstamped,
+.diagnostics-pill.is-dirty {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.diagnostics-pill.is-unreachable,
+.diagnostics-pill.is-mismatch,
+.diagnostics-pill.is-invalid {
+  color: var(--err-text);
+  background: var(--err-soft);
+}
+
+.diagnostics-pill.is-unknown {
+  color: var(--text-dim);
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+}
+
+.diagnostics-line {
+  margin: 0 0 var(--dt-space-2);
+  font-size: 13px;
+}
+
+.diagnostics-line:last-child {
+  margin-bottom: 0;
+}
+
+.diagnostics-empty {
+  margin: 0;
+  padding: var(--dt-space-4);
+  color: var(--text-dim);
+  background: var(--panel-subtle);
+  border: 1px dashed var(--panel-border);
+  border-radius: var(--dt-radius-inner);
+  font-size: 13px;
+  text-align: center;
+}
+
+.diagnostics-error {
+  padding: var(--dt-space-3);
+  color: var(--err-text);
+  background: var(--err-soft);
+  border-radius: var(--dt-radius-inner);
+  font-size: 13px;
+}
+
+.diagnostics-error p {
+  margin: 0 0 var(--dt-space-2);
+}
+
+.diagnostics-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dt-space-2) var(--dt-space-3);
+  padding-top: var(--dt-space-3);
+  border-top: 1px solid var(--panel-border);
+}
+
+.diagnostics-footer button {
+  padding: var(--dt-space-2) var(--dt-space-4);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagnostics-footer button:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+
+.diagnostics-footer button:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
+.diagnostics-footer button:focus-visible,
+.diagnostics-error button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.diagnostics-task-disk {
+  margin-bottom: var(--dt-space-3);
+}
+
+.diagnostics-task-disk-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dt-space-3);
+  padding-bottom: var(--dt-space-3);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.diagnostics-task-disk-title {
+  margin: var(--dt-space-1) 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.diagnostics-drive {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dt-space-2);
+}
+
+.diagnostics-drive-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dt-space-2);
+}
+
+.diagnostics-drive-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+  overflow: hidden;
+}
+
+.diagnostics-drive-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+
+.diagnostics-drive-bar-fill.is-warning {
+  background: var(--warn);
+}
+
+.diagnostics-task-disk-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(5.5em, auto) minmax(5.5em, auto);
+  align-items: baseline;
+  column-gap: var(--dt-space-3);
+}
+
+.diagnostics-task-disk-project {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .diagnostics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diagnostics-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

@@ -1,0 +1,201 @@
+/* Insights workspace. Colors come from the app theme tokens so Atlas Celestial
+   and Night Circuit both apply. Narrow screens stack the cards and scroll the tables. */
+
+.insights {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--font);
+}
+
+.insights-header,
+.insights-filters,
+.insights-paging {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.insights-paging {
+  align-items: center;
+}
+
+.insights-header {
+  justify-content: space-between;
+}
+
+.insights-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.insights-scope,
+.insights-note {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.insights-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.insights-field input,
+.insights-field select,
+.insights button,
+.insights-export-body {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  font-family: var(--font);
+}
+
+.insights-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.insights-tab[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.insights button:focus-visible,
+.insights [role="tab"]:focus-visible,
+.insights tr:focus-visible,
+.insights input:focus-visible,
+.insights select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.insights-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.insights-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.insights-card-label {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.insights-card-value {
+  color: var(--ink);
+  font-size: 20px;
+}
+
+.insights-table-scroll {
+  overflow-x: auto;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+}
+
+.insights-table {
+  width: 100%;
+  min-width: 720px;
+  border-collapse: collapse;
+}
+
+.insights-table th,
+.insights-table td {
+  padding: 6px 8px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.insights-table tr:focus {
+  background: var(--accent-soft);
+}
+
+.insights-bar {
+  display: block;
+  height: 8px;
+  max-width: 100%;
+  background: var(--indigo);
+  border-radius: var(--radius);
+}
+
+.insights-banner,
+.insights-small {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+}
+
+.insights-stale,
+.insights-small {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.insights-partial {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.insights-error {
+  background: var(--err-soft);
+  color: var(--err-text);
+}
+
+.insights-empty {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.insights-chart,
+.insights-coverage,
+.insights-attribution {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+}
+
+.insights-export-body {
+  width: 100%;
+  min-height: 8em;
+}
+
+@media (max-width: 760px) {
+  .insights-header,
+  .insights-filters,
+  .insights-cards {
+    flex-direction: column;
+  }
+
+  .insights-cards {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .insights-table-scroll {
+    overflow-x: auto;
+  }
+}

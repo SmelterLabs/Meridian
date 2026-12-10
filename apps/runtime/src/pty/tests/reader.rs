@@ -1,0 +1,954 @@
+use super::*;
+
+#[test]
+fn reader_keeps_buffering_chunks_when_ack_never_arrives() {
+    let mut reader = ChunkReader {
+        chunks: [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()].into(),
+    };
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let last_output_ms = Arc::new(AtomicU64::new(0));
+    let sink = AlwaysAckSink::default();
+    let (_ack_tx, ack_rx) = sync_channel(1);
+
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "headless",
+            buffer: &buffer,
+            output_bytes: &Arc::new(AtomicU64::new(0)),
+            highest_acked: &Arc::new(AtomicU64::new(0)),
+            last_output_ms: &last_output_ms,
+            sink: &sink,
+            ack_rx: &ack_rx,
+            ack_wait_max: std::time::Duration::from_millis(5),
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+
+    assert_eq!(
+        buffer.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
+        b"onetwothree",
+        "a tile-less session must make progress without per-tile acks"
+    );
+    assert_eq!(sink.chunks_emitted.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn regression_ack_before_wait_does_not_block_reader() {
+    let mut reader = ChunkReader { chunks: [b"data".to_vec()].into() };
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let count = Arc::new(AtomicU64::new(0));
+    let highest = Arc::new(AtomicU64::new(4));
+    let last = Arc::new(AtomicU64::new(0));
+    let (_tx, rx) = sync_channel(1);
+    let sink = AlwaysAckSink::default();
+
+    let start = std::time::Instant::now();
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "ack-before-wait",
+            buffer: &buffer,
+            output_bytes: &count,
+            highest_acked: &highest,
+            last_output_ms: &last,
+            sink: &sink,
+            ack_rx: &rx,
+            ack_wait_max: Duration::from_secs(2),
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+    assert!(start.elapsed() < Duration::from_millis(200), "reader blocked despite credit >= end");
+}
+
+#[test]
+fn regression_stale_ack_token_does_not_release_unconsumed_wait() {
+    let mut reader = ChunkReader { chunks: [b"123456".to_vec()].into() };
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let count = Arc::new(AtomicU64::new(0));
+    let highest = Arc::new(AtomicU64::new(3));
+    let last = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = sync_channel(1);
+    let _ = tx.send(());
+    let sink = AlwaysAckSink::default();
+
+    let start = std::time::Instant::now();
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "stale-ack",
+            buffer: &buffer,
+            output_bytes: &count,
+            highest_acked: &highest,
+            last_output_ms: &last,
+            sink: &sink,
+            ack_rx: &rx,
+            ack_wait_max: Duration::from_millis(80),
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+    assert!(start.elapsed() >= Duration::from_millis(60), "stale token prematurely released wait");
+}
+
+#[test]
+fn output_count_advances_after_retained_history_saturates() {
+    let mut reader = ChunkReader { chunks: [b"new".to_vec()].into() };
+    let buffer = Arc::new(Mutex::new(vec![b'x'; 262_144]));
+    let count = Arc::new(AtomicU64::new(262_144));
+    let last = Arc::new(AtomicU64::new(0));
+    let (_tx, rx) = sync_channel(1);
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "saturated",
+            buffer: &buffer,
+            output_bytes: &count,
+            highest_acked: &Arc::new(AtomicU64::new(0)),
+            last_output_ms: &last,
+            sink: &NoopEventSink,
+            ack_rx: &rx,
+            ack_wait_max: Duration::ZERO,
+            gate: &Mutex::new(StreamGate { sealed: false, truncated: false }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: None,
+        },
+    );
+    assert_eq!(buffer.lock().unwrap().len(), 262_144);
+    assert_eq!(count.load(Ordering::Relaxed), 262_147);
+}
+
+#[test]
+fn rolling_buffer_caps_to_most_recent() {
+    let mut buf = Vec::<u8>::new();
+    for chunk in [vec![b'a'; 200_000], vec![b'b'; 100_000]] {
+        push_capped(&mut buf, &chunk, 262_144);
+    }
+    assert!(buf.len() <= 262_144);
+    assert_eq!(*buf.last().unwrap(), b'b');
+    assert_eq!(buf[0], b'a');
+}
+
+#[test]
+fn self_exiting_session_removes_only_its_manifest_entry() {
+    with_temp_data_dir(|_dir| {
+        let sup = PtySupervisor::default();
+        sup.insert_test_session("self-exit", &[]);
+        write_sessions_manifest(vec![
+            manifest_entry("self-exit", "codex", "C:\\Projects\\Meridian-w2", "", None),
+            manifest_entry(
+                "other-folder",
+                "claude",
+                "C:\\Projects\\Meridian-w1",
+                "opus",
+                None,
+            ),
+        ]);
+
+        handle_session_exit("self-exit", sup.sessions.as_ref(), &NoopEventSink);
+
+        let entries = read_sessions_manifest();
+        assert!(!entries.iter().any(|entry| entry.id == "self-exit"));
+        assert!(entries.iter().any(|entry| entry.id == "other-folder"));
+    });
+}
+
+/// RT-9: a poisoned per-session buffer mutex is recovered the same way.
+#[test]
+fn session_readers_recover_from_a_poisoned_buffer_mutex() {
+    let sup = PtySupervisor::default();
+    sup.insert_test_session("tile", b"history");
+    let buffer = {
+        let table = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(&table.get("tile").expect("tile").buffer)
+    };
+    let poisoner = Arc::clone(&buffer);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.lock().unwrap_or_else(|p| p.into_inner());
+        panic!("test: poison the buffer mutex");
+    })
+    .join();
+    assert!(buffer.is_poisoned());
+
+    assert_eq!(sup.list_sessions().expect("list_sessions").len(), 1);
+    let with = sup.list_sessions_with_buffers().expect("list_sessions_with_buffers");
+    assert_eq!(with[0].buffer_b64.as_deref(), Some(encode_buffer(b"history").as_str()));
+    assert_eq!(sup.read_tail("tile", 64).as_deref(), Some("history"));
+}
+
+#[test]
+fn child_self_exit_is_detected_by_try_wait() {
+    // Root-cause guard (wezterm#4206): on Windows ConPTY reader.read() never
+    // EOFs when the child exits, so self-exit must be detected by polling the
+    // child handle. This mirrors the real pty_start: a draining reader thread
+    // (without it, ConPTY backpressure can stop the child from finishing) plus
+    // a poll of the child handle — proving the exit-watcher approach works.
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+    let mut cmd = CommandBuilder::new("cmd.exe");
+    cmd.args(["/c", "ver"]); // emits a line, then exits on its own
+    let mut child = pair.slave.spawn_command(cmd).expect("spawn");
+    drop(pair.slave);
+    // Answer the conpty startup handshake (DSR cursor-position + Primary DA)
+    // exactly as xterm.js does in the real tile — otherwise the child stalls
+    // waiting for a terminal and never runs to completion.
+    let mut reader = pair.master.try_clone_reader().expect("reader");
+    let mut writer = pair.master.take_writer().expect("writer");
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let chunk = &buf[..n];
+                    let has = |needle: &[u8]| chunk.windows(needle.len()).any(|w| w == needle);
+                    if has(b"\x1b[6n") {
+                        let _ = writer.write_all(b"\x1b[24;80R");
+                        let _ = writer.flush();
+                    }
+                    if has(b"\x1b[c") || has(b"\x1b[0c") {
+                        let _ = writer.write_all(b"\x1b[?1;2c");
+                        let _ = writer.flush();
+                    }
+                }
+            }
+        }
+    });
+    let mut detected = false;
+    for _ in 0..50 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            detected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(detected, "try_wait must detect the child's self-exit");
+}
+
+#[test]
+fn reader_delivers_final_bytes_before_a_single_exit() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(CaptureSink::default());
+        let events = Arc::clone(&sink.events);
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        let sup = PtySupervisor::with_event_sink(sink_dyn);
+        sup.insert_test_session("tile", b"");
+        let (buffer, output_bytes, last_output, exit_emitted, gate) = {
+            let sessions = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let session = sessions.get("tile").expect("session");
+            (
+                Arc::clone(&session.buffer),
+                Arc::clone(&session.output_bytes),
+                Arc::clone(&session.last_output_ms),
+                Arc::clone(&session.lifecycle.exit_emitted),
+                Arc::clone(&session.lifecycle.gate),
+            )
+        };
+        let (_ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        struct Chunks {
+            parts: Vec<&'static [u8]>,
+            idx: usize,
+        }
+        impl std::io::Read for Chunks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.idx >= self.parts.len() {
+                    return Ok(0);
+                }
+                let part = self.parts[self.idx];
+                self.idx += 1;
+                let n = part.len().min(buf.len());
+                buf[..n].copy_from_slice(&part[..n]);
+                Ok(n)
+            }
+        }
+        let mut reader = Chunks {
+            parts: vec![b"TAIL"],
+            idx: 0,
+        };
+        let stop = read_pty_output(
+            &mut reader,
+            &ReaderContext {
+                id: "tile",
+                buffer: &buffer,
+                output_bytes: &output_bytes,
+                highest_acked: &Arc::new(AtomicU64::new(0)),
+                last_output_ms: &last_output,
+                sink: sink.as_ref(),
+                ack_rx: &ack_rx,
+                ack_wait_max: std::time::Duration::from_millis(1),
+                gate: gate.as_ref(),
+                drain_requested: exit_emitted.as_ref(),
+                generation_id: 1,
+                writer: None,
+            },
+        );
+        assert_eq!(stop, ReaderStop::Eof);
+        let mid: Vec<_> = events.lock().unwrap().clone();
+        assert_eq!(mid.len(), 1, "exit must not precede the final chunk");
+        assert_eq!(mid[0].0, "data");
+        handle_session_exit("tile", sup.sessions.as_ref(), sink.as_ref());
+        handle_session_exit("tile", sup.sessions.as_ref(), sink.as_ref());
+        let after = events.lock().unwrap().clone();
+        assert_eq!(
+            after
+                .iter()
+                .map(|event| event.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["data", "exit"]
+        );
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"TAIL");
+    });
+}
+
+#[test]
+fn reader_and_watcher_share_one_exit_and_keep_final_output() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(CaptureSink::default());
+        let events = Arc::clone(&sink.events);
+        let sink_dyn: Arc<dyn EventSink> = sink.clone();
+        let sup = PtySupervisor::with_event_sink(sink_dyn);
+        sup.insert_test_session("tile", b"final");
+        let sessions_a = Arc::clone(&sup.sessions);
+        let sessions_b = Arc::clone(&sup.sessions);
+        let sink_a = sink.clone();
+        let sink_b = Arc::clone(&sink);
+        std::thread::scope(|scope| {
+            scope.spawn(|| handle_session_exit("tile", sessions_a.as_ref(), sink_a.as_ref()));
+            scope.spawn(|| handle_session_exit("tile", sessions_b.as_ref(), sink_b.as_ref()));
+        });
+        let exits = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.0 == "exit")
+            .count();
+        assert_eq!(exits, 1);
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"final");
+    });
+}
+
+#[test]
+fn exited_history_is_bounded_and_live_sessions_stay() {
+    with_temp_data_dir(|_| {
+        let sup = PtySupervisor::default();
+        sup.insert_test_session("old", b"OLD");
+        sup.insert_test_session("mid", b"MID");
+        sup.insert_test_session("new", b"NEW");
+        sup.insert_test_session("live", b"LIVE");
+        handle_session_exit("old", sup.sessions.as_ref(), &NoopEventSink);
+        handle_session_exit("mid", sup.sessions.as_ref(), &NoopEventSink);
+        handle_session_exit("new", sup.sessions.as_ref(), &NoopEventSink);
+        assert_eq!(sup.output_snapshot("old").unwrap().0, b"OLD");
+        evict_oldest_exited_sessions_limited(sup.sessions.as_ref(), 2);
+        assert!(sup.output_snapshot("old").is_none());
+        assert_eq!(sup.output_snapshot("mid").unwrap().0, b"MID");
+        assert_eq!(sup.output_snapshot("new").unwrap().0, b"NEW");
+        assert_eq!(sup.output_snapshot("live").unwrap().0, b"LIVE");
+        handle_session_exit("new", sup.sessions.as_ref(), &NoopEventSink);
+        assert_eq!(sup.output_snapshot("new").unwrap().0, b"NEW");
+    });
+}
+
+#[test]
+fn ack_blocked_reader_emits_pending_bytes_before_exit() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(RecordingSink {
+            events: Arc::new(Mutex::new(Vec::new())),
+        });
+        let events = Arc::clone(&sink.events);
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"");
+        let (buffer, output_bytes, last_output, drain_requested, reader_finished, gate) = {
+            let sessions = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let session = sessions.get("tile").expect("session");
+            (
+                Arc::clone(&session.buffer),
+                Arc::clone(&session.output_bytes),
+                Arc::clone(&session.last_output_ms),
+                Arc::clone(&session.lifecycle.drain_requested),
+                Arc::clone(&session.lifecycle.reader_finished),
+                Arc::clone(&session.lifecycle.gate),
+            )
+        };
+        let (_ack_tx, ack_rx) = sync_channel(1);
+        struct PendingTail {
+            reads: usize,
+        }
+        impl Read for PendingTail {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                let chunk: &[u8] = match self.reads {
+                    1 => b"HEAD",
+                    2 => b"TAIL",
+                    _ => return Ok(0),
+                };
+                buf[..chunk.len()].copy_from_slice(chunk);
+                Ok(chunk.len())
+            }
+        }
+        let started = std::time::Instant::now();
+        let sessions = Arc::clone(&sup.sessions);
+        let drain_for_reader = Arc::clone(&drain_requested);
+        let finished_for_reader = Arc::clone(&reader_finished);
+        let sink_for_reader = Arc::clone(&sink);
+        let sessions_for_reader = Arc::clone(&sessions);
+        let generation = lookup_generation(sup.sessions.as_ref(), "tile").expect("generation");
+        let highest_acked_for_reader = Arc::clone(&generation.highest_acked_cursor);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut reader = PendingTail { reads: 0 };
+                let stop = read_pty_output(
+                    &mut reader,
+                    &ReaderContext {
+                        id: "tile",
+                        buffer: &buffer,
+                        output_bytes: &output_bytes,
+                        highest_acked: &highest_acked_for_reader,
+                        last_output_ms: &last_output,
+                        sink: sink_for_reader.as_ref(),
+                        ack_rx: &ack_rx,
+                        ack_wait_max: ACK_WAIT_MAX,
+                        gate: gate.as_ref(),
+                        drain_requested: drain_for_reader.as_ref(),
+                        generation_id: 1,
+                        writer: None,
+                    },
+                );
+                finished_for_reader.store(true, Ordering::Release);
+                if stop == ReaderStop::Eof {
+                    handle_session_exit("tile", sessions_for_reader.as_ref(), sink_for_reader.as_ref());
+                }
+            });
+            scope.spawn(|| {
+                while events.lock().unwrap().is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                await_reader_drain(&drain_requested, &reader_finished, EXIT_DRAIN_GRACE);
+                finish_after_child_exit(
+                    &generation,
+                    "tile",
+                    sup.sessions.as_ref(),
+                    sink.as_ref(),
+                    reader_finished.as_ref(),
+                );
+            });
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "drain must interrupt the ack wait, not outlast it ({:?})",
+            started.elapsed()
+        );
+        let kinds: Vec<_> = events.lock().unwrap().iter().map(|event| event.0.clone()).collect();
+        assert_eq!(kinds, vec!["data".to_string(), "data".to_string(), "exit".to_string()]);
+        let decode = |b64: &str| base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(decode(&recorded[0].1), b"HEAD");
+        assert_eq!(decode(&recorded[1].1), b"TAIL");
+        assert!(recorded.iter().all(|event| {
+            event.0 != "data" || decode(&event.1) != TRUNCATED_STREAM
+        }));
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"HEADTAIL");
+    });
+}
+
+#[test]
+fn reader_past_drain_budget_seals_with_truncation_and_drops_the_tail() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(RecordingSink {
+            events: Arc::new(Mutex::new(Vec::new())),
+        });
+        let events = Arc::clone(&sink.events);
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"");
+        let (buffer, output_bytes, last_output, drain_requested, reader_finished, gate) = {
+            let sessions = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let session = sessions.get("tile").expect("session");
+            (
+                Arc::clone(&session.buffer),
+                Arc::clone(&session.output_bytes),
+                Arc::clone(&session.last_output_ms),
+                Arc::clone(&session.lifecycle.drain_requested),
+                Arc::clone(&session.lifecycle.reader_finished),
+                Arc::clone(&session.lifecycle.gate),
+            )
+        };
+        let (_ack_tx, ack_rx) = sync_channel(1);
+        struct TailAfterSeal {
+            reads: usize,
+            gate: Arc<Mutex<StreamGate>>,
+        }
+        impl Read for TailAfterSeal {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                match self.reads {
+                    1 => {
+                        buf[..4].copy_from_slice(b"HEAD");
+                        Ok(4)
+                    }
+                    2 => {
+                        loop {
+                            let sealed = self
+                                .gate
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .sealed;
+                            if sealed {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        buf[..4].copy_from_slice(b"TAIL");
+                        Ok(4)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let gate_for_reader = Arc::clone(&gate);
+        let drain_for_reader = Arc::clone(&drain_requested);
+        let finished_for_reader = Arc::clone(&reader_finished);
+        let sink_for_reader = Arc::clone(&sink);
+        let generation = lookup_generation(sup.sessions.as_ref(), "tile").expect("generation");
+        let highest_acked_for_reader = Arc::clone(&generation.highest_acked_cursor);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut reader = TailAfterSeal {
+                    reads: 0,
+                    gate: gate_for_reader,
+                };
+                let stop = read_pty_output(
+                    &mut reader,
+                    &ReaderContext {
+                        id: "tile",
+                        buffer: &buffer,
+                        output_bytes: &output_bytes,
+                        highest_acked: &highest_acked_for_reader,
+                        last_output_ms: &last_output,
+                        sink: sink_for_reader.as_ref(),
+                        ack_rx: &ack_rx,
+                        ack_wait_max: ACK_WAIT_MAX,
+                        gate: gate.as_ref(),
+                        drain_requested: drain_for_reader.as_ref(),
+                        generation_id: 1,
+                        writer: None,
+                    },
+                );
+                finished_for_reader.store(true, Ordering::Release);
+                assert_eq!(stop, ReaderStop::Sealed);
+            });
+            scope.spawn(|| {
+                while events.lock().unwrap().is_empty() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                await_reader_drain(
+                    &drain_requested,
+                    &reader_finished,
+                    Duration::from_millis(80),
+                );
+                finish_after_child_exit(
+                    &generation,
+                    "tile",
+                    sup.sessions.as_ref(),
+                    sink.as_ref(),
+                    reader_finished.as_ref(),
+                );
+            });
+        });
+        let recorded = events.lock().unwrap().clone();
+        let decode = |b64: &str| base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        assert_eq!(recorded.len(), 3, "no live bytes after the final event: {recorded:?}");
+        assert_eq!(
+            sup.replay_snapshot("tile").map(|snapshot| (snapshot.sealed, snapshot.truncated)),
+            Some((true, true)),
+            "the drain-bound seal must be retained as a truncation for late viewers"
+        );
+        assert_eq!(recorded[0].0, "data");
+        assert_eq!(decode(&recorded[0].1), b"HEAD");
+        assert_eq!(recorded[1].0, "data");
+        assert_eq!(decode(&recorded[1].1), TRUNCATED_STREAM);
+        assert_eq!(recorded[2].0, "exit");
+        assert!(recorded.iter().all(|event| {
+            event.0 != "data" || decode(&event.1) != b"TAIL"
+        }));
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"HEAD");
+        assert_eq!(sup.stream_sealed("tile"), Some(true));
+    });
+}
+
+#[test]
+fn closed_reader_does_not_emit_into_a_reused_session_id() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(CaptureSink::default());
+        let events = Arc::clone(&sink.events);
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"");
+        let (buffer, output_bytes, last_output, gate) = {
+            let sessions = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let session = sessions.get("tile").expect("session");
+            (
+                Arc::clone(&session.buffer),
+                Arc::clone(&session.output_bytes),
+                Arc::clone(&session.last_output_ms),
+                Arc::clone(&session.lifecycle.gate),
+            )
+        };
+        let (_ack_tx, ack_rx) = sync_channel(1);
+        struct LateChunk {
+            reads: usize,
+            gate: Arc<Mutex<StreamGate>>,
+        }
+        impl Read for LateChunk {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                match self.reads {
+                    1 => {
+                        buf[..4].copy_from_slice(b"HEAD");
+                        Ok(4)
+                    }
+                    2 => {
+                        loop {
+                            let sealed = self
+                                .gate
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .sealed;
+                            if sealed {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        buf[..4].copy_from_slice(b"LATE");
+                        Ok(4)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let gate_for_reader = Arc::clone(&gate);
+        let sink_for_reader = Arc::clone(&sink);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut reader = LateChunk {
+                    reads: 0,
+                    gate: Arc::clone(&gate_for_reader),
+                };
+                let stop = read_pty_output(
+                    &mut reader,
+                    &ReaderContext {
+                        id: "tile",
+                        buffer: &buffer,
+                        output_bytes: &output_bytes,
+                        highest_acked: &Arc::new(AtomicU64::new(0)),
+                        last_output_ms: &last_output,
+                        sink: sink_for_reader.as_ref(),
+                        ack_rx: &ack_rx,
+                        ack_wait_max: ACK_WAIT_MAX,
+                        gate: gate_for_reader.as_ref(),
+                        drain_requested: &AtomicBool::new(false),
+                        generation_id: 1,
+                        writer: None,
+                    },
+                );
+                assert_eq!(stop, ReaderStop::Sealed);
+            });
+            while events.lock().unwrap().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            sup.close_session("tile").expect("close");
+            sup.insert_test_session("tile", b"NEW");
+        });
+        let decode = |b64: &str| base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let recorded = events.lock().unwrap().clone();
+        assert!(recorded.iter().all(|event| {
+            event.0 != "data" || decode(&event.2) != b"LATE"
+        }));
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"NEW");
+        assert_eq!(sup.stream_sealed("tile"), Some(false));
+
+        let (new_buffer, new_count, new_last, new_gate) = {
+            let sessions = sup.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let session = sessions.get("tile").expect("reused session");
+            (
+                Arc::clone(&session.buffer),
+                Arc::clone(&session.output_bytes),
+                Arc::clone(&session.last_output_ms),
+                Arc::clone(&session.lifecycle.gate),
+            )
+        };
+        let (_fresh_tx, fresh_rx) = sync_channel(1);
+        struct OneChunk {
+            sent: bool,
+        }
+        impl Read for OneChunk {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.sent {
+                    return Ok(0);
+                }
+                self.sent = true;
+                buf[..5].copy_from_slice(b"FRESH");
+                Ok(5)
+            }
+        }
+        let stop = read_pty_output(
+            &mut OneChunk { sent: false },
+            &ReaderContext {
+                id: "tile",
+                buffer: &new_buffer,
+                output_bytes: &new_count,
+                highest_acked: &Arc::new(AtomicU64::new(0)),
+                last_output_ms: &new_last,
+                sink: sink.as_ref(),
+                ack_rx: &fresh_rx,
+                ack_wait_max: Duration::from_millis(1),
+                gate: new_gate.as_ref(),
+                drain_requested: &AtomicBool::new(false),
+                generation_id: 1,
+                writer: None,
+            },
+        );
+        assert_eq!(stop, ReaderStop::Eof);
+        let after = events.lock().unwrap().clone();
+        assert!(after.iter().any(|event| {
+            event.0 == "data" && decode(&event.2) == b"FRESH"
+        }));
+        assert!(after.iter().all(|event| {
+            event.0 != "data" || decode(&event.2) != b"LATE"
+        }));
+        assert_eq!(sup.output_snapshot("tile").unwrap().0, b"NEWFRESH");
+    });
+}
+
+#[test]
+fn stale_reader_eof_after_close_and_reuse_leaves_the_new_generation_open() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(CaptureSink::default());
+        let events = Arc::clone(&sink.events);
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"OLD");
+        let old = close_and_reuse_id(&sup, "tile", b"NEW");
+
+        // The old reader reaches EOF late and finishes *its* generation.
+        finish_generation(&old, "tile", sup.sessions.as_ref(), sink.as_ref());
+
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "a closed generation never emits into a reused id: {:?}",
+            events.lock().unwrap()
+        );
+        let snapshot = sup.replay_snapshot("tile").expect("new session");
+        assert_eq!(snapshot.bytes, b"NEW");
+        assert!(!snapshot.sealed, "the new generation must stay open");
+        assert!(!snapshot.truncated);
+        assert!(
+            read_sessions_manifest().iter().any(|entry| entry.id == "tile"),
+            "the new generation keeps its resurrection record"
+        );
+    });
+}
+
+#[test]
+fn stale_watcher_drain_timeout_after_reuse_does_not_truncate_the_new_generation() {
+    with_temp_data_dir(|_| {
+        let sink = Arc::new(CaptureSink::default());
+        let events = Arc::clone(&sink.events);
+        let sup = PtySupervisor::with_event_sink(sink.clone());
+        sup.insert_test_session("tile", b"OLD");
+        let old = close_and_reuse_id(&sup, "tile", b"NEW");
+
+        // Old child exits, old reader is still blocked: the watcher path.
+        let reader_finished = AtomicBool::new(false);
+        finish_after_child_exit(&old, "tile", sup.sessions.as_ref(), sink.as_ref(), &reader_finished);
+
+        assert!(events.lock().unwrap().is_empty(), "{:?}", events.lock().unwrap());
+        let snapshot = sup.replay_snapshot("tile").expect("new session");
+        assert!(!snapshot.sealed);
+        assert!(!snapshot.truncated);
+        assert!(read_sessions_manifest().iter().any(|entry| entry.id == "tile"));
+    });
+}
+
+#[test]
+fn replay_snapshot_is_one_generation_consistent_view() {
+    with_temp_data_dir(|_| {
+        let sup = PtySupervisor::default();
+        sup.insert_test_session("tile", b"OLD");
+        sup.seal_truncated_for_test("tile");
+        let sealed = sup.replay_snapshot("tile").expect("sealed");
+        assert_eq!(
+            (sealed.bytes.as_slice(), sealed.end, sealed.sealed, sealed.truncated),
+            (b"OLD".as_slice(), 3, true, true)
+        );
+
+        close_and_reuse_id(&sup, "tile", b"NEW");
+        let fresh = sup.replay_snapshot("tile").expect("fresh");
+        assert_eq!(
+            (fresh.bytes.as_slice(), fresh.end, fresh.sealed, fresh.truncated),
+            (b"NEW".as_slice(), 3, false, false),
+            "the old seal must never be paired with the new bytes"
+        );
+        assert_eq!(sup.replay_snapshot("missing"), None);
+    });
+}
+
+/// A sink that records the bytes a viewer would be sent.
+struct QuerySink {
+    attached: bool,
+    emitted: Mutex<Vec<u8>>,
+}
+
+impl EventSink for QuerySink {
+    fn emit_data(&self, _id: &str, b64: &str) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .expect("emitted data is base64");
+        self.emitted.lock().unwrap().extend_from_slice(&bytes);
+    }
+
+    fn emit_exit(&self, _id: &str) {}
+
+    fn should_wait_for_ack(&self, _id: &str) -> bool {
+        self.attached
+    }
+}
+
+struct MemWrite(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for MemWrite {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Drive the reader with `chunks` as the child's output.
+/// Returns the stored buffer, the bytes emitted to viewers, and the bytes
+/// written back to the child's input.
+fn drive_child_output(chunks: &[&[u8]], attached: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut reader = ChunkReader {
+        chunks: chunks.iter().copied().map(<[u8]>::to_vec).collect(),
+    };
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let input = Arc::new(Mutex::new(Vec::new()));
+    let writer: Mutex<Box<dyn std::io::Write + Send>> =
+        Mutex::new(Box::new(MemWrite(Arc::clone(&input))));
+    let sink = QuerySink {
+        attached,
+        emitted: Mutex::new(Vec::new()),
+    };
+    let (_ack_tx, ack_rx) = sync_channel(1);
+    // An attached viewer has already credited the cursor, so the test does not sit in the ack wait.
+    let highest = Arc::new(AtomicU64::new(if attached { u64::MAX } else { 0 }));
+    read_pty_output(
+        &mut reader,
+        &ReaderContext {
+            id: "headless",
+            buffer: &buffer,
+            output_bytes: &Arc::new(AtomicU64::new(0)),
+            highest_acked: &highest,
+            last_output_ms: &Arc::new(AtomicU64::new(0)),
+            sink: &sink,
+            ack_rx: &ack_rx,
+            ack_wait_max: Duration::from_millis(5),
+            gate: &Mutex::new(StreamGate {
+                sealed: false,
+                truncated: false,
+            }),
+            drain_requested: &AtomicBool::new(false),
+            generation_id: 1,
+            writer: Some(&writer),
+        },
+    );
+    let stored = buffer.lock().unwrap().clone();
+    let emitted = sink.emitted.lock().unwrap().clone();
+    let replied = input.lock().unwrap().clone();
+    (stored, emitted, replied)
+}
+
+#[test]
+fn headless_cursor_query_is_replied_on_the_child_input() {
+    let child = b"\x1b[6nready";
+    let (stored, emitted, replied) = drive_child_output(&[child], false);
+    assert_eq!(stored, child, "the buffer stays byte-for-byte what the child wrote");
+    assert_eq!(emitted, child, "the viewer stream is the child's bytes, with no reply mixed in");
+    assert_eq!(replied, b"\x1b[1;1R");
+}
+
+#[test]
+fn attached_viewer_gets_no_runtime_reply() {
+    let child = b"\x1b[6n\x1b[c";
+    let (stored, emitted, replied) = drive_child_output(&[child], true);
+    assert_eq!(stored, child);
+    assert_eq!(emitted, child);
+    assert!(
+        replied.is_empty(),
+        "an attached viewer answers; the runtime must not, got {replied:?}"
+    );
+}
+
+#[test]
+fn split_cursor_query_is_answered_once() {
+    let (stored, emitted, replied) = drive_child_output(&[b"\x1b[6", b"n"], false);
+    assert_eq!(stored, b"\x1b[6n");
+    assert_eq!(emitted, b"\x1b[6n");
+    assert_eq!(replied, b"\x1b[1;1R");
+}
+
+#[test]
+fn attached_viewer_split_query_gets_no_runtime_reply() {
+    let child_parts: &[&[u8]] = &[b"\x1b[6", b"n\x1b[c"];
+    let (stored, emitted, replied) = drive_child_output(child_parts, true);
+    assert_eq!(stored, b"\x1b[6n\x1b[c");
+    assert_eq!(emitted, b"\x1b[6n\x1b[c");
+    assert!(
+        replied.is_empty(),
+        "a viewer attached for both halves answers; the runtime must not, got {replied:?}"
+    );
+}
+
+#[test]
+fn split_between_two_queries_is_answered_once_each() {
+    let (stored, emitted, replied) = drive_child_output(&[b"\x1b[6", b"n\x1b[c"], false);
+    assert_eq!(stored, b"\x1b[6n\x1b[c");
+    assert_eq!(emitted, b"\x1b[6n\x1b[c");
+    assert_eq!(replied, b"\x1b[1;1R\x1b[?1;2c");
+}
+
+#[test]
+fn headless_primary_device_attributes_match_the_cockpit_terminal() {
+    let (stored, _, replied) = drive_child_output(&[b"before\x1b[c"], false);
+    assert_eq!(stored, b"before\x1b[c");
+    assert_eq!(replied, b"\x1b[?1;2c");
+
+    let (stored_zero, _, replied_zero) = drive_child_output(&[b"\x1b[0c"], false);
+    assert_eq!(stored_zero, b"\x1b[0c");
+    assert_eq!(replied_zero, b"\x1b[?1;2c");
+}
+
+#[test]
+fn unrelated_terminal_queries_are_not_answered() {
+    let child = b"\x1b[5n\x1b[>c\x1b[?6n";
+    let (stored, _, replied) = drive_child_output(&[child], false);
+    assert_eq!(stored, child);
+    assert!(replied.is_empty(), "got {replied:?}");
+}

@@ -1,0 +1,411 @@
+import { requestBridge } from "./http";
+import { HttpTransportError } from "./types";
+import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
+
+import type {
+  DiagnosticsBuildEntry,
+  DiagnosticsFreshness,
+  DiagnosticsFreshnessState,
+  DiagnosticsHealthEntry,
+  DiagnosticsHealthState,
+  DiagnosticsLastError,
+  DiagnosticsLastErrorUnknown,
+  DiagnosticsLifecycle,
+  DiagnosticsResponse,
+  DiagnosticsUnsupportedEntry,
+  TaskDiskDriveInfo,
+  TaskDiskProjectEntry,
+  TaskDiskResponse,
+  TaskSweepResponse,
+} from "../../../../shared/contracts/diagnostics";
+
+export type {
+  DiagnosticsBuildEntry,
+  DiagnosticsFreshness,
+  DiagnosticsFreshnessState,
+  DiagnosticsHealthEntry,
+  DiagnosticsHealthState,
+  DiagnosticsLastError,
+  DiagnosticsLastErrorUnknown,
+  DiagnosticsLifecycle,
+  DiagnosticsResponse,
+  DiagnosticsUnsupportedEntry,
+  TaskDiskDriveInfo,
+  TaskDiskProjectEntry,
+  TaskDiskResponse,
+  TaskSweepResponse,
+};
+
+export type DiagnosticsClientErrorCode =
+  | "connection_failed"
+  | "invalid_response"
+  | "request_failed";
+
+export class DiagnosticsClientError extends Error {
+  readonly name = "DiagnosticsClientError";
+
+  constructor(
+    message: string,
+    readonly code: DiagnosticsClientErrorCode,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
+export interface DiagnosticsClientOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly token?: string | null;
+  readonly baseUrl?: string;
+  readonly location?: BridgeLocation;
+  readonly signal?: AbortSignal;
+}
+
+const CONNECTION_FAILED_MESSAGE = "Couldn't reach the diagnostics service. Try again.";
+const INVALID_RESPONSE_MESSAGE =
+  "The diagnostics service returned an invalid response. Try again.";
+
+const HEALTH_STATES: readonly DiagnosticsHealthState[] = [
+  "ok",
+  "unreachable",
+  "mismatch",
+  "unknown",
+];
+
+const FRESHNESS_STATES: readonly DiagnosticsFreshnessState[] = ["ok", "stale", "unknown"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isNonNegativeIntOrNull(value: unknown): value is number | null {
+  return (
+    value === null || (typeof value === "number" && Number.isInteger(value) && value >= 0)
+  );
+}
+
+function normalizeBuildEntry(value: unknown): DiagnosticsBuildEntry | null {
+  if (!isRecord(value)) return null;
+  if (!isNullableString(value.version)) return null;
+  if (!isNullableString(value.sha)) return null;
+  if (!isNullableString(value.date)) return null;
+  if (!(value.dirty === null || typeof value.dirty === "boolean")) return null;
+  if (value.source !== "stamped" && value.source !== "unstamped" && value.source !== "invalid") return null;
+  return {
+    version: value.version,
+    sha: value.sha,
+    date: value.date,
+    dirty: value.dirty,
+    source: value.source,
+  };
+}
+
+function normalizeHealthEntry(value: unknown): DiagnosticsHealthEntry | null {
+  if (!isRecord(value)) return null;
+  if (!HEALTH_STATES.some((state) => state === value.state)) return null;
+  if (!isNullableString(value.checkedAt)) return null;
+  if (!isNullableString(value.detail)) return null;
+  return {
+    state: value.state as DiagnosticsHealthState,
+    checkedAt: value.checkedAt,
+    detail: value.detail,
+  };
+}
+
+function normalizeLastError(
+  value: unknown,
+): DiagnosticsLastError | DiagnosticsLastErrorUnknown | null | undefined {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  if ("state" in value) {
+    if (value.state !== "unknown" || typeof value.reason !== "string") return undefined;
+    return { state: "unknown", reason: value.reason };
+  }
+  if (
+    typeof value.at !== "string" ||
+    typeof value.kind !== "string" ||
+    typeof value.message !== "string"
+  ) {
+    return undefined;
+  }
+  return { at: value.at, kind: value.kind, message: value.message };
+}
+
+/**
+ * Validate an unknown JSON body as a diagnostics response. Anything that
+ * is not the contract shape is an invalid response, never a partial guess.
+ */
+export function parseDiagnosticsResponse(body: unknown): DiagnosticsResponse {
+  const invalid = (): DiagnosticsClientError =>
+    new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response");
+  if (!isRecord(body)) throw invalid();
+  if (body.schema !== "meridian-diagnostics/v1") throw invalid();
+  if (!isRecord(body.build)) throw invalid();
+  const ui = normalizeBuildEntry(body.build.ui);
+  const bridge = normalizeBuildEntry(body.build.bridge);
+  const runtime = normalizeBuildEntry(body.build.runtime);
+  if (!ui || !bridge || !runtime) throw invalid();
+  if (!isRecord(body.health)) throw invalid();
+  const bridgeHttp = normalizeHealthEntry(body.health.bridgeHttp);
+  const runtimeHttp = normalizeHealthEntry(body.health.runtimeHttp);
+  const runtimeWs = normalizeHealthEntry(body.health.runtimeWs);
+  if (!bridgeHttp || !runtimeHttp || !runtimeWs) throw invalid();
+  const freshness = isRecord(body.freshness) ? body.freshness : null;
+  if (
+    !freshness ||
+    !isNullableString(freshness.lastActivityRefreshAt) ||
+    !FRESHNESS_STATES.some((state) => state === freshness.state)
+  ) {
+    throw invalid();
+  }
+  if (
+    !isRecord(body.lifecycle) ||
+    !isNonNegativeIntOrNull(body.lifecycle.replayResyncCount) ||
+    !isNullableString(body.lifecycle.lastResyncAt) ||
+    !("lastError" in body.lifecycle)
+  ) {
+    throw invalid();
+  }
+  const lastError = normalizeLastError(body.lifecycle.lastError);
+  if (lastError === undefined) throw invalid();
+  if (!Array.isArray(body.unsupported)) throw invalid();
+  const unsupported: DiagnosticsUnsupportedEntry[] = [];
+  for (const entry of body.unsupported) {
+    if (!isRecord(entry) || typeof entry.source !== "string" || typeof entry.reason !== "string") {
+      throw invalid();
+    }
+    unsupported.push({ source: entry.source, reason: entry.reason });
+  }
+  if (typeof body.generatedAt !== "string" || body.generatedAt.length === 0) throw invalid();
+  return {
+    schema: "meridian-diagnostics/v1",
+    build: { ui, bridge, runtime },
+    health: { bridgeHttp, runtimeHttp, runtimeWs },
+    freshness: {
+      lastActivityRefreshAt: freshness.lastActivityRefreshAt as string | null,
+      state: freshness.state as DiagnosticsFreshnessState,
+    },
+    lifecycle: {
+      replayResyncCount: body.lifecycle.replayResyncCount as number | null,
+      lastResyncAt: body.lifecycle.lastResyncAt as string | null,
+      lastError,
+    },
+    unsupported,
+    generatedAt: body.generatedAt,
+  };
+}
+
+/**
+ * Future GET /diagnostics route: read-only support snapshot assembled by
+ * the Bridge diagnostics module. The route is not wired yet; this client
+ * defines its shape ahead of the integration window.
+ */
+export async function getDiagnostics(
+  options: DiagnosticsClientOptions,
+): Promise<DiagnosticsResponse> {
+  const url = `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}/diagnostics`;
+  let res: Response;
+  try {
+    res = await requestBridge(url, {
+      method: "GET",
+      signal: options.signal,
+    }, options);
+  } catch (error) {
+    if (error instanceof HttpTransportError) {
+      const message = error.message;
+      throw new DiagnosticsClientError(message, "request_failed", error.status);
+    }
+    throw new DiagnosticsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
+  }
+
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response", res.status);
+  }
+  return parseDiagnosticsResponse(body);
+}
+
+/** Human-readable byte formatter (binary IEC units with 1024 base, e.g., `18.4 GB`). */
+export function formatDiskBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  if (unit === 0) return `${Math.round(value)} B`;
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+export function parseTaskDiskResponse(body: unknown): TaskDiskResponse {
+  const invalid = (): DiagnosticsClientError =>
+    new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response");
+  if (!isRecord(body)) throw invalid();
+  if (typeof body.taskHome !== "string") throw invalid();
+  if (!Array.isArray(body.projects)) throw invalid();
+  const projects: TaskDiskProjectEntry[] = [];
+  for (const item of body.projects) {
+    if (
+      !isRecord(item) ||
+      typeof item.projectKey !== "string" ||
+      !isNonNegativeNumber(item.copyCount) ||
+      !isNonNegativeNumber(item.bytes)
+    ) {
+      throw invalid();
+    }
+    projects.push({
+      projectKey: item.projectKey,
+      copyCount: Math.floor(item.copyCount),
+      bytes: item.bytes,
+    });
+  }
+  if (!isNonNegativeNumber(body.totalTaskBytes) || !isNonNegativeNumber(body.totalCopies)) {
+    throw invalid();
+  }
+  let drive: TaskDiskDriveInfo | null = null;
+  if (body.drive !== null) {
+    if (
+      !isRecord(body.drive) ||
+      typeof body.drive.path !== "string" ||
+      !isNonNegativeNumber(body.drive.totalBytes) ||
+      !isNonNegativeNumber(body.drive.freeBytes) ||
+      !isNonNegativeNumber(body.drive.usedBytes) ||
+      !isNonNegativeNumber(body.drive.usedPercent)
+    ) {
+      throw invalid();
+    }
+    drive = {
+      path: body.drive.path,
+      totalBytes: body.drive.totalBytes,
+      freeBytes: body.drive.freeBytes,
+      usedBytes: body.drive.usedBytes,
+      usedPercent: body.drive.usedPercent,
+    };
+  }
+  if (
+    typeof body.warning !== "boolean" ||
+    !isNonNegativeNumber(body.warningThresholdPercent) ||
+    typeof body.measuredAt !== "string" ||
+    !(body.projectsMeasuredAt === undefined || body.projectsMeasuredAt === null || typeof body.projectsMeasuredAt === "string") ||
+    typeof body.refreshing !== "boolean"
+  ) {
+    throw invalid();
+  }
+  return {
+    taskHome: body.taskHome,
+    projects,
+    totalTaskBytes: body.totalTaskBytes,
+    totalCopies: Math.floor(body.totalCopies),
+    drive,
+    warning: body.warning,
+    warningThresholdPercent: body.warningThresholdPercent,
+    measuredAt: body.measuredAt,
+    projectsMeasuredAt: typeof body.projectsMeasuredAt === "string" ? body.projectsMeasuredAt : null,
+    refreshing: body.refreshing,
+  };
+}
+
+/** Fired on `window` after a sweep completes so the cockpit warning banner refreshes immediately. */
+export const TASK_DISK_CHANGED_EVENT = "meridian:task-disk-changed";
+
+export function notifyTaskDiskChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(TASK_DISK_CHANGED_EVENT));
+  }
+}
+
+export async function getTaskDisk(
+  options: DiagnosticsClientOptions & { readonly refresh?: boolean; readonly driveOnly?: boolean } = {},
+): Promise<TaskDiskResponse> {
+  const base = resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "");
+  const query: string[] = [];
+  if (options.driveOnly) query.push("driveOnly=1");
+  if (options.refresh) query.push("refresh=1");
+  const url = `${base}/diagnostics/task-disk${query.length ? `?${query.join("&")}` : ""}`;
+  let res: Response;
+  try {
+    res = await requestBridge(url, { method: "GET", signal: options.signal }, options);
+  } catch (error) {
+    if (error instanceof HttpTransportError) {
+      throw new DiagnosticsClientError(error.message, "request_failed", error.status);
+    }
+    throw new DiagnosticsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
+  }
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response", res.status);
+  }
+  return parseTaskDiskResponse(body);
+}
+
+export function parseTaskSweepResponse(body: unknown): TaskSweepResponse {
+  const invalid = (): DiagnosticsClientError =>
+    new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response");
+  if (
+    !isRecord(body) ||
+    body.ok !== true ||
+    !isNonNegativeNumber(body.sweptTasks) ||
+    !isNonNegativeNumber(body.prunedDirs) ||
+    !isNonNegativeNumber(body.reclaimedBytes) ||
+    !isNonNegativeNumber(body.skippedInUse) ||
+    !isNonNegativeNumber(body.skippedActive) ||
+    !Array.isArray(body.errors) ||
+    !body.errors.every((item) => typeof item === "string")
+  ) {
+    throw invalid();
+  }
+  return {
+    ok: true,
+    sweptTasks: Math.floor(body.sweptTasks),
+    prunedDirs: Math.floor(body.prunedDirs),
+    reclaimedBytes: body.reclaimedBytes,
+    skippedInUse: Math.floor(body.skippedInUse),
+    skippedActive: Math.floor(body.skippedActive),
+    errors: body.errors as string[],
+  };
+}
+
+export async function sweepTasks(
+  options: DiagnosticsClientOptions & { readonly project?: string } = {},
+): Promise<TaskSweepResponse> {
+  const base = resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "");
+  const url = `${base}/diagnostics/sweep-tasks`;
+  const init: RequestInit = options.project
+    ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: options.project }),
+        signal: options.signal,
+      }
+    : { method: "POST", signal: options.signal };
+  let res: Response;
+  try {
+    res = await requestBridge(url, init, options);
+  } catch (error) {
+    if (error instanceof HttpTransportError) {
+      throw new DiagnosticsClientError(error.message, "request_failed", error.status);
+    }
+    throw new DiagnosticsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
+  }
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response", res.status);
+  }
+  return parseTaskSweepResponse(body);
+}

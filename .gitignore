@@ -1,0 +1,32 @@
+node_modules/
+dist/
+target/
+*.local
+.env
+.env.*
+__pycache__/
+.DS_Store
+Thumbs.db
+# Per-seat task file and generated seat config; never source
+AGENT-TASK.md
+opencode.json
+.agents/
+# Nested seat worktrees
+w[0-9]*/
+target-staging/
+
+# Local scratch: release/backup output, preview worktrees, dashboard renders, score.py lock files
+output/
+.previews/
+.dashboard/
+*.jsonl.lock
+
+# The maintainer's working record: kept in the main checkout, never committed (AGENTS.md, "What goes in this repository")
+/current-work.md
+/journal/
+/docs/plans/
+/docs/reviews/
+/docs/changelog.md
+/docs/history/
+/docs/model-performance.jsonl
+/docs/model-performance.md

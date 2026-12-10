@@ -1,0 +1,144 @@
+/* Read-only project-wide shared changed paths. Surfaces read the shared theme
+   and design tokens only, so every theme applies. */
+
+.project-overlaps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dt-space-3);
+  padding: var(--dt-space-4);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-tile);
+  font-family: var(--font);
+}
+
+.project-overlaps-scope {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.project-overlaps-freshness {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.project-overlaps-stale,
+.project-overlaps-partial {
+  margin: 0;
+  padding: var(--dt-space-2);
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border-radius: var(--dt-radius-sm);
+  font-size: 12px;
+}
+
+.project-overlaps-empty {
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.project-overlaps-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--dt-space-2);
+  color: var(--warn-text);
+}
+
+.project-overlaps-error p {
+  margin: 0;
+}
+
+.project-overlaps-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-inner);
+  background: var(--panel-subtle);
+}
+
+.project-overlaps-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--dt-space-2);
+  padding: var(--dt-space-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.project-overlaps-item:last-child {
+  border-bottom: none;
+}
+
+.project-overlaps-path {
+  min-width: 0;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.project-overlaps-tag {
+  padding: 0 var(--dt-space-1);
+  color: var(--text-dim);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm);
+  font-size: 11px;
+}
+
+.project-overlaps-seats {
+  flex-basis: 100%;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.project-overlaps-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.project-overlaps-table th,
+.project-overlaps-table td {
+  padding: var(--dt-space-1) var(--dt-space-2);
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-overlaps-table thead th {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.project-overlaps-mono {
+  font-family: var(--font-mono);
+}
+
+.project-overlaps-seat.is-failed td,
+.project-overlaps-seat.is-skipped td {
+  color: var(--warn-text);
+}
+
+.project-overlaps-note {
+  color: var(--text-dim);
+}
+
+.project-overlaps-notes h3 {
+  margin: 0 0 var(--dt-space-1);
+  font-size: 12px;
+}
+
+.project-overlaps-notes ul {
+  margin: 0;
+  padding-left: var(--dt-space-4);
+  color: var(--text-dim);
+  font-size: 12px;
+}

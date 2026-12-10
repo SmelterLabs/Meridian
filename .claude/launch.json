@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "runtime",
+      "runtimeExecutable": "C:\\Projects\\Meridian\\apps\\runtime\\target\\release\\meridian-runtime.exe",
+      "runtimeArgs": [],
+      "port": 8750
+    },
+    {
+      "name": "bridge",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["apps/bridge/dist/index.js"],
+      "port": 8740
+    }
+  ]
+}

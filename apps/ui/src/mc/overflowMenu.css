@@ -1,0 +1,161 @@
+/* Labeled overflow menu for destructive row actions.
+ *
+ * Deliberately its own file rather than an addition to missionControl.css:
+ * several slices in this arc edit that file at once, and the menu has to be
+ * importable from the rail, the projects list and the worker roster dialog
+ * independently of which of them mounts first.
+ */
+
+.mc-overflow {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+/* Labeled, never a bare glyph: the trigger says what it opens. */
+.mc-overflow-trigger {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.mc-overflow-trigger:hover,
+.mc-overflow-trigger[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.mc-overflow-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* position: fixed, placed from measured geometry by overflowMenu.tsx in a
+ * single pass, and portaled out of the row that opened it — never a child of
+ * it. Fixed escapes the rail's overflow: hidden, and the portal escapes every
+ * row stacking context, so the menu paints above all rows and the APPS
+ * buttons.
+ *
+ * z-index 70 is deliberately NOT a global layer number: it is resolved inside
+ * whichever stacking context the menu is portaled into (see
+ * overflowPortalTarget). Opened from the rail that context is the root, where
+ * 70 clears the sticky Add worker pin at 5 and every row. Opened from inside a
+ * modal the menu is portaled into that modal's own overlay — a fixed,
+ * z-index: 10000 stacking context — so the same 70 clears the modal's content
+ * instead, and the overlay can no longer paint over it or take its pointer.
+ * Nothing here has to know the overlay's number, and the overlay does not have
+ * to know this one.
+ *
+ * left/top below are only the pre-measurement start; the ref callback
+ * overwrites both during commit, before paint. */
+.mc-overflow-menu {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  /* Sized for the 228px rail; the hints wrap rather than widening the panel. */
+  min-width: 180px;
+  max-width: 208px;
+  padding: 4px 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+}
+
+/* The terminal tile's ✕ menu opens over the stage, where Dockview's floating
+   tiles and their render overlays carry their own large z-index values. A
+   body-level 70 painted BEHIND them (the maintainer, 2026-09-23: "clicking the X does
+   nothing"), so this one menu takes a layer number above every tile. */
+.mc-overflow-menu.mc-tab-close-list {
+  z-index: 20000;
+}
+
+.mc-overflow-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mc-overflow-item:hover {
+  background: var(--accent-soft);
+}
+
+.mc-overflow-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.mc-overflow-item-label {
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* The clarifying sentence is visible, not a tooltip: the difference between
+ * closing a view, stopping a turn and retiring a seat has to be readable
+ * before the click, not discovered after it. */
+.mc-overflow-item-hint {
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.mc-overflow-item.danger .mc-overflow-item-label {
+  color: var(--err);
+}
+
+.mc-overflow-item.danger:hover {
+  background: color-mix(in srgb, var(--err) 14%, var(--panel));
+}
+
+/* aria-disabled, not disabled — still focusable, so the reason is announced. */
+.mc-overflow-item.refused {
+  cursor: not-allowed;
+}
+
+.mc-overflow-item.refused .mc-overflow-item-label {
+  color: var(--text-dim);
+}
+
+.mc-overflow-item.refused:hover {
+  background: transparent;
+}
+
+/* The open menu portals to its owning overflow layer, or to its owning
+ * document's <body> when there is none (see overflowPortalTarget in
+ * overflowMenu.tsx), so it is never a descendant of a seat row: no row's
+ * :hover transform can become its containing block and no row's stacking
+ * context can trap its paint order. There is deliberately no transform
+ * mitigation here any more — the row keeps its 1px hover shift and the menu
+ * never notices. */
+
+/* A modal that owns its menus is a wide surface, not the 228px rail. Keyed off
+ * the layer the menu is actually portaled into: the old `.mc-worker-row
+ * .mc-overflow-menu` never matched anything, because the menu has not been a
+ * descendant of a row since it started portaling out of one. */
+[data-overflow-menu-layer] > .mc-overflow-menu {
+  max-width: 320px;
+}

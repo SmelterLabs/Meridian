@@ -1,0 +1,211 @@
+/* Mission Control, the local-mode band and the usage strip with its quota chips. Part of missionControl.css (imported from there, in order). */
+/* Degraded-mode band: terminals are running inside the cockpit and will die
+   with it. Overlays the top of the stage so it cannot be missed, but is
+   pointer-transparent so it never blocks interaction with the tile beneath. */
+.mc-local-mode-banner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  pointer-events: none;
+  padding: 6px 12px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--warn);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  text-align: center;
+}
+
+.mc-stage-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Usage strip — the one home for account quota: a compact chip row above the
+   Jobs strip, with the full per-account detail behind its own toggle. Worker
+   tiles carry only the compact indicator, built from the same model. */
+.mc-usage-strip {
+  /* Above Dockview's floating tiles: each floating group stacks at
+     calc(--dv-overlay-z-index 999 + 2 * its order), so with several tiles a
+     barely-higher value loses to the later ones. Floating groups
+     keep their pixel size, so anything that grows the strip into the stage
+     would otherwise paint underneath them. */
+  position: relative;
+  z-index: 5000;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 10px;
+  background: color-mix(in srgb, var(--panel) 94%, var(--bg));
+  border-top: 1px solid var(--panel-border);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.2;
+}
+.mc-usage-strip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mc-usage-chips {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.mc-usage-chip {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* In a tile header the indicator yields: identity keeps its width and the chip
+   is the thing that ellipsises. The full value stays in the title, the aria
+   label and the expanded strip. */
+.mc-usage-chip--tile {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 18ch;
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mc-usage-chip--tile .mc-usage-chip-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A healthy account is the common case, so it stops drawing a box round itself.
+   The chips that keep a visible edge keep it because the edge MEANS something:
+   solid warn/err for near-cap and capped, dashed for error and login-required,
+   dotted for unknown. Every one of them also carries its mark and its word from
+   usageRoster.ts STATE_TEXT, so none of this depends on colour. */
+.mc-usage-chip--ok {
+  color: var(--text);
+  border-color: transparent;
+}
+.mc-usage-chip--near {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--panel-border));
+}
+.mc-usage-chip--capped {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 45%, var(--panel-border));
+}
+.mc-usage-chip--stale {
+  color: var(--text-dim);
+  opacity: 0.72;
+}
+.mc-usage-chip--error {
+  color: var(--err);
+  border-style: dashed;
+}
+.mc-usage-chip--login {
+  color: var(--warn);
+  border-style: dashed;
+}
+.mc-usage-chip--unknown {
+  color: var(--text-dim);
+  border-style: dotted;
+}
+.mc-usage-toggle {
+  min-height: 22px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 80%, var(--bg));
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.mc-usage-toggle:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+/* The detail opens UPWARD as an overlay over the tiles instead of growing the
+   strip: floating tiles never resize, so a taller strip slid under them. */
+.mc-usage-detail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  max-height: 50vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px 4px;
+  background: color-mix(in srgb, var(--panel) 94%, var(--bg));
+  border-top: 1px solid var(--panel-border);
+  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.35);
+}
+.mc-usage-detail-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.mc-usage-detail-name {
+  font-weight: 600;
+  min-width: 14ch;
+}
+.mc-usage-detail-state {
+  min-width: 12ch;
+}
+.mc-usage-detail-window--absent {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.mc-usage-detail-reason {
+  color: var(--text-dim);
+}
+.mc-usage-detail-capped {
+  color: var(--text-dim);
+}
+.mc-usage-detail-blind {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.mc-usage-unavailable,
+.mc-usage-empty {
+  color: var(--text-dim);
+}
+.mc-usage-refresh {
+  min-height: 22px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 80%, var(--bg));
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.mc-usage-refresh:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-usage-strip {
+    animation: none;
+  }
+}

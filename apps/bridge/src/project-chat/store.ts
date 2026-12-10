@@ -1,0 +1,573 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type {
+  ProjectChatAttachment,
+  ProjectChatFileRef,
+  ProjectChatMessage,
+  ProjectChatSessionKind,
+} from "../../../../shared/contracts/project-chat.js";
+import { isAccountId, type AccountId } from "../account-types.js";
+import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
+import { fields, limitedString } from "./acp.js";
+import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
+
+export type PersistedMessage = ProjectChatMessage & { imageOrder?: number };
+
+/** Lightweight per-session metadata stored in `project-chat.json` (no inline `messages` array). */
+export interface PersistedSessionMeta {
+  provider: ChatProvider;
+  /** Account id whose credential home `sessionId` belongs to (for account-managed providers). */
+  accountId?: AccountId | undefined;
+  model: string;
+  sessionId: string;
+  /** Number of persisted messages in this session's transcript file. */
+  messageCount: number;
+  /** ID of the latest assistant message in this session's transcript, or null. */
+  lastAssistantMessageId: string | null;
+  /** Task-session fields. A row without `project` is a pre-sessions row keyed by the project key. */
+  project?: string;
+  session?: string;
+  kind?: ProjectChatSessionKind;
+  title?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  /** A task's worktree, its branch, the project checkout both belong to (`root`), and the commit it started from. */
+  root?: string;
+  folder?: string;
+  branch?: string;
+  base?: string;
+  /** What seat preparation put in the task's worktree: copied files with the hash they had then
+   *  (`seeded`), and linked shared folders (`linked`). */
+  seeded?: SeededFile[];
+  linked?: string[];
+  /** Which CLI session was given the task briefing, and which wording of it (`told`). */
+  briefed?: string | undefined;
+  /** True after a provider/account switch until the first turn on the new CLI completes with the prior-conversation handoff. */
+  needsHandoff?: boolean | undefined;
+  /** How many commits the task's branch has that the commit it started from does not, counted when a turn ends. */
+  commits?: number;
+  /** The task's pull request, once one has been opened. */
+  pr?: TaskPullRequest;
+  /** The task's pull request was merged, and its copy and its branch are deleted: what is left is the
+   *  conversation, to read. The row's `folder` and `branch` name what is no longer there. */
+  landed?: boolean;
+  /** Marked done by the person (moves into Completed/Done without deleting the copy or branch). */
+  done?: boolean;
+  /** Lightweight draft task saved in the sidebar with no worktree, branch, or CLI child yet. */
+  draft?: boolean;
+  /** Saved prompt for a draft task, dispatched automatically when started. */
+  draftPrompt?: string;
+  /** Set on disk before a close deletes anything, and only after every check and agreement the close needs.
+   *  After a restart, a marked row whose folder git no longer holds as a worktree is finished (branch deleted,
+   *  row dropped); one git still holds is an ordinary task again. */
+  closing?: boolean;
+  /** Set on disk before git makes the task's worktree, cleared when the task is ready. A marked row that
+   *  no create still owns is an unfinished create: it is undone and the row dropped. */
+  creating?: boolean;
+  /** True once the task's title has been auto-generated from the first prompt or edited manually. */
+  autoTitled?: boolean;
+  /** Model id (`<provider>:<modelId>`) that authored the task's latest committed changes. */
+  lastCommitModel?: string;
+  /** Commit SHA of the task's branch after the latest committed changes (for sidebar review-stale detection). */
+  lastCommitSha?: string;
+  /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
+  cleanupError?: string;
+}
+
+export const MAX_MESSAGE = 64 * 1024;
+export const MAX_PERSISTED_MESSAGES = 200;
+/** Per-session image budget before oldest persisted images in that session are evicted. */
+export const MAX_SESSION_IMAGE_BYTES = 8 * 1024 * 1024;
+/** Generous per-session transcript cap (replaces the old 32 MiB monolithic global cap). */
+export const MAX_SESSION_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
+/** Safety cap for the lightweight metadata index (`project-chat.json`). */
+export const MAX_INDEX_BYTES = 32 * 1024 * 1024;
+/** Generous read cap when migrating a legacy monolithic `project-chat.json` that already grew large. */
+const MAX_LEGACY_READ_BYTES = 128 * 1024 * 1024;
+/** Cap on individual tool-call output strings once a task has landed/archived. */
+export const MAX_ARCHIVED_TOOL_TEXT = 2 * 1024;
+export const ARCHIVE_TRIM_SUFFIX = "\n… (trimmed on archive)";
+export const TRANSCRIPTS_DIR_NAME = "project-chat-messages";
+export const RESTART_NOTICE = "Interrupted by Bridge restart. Send a message or click Resume to continue where this left off.";
+
+export function appendRestartNoticeIfMissing(messages: ProjectChatMessage[]): void {
+  const last = messages.at(-1);
+  if (!(last?.role === "notice" && last.status === "interrupted")) {
+    messages.push({
+      id: randomUUID(),
+      role: "notice",
+      status: "interrupted",
+      text: RESTART_NOTICE,
+    });
+  }
+}
+
+/** Normalizes any tool call left stuck in `running`/`pending` (from a forced kill or crash before
+ *  `dispose()` ran) to `interrupted` and appends the restart notice if not already at the end. */
+export function recoverOrphanedRunningTools(messages: PersistedMessage[]): boolean {
+  let recovered = false;
+  for (const message of messages) {
+    if (message.role === "tool" && (message.status === "running" || message.status === "pending")) {
+      message.status = "interrupted";
+      recovered = true;
+    }
+  }
+  if (recovered) {
+    appendRestartNoticeIfMissing(messages);
+    if (messages.length > MAX_PERSISTED_MESSAGES) {
+      messages.splice(0, messages.length - MAX_PERSISTED_MESSAGES);
+    }
+  }
+  return recovered;
+}
+
+/** Deterministic, filesystem-safe, collision-free filename for a session's transcript JSON file. */
+export function transcriptFileName(key: string): string {
+  const hash = createHash("sha256").update(key, "utf8").digest("hex").slice(0, 16);
+  const safePrefix = key
+    .replace(/\u0000/g, "__")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .slice(0, 64) || "session";
+  return `${safePrefix}-${hash}.json`;
+}
+
+export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PersistedMessage[] = [];
+  for (const item of raw.slice(-MAX_PERSISTED_MESSAGES)) {
+    const obj = fields(item);
+    if (!obj || !limitedString(obj.id, 256) || typeof obj.text !== "string") continue;
+    if (obj.role !== "user" && obj.role !== "assistant" && obj.role !== "tool" && obj.role !== "notice") continue;
+    const msg: PersistedMessage = { id: obj.id, role: obj.role, text: obj.text.slice(0, MAX_MESSAGE) };
+    if (typeof obj.title === "string") msg.title = obj.title.slice(0, 1024);
+    if (typeof obj.status === "string") msg.status = obj.status.slice(0, 64);
+    if (limitedString(obj.model, 512)) msg.model = obj.model;
+    if (msg.role === "user" && Array.isArray(obj.images)) {
+      const images: ProjectChatAttachment[] = [];
+      for (const value of obj.images.slice(0, 6)) {
+        const { name, mediaType, base64 } = fields(value) ?? {};
+        if (limitedString(name, 200) && limitedString(mediaType, 128) && mediaType.startsWith("image/") &&
+            typeof base64 === "string" && base64.length > 0) {
+          images.push({ name, mediaType, base64 });
+        }
+      }
+      if (images.length) {
+        msg.images = images;
+        if (typeof obj.imageOrder === "number" && Number.isSafeInteger(obj.imageOrder) && obj.imageOrder > 0) {
+          msg.imageOrder = obj.imageOrder;
+        }
+      }
+    }
+    if (msg.role === "user" && Array.isArray(obj.files)) {
+      const files: ProjectChatFileRef[] = [];
+      for (const value of obj.files.slice(0, 6)) {
+        const { name, mediaType } = fields(value) ?? {};
+        if (limitedString(name, 200) && limitedString(mediaType, 128)) {
+          files.push({ name, mediaType });
+        }
+      }
+      if (files.length) msg.files = files;
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
+export function summarizeMessages(messages: readonly PersistedMessage[]): {
+  messageCount: number;
+  lastAssistantMessageId: string | null;
+} {
+  let lastAssistantMessageId: string | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.role === "assistant") {
+      lastAssistantMessageId = messages[i]!.id;
+      break;
+    }
+  }
+  return { messageCount: messages.length, lastAssistantMessageId };
+}
+
+/** Trims oversized raw tool-call outputs on landed/archived tasks while keeping user messages,
+ *  assistant replies, notices, tool titles, and tool statuses intact. */
+export function compactLandedMessages<T extends ProjectChatMessage>(
+  messages: readonly T[],
+  maxToolChars = MAX_ARCHIVED_TOOL_TEXT,
+): T[] {
+  const keepChars = Math.max(0, maxToolChars - ARCHIVE_TRIM_SUFFIX.length);
+  return messages.map((message) => {
+    if (message.role !== "tool" || message.text.length <= maxToolChars) {
+      return { ...message };
+    }
+    return {
+      ...message,
+      text: `${message.text.slice(0, keepChars)}${ARCHIVE_TRIM_SUFFIX}`,
+    };
+  });
+}
+
+function cloneMessage(message: PersistedMessage): PersistedMessage {
+  return {
+    ...message,
+    ...(message.images ? { images: message.images.map((img) => ({ ...img })) } : {}),
+    ...(message.files ? { files: message.files.map((file) => ({ ...file })) } : {}),
+  };
+}
+
+function atomicWriteFile(targetPath: string, content: string): void {
+  const dir = dirname(targetPath);
+  mkdirSync(dir, { recursive: true });
+  const temp = join(dir, `.tmp-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, content, { flag: "wx", mode: 0o600 });
+    renameSync(temp, targetPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function serializeTranscript(
+  messages: readonly PersistedMessage[],
+  opts: { maxImageBytes?: number; maxBytes?: number } = {},
+): { json: string; persisted: PersistedMessage[] } | null {
+  const maxImageBytes = opts.maxImageBytes ?? MAX_SESSION_IMAGE_BYTES;
+  const maxBytes = opts.maxBytes ?? MAX_SESSION_TRANSCRIPT_BYTES;
+  const persisted = messages.slice(-MAX_PERSISTED_MESSAGES).map(cloneMessage);
+  let json = JSON.stringify(persisted);
+  let bytes = Buffer.byteLength(json);
+  if (bytes > maxImageBytes) {
+    const oldestFirst = persisted
+      .filter((message) => Boolean(message.images))
+      .sort((a, b) => (a.imageOrder ?? 0) - (b.imageOrder ?? 0));
+    for (const message of oldestFirst) {
+      bytes -= Buffer.byteLength(JSON.stringify({ images: message.images, imageOrder: message.imageOrder })) - 1;
+      delete message.images;
+      delete message.imageOrder;
+      if (bytes <= maxImageBytes) break;
+    }
+    json = JSON.stringify(persisted);
+    bytes = Buffer.byteLength(json);
+  }
+  if (bytes > maxBytes) return null;
+  return { json, persisted };
+}
+
+/** Split storage for Project Chat & Task sessions:
+ *  - `project-chat.json`: lightweight metadata index (no inline `messages` arrays).
+ *  - `project-chat-messages/<safe-key>.json`: per-session transcript files, loaded lazily and written individually.
+ *  Legacy monolithic `project-chat.json` files with inline `messages` are migrated automatically on first load. */
+export type StoreLoadState = "unloaded" | "loaded" | "missing" | "error";
+
+export class ProjectChatStore {
+  private index: Map<string, PersistedSessionMeta> | undefined;
+  private readonly transcriptCache = new Map<string, PersistedMessage[]>();
+  private maxImageOrder = 0;
+  private _loadState: StoreLoadState = "unloaded";
+  /** Sticky flag: true ONLY when an existing `project-chat.json` loaded cleanly at startup with zero
+   *  malformed/dropped rows. A missing, corrupt, or oversized load (or any dropped row) can NEVER be
+   *  upgraded to clean by a later `saveIndex()`. */
+  private _loadedCleanly = false;
+  private _loadFault: string | null = null;
+
+  get loadState(): StoreLoadState {
+    return this._loadState;
+  }
+
+  get loadedCleanly(): boolean {
+    return this._loadedCleanly;
+  }
+
+  get loadFault(): string | null {
+    return this._loadFault;
+  }
+
+  constructor(
+    readonly dataDir: string,
+    private readonly opts: {
+      log?: ((message: string) => void) | undefined;
+      maxSessionImageBytes?: number | undefined;
+      maxSessionTranscriptBytes?: number | undefined;
+      maxIndexBytes?: number | undefined;
+    } = {},
+  ) {}
+
+  get indexPath(): string {
+    return join(this.dataDir, "project-chat.json");
+  }
+
+  get transcriptsDir(): string {
+    return join(this.dataDir, TRANSCRIPTS_DIR_NAME);
+  }
+
+  transcriptPath(key: string): string {
+    return join(this.transcriptsDir, transcriptFileName(key));
+  }
+
+  get lastImageOrder(): number {
+    return this.maxImageOrder;
+  }
+
+  nextImageOrder(): number {
+    return ++this.maxImageOrder;
+  }
+
+  private trackImageOrders(messages: readonly PersistedMessage[]): void {
+    for (const message of messages) {
+      if (message.imageOrder !== undefined && message.imageOrder > this.maxImageOrder) {
+        this.maxImageOrder = message.imageOrder;
+      }
+    }
+  }
+
+  load(): Map<string, PersistedSessionMeta> {
+    if (this.index) return this.index;
+    const map = new Map<string, PersistedSessionMeta>();
+    const legacyTranscripts = new Map<string, PersistedMessage[]>();
+    let hasInlineMessages = false;
+
+    if (!existsSync(this.indexPath)) {
+      this._loadState = "missing";
+      this._loadedCleanly = false;
+      this._loadFault = null;
+    } else {
+      try {
+        if (statSync(this.indexPath).size > MAX_LEGACY_READ_BYTES) {
+          this._loadState = "error";
+          this._loadedCleanly = false;
+          this._loadFault = "project-chat store exceeded size limit on load";
+        } else {
+          const rows = fields(JSON.parse(readFileSync(this.indexPath, "utf8")));
+          if (!rows) {
+            this._loadState = "error";
+            this._loadedCleanly = false;
+            this._loadFault = "project-chat store was not a JSON object on load";
+          } else {
+            this._loadState = "loaded";
+            let droppedRows = 0;
+            for (const [key, raw] of Object.entries(rows)) {
+              const obj = fields(raw);
+              if (!obj || !limitedString(obj.model, 512)) { droppedRows++; continue; }
+              const parsed = parseProviderModel(obj.model);
+              if (!parsed || obj.provider !== parsed.provider) { droppedRows++; continue; }
+              const sessionId = typeof obj.sessionId === "string" ? obj.sessionId.slice(0, 256) : "";
+
+              let messageCount = typeof obj.messageCount === "number" && Number.isInteger(obj.messageCount) && obj.messageCount >= 0
+                ? obj.messageCount
+                : 0;
+              let lastAssistantMessageId: string | null = limitedString(obj.lastAssistantMessageId, 256)
+                ? obj.lastAssistantMessageId
+                : null;
+
+              if (Array.isArray(obj.messages)) {
+                hasInlineMessages = true;
+                const migrated = parsePersistedMessages(obj.messages);
+                recoverOrphanedRunningTools(migrated);
+                this.trackImageOrders(migrated);
+                const stats = summarizeMessages(migrated);
+                messageCount = stats.messageCount;
+                lastAssistantMessageId = stats.lastAssistantMessageId;
+                legacyTranscripts.set(key, migrated);
+                this.transcriptCache.set(key, migrated);
+              }
+
+              const row: PersistedSessionMeta = {
+                provider: parsed.provider,
+                model: obj.model,
+                sessionId,
+                messageCount,
+                lastAssistantMessageId,
+              };
+              if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
+              for (const field of [
+                "project", "session", "title", "createdAt", "updatedAt",
+                "root", "folder", "branch", "base", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
+              ] as const) {
+                const value = obj[field];
+                if (limitedString(value, 4096)) row[field] = value;
+              }
+              if (obj.kind === "task" || obj.kind === "project-chat") row.kind = obj.kind;
+              if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;
+              const pr = fields(obj.pr);
+              if (pr && typeof pr.number === "number" && limitedString(pr.url, 2048) &&
+                  (pr.state === "open" || pr.state === "merged" || pr.state === "closed")) {
+                row.pr = { number: pr.number, url: pr.url, state: pr.state };
+                if (limitedString(pr.base, 256)) row.pr.base = pr.base;
+                if (limitedString(pr.headSha, 128)) row.pr.headSha = pr.headSha;
+                if (pr.conflicted === true) row.pr.conflicted = true;
+                if (limitedString(pr.mergeError, 2048)) row.pr.mergeError = pr.mergeError;
+              }
+              if (obj.landed === true) row.landed = true;
+              if (typeof obj.done === "boolean") row.done = obj.done;
+              if (obj.draft === true) row.draft = true;
+              if (typeof obj.draftPrompt === "string") row.draftPrompt = obj.draftPrompt.slice(0, 32_768);
+              if (obj.closing === true) row.closing = true;
+              if (obj.creating === true) row.creating = true;
+              if (obj.autoTitled === true) row.autoTitled = true;
+              if (obj.needsHandoff === true) row.needsHandoff = true;
+              if (Array.isArray(obj.linked)) {
+                row.linked = obj.linked.filter((item): item is string => limitedString(item, 1024)).slice(0, 256);
+              }
+              if (Array.isArray(obj.seeded)) {
+                row.seeded = obj.seeded.flatMap((item) => {
+                  const seed = fields(item);
+                  return limitedString(seed?.path, 1024) && limitedString(seed?.sha256, 64)
+                    ? [{ path: seed.path, sha256: seed.sha256 }] : [];
+                }).slice(0, 4000);
+              }
+              map.set(key, row);
+            }
+            if (droppedRows > 0) {
+              this._loadedCleanly = false;
+              this._loadFault = `project-chat store skipped ${droppedRows} malformed row(s) on load`;
+            } else {
+              this._loadedCleanly = true;
+              this._loadFault = null;
+            }
+          }
+        }
+      } catch {
+        this._loadState = "error";
+        this._loadedCleanly = false;
+        this._loadFault = "project-chat store could not be parsed on load";
+      }
+    }
+
+    this.index = map;
+
+    // Seamless zero-loss migration: write every legacy session's transcript file first, and only strip
+    // inline `messages` from `project-chat.json` once every per-session transcript write has succeeded.
+    if (hasInlineMessages) {
+      let allMigrated = true;
+      for (const [key, messages] of legacyTranscripts) {
+        if (messages.length === 0) continue;
+        if (!this.trySaveMessages(key, messages)) {
+          allMigrated = false;
+        }
+      }
+      if (allMigrated) {
+        if (!this.trySaveIndex()) {
+          this.opts.log?.("[project-chat] migrated per-session transcripts, but could not rewrite project-chat.json index yet");
+        }
+      } else {
+        this.opts.log?.("[project-chat] partial transcript migration: keeping inline messages in project-chat.json until next save");
+      }
+    }
+
+    return map;
+  }
+
+  /** Lazily reads and caches a session's transcript messages. Missing or corrupt files fall back to `[]`. */
+  getMessages(key: string): PersistedMessage[] {
+    this.load();
+    const cached = this.transcriptCache.get(key);
+    if (cached) return cached.map(cloneMessage);
+
+    let loaded: PersistedMessage[] = [];
+    const filePath = this.transcriptPath(key);
+    try {
+      const maxRead = Math.max(
+        this.opts.maxSessionTranscriptBytes ?? MAX_SESSION_TRANSCRIPT_BYTES,
+        MAX_SESSION_TRANSCRIPT_BYTES,
+      );
+      if (statSync(filePath).size <= maxRead) {
+        loaded = parsePersistedMessages(JSON.parse(readFileSync(filePath, "utf8")));
+      }
+    } catch {
+      loaded = [];
+    }
+    const recovered = recoverOrphanedRunningTools(loaded);
+    this.trackImageOrders(loaded);
+    this.transcriptCache.set(key, loaded);
+    if (recovered) {
+      if (this.trySaveMessages(key, loaded)) {
+        this.trySaveIndex();
+      } else {
+        this.opts.log?.("[project-chat] failed to persist recovered transcript");
+      }
+    }
+    return loaded.map(cloneMessage);
+  }
+
+  /** Writes one session's transcript file atomically and updates its index summary fields in memory.
+   *  Returns `false` if the transcript exceeds the per-session ceiling or cannot be written. */
+  saveMessages(key: string, messages: readonly PersistedMessage[]): boolean {
+    this.load();
+    const serialized = serializeTranscript(messages, {
+      ...(this.opts.maxSessionImageBytes !== undefined ? { maxImageBytes: this.opts.maxSessionImageBytes } : {}),
+      ...(this.opts.maxSessionTranscriptBytes !== undefined ? { maxBytes: this.opts.maxSessionTranscriptBytes } : {}),
+    });
+    if (!serialized) return false;
+
+    const { json, persisted } = serialized;
+    const filePath = this.transcriptPath(key);
+    if (persisted.length === 0) {
+      rmSync(filePath, { force: true });
+    } else {
+      atomicWriteFile(filePath, json);
+    }
+
+    this.trackImageOrders(persisted);
+    this.transcriptCache.set(key, persisted);
+    const row = this.index?.get(key);
+    if (row) {
+      const stats = summarizeMessages(persisted);
+      row.messageCount = stats.messageCount;
+      row.lastAssistantMessageId = stats.lastAssistantMessageId;
+    }
+    return true;
+  }
+
+  trySaveMessages(key: string, messages: readonly PersistedMessage[]): boolean {
+    try {
+      return this.saveMessages(key, messages);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Writes the lightweight metadata index (`project-chat.json`) atomically. Never includes `messages`. */
+  saveIndex(): boolean {
+    if (!this.index) return true;
+    const maxIndex = this.opts.maxIndexBytes ?? MAX_INDEX_BYTES;
+    const rows = Object.fromEntries(this.index);
+    const json = JSON.stringify(rows);
+    if (Buffer.byteLength(json) > maxIndex) return false;
+    atomicWriteFile(this.indexPath, json);
+    // Keep `_loadedCleanly` strictly tied to startup load: a store that started from a missing, corrupt,
+    // or partially dropped file never upgrades to `loadedCleanly` on save, so rowless sweeping stays fail-closed.
+    return true;
+  }
+
+  trySaveIndex(): boolean {
+    try {
+      return this.saveIndex();
+    } catch {
+      return false;
+    }
+  }
+
+  /** Removes a session from the index, persists the index, and deletes its per-session transcript file.
+   *  If the index cannot be saved, restores the row in memory and leaves the transcript file intact. */
+  deleteSession(key: string): boolean {
+    const index = this.load();
+    const previous = index.get(key);
+    index.delete(key);
+    if (!this.trySaveIndex()) {
+      if (previous) index.set(key, previous);
+      return false;
+    }
+    this.deleteTranscriptFile(key);
+    return true;
+  }
+
+  /** Deletes only the per-session transcript file and cache entry (ignoring ENOENT). */
+  deleteTranscriptFile(key: string): void {
+    this.transcriptCache.delete(key);
+    try {
+      rmSync(this.transcriptPath(key), { force: true });
+    } catch {
+      // Best-effort cleanup of the transcript file.
+    }
+  }
+}

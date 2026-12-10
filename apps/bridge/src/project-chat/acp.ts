@@ -1,0 +1,429 @@
+import { ChildProcess, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+export type RpcId = number | string;
+
+/** A refusal from the CLI itself (an RPC error). `said` is the CLI's own sentence, e.g. a quota message. */
+export class ChatBackendError extends Error {
+  constructor(readonly said: string) {
+    super("Chat backend rejected the request.");
+  }
+}
+export type Fields = Record<string, unknown>;
+
+export function fields(value: unknown): Fields | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
+}
+
+export function limitedString(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max;
+}
+
+function firstExisting(candidates: readonly (string | null | undefined)[]): string | null {
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+const DETACHED_NON_WINDOWS = process.platform !== "win32";
+export const DEFAULT_TERMINATE_GRACE_MS = 300;
+const TASKKILL_TIMEOUT_MS = 5_000;
+const CLOSE_SETTLE_TIMEOUT_MS = 2_000;
+
+const terminationPromises = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
+
+function destroyStdio(child: ChildProcessWithoutNullStreams): void {
+  try { child.stdin.destroy(); } catch { /* ignore */ }
+  try { child.stdout.destroy(); } catch { /* ignore */ }
+  try { child.stderr.destroy(); } catch { /* ignore */ }
+}
+
+function isProcessExited(child: ChildProcessWithoutNullStreams): boolean {
+  return typeof child.exitCode === "number" || typeof child.signalCode === "string";
+}
+
+function runWindowsTaskkill(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      const timer = setTimeout(() => {
+        try { killer.kill(); } catch { /* ignore */ }
+        finish();
+      }, TASKKILL_TIMEOUT_MS);
+      timer.unref();
+      killer.once("error", () => {
+        clearTimeout(timer);
+        finish();
+      });
+      killer.once("close", () => {
+        clearTimeout(timer);
+        finish();
+      });
+    } catch {
+      finish();
+    }
+  });
+}
+
+function signalPosixGroup(child: ChildProcessWithoutNullStreams, pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+    return;
+  } catch {
+    // Fall back to direct child signal if the child is not a process group leader.
+  }
+  try { child.kill(signal); } catch { /* ignore */ }
+}
+
+function waitForExitOrGrace(
+  child: ChildProcessWithoutNullStreams,
+  childClosed: Promise<void> | undefined,
+  graceMs: number,
+): Promise<void> {
+  if (isProcessExited(child) || graceMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off("exit", done);
+      child.off("close", done);
+      resolve();
+    };
+    const timer = setTimeout(done, graceMs);
+    timer.unref();
+    child.once("exit", done);
+    child.once("close", done);
+    if (childClosed) void childClosed.then(done);
+  });
+}
+
+/**
+ * Cleanly stops a spawned CLI child and its entire descendant process tree:
+ * closes stdin, gives the process a brief grace window to exit on its own, then
+ * escalates to `taskkill /PID <pid> /T /F` on Windows (or a process-group SIGKILL
+ * on POSIX) so helper subprocesses (e.g. Python/Node tools) cannot survive as orphans.
+ * Resolves only after the process tree kill and child close have settled.
+ */
+export function terminateChildProcess(
+  child: ChildProcessWithoutNullStreams,
+  childClosed?: Promise<void>,
+  graceMs = DEFAULT_TERMINATE_GRACE_MS,
+): Promise<void> {
+  const existing = terminationPromises.get(child);
+  if (existing) return existing;
+
+  const work = (async () => {
+    const pid = child.pid;
+    if (!(child instanceof ChildProcess) || typeof pid !== "number" || pid <= 0) {
+      destroyStdio(child);
+      try { child.kill(); } catch { /* ignore */ }
+      return;
+    }
+
+    const waitClose = childClosed ?? new Promise<void>((resolve) => {
+      if (isProcessExited(child)) {
+        resolve();
+        return;
+      }
+      child.once("close", () => resolve());
+      child.once("error", () => { if (child.pid === undefined) resolve(); });
+    });
+
+    // Resume stdout/stderr so pipes cannot back-pressure during teardown.
+    try { child.stdout.resume(); } catch { /* ignore */ }
+    try { child.stderr.resume(); } catch { /* ignore */ }
+
+    if (process.platform === "win32") {
+      // Run taskkill /T /F *before* closing stdin so a parent CLI that exits immediately
+      // on stdin EOF cannot sever the parent-child link and orphan its helper subprocesses
+      // before taskkill walks the process tree.
+      if (!isProcessExited(child)) {
+        await runWindowsTaskkill(pid);
+      }
+      try { child.stdin.end(); } catch { /* ignore */ }
+      destroyStdio(child);
+      if (!isProcessExited(child)) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
+    } else {
+      try { child.stdin.end(); } catch { /* ignore */ }
+      if (!isProcessExited(child)) {
+        signalPosixGroup(child, pid, "SIGTERM");
+        await waitForExitOrGrace(child, waitClose, graceMs);
+      }
+      // Always SIGKILL the process group after the grace window even if the leader exited,
+      // so any descendant that ignored SIGTERM cannot survive as an orphan.
+      signalPosixGroup(child, pid, "SIGKILL");
+      destroyStdio(child);
+    }
+
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      waitClose,
+      new Promise<void>((resolve) => {
+        settleTimer = setTimeout(resolve, CLOSE_SETTLE_TIMEOUT_MS);
+        settleTimer.unref();
+      }),
+    ]);
+    if (settleTimer) clearTimeout(settleTimer);
+  })();
+
+  terminationPromises.set(child, work);
+  return work;
+}
+
+export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean): string[] {
+  const args = [
+    "-p",
+    "--input-format", "stream-json",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-mode", readOnly ? "plan" : "acceptEdits",
+    "--permission-prompt-tool", "stdio",
+    "--model", modelId,
+  ];
+  if (resumeId) args.push("--resume", resumeId);
+  return args;
+}
+
+export function spawnClaude(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  modelId: string,
+  resumeId?: string,
+  readOnly?: boolean,
+): ChildProcessWithoutNullStreams {
+  const appData = env.APPDATA || process.env.APPDATA || "";
+  const exe = firstExisting([
+    appData ? join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe") : null,
+  ]) ?? "claude";
+  const args = claudeArgs(modelId, resumeId, readOnly);
+  return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
+export function spawnCodex(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
+  const appData = env.APPDATA || process.env.APPDATA || "";
+  const script = firstExisting([
+    localAppData ? join(localAppData, "CodexCLI", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
+    appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
+  ]);
+  if (script) {
+    return spawn(process.execPath, [script, "app-server", "--stdio"], {
+      cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe",
+    });
+  }
+  return spawn("codex", ["app-server", "--stdio"], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
+/** Newest `muse-bin-<version>.exe` beside the launcher shim (the shim itself is a PowerShell script). */
+function newestMuseBinary(env: NodeJS.ProcessEnv): string | null {
+  const override = env.MUSE_BIN || process.env.MUSE_BIN;
+  if (override && /\.exe$/i.test(override) && existsSync(override)) return override;
+  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
+  if (!localAppData) return null;
+  const dir = join(localAppData, "Programs", "muse");
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return null; }
+  const versions = names
+    .map((name) => ({ name, parts: /^muse-bin-(\d+)\.(\d+)\.(\d+)-R(\d+)(?:\.(\d+))?\.exe$/i.exec(name) }))
+    .filter((entry): entry is { name: string; parts: RegExpExecArray } => entry.parts !== null)
+    .map(({ name, parts }) => ({ name, key: parts.slice(1).map((part) => Number(part ?? 0)) }));
+  versions.sort((a, b) => {
+    for (let i = 0; i < a.key.length; i++) if (a.key[i] !== b.key[i]) return a.key[i]! - b.key[i]!;
+    return 0;
+  });
+  const newest = versions.at(-1);
+  return newest ? join(dir, newest.name) : null;
+}
+
+/** The same OpenCode install Meridian's terminal seats use (runtime harness/mod.rs `installed_opencode`). */
+export function openCodeBinary(env: NodeJS.ProcessEnv): string {
+  const override = env.OPENCODE_BIN || process.env.OPENCODE_BIN;
+  if (override && existsSync(override)) return override;
+  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
+  const root = localAppData ? join(localAppData, "hermes", "node", "node_modules") : "";
+  return firstExisting(root ? [
+    join(root, "@opencode", "cli", "bin", "opencode.exe"),
+    join(root, "opencode-ai", "bin", "opencode.exe"),
+    join(root, "opencode-windows-x64", "bin", "opencode.exe"),
+  ] : []) ?? "opencode";
+}
+
+export type AcpCli = "antigravity" | "grok" | "opencode" | "muse";
+
+/** The command line that serves the Agent Client Protocol over stdio, per CLI. */
+export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv): { exe: string; args: string[] } {
+  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
+  const userProfile = env.USERPROFILE || process.env.USERPROFILE || "";
+  switch (cli) {
+    case "antigravity":
+      return { exe: firstExisting([localAppData ? join(localAppData, "agy", "bin", "agy.exe") : null]) ?? "agy", args: ["acp"] };
+    case "grok":
+      return {
+        exe: firstExisting([userProfile ? join(userProfile, ".grok", "bin", "grok.exe") : null]) ?? "grok",
+        args: ["agent", "--always-approve", "stdio"],
+      };
+    case "opencode":
+      return { exe: openCodeBinary(env), args: ["acp"] };
+    case "muse":
+      return { exe: newestMuseBinary(env) ?? "muse", args: ["acp"] };
+  }
+}
+
+export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  const { exe, args } = acpCommand(cli, env);
+  return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
+export function spawnAntigravity(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  return spawnAcp("antigravity", cwd, env);
+}
+
+const FRAME_BYTES = 12 * 1024 * 1024;
+const MAX_PENDING = 64;
+
+/** Line-delimited JSON-RPC 2.0 client over stdio (used by Antigravity ACP and Codex app-server). */
+export class JsonRpcStdio {
+  readonly exited: Promise<void>;
+  private readonly childClosed: Promise<void>;
+  private resolveExited!: () => void;
+  private serial = 0;
+  private closed = false;
+  private fragments: Buffer[] = [];
+  private frameBytes = 0;
+  private readonly pending = new Map<number, {
+    timer: NodeJS.Timeout;
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+    onSettled?: (() => void) | undefined;
+  }>();
+
+  constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    onNotification: (method: string, params: Fields) => void,
+    onRequest: (id: RpcId, method: string, params: Fields) => void,
+    private readonly onClose: () => void,
+  ) {
+    this.exited = new Promise((resolve) => { this.resolveExited = resolve; });
+    this.childClosed = new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      child.once("close", finish);
+      child.once("error", () => { if (child.pid === undefined) finish(); });
+    });
+    void this.childClosed.then(() => {
+      if (!this.closed) this.resolveExited();
+    });
+    child.once("error", () => this.close());
+    child.once("exit", () => this.close());
+    child.stdin.on("error", () => this.close());
+    child.stdout.on("error", () => this.close());
+    child.stdout.once("end", () => this.close());
+    child.stderr.on("error", () => this.close());
+    child.stderr.resume();
+    child.stdout.on("data", (chunk: Buffer) => {
+      let start = 0;
+      while (!this.closed && start < chunk.length) {
+        const newline = chunk.indexOf(10, start);
+        const end = newline === -1 ? chunk.length : newline;
+        this.frameBytes += end - start;
+        if (this.frameBytes > FRAME_BYTES) { this.close(); return; }
+        if (end > start) this.fragments.push(chunk.subarray(start, end));
+        if (newline === -1) return;
+
+        const line = Buffer.concat(this.fragments, this.frameBytes).toString("utf8").trim();
+        this.fragments = [];
+        this.frameBytes = 0;
+        start = end + 1;
+        if (!line.startsWith("{")) continue;
+        let frame: Fields | undefined;
+        try { frame = fields(JSON.parse(line)); } catch { this.close(); return; }
+        if (!frame) continue;
+        const { id, method } = frame;
+        if (typeof method === "string") {
+          const params = fields(frame.params) ?? {};
+          if (typeof id === "number" || limitedString(id, 256)) {
+            onRequest(id, method, params);
+          } else if (id === undefined) {
+            onNotification(method, params);
+          }
+        } else if (typeof id === "number") {
+          const pending = this.pending.get(id);
+          if (!pending) continue;
+          this.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.onSettled?.();
+          if ("error" in frame || !("result" in frame)) {
+            const said = fields(frame.error)?.message;
+            pending.reject(new ChatBackendError(typeof said === "string" ? said.slice(0, 500) : ""));
+          }
+          else pending.resolve(frame.result);
+        }
+      }
+    });
+  }
+
+  request(method: string, params: Fields, timeoutMs = 60_000, onSettled?: () => void): Promise<unknown> {
+    if (this.closed || this.pending.size >= MAX_PENDING) return Promise.reject(new Error("Chat backend is unavailable."));
+    const id = ++this.serial;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.close(), timeoutMs).unref();
+      this.pending.set(id, { timer, resolve, reject, onSettled });
+      this.write({ id, method, params });
+    });
+  }
+
+  notify(method: string, params: Fields): void {
+    this.write({ method, params });
+  }
+
+  respond(id: RpcId, result: Fields | null): void {
+    this.write({ id, result });
+  }
+
+  respondError(id: RpcId, code: number, message: string): void {
+    this.write({ id, error: { code, message } });
+  }
+
+  private write(frame: Fields): void {
+    if (this.closed) return;
+    const line = JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n";
+    if (this.child.stdin.writableLength + Buffer.byteLength(line) > FRAME_BYTES * 2 || !this.child.stdin.writable) {
+      this.close();
+      return;
+    }
+    this.child.stdin.write(line, (error) => { if (error) this.close(); });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.fragments = [];
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Chat connection closed."));
+    }
+    this.pending.clear();
+    void terminateChildProcess(this.child, this.childClosed).finally(() => this.resolveExited());
+    this.onClose();
+  }
+}

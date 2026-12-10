@@ -1,0 +1,324 @@
+/* Bright, unmistakable top-bar pill for Meridian app updates (only shown when available) */
+.meridian-app-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  margin-right: 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.2), 0 2px 8px rgba(37, 99, 235, 0.35);
+  transition: transform 120ms ease, filter 120ms ease, box-shadow 120ms ease;
+}
+
+.meridian-app-update-pill:hover {
+  filter: brightness(1.1);
+  transform: translateY(-0.5px);
+  box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.5), 0 3px 10px rgba(37, 99, 235, 0.45);
+}
+
+.meridian-app-update-pill:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+/* Settings -> Updates top card */
+.app-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-subtle);
+}
+
+.app-update-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-update-card-header h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.app-update-card-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--chrome-muted, #94a3b8);
+}
+
+.app-update-version-badge {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.app-update-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.app-update-channel-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--chrome-text, inherit);
+}
+
+.app-update-channel-pills {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.app-update-channel-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.app-update-channel-btn.is-selected {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(37, 99, 235, 0.16);
+  font-weight: 600;
+}
+
+.app-update-channel-hint {
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+.app-update-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.app-update-status-text {
+  font-size: 12px;
+  color: var(--chrome-muted, #94a3b8);
+}
+
+.app-update-status-text .is-available {
+  color: #38bdf8;
+}
+
+.app-update-status-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.app-update-btn {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.app-update-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.app-update-btn.is-primary {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.app-update-notice {
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.app-update-notice.is-warn {
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.app-update-notice.is-error {
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.app-update-notice.is-success {
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+/* Pre-update confirmation dialog */
+.app-update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-modal, 1200);
+  background: var(--overlay);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.app-update-dialog {
+  width: min(500px, 100%);
+  max-height: 85vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+.app-update-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.app-update-dialog-header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.app-update-channel-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.app-update-version-compare {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.08);
+  font-size: 12px;
+}
+
+.app-update-compare-label {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  opacity: 0.65;
+  margin-bottom: 2px;
+}
+
+.app-update-compare-arrow {
+  font-size: 16px;
+  opacity: 0.7;
+}
+
+.app-update-section-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.app-update-block-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.app-update-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--chrome-muted, #cbd5e1);
+}
+
+.app-update-notes {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow-y: auto;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.app-update-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.app-update-link {
+  font-size: 12px;
+  color: #38bdf8;
+  text-decoration: none;
+}
+
+.app-update-link:hover {
+  text-decoration: underline;
+}
+
+.app-update-dialog-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.settings-updates-divider {
+  margin: 6px 0 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.settings-updates-subheading {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--chrome-muted, #94a3b8);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

@@ -1,0 +1,117 @@
+{
+  "measuredAt": "2026-10-04T00:53:40.393Z",
+  "node": "v24.17.0",
+  "mode": "headless Chromium, synthetic output, real React/xterm, GPU disabled",
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Chrome/154.0.8037.95",
+    "revision": "@05d469856e75794131cc2e5d9b2f6b6f10a70388",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/154.0.0.0 Safari/537.36",
+    "jsVersion": "15.4.80.19"
+  },
+  "measurements": [
+    {
+      "tiles": 1,
+      "activeDurationMs": 2001.2000000476837,
+      "bytesQueued": 7520,
+      "bytesParsed": 7520,
+      "batches": 50,
+      "interactionCommit": {
+        "samples": 8,
+        "meanMs": 0.5125000029802322,
+        "maxMs": 1.2999999523162842
+      },
+      "writeCallback": {
+        "samples": 50,
+        "meanMs": 0.21399999856948854,
+        "maxMs": 0.7000000476837158
+      },
+      "eventLoopDelay": {
+        "samples": 100,
+        "meanMs": 0.47899999856948855,
+        "maxMs": 12.100000023841858
+      },
+      "bufferLengths": [
+        210
+      ],
+      "unicodeMatches": 209,
+      "jsHeapUsedBytes": 8272243
+    },
+    {
+      "tiles": 4,
+      "activeDurationMs": 2005.5,
+      "bytesQueued": 31104,
+      "bytesParsed": 31104,
+      "batches": 200,
+      "interactionCommit": {
+        "samples": 8,
+        "meanMs": 0.4124999940395355,
+        "maxMs": 0.5
+      },
+      "writeCallback": {
+        "samples": 200,
+        "meanMs": 0.2874999934434891,
+        "maxMs": 5.099999904632568
+      },
+      "eventLoopDelay": {
+        "samples": 100,
+        "meanMs": 0.40799999713897706,
+        "maxMs": 10
+      },
+      "bufferLengths": [
+        210,
+        210,
+        210,
+        210
+      ],
+      "unicodeMatches": 836,
+      "jsHeapUsedBytes": 10695262
+    },
+    {
+      "tiles": 8,
+      "activeDurationMs": 2007.6000000238419,
+      "bytesQueued": 63040,
+      "bytesParsed": 63040,
+      "batches": 400,
+      "interactionCommit": {
+        "samples": 8,
+        "meanMs": 0.4000000059604645,
+        "maxMs": 0.5
+      },
+      "writeCallback": {
+        "samples": 400,
+        "meanMs": 0.42475000739097596,
+        "maxMs": 6.700000047683716
+      },
+      "eventLoopDelay": {
+        "samples": 100,
+        "meanMs": 0.4859999978542328,
+        "maxMs": 11.800000071525574
+      },
+      "bufferLengths": [
+        210,
+        210,
+        210,
+        210,
+        210,
+        210,
+        210,
+        210
+      ],
+      "unicodeMatches": 1672,
+      "jsHeapUsedBytes": 14080438
+    }
+  ],
+  "boundaries": {
+    "malformedActivityRejected": 3,
+    "scheduledSingleFlight": true,
+    "newestResponseWins": true,
+    "followupMalformedRetirement": {
+      "ok": true,
+      "blocked": false
+    },
+    "followupConcurrentOnDemandRequests": 10
+  },
+  "errors": [],
+  "externalRequests": []
+}

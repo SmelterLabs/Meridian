@@ -1,0 +1,287 @@
+/* Mission Control, terminal tiles: Dockview title bar, tab parts, pop-out, retinted chrome, card styling, attention pulse. Part of missionControl.css (imported from there, in order). */
+/* Increment 4 / M8: each floating tile's header is ONE full-width title bar,
+   not a stubby tab + empty draggable strip. Stretch the single tab to fill the
+   group header; the whole bar drags the tile; actions sit at the right edge. */
+/* Scoped to .mc-root (the MC root), NOT .mc-dock — Dockview renders the
+   floating tiles in an overlay layer that sits OUTSIDE .mc-dock but inside the
+   MC root, so .mc-dock-scoped rules never reached them. (Formerly keyed on a
+   retired subtree theme wrapper; these now bind to the always-present .mc-root.) */
+/* With floatingGroupDragHandle="tabbar" (set on the MC dock), Dockview renders
+   NO separate drag strip — the tab bar IS the single header, and its empty
+   "void" space drags the tile. So the tab must stay content-sized (leave the
+   void) rather than stretch full-width. The void is free real estate for future
+   per-tile controls. */
+.mc-root { --dv-tabs-and-actions-container-height: 38px; }
+.mc-root .dv-tabs-and-actions-container { min-height: 38px; }
+.mc-root .dv-tab { padding: 0; }
+.mc-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  height: 100%;
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  width: 100%;
+  box-sizing: border-box;
+}
+/* The title takes the width the retired controls freed. The worktree word is
+   the only part that shortens (ellipsis), so the account word stays readable
+   at narrow tab widths: "claude · w… · Personal 2". */
+.mc-tab-title {
+  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.mc-tab-harness, .mc-tab-sep, .mc-tab-account { flex: 0 0 auto; white-space: pre; }
+.mc-tab-worktree {
+  flex: 0 1 auto;
+  min-width: 1.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-tab-review-badge { margin-left: 0; }
+.mc-tab-restart { background: transparent; border: none; cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 0 2px; }
+.mc-tab-restart:hover { color: var(--accent); }
+/* Harness mark before the tile title; the title span carries the accessible name. */
+.mc-tab-mark { flex: 0 0 28px; width: 28px; height: 28px; margin-right: -2px; }
+.mc-tab-spacer {
+  flex: 1;
+}
+.mc-tab button {
+  flex-shrink: 0;
+}
+
+/* Dockview overrides to stretch the single tab full-width */
+.mc-stage .dv-tabs-and-actions-container .dv-scrollable {
+  flex-grow: 1;
+}
+.mc-stage .dv-tabs-and-actions-container .dv-tabs-container {
+  flex-grow: 1;
+}
+.mc-stage .dv-tabs-and-actions-container .dv-tab {
+  flex-grow: 1;
+  max-width: 100%;
+  padding: 0;
+}
+.mc-stage .dv-tabs-and-actions-container .dv-tab-content {
+  width: 100%;
+  height: 100%;
+}
+.mc-stage .dv-tabs-and-actions-container .dv-void-container {
+  display: none;
+}
+
+/* Worker chat panels live in Dockview's grid, so the grid consumes the whole
+   stage. Dockview's sash is the one resize affordance: a 6px transparent hit
+   target with one centered token-coloured hairline. Suppress the library's
+   separate view-edge pseudo-element so adjacent tiles never get two lines. */
+.mc-stage
+  .dv-split-view-container.dv-separator-border
+  > .dv-view-container
+  > .dv-view:not(:first-child)::before {
+  content: none;
+}
+
+.mc-stage
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash {
+  width: 6px;
+  background: linear-gradient(
+    to right,
+    transparent calc(50% - 0.5px),
+    var(--dt-border) calc(50% - 0.5px),
+    var(--dt-border) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.mc-stage
+  .dv-split-view-container.dv-vertical
+  > .dv-sash-container
+  > .dv-sash {
+  height: 6px;
+  background: linear-gradient(
+    to bottom,
+    transparent calc(50% - 0.5px),
+    var(--dt-border) calc(50% - 0.5px),
+    var(--dt-border) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.mc-stage
+  .dv-split-view-container.dv-horizontal
+  > .dv-sash-container
+  > .dv-sash:not(.dv-disabled):is(:hover, :active) {
+  background: linear-gradient(
+    to right,
+    transparent calc(50% - 0.5px),
+    var(--dt-border-strong) calc(50% - 0.5px),
+    var(--dt-border-strong) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+
+.mc-stage
+  .dv-split-view-container.dv-vertical
+  > .dv-sash-container
+  > .dv-sash:not(.dv-disabled):is(:hover, :active) {
+  background: linear-gradient(
+    to bottom,
+    transparent calc(50% - 0.5px),
+    var(--dt-border-strong) calc(50% - 0.5px),
+    var(--dt-border-strong) calc(50% + 0.5px),
+    transparent calc(50% + 0.5px)
+  );
+}
+.mc-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.mc-tab-close:hover { color: var(--err); }
+
+/* Increment 5: popped-out single-terminal window */
+.term-popout-root { display: flex; flex-direction: column; height: 100vh; background: var(--dt-surface-0); }
+.term-popout-bar {
+  display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+  background: var(--panel); border-bottom: 1px solid var(--panel-border); flex: 0 0 auto;
+}
+.term-popout-title { font-size: 12px; color: var(--text-dim); flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-popout-redock { font-size: 12px; cursor: pointer; background: transparent; border: 1px solid var(--panel-border); border-radius: 4px; color: var(--text); padding: 2px 8px; }
+.term-popout-body { flex: 1 1 0; min-height: 0; }
+
+
+/* Dropdown send-to-window menu */
+
+/* Ensure Dockview tabs can show overflow dropdowns */
+.dv-tab, .dv-tab-content {
+  overflow: visible !important;
+}
+
+/* M8 zone: retint the MC Dockview chrome. Mirrors .atlas-dock's --dv-* mapping,
+   scoped under .mc-root so these resolve to the --dt-* token values. Since the
+   Celestial light retheme those --dt-* values are LIGHT, so the MC dock now reads
+   as the same warm vellum surface as the rest of the app. (Formerly keyed on a
+   retired subtree theme wrapper.) Dockview's
+   nested Abyss theme shell keeps its structural behavior, but this more-specific
+   scope reapplies the light variables at that shell and its overlay descendants.
+   Dockview 7 also puts the className we pass (dockview-theme-light) on an inner
+   element, where the vendor theme resets every --dv-* to its own white defaults;
+   the mapping is reapplied there too so the grid paints the active theme's
+   --dt-* surface instead of vendor white. */
+.mc-root,
+.mc-root .dv-shell.dockview-theme-abyss,
+.mc-root .dockview-theme-light {
+  /* Design language v1: the Dockview chrome maps onto the dt surface + elevation
+     scale (designTokens.css). Void, tab strip, and tile read as ONE seamless
+     surface — no jarring gaps. Per-tile agent tint lives in chat.css on the
+     tile body; this block is the neutral chrome that frames it. */
+  --dv-group-view-background-color: var(--dt-surface-0, #ece3cf);
+  --dv-tabs-and-actions-container-background-color: var(--dt-surface-2, #f4eede);
+  /* active visible tab shares the tab-strip surface → no harsh contrasting bar */
+  --dv-activegroup-visiblepanel-tab-background-color: var(--dt-surface-2, #f4eede);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--dt-surface-1, #fbf8f0);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--dt-surface-1, #fbf8f0);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--dt-surface-1, #fbf8f0);
+  --dv-tab-divider-color: var(--dt-border, rgba(27, 36, 56, 0.1));
+  --dv-activegroup-visiblepanel-tab-color: var(--dt-text, #2b2a2e);
+  --dv-activegroup-hiddenpanel-tab-color: var(--dt-text-dim, #7c7362);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--dt-text-dim, #7c7362);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--dt-text-faint, #a99f89);
+  --dv-separator-border: var(--dt-border, rgba(27, 36, 56, 0.1));
+  --dv-paneview-header-border-color: var(--dt-border, rgba(27, 36, 56, 0.1));
+  /* floating tiles have their OWN titlebar + border + shadow vars — theme them
+     too, or the floating terminal tiles retain vendor defaults in the light zone. */
+  --dv-floating-titlebar-background-color: var(--dt-surface-2, #f4eede);
+  --dv-floating-titlebar-border-bottom: none;
+  --dv-floating-titlebar-height: 14px;
+  --dv-floating-border: 1px solid var(--dt-border, rgba(27, 36, 56, 0.1));
+  --dv-floating-group-border: 1px solid var(--dt-border, rgba(27, 36, 56, 0.1));
+  --dv-floating-box-shadow: var(--dt-elevation-2);
+}
+
+/* ── Design language v1: seamless integrated chrome ──────────────────────────
+   The stage void gets a soft vellum wash with a subtle top radial falloff, so the
+   gaps between floating tiles read as intentional negative space, not holes. */
+.mc-root .mc-dock {
+  background:
+    radial-gradient(120% 90% at 50% -8%,
+      var(--dt-surface-1, #fbf8f0),
+      var(--dt-surface-0, #ece3cf) 68%);
+}
+
+/* Floating tiles = cards: token radius + hairline + elevation-2. The groupview
+   already has overflow:hidden, so matching its radius clips the tab + content to
+   rounded corners while the resize handles (siblings on the container) stay live. */
+.mc-root .dv-resize-container {
+  border-radius: var(--dt-radius-tile, 10px);
+}
+.mc-root .dv-resize-container > .dv-groupview {
+  border-radius: var(--dt-radius-tile, 10px);
+}
+
+/* Keep focus treatment cheap while Dockview changes active groups during drag:
+   a direct class selector and static token avoid :has() and color mixing. */
+.mc-root .dv-resize-container > .dv-groupview.dv-active-group {
+  box-shadow: inset 0 0 0 1px var(--dt-border-strong, rgba(27, 36, 56, 0.22));
+}
+
+/* Resize edges: invisible until the tile is hovered, then the hairline warms. */
+.mc-root .dv-resize-container:hover {
+  border-color: var(--dt-border-strong, rgba(27, 36, 56, 0.22));
+}
+
+/* Active tab marker — a thin accent underline instead of a contrasting fill. */
+.mc-root .dv-tab.dv-active-tab {
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent, #b0863a) 70%, transparent);
+}
+
+
+/* Ensure all terminal tiles use border-box and have clean padding to prevent bottom status line clipping */
+.mc-terminal-tile {
+  contain: layout paint style;
+  box-sizing: border-box !important;
+  padding: 4px;
+}
+
+.mc-terminal-tile > div {
+  box-sizing: border-box !important;
+}
+
+.mc-tile-attention {
+  position: relative;
+}
+.mc-tile-attention::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 3px var(--warn),
+    0 0 14px 2px color-mix(in srgb, var(--warn) 72%, transparent);
+  animation: mc-attention-pulse 2s ease-in-out infinite;
+}
+@keyframes mc-attention-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mc-tile-attention::after {
+    animation: none;
+    opacity: 0.8;
+  }
+}

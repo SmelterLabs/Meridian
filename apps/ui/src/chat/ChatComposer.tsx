@@ -1,0 +1,763 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
+import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import {
+  closeChatSession, startDraftSession, updateDraftSession,
+  type ChatSessionSummary,
+} from "./chatClient";
+import { formatProviderModelLabel } from "../mc/modelDisplayName";
+import { ChatModelPicker } from "./ChatModelPicker";
+import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
+import {
+  IconClose, IconFile, IconPaperclip, IconSend, IconStop,
+  MAX_BYTES, MAX_FILES, extractPastedImages, formatBytes, readAttachments,
+  type RegisteredProject, type ShownImage,
+} from "./chatShared";
+
+export function useImagePreviews(files: File[]): Map<File, string> {
+  // Pasted and attached images preview from object URLs, released when the list changes or the composer unmounts.
+  const previews = useMemo(() => new Map(typeof URL.createObjectURL !== "function" ? [] : files
+    .filter((file) => file.type.startsWith("image/"))
+    .map((file) => [file, URL.createObjectURL(file)] as const)), [files]);
+  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  return previews;
+}
+
+export function useFileDrop(onFiles: (files: File[]) => void) {
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const dragHandlers = {
+    onDragEnter(event: DragEvent<HTMLDivElement>) {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+      dragDepth.current++;
+      setDragging(true);
+    },
+    onDragOver(event: DragEvent<HTMLDivElement>) {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave(event: DragEvent<HTMLDivElement>) {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (dragDepth.current === 0) setDragging(false);
+    },
+    onDrop(event: DragEvent<HTMLDivElement>) {
+      event.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      const dropped = Array.from(event.dataTransfer?.files ?? []);
+      if (dropped.length) onFiles(dropped);
+    },
+  };
+  return { dragging, dragHandlers };
+}
+
+export function ComposerAttachments({
+  files,
+  previews,
+  disabled,
+  onRemove,
+  onOpenImage,
+}: {
+  files: File[];
+  previews: Map<File, string>;
+  disabled: boolean;
+  onRemove: (index: number) => void;
+  onOpenImage: (image: ShownImage) => void;
+}) {
+  if (!files.length) return null;
+  return (
+    <div className="project-chat-attachments">
+      {files.map((file, index) => {
+        const preview = previews.get(file);
+        return preview ? (
+          <span key={index} className="project-chat-composer-thumb">
+            <button type="button" title={file.name} onClick={() => onOpenImage({ src: preview, name: file.name })}>
+              <img src={preview} alt={file.name} />
+            </button>
+            <button
+              type="button"
+              className="project-chat-composer-remove"
+              title={`Remove ${file.name}`}
+              aria-label={`Remove ${file.name}`}
+              disabled={disabled}
+              onClick={() => onRemove(index)}
+            >
+              ×
+            </button>
+          </span>
+        ) : (
+          <span key={index} className="project-chat-composer-file" title={file.name}>
+            <IconFile />
+            <span className="project-chat-composer-file-name">{file.name}</span>
+            <span className="project-chat-composer-file-size">{formatBytes(file.size)}</span>
+            <button
+              type="button"
+              className="project-chat-composer-file-remove"
+              aria-label={`Remove ${file.name}`}
+              disabled={disabled}
+              onClick={() => onRemove(index)}
+            >
+              ×
+            </button>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+export function DropOverlay() {
+  return (
+    <div className="project-chat-drop-overlay" aria-hidden="true">
+      <div className="project-chat-drop-card">
+        <IconPaperclip />
+        <span>Drop screenshots or files to attach</span>
+      </div>
+    </div>
+  );
+}
+
+export function DraftTaskComposer({ projects, projectKey, models, model, busy, error, onChangeProject, onSelectModel, onCancel, onSubmit, onSaveDraft }: {
+  projects: RegisteredProject[];
+  projectKey: string;
+  models: ProjectChatModel[];
+  model: string;
+  busy: boolean;
+  error: string | null;
+  onChangeProject: (key: string) => void;
+  onSelectModel: (model: string) => void;
+  onCancel: () => void;
+  onSubmit: (text: string, attachments: ProjectChatAttachment[]) => void;
+  onSaveDraft?: ((text: string) => void) | undefined;
+}) {
+  const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<ShownImage | null>(null);
+  const [submitted, setSubmitted] = useState<{ text: string; files: File[]; attachments: ProjectChatAttachment[] } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mounted = useRef(true);
+  const project = projects.find((p) => p.key === projectKey) ?? projects[0];
+  const previews = useImagePreviews(files);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  function addFiles(incoming: File[]) {
+    if (!incoming.length) return;
+    const all = [...files, ...incoming];
+    if (all.length > MAX_FILES || all.reduce((bytes, file) => bytes + file.size, 0) > MAX_BYTES) {
+      setFileError(`Attach up to ${MAX_FILES} files, 4 MB total.`);
+      return;
+    }
+    setFiles(all);
+    setFileError(null);
+  }
+
+  const { dragging, dragHandlers } = useFileDrop(addFiles);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [draft]);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, [projectKey]);
+
+  useEffect(() => {
+    if (!busy && error && submitted !== null) {
+      setDraft(submitted.text);
+      setFiles(submitted.files);
+      setSubmitted(null);
+    }
+  }, [busy, error, submitted]);
+
+  const canSend = Boolean((draft.trim() || files.length > 0) && model && !busy && !reading);
+
+  async function handleSend() {
+    if (!canSend) return;
+    const text = draft;
+    const selectedFiles = files;
+    let attachments: ProjectChatAttachment[] = [];
+    if (selectedFiles.length) {
+      setReading(true);
+      setFileError(null);
+      try {
+        attachments = await readAttachments(selectedFiles);
+      } catch {
+        if (mounted.current) {
+          setReading(false);
+          setFileError("Couldn’t read an attachment. Remove it or try again.");
+        }
+        return;
+      }
+      if (!mounted.current) return;
+      setReading(false);
+    }
+    setSubmitted({ text, files: selectedFiles, attachments });
+    setDraft("");
+    setFiles([]);
+    onSubmit(text, attachments);
+  }
+
+  return (
+    <div
+      className="project-chat-shell"
+      data-dragging={dragging ? "true" : undefined}
+      {...dragHandlers}
+    >
+      <div className="project-chat-header">
+        <div className="project-chat-header-title">
+          <h2>New task</h2>
+          <select
+            className="project-chat-draft-project"
+            aria-label="Project"
+            value={projectKey}
+            disabled={busy}
+            onChange={(event) => onChangeProject(event.target.value)}
+          >
+            {projects.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}
+          </select>
+        </div>
+        <div className="project-chat-header-actions">
+          <button type="button" className="project-chat-pill-btn" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </div>
+
+      <div className="project-chat-transcript" role="region" aria-label="New task">
+        <div className="project-chat-reading">
+          {submitted ? (
+            <FirstMessageSent
+              text={submitted.text}
+              attachments={submitted.attachments}
+              status={`Setting up this task’s copy of ${project?.name ?? "the project"}…`}
+              openImage={setLightbox}
+            />
+          ) : (
+            <div className="project-chat-empty">
+              <h2 className="project-chat-empty-title">New task in {project?.name ?? "project"}</h2>
+              <p className="project-chat-empty-hint">Works in its own copy of the project, on its own branch. Type what you want done, paste a screenshot, or drop files here.</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="project-chat-dock">
+        {error && <div className="project-chat-status project-chat-status-error" role="alert"><span>{error}</span></div>}
+        <form
+          className="project-chat-composer"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSend();
+          }}
+        >
+          <div className="project-chat-composer-card">
+            <ComposerAttachments
+              files={files}
+              previews={previews}
+              disabled={busy || reading}
+              onRemove={(index) => { setFiles(files.filter((_, i) => i !== index)); setFileError(null); }}
+              onOpenImage={setLightbox}
+            />
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              aria-label="Task prompt"
+              placeholder={busy ? "Starting task…" : `What should this task do in ${project?.name ?? "this project"}?`}
+              value={draft}
+              disabled={busy || reading}
+              autoFocus
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !busy && !lightbox) {
+                  event.preventDefault();
+                  onCancel();
+                  return;
+                }
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                void handleSend();
+              }}
+              onPaste={(event) => {
+                const images = extractPastedImages(event.clipboardData, files.length);
+                if (!images.length) return;
+                event.preventDefault();
+                addFiles(images);
+              }}
+            />
+            <div className="project-chat-composer-bar">
+              <div className="project-chat-composer-left">
+                <button
+                  type="button"
+                  className="project-chat-icon-btn"
+                  aria-label="Attach files"
+                  title="Attach files or paste screenshot"
+                  disabled={busy || reading}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <IconPaperclip />
+                </button>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    addFiles(Array.from(event.currentTarget.files ?? []));
+                    event.currentTarget.value = "";
+                  }}
+                />
+                {model && (
+                  <ChatModelPicker
+                    models={models}
+                    model={model}
+                    disabled={busy}
+                    placement="up"
+                    onSelect={onSelectModel}
+                  />
+                )}
+              </div>
+              <div className="project-chat-actions">
+                {onSaveDraft && (
+                  <button
+                    type="button"
+                    className="project-chat-pill-btn project-chat-save-draft-btn"
+                    title="Save as draft without starting a worktree or CLI"
+                    disabled={!draft.trim() || !model || busy || reading}
+                    onClick={() => onSaveDraft(draft)}
+                  >
+                    Save as draft
+                  </button>
+                )}
+                <button
+                  className="project-chat-send-btn"
+                  type="submit"
+                  aria-label={busy ? "Starting task…" : "Start task"}
+                  title="Start task (Enter)"
+                  disabled={!canSend}
+                >
+                  <IconSend />
+                </button>
+              </div>
+            </div>
+          </div>
+          {fileError && <div className="project-chat-field-error" role="alert">{fileError}</div>}
+        </form>
+      </div>
+
+      {dragging && <DropOverlay />}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
+    </div>
+  );
+}
+
+export function DraftTaskEditor({
+  project,
+  task,
+  models,
+  onUpdated,
+  onStarted,
+  onDeleted,
+  onClose,
+  headerActions,
+}: {
+  project: { key: string; name: string };
+  task: ChatSessionSummary;
+  models: ProjectChatModel[];
+  onUpdated: (updated: ChatSessionSummary) => void;
+  onStarted: (started: ChatSessionSummary, sentPrompt: string) => void;
+  onDeleted: () => void;
+  onClose?: (() => void) | undefined;
+  headerActions?: ReactNode;
+}) {
+  const [title, setTitle] = useState(task.title);
+  const [prompt, setPrompt] = useState(task.draftPrompt ?? "");
+  const [model, setModel] = useState(task.model);
+  const [saving, setSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const savedRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model });
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  const effectiveModels = useMemo<ProjectChatModel[]>(() => {
+    if (models.length > 0) return models;
+    return model ? [{ id: model, label: formatProviderModelLabel(model) }] : [];
+  }, [models, model]);
+
+  const flushSave = useCallback(async (nextTitle: string, nextPrompt: string, nextModel: string) => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const prev = savedRef.current;
+    const trimmedTitle = nextTitle.trim() || "Draft task";
+    if (trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateDraftSession(project.key, task.id, {
+        title: trimmedTitle,
+        prompt: nextPrompt,
+        ...(nextModel ? { model: nextModel } : {}),
+      });
+      if (!mountedRef.current) return;
+      savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model };
+      onUpdated(updated);
+    } catch (failure) {
+      if (mountedRef.current) {
+        setError(failure instanceof Error ? failure.message : "Couldn’t save the draft.");
+      }
+    } finally {
+      if (mountedRef.current) setSaving(false);
+    }
+  }, [project.key, task.id, onUpdated]);
+
+  const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      void flushSave(nextTitle, nextPrompt, nextModel);
+    }, 450);
+  }, [flushSave]);
+
+  const busy = starting || deleting;
+
+  async function handleStart() {
+    if (busy) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setStarting(true);
+    setError(null);
+    try {
+      const trimmedTitle = title.trim() || task.title || "New task";
+      const started = await startDraftSession(project.key, task.id, {
+        title: trimmedTitle,
+        prompt,
+        ...(model ? { model } : {}),
+      });
+      if (!mountedRef.current) return;
+      onStarted(started, prompt.trim());
+    } catch (failure) {
+      if (mountedRef.current) {
+        setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
+        setStarting(false);
+      }
+    }
+  }
+
+  async function handleDelete() {
+    if (busy) return;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    setDeleting(true);
+    setError(null);
+    try {
+      await closeChatSession(project.key, task.id);
+      if (!mountedRef.current) return;
+      onDeleted();
+    } catch (failure) {
+      if (mountedRef.current) {
+        setError(failure instanceof Error ? failure.message : "Couldn’t delete the draft.");
+        setDeleting(false);
+      }
+    }
+  }
+
+  return (
+    <div className="project-chat-shell">
+      <div className="project-chat-header">
+        <div className="project-chat-header-title">
+          <h2>{title.trim() || "Draft task"}</h2>
+          <span className="project-chat-draft-pill">Draft</span>
+          <span className="project-chat-draft-project-label">{project.name}</span>
+        </div>
+        <div className="project-chat-header-actions">
+          {headerActions}
+          {onClose && (
+            <button type="button" className="project-chat-icon-btn" aria-label="Close chat" title="Close" onClick={onClose}>
+              <IconClose />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="project-chat-transcript" role="region" aria-label="Draft task editor">
+        <div className="project-chat-draft-editor">
+          <p className="project-chat-draft-intro">
+            Saved as a lightweight placeholder in <strong>{project.name}</strong>. No git worktree, branch, or CLI process is created until you click <strong>Start task</strong>.
+          </p>
+          {error && <div className="project-chat-status project-chat-status-error" role="alert"><span>{error}</span></div>}
+          <label className="project-chat-draft-field">
+            <span className="project-chat-draft-label">Title</span>
+            <input
+              type="text"
+              className="project-chat-draft-title-input"
+              aria-label="Task title"
+              placeholder="Short task title"
+              maxLength={120}
+              value={title}
+              disabled={busy}
+              onChange={(event) => {
+                const next = event.target.value;
+                setTitle(next);
+                scheduleSave(next, prompt, model);
+              }}
+              onBlur={() => void flushSave(title, prompt, model)}
+            />
+          </label>
+          <label className="project-chat-draft-field project-chat-draft-field-grow">
+            <span className="project-chat-draft-label">Prompt</span>
+            <textarea
+              className="project-chat-draft-prompt-input"
+              aria-label="Task prompt"
+              placeholder="Describe what this task should do when started…"
+              rows={10}
+              value={prompt}
+              disabled={busy}
+              onChange={(event) => {
+                const next = event.target.value;
+                setPrompt(next);
+                scheduleSave(title, next, model);
+              }}
+              onBlur={() => void flushSave(title, prompt, model)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !busy) {
+                  event.preventDefault();
+                  void handleStart();
+                }
+              }}
+            />
+          </label>
+          <div className="project-chat-draft-footer">
+            <div className="project-chat-draft-footer-left">
+              {model && (
+                <ChatModelPicker
+                  models={effectiveModels}
+                  model={model}
+                  disabled={busy}
+                  placement="up"
+                  onSelect={(nextModel) => {
+                    setModel(nextModel);
+                    void flushSave(title, prompt, nextModel);
+                  }}
+                />
+              )}
+              <span className="project-chat-draft-save-state" aria-live="polite">
+                {saving ? "Saving…" : "Saved"}
+              </span>
+            </div>
+            <div className="project-chat-draft-footer-actions">
+              <button
+                type="button"
+                className="project-chat-pill-btn project-chat-draft-delete-btn"
+                disabled={busy}
+                onClick={() => void handleDelete()}
+              >
+                {deleting ? "Deleting…" : "Delete draft"}
+              </button>
+              <button
+                type="button"
+                className="project-chat-new-btn project-chat-draft-start-btn"
+                disabled={busy}
+                onClick={() => void handleStart()}
+              >
+                {starting ? "Starting task…" : "Start task"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ChatComposer({
+  projectName,
+  activeProvider,
+  readOnly,
+  draft,
+  files,
+  previews,
+  reading,
+  pendingSend,
+  connected,
+  interrupting,
+  canSend,
+  idle,
+  hasDraft,
+  turnId,
+  models,
+  model,
+  lightboxOpen,
+  fileError,
+  textareaRef,
+  fileInputRef,
+  onChangeDraft,
+  onRemoveFile,
+  onAddFiles,
+  onOpenImage,
+  onSelectModel,
+  onSend,
+  onCancelTurn,
+}: {
+  projectName: string;
+  activeProvider: string;
+  readOnly: boolean;
+  draft: string;
+  files: File[];
+  previews: Map<File, string>;
+  reading: boolean;
+  pendingSend: boolean;
+  connected: boolean;
+  interrupting: boolean;
+  canSend: boolean;
+  idle: boolean;
+  hasDraft: boolean;
+  turnId: string | null;
+  models: readonly ProjectChatModel[];
+  model: string;
+  lightboxOpen: boolean;
+  fileError: string | null;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  fileInputRef: RefObject<HTMLInputElement | null>;
+  onChangeDraft: (next: string) => void;
+  onRemoveFile: (index: number) => void;
+  onAddFiles: (incoming: File[]) => void;
+  onOpenImage: (image: ShownImage) => void;
+  onSelectModel: (model: string) => void;
+  onSend: () => void;
+  onCancelTurn: (turnId: string) => void;
+}) {
+  return (
+    <form className="project-chat-composer" hidden={readOnly} onSubmit={(event) => { event.preventDefault(); onSend(); }}>
+      <div className="project-chat-composer-card">
+        <ComposerAttachments
+          files={files}
+          previews={previews}
+          disabled={reading}
+          onRemove={onRemoveFile}
+          onOpenImage={onOpenImage}
+        />
+
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          aria-label="Message"
+          placeholder={turnId !== null ? "Send a follow-up while working…" : `Ask ${activeProvider} about ${projectName}…`}
+          value={draft}
+          disabled={reading}
+          onChange={(event) => onChangeDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && turnId !== null && connected && !interrupting && !lightboxOpen) {
+              event.preventDefault();
+              onCancelTurn(turnId);
+              return;
+            }
+            // Enter sends, Shift+Enter is a new line (the maintainer). An IME's confirming Enter is left alone.
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            onSend();
+          }}
+          onPaste={(event) => {
+            const images = extractPastedImages(event.clipboardData, files.length);
+            if (!images.length) return;
+            event.preventDefault();
+            onAddFiles(images);
+          }}
+        />
+
+        <div className="project-chat-composer-bar">
+          <div className="project-chat-composer-left">
+            <button
+              type="button"
+              className="project-chat-icon-btn"
+              aria-label="Attach files"
+              title="Attach files or paste screenshot"
+              disabled={reading || pendingSend}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <IconPaperclip />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(event) => {
+                onAddFiles(Array.from(event.currentTarget.files ?? []));
+                event.currentTarget.value = "";
+              }}
+            />
+            {model && !readOnly && (
+              <ChatModelPicker
+                models={models}
+                model={model}
+                disabled={!idle}
+                placement="up"
+                onSelect={onSelectModel}
+              />
+            )}
+          </div>
+
+          <div className="project-chat-actions">
+            {(turnId === null || draft.trim().length > 0) && (
+              <button
+                className="project-chat-send-btn"
+                type="submit"
+                aria-label={turnId !== null ? "Send follow-up" : "Send"}
+                title={turnId !== null ? "Send follow-up to active turn (Enter)" : "Send message (Enter)"}
+                disabled={!canSend || !hasDraft}
+              >
+                <IconSend />
+              </button>
+            )}
+            {turnId !== null && (
+              <button
+                type="button"
+                className="project-chat-stop-btn"
+                disabled={!connected || interrupting}
+                aria-busy={interrupting}
+                aria-label={interrupting ? "Stopping…" : "Stop"}
+                title="Stop this turn (Esc)"
+                onClick={() => onCancelTurn(turnId)}
+              >
+                <IconStop />
+                <span>{interrupting ? "Stopping…" : "Stop"}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {turnId !== null && files.length > 0 && !fileError && (
+        <div className="project-chat-hint">Attachments will send once this turn ends.</div>
+      )}
+      {fileError && <div className="project-chat-field-error" role="alert">{fileError}</div>}
+    </form>
+  );
+}

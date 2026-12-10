@@ -1,0 +1,11 @@
+/* Mission Control styles, split by area. The order of these imports is the
+   order the rules had in the single file: keep it, the cascade depends on it.
+   styles.behavior.test.ts checks the split against the single file's computed styles. */
+@import "./missionControl.rail.css";
+@import "./missionControl.stage.css";
+@import "./missionControl.tiles.css";
+@import "./missionControl.projects.css";
+@import "./missionControl.dialogs.css";
+@import "./missionControl.usage.css";
+@import "./missionControl.terminal-search.css";
+@import "./missionControl.attention.css";

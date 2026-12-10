@@ -1,0 +1,4 @@
+.fleet-sections { display: grid; gap: var(--dt-space-4, 16px); min-width: 0; }
+.fleet-section { display: grid; gap: var(--dt-space-3, 12px); min-width: 0; }
+.fleet-section h3, .fleet-section h4 { margin: 0; font-size: 14px; }
+.fleet-select { font: inherit; max-width: 100%; min-width: 0; }

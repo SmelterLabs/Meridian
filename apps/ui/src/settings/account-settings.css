@@ -1,0 +1,415 @@
+.account-settings-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-modal);
+  display: grid;
+  place-items: center;
+  padding: var(--dt-space-4);
+  background: var(--overlay);
+}
+
+.account-settings-panel {
+  width: min(880px, 100%);
+  max-height: min(760px, calc(100vh - (2 * var(--dt-space-4))));
+  overflow: auto;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-tile);
+  box-shadow: var(--dt-elevation-3);
+}
+
+.account-settings-header,
+.account-settings-actions,
+.account-settings-global-warning,
+.account-settings-feedback,
+.account-settings-load-error,
+.account-settings-loading {
+  padding: var(--dt-space-3) var(--dt-space-4);
+}
+
+.account-settings-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--dt-space-3);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.account-settings-header h2 {
+  margin: var(--dt-space-1) 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+}
+
+.account-settings-header p,
+.account-settings-provider p {
+  margin: var(--dt-space-1) 0 0;
+  color: var(--text-dim);
+}
+
+.account-settings-eyebrow,
+.account-settings-origin {
+  color: var(--indigo);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.account-settings-close {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  color: var(--text);
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm);
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.account-settings-global-warning {
+  display: grid;
+  gap: var(--dt-space-1);
+  background: var(--warn-soft);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.account-settings-global-warning label,
+.account-settings-fallback-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dt-space-2);
+  font-weight: 650;
+}
+
+.account-settings-global-warning span {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+.account-settings-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--dt-space-3);
+  padding: var(--dt-space-4);
+}
+
+.account-settings-provider {
+  min-width: 0;
+  margin: 0;
+  padding: var(--dt-space-3);
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-inner);
+}
+
+.account-settings-provider legend {
+  padding: 0 var(--dt-space-1);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.account-settings-account-list {
+  display: grid;
+  gap: var(--dt-space-2);
+  margin-top: var(--dt-space-3);
+}
+
+.account-settings-account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--dt-space-1) var(--dt-space-2);
+  padding: var(--dt-space-2);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--dt-radius-sm);
+}
+
+.account-settings-account-row.is-unavailable {
+  color: var(--text-dim);
+  background: var(--dt-surface-2);
+}
+
+.account-settings-account-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--dt-space-2);
+  min-width: 0;
+}
+
+.account-settings-account-label {
+  overflow-wrap: anywhere;
+  font-weight: 700;
+}
+
+.account-settings-account-identity,
+.account-settings-times {
+  color: var(--text-dim);
+  font-size: 0.76rem;
+}
+
+.account-settings-times {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dt-space-2);
+}
+
+.account-settings-state {
+  align-self: start;
+  padding: 2px var(--dt-space-1);
+  color: var(--text-dim);
+  background: var(--dt-surface-2);
+  border-radius: var(--dt-radius-sm);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.account-settings-state.state-ready {
+  color: var(--ok-text);
+  background: var(--ok-soft);
+}
+
+.account-settings-state.state-exhausted,
+.account-settings-state.state-temporary_failure {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.account-settings-state.state-login_required,
+.account-settings-state.state-disabled {
+  color: var(--err-text);
+  background: var(--err-soft);
+}
+
+.account-settings-fallback-toggle {
+  margin-top: var(--dt-space-3);
+  padding-top: var(--dt-space-3);
+  border-top: 1px solid var(--panel-border);
+}
+
+.account-settings-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dt-space-2);
+  min-height: 1.25rem;
+  color: var(--text-dim);
+}
+
+.account-settings-feedback .is-success {
+  color: var(--ok-text);
+}
+
+.account-settings-feedback .is-error,
+.account-settings-load-error {
+  color: var(--err-text);
+}
+
+.account-settings-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dt-space-2);
+}
+
+/* Pinned to the bottom of the panel: the panel scrolls, and Save used to sit
+   below the fold on a desktop window, so a changed radio button looked like it
+   had no way to be applied. */
+.account-settings-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--dt-space-2);
+  background: var(--panel);
+  border-top: 1px solid var(--panel-border);
+}
+
+.account-settings-actions.has-unsaved {
+  border-top-color: var(--warn);
+}
+
+.account-settings-unsaved {
+  margin-right: auto;
+  color: var(--warn-text);
+  font-weight: 650;
+}
+
+.account-settings-actions button,
+.account-settings-load-error button {
+  min-height: 36px;
+  padding: var(--dt-space-2) var(--dt-space-3);
+  color: var(--text);
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm);
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.account-settings-actions .account-settings-save {
+  color: var(--panel);
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.account-settings-panel button:focus-visible,
+.account-settings-panel input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.account-settings-panel button:disabled,
+.account-settings-panel input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.account-settings-panel input {
+  accent-color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .account-settings-overlay {
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .account-settings-panel {
+    width: 100%;
+    max-height: 100vh;
+    border-width: 0;
+    border-radius: 0;
+  }
+
+  .account-settings-provider-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--dt-space-3);
+  }
+
+  .account-settings-header,
+  .account-settings-actions,
+  .account-settings-global-warning,
+  .account-settings-feedback,
+  .account-settings-load-error,
+  .account-settings-loading {
+    padding-inline: var(--dt-space-3);
+  }
+
+  .account-settings-account-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-settings-state {
+    justify-self: start;
+  }
+
+  .account-settings-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
+  }
+}
+
+/* Inside the settings window the body takes the window's scale: 13px text,
+   14px group headings, 11.5px chips and meta, and the window's small buttons.
+   The account lists scroll and the save bar sits below them, never over them.
+   A harness group is a heading with its rows under it, not a box in a box.
+   The standalone dialog above keeps its own scale. Selectors carry
+   .settings-section so they outrank the themes' account rules. */
+.settings-window .settings-section:has(> .account-settings-actions) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.settings-window .settings-section > :is(
+  .account-settings-loading,
+  .account-settings-load-error,
+  .account-settings-global-warning,
+  .account-settings-provider-grid,
+  .account-settings-feedback,
+  .account-settings-actions
+) {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.settings-window .settings-section .account-settings-loading,
+.settings-window .settings-section .account-settings-load-error {
+  padding: var(--dt-space-2) 0;
+}
+
+.settings-window .settings-section .account-settings-global-warning {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: var(--dt-space-2) var(--dt-space-3);
+  border-bottom: 0;
+  border-radius: var(--dt-radius-sm);
+}
+
+.settings-window .settings-section .account-settings-global-warning span,
+.settings-window .settings-section .account-settings-account-identity,
+.settings-window .settings-section .account-settings-times,
+.settings-window .settings-section .account-settings-state {
+  font-size: 11.5px;
+}
+
+.settings-window .settings-section .account-settings-global-warning label,
+.settings-window .settings-section .account-settings-fallback-toggle,
+.settings-window .settings-section .account-settings-account-label {
+  font-weight: 600;
+}
+
+.settings-window .settings-section .account-settings-provider-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  gap: var(--dt-space-4);
+  padding: var(--dt-space-3) 0;
+}
+
+.settings-window .settings-section fieldset.account-settings-provider {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-window .settings-section .account-settings-provider legend {
+  padding: 0 0 var(--dt-space-1);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.settings-window .settings-section .account-settings-account-list {
+  margin-top: var(--dt-space-2);
+}
+
+.settings-window .settings-section .account-settings-feedback {
+  flex: 0 0 auto;
+  min-height: 0;
+  padding: var(--dt-space-1) 0;
+}
+
+.settings-window .settings-section .account-settings-actions {
+  position: static;
+  flex: 0 0 auto;
+  padding: var(--dt-space-2) 0 var(--dt-space-3);
+}
+
+.settings-window .settings-section .account-settings-actions button,
+.settings-window .settings-section .account-settings-load-error button {
+  min-height: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}

@@ -1,0 +1,120 @@
+"""Create an isolated Meridian task session and send its opening prompt.
+
+    python scripts/pm/spawn_task.py --project <key-or-folder> --title "<title>" --prompt "<brief>" [--model <provider:model>] [--draft]
+    python scripts/pm/spawn_task.py --project <key-or-folder> --title "<title>" --prompt-file <path> [--model <provider:model>] [--draft]
+
+When --model is omitted, uses the project's current Project Chat model from GET /project-chat/sessions.
+When --draft is passed, saves a lightweight draft task in the sidebar without creating a worktree or starting a CLI.
+"""
+import argparse
+import os
+import sys
+from urllib.parse import quote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _bridge import call  # noqa: E402
+
+
+def norm_path(path):
+    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+
+
+def resolve_project_key(project_arg, call_fn=call):
+    rows = call_fn("GET", "/projects")
+    if not isinstance(rows, list):
+        raise SystemExit("Bridge returned an unexpected /projects response.")
+    if project_arg:
+        for row in rows:
+            if row.get("key") == project_arg:
+                return row["key"]
+        target = norm_path(project_arg)
+    else:
+        target = norm_path(os.getcwd())
+    for row in rows:
+        folder = row.get("folder")
+        if isinstance(folder, str) and norm_path(folder) == target:
+            return row["key"]
+    raise SystemExit(f"Unknown Meridian project: {project_arg or os.getcwd()}")
+
+
+def default_project_model(project_key, call_fn=call):
+    data = call_fn("GET", f"/project-chat/sessions?project={quote(project_key)}")
+    rows = data.get("sessions", []) if isinstance(data, dict) else []
+    for row in rows:
+        if row.get("id") in ("", "main", None) and isinstance(row.get("model"), str) and row["model"]:
+            return row["model"]
+    return None
+
+
+def read_prompt(args):
+    if args.prompt_file:
+        with open(args.prompt_file, encoding="utf-8") as fh:
+            text = fh.read().strip()
+    elif args.prompt == "-":
+        text = sys.stdin.read().strip()
+    else:
+        text = (args.prompt or "").strip()
+    if not text:
+        raise SystemExit("A non-empty --prompt or --prompt-file is required.")
+    return text
+
+
+def spawn_task(project_key, title, prompt, model=None, draft=False, call_fn=call):
+    chosen_model = model or default_project_model(project_key, call_fn=call_fn)
+    body = {"project": project_key, "title": title}
+    if chosen_model:
+        body["model"] = chosen_model
+    if draft:
+        body["draft"] = True
+        body["prompt"] = prompt
+    created = call_fn("POST", "/project-chat/session/create", body, timeout=120)
+    session = created.get("session") if isinstance(created, dict) else None
+    if not isinstance(session, dict) or not session.get("id"):
+        raise SystemExit("Bridge did not return a created task session.")
+    if draft:
+        return session
+    call_fn(
+        "POST",
+        "/project-chat/send",
+        {
+            "project": project_key,
+            "session": session["id"],
+            "text": prompt,
+            "attachments": [],
+        },
+        timeout=30,
+    )
+    return session
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Create a Meridian task session and kick off its first turn.")
+    parser.add_argument("--project", default="", help="Registered project key or folder path (default: current directory)")
+    parser.add_argument("--title", required=True, help="Short task title (shown in the task sidebar)")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--prompt", help="Opening task brief (or '-' to read from stdin)")
+    group.add_argument("--prompt-file", help="Path to a UTF-8 file containing the opening task brief")
+    parser.add_argument("--model", default="", help="Optional provider:model override (default: Project Chat's current model)")
+    parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
+    args = parser.parse_args(argv)
+
+    title = args.title.strip()
+    if not title:
+        raise SystemExit("A non-empty --title is required.")
+    prompt = read_prompt(args)
+    project_key = resolve_project_key(args.project.strip())
+    session = spawn_task(project_key, title, prompt, model=args.model.strip() or None, draft=args.draft)
+    if args.draft:
+        print(
+            f'Created draft task "{session.get("title", title)}" '
+            f'(session {session["id"]}, model {session.get("model", "")})'
+        )
+    else:
+        print(
+            f'Created task "{session.get("title", title)}" '
+            f'(session {session["id"]}, model {session.get("model", "")}, branch {session.get("branch", "")})'
+        )
+
+
+if __name__ == "__main__":
+    main()

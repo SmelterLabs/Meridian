@@ -1,0 +1,728 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createSeatDiagnostics } from "../features/seat-diagnostics.js";
+import { ProjectChat } from "../project-chat.js";
+import { createWorkerActivityStore } from "../worker-activity.js";
+import { TaskWorktreeSweeper } from "./sweep.js";
+import { runGit, type GitRunner, type ProcessCheckResult, type ProcessInFolder } from "./worktree.js";
+
+let workspace: string;
+let projectRoot: string;
+let remoteBare: string;
+let dataDir: string;
+let taskHome: string;
+
+const git = (args: string[], cwd = projectRoot) =>
+  execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
+
+beforeEach(() => {
+  workspace = mkdtempSync(join(tmpdir(), "meridian-sweep-test-"));
+  projectRoot = join(workspace, "repo");
+  remoteBare = join(workspace, "remote.git");
+  dataDir = join(workspace, "data");
+  taskHome = join(workspace, "tasks");
+  mkdirSync(projectRoot, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(taskHome, { recursive: true });
+
+  git(["init", "-q", "--bare", remoteBare], workspace);
+  git(["init", "-q", "-b", "main"]);
+  git(["config", "user.name", "Test"]);
+  git(["config", "user.email", "test@example.com"]);
+  writeFileSync(join(projectRoot, ".gitignore"), "node_modules/\nsrc-tauri/target/\ndist/\n*.tsbuildinfo\n");
+  writeFileSync(join(projectRoot, "README.md"), "# test\n");
+  git(["add", "."]);
+  git(["commit", "-q", "-m", "initial"]);
+  git(["remote", "add", "origin", remoteBare]);
+  git(["push", "-q", "-u", "origin", "main"]);
+});
+
+afterEach(() => {
+  rmSync(workspace, { recursive: true, force: true });
+});
+
+describe("task worktree cleanup, process-in-use guard, and reconciliation sweep", () => {
+  it("refuses closing or landing a copy when a process is running or unknown, and surfaces cleanupError only for landing/sweep", async () => {
+    const runningProcs = new Map<string, ProcessCheckResult>();
+    const chat = new ProjectChat(dataDir, {
+      taskHome,
+      closeRetryDelayMs: 1,
+      findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+    });
+    try {
+      const created = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Running app" });
+      expect(created.folder).toBeTruthy();
+      const folder = created.folder!;
+
+      const busyProc: ProcessInFolder = {
+        pid: 4242,
+        name: "demo.exe",
+        executablePath: join(folder, "src-tauri", "target", "debug", "demo.exe"),
+      };
+      runningProcs.set(folder, { status: "ok", processes: [busyProc] });
+
+      // Manual close is refused with exact process details + processCheckBlocked: true, leaves the copy
+      // untouched, and does NOT persist cleanupError on the row (the caller already gets the 409).
+      await expect(chat.closeSession({ key: "demo", folder: projectRoot }, created.id)).rejects.toMatchObject({
+        status: 409,
+        detail: { processCheckBlocked: true },
+      });
+      expect(existsSync(folder)).toBe(true);
+      expect((await chat.listSessions("demo")).find((s) => s.id === created.id)?.cleanupError).toBeUndefined();
+
+      // Unknown process probe also fails closed with processCheckBlocked: true.
+      runningProcs.set(folder, { status: "unknown", reason: "process query timed out" });
+      await expect(chat.closeSession({ key: "demo", folder: projectRoot }, created.id)).rejects.toMatchObject({
+        status: 409,
+        detail: { processCheckBlocked: true },
+      });
+      expect(existsSync(folder)).toBe(true);
+
+      // Landing (e.g. after PR merge) stays strictly fail-closed even if ignoreProcesses is passed.
+      await expect(
+        chat.closeSession({ key: "demo", folder: projectRoot }, created.id, { landing: true, ignoreProcesses: true }),
+      ).rejects.toThrow(/process query timed out/);
+      expect(existsSync(folder)).toBe(true);
+
+      // A separate task can be manually closed with confirmed ignoreProcesses: true even when probe is unknown.
+      const overrideTask = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Override close" });
+      runningProcs.set(overrideTask.folder!, { status: "unknown", reason: "process query timed out" });
+      await chat.closeSession({ key: "demo", folder: projectRoot }, overrideTask.id, { ignoreProcesses: true });
+      expect(existsSync(overrideTask.folder!)).toBe(false);
+
+      // Landing (e.g. after PR merge) refuses to delete the copy and records cleanupError visibly on the task row.
+      runningProcs.set(folder, { status: "ok", processes: [busyProc] });
+      const landed = await chat.landExternallyMergedTask("demo", created.id, {
+        number: 17,
+        url: "https://github.com/example/demo/pull/17",
+        state: "merged",
+        base: "main",
+      });
+      expect(landed.landed).toBe(false);
+      expect(landed.cleanupError).toMatch(/demo\.exe \(PID 4242\)/);
+      expect(existsSync(folder)).toBe(true);
+
+      const sessions = await chat.listSessions("demo");
+      const row = sessions.find((s) => s.id === created.id);
+      expect(row?.cleanupError).toMatch(/demo\.exe \(PID 4242\)/);
+
+      const status = await chat.projectStatus({ key: "demo", folder: projectRoot }, created.id);
+      expect(status.task?.cleanupError).toMatch(/demo\.exe \(PID 4242\)/);
+
+      // Once the process stops, landing succeeds and clears cleanupError.
+      runningProcs.delete(folder);
+      const retry = await chat.landExternallyMergedTask("demo", created.id, {
+        number: 17,
+        url: "https://github.com/example/demo/pull/17",
+        state: "merged",
+        base: "main",
+      });
+      expect(retry.landed).toBe(true);
+      expect(retry.cleanupError).toBeUndefined();
+      expect(existsSync(folder)).toBe(false);
+
+      const afterSessions = await chat.listSessions("demo");
+      expect(afterSessions.find((s) => s.id === created.id)?.cleanupError).toBeUndefined();
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("removes orphan folders (no .git), clean orphan worktrees, landed leftovers, and externally-merged PRs while protecting dirty/unpushed/in-use/non-disposable/non-task copies", async () => {
+    const runningProcs = new Map<string, ProcessCheckResult>();
+    const mergedUrls = new Set<string>();
+    const fakeGh: GitRunner = async (args) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        const ref = args[2] ?? "";
+        if (mergedUrls.has(ref)) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({ number: 55, url: ref, state: "MERGED", baseRefName: "main", mergeable: "UNKNOWN" }),
+            stderr: "",
+          };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({ number: 56, url: ref, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE" }),
+          stderr: "",
+        };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected gh call" };
+    };
+
+    const chat = new ProjectChat(dataDir, {
+      taskHome,
+      gh: fakeGh,
+      closeRetryDelayMs: 1,
+      findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+    });
+
+    try {
+      const projectTaskDir = join(taskHome, "demo");
+      mkdirSync(projectTaskDir, { recursive: true });
+
+      // 1. Empty orphan folder (no .git) -> should be removed.
+      const orphanEmpty = join(projectTaskDir, "orphan-empty-11111111");
+      mkdirSync(orphanEmpty, { recursive: true });
+
+      // 2. Orphan folder (no .git) with a non-disposable file -> must be kept!
+      const orphanWithFile = join(projectTaskDir, "orphan-file-12121212");
+      mkdirSync(join(orphanWithFile, "dist"), { recursive: true });
+      writeFileSync(join(orphanWithFile, "dist", "out.js"), "cache");
+      writeFileSync(join(orphanWithFile, "keep-me.txt"), "important");
+
+      // 3. Orphan folder (no .git) with a running process -> must be skipped.
+      const orphanBusy = join(projectTaskDir, "orphan-busy-22222222");
+      mkdirSync(orphanBusy, { recursive: true });
+      runningProcs.set(orphanBusy, {
+        status: "ok",
+        processes: [{ pid: 9001, name: "vite.exe", commandLine: `vite ${orphanBusy}` }],
+      });
+
+      // 4. Clean orphan worktree (no task row, pushed task/ branch, holds heavy src-tauri/target) -> should be removed.
+      const orphanClean = join(projectTaskDir, "orphan-clean-33333333");
+      git(["worktree", "add", "-q", "-b", "task/orphan-clean-33333333", orphanClean, "HEAD"]);
+      mkdirSync(join(orphanClean, "src-tauri", "target", "debug"), { recursive: true });
+      writeFileSync(join(orphanClean, "src-tauri", "target", "debug", "app.exe"), "bin");
+
+      // 5. Rowless worktree on a non-task/ branch -> must survive sweep.
+      const orphanNonTaskBranch = join(projectTaskDir, "orphan-feature-34343434");
+      git(["worktree", "add", "-q", "-b", "feature/not-a-task", orphanNonTaskBranch, "HEAD"]);
+
+      // 5b. Rowless standalone git repo (has `.git`, NOT a registered worktree of `projectRoot`) -> must survive untouched (including caches!).
+      const standaloneRepo = join(projectTaskDir, "standalone-repo-35353535");
+      mkdirSync(standaloneRepo, { recursive: true });
+      git(["init", "-q", "-b", "task/standalone-repo-35353535"], standaloneRepo);
+      mkdirSync(join(standaloneRepo, "node_modules"), { recursive: true });
+      writeFileSync(join(standaloneRepo, "node_modules", "keep.js"), "ok");
+
+      // 6. Dirty orphan worktree -> must survive sweep.
+      const orphanDirty = join(projectTaskDir, "orphan-dirty-44444444");
+      git(["worktree", "add", "-q", "-b", "task/orphan-dirty-44444444", orphanDirty, "HEAD"]);
+      writeFileSync(join(orphanDirty, "wip.txt"), "unsaved work\n");
+
+      // 7. Orphan worktree with unpushed commit -> must survive sweep.
+      const orphanUnpushed = join(projectTaskDir, "orphan-unpushed-55555555");
+      git(["worktree", "add", "-q", "-b", "task/orphan-unpushed-55555555", orphanUnpushed, "HEAD"]);
+      writeFileSync(join(orphanUnpushed, "local.txt"), "unpushed\n");
+      git(["add", "local.txt"], orphanUnpushed);
+      git(["commit", "-q", "-m", "unpushed commit"], orphanUnpushed);
+
+      // 8. Task with an open PR that was merged externally -> should be landed & deleted by sweep.
+      const prTask = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "External merge" });
+      mkdirSync(join(prTask.folder!, "src-tauri", "target"), { recursive: true });
+      writeFileSync(join(prTask.folder!, "src-tauri", "target", "big.bin"), "x");
+      const prUrl = "https://github.com/example/demo/pull/55";
+      mergedUrls.add(prUrl);
+
+      // 9. Already-landed task whose folder still exists as a leftover -> should be cleaned & cleanupError cleared.
+      const landedTask = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Landed leftover" });
+      mkdirSync(join(landedTask.folder!, "src-tauri", "target"), { recursive: true });
+      writeFileSync(join(landedTask.folder!, "src-tauri", "target", "leftover.bin"), "y");
+
+      const storeFile = join(dataDir, "project-chat.json");
+      const rawStore = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+      const prKey = `demo\u0000${prTask.id}`;
+      rawStore[prKey]!.pr = { number: 55, url: prUrl, state: "open", base: "main" };
+      const landedKey = `demo\u0000${landedTask.id}`;
+      rawStore[landedKey]!.landed = true;
+      rawStore[landedKey]!.cleanupError = "old lock error";
+      writeFileSync(storeFile, JSON.stringify(rawStore));
+
+      // Re-instantiate ProjectChat so it loads the modified store cleanly.
+      await chat.dispose();
+      const reloadedChat = new ProjectChat(dataDir, {
+        taskHome,
+        gh: fakeGh,
+        closeRetryDelayMs: 1,
+        findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+      });
+
+      const logs: string[] = [];
+      const sweeper = new TaskWorktreeSweeper({
+        projectChat: reloadedChat,
+        listProjects: async () => [{ key: "demo", folder: projectRoot }],
+        git: runGit,
+        gh: fakeGh,
+        findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+        log: (msg) => logs.push(msg),
+        removeRetryDelayMs: 1,
+      });
+
+      try {
+        const report = await sweeper.sweepNow();
+        expect(report.projectsScanned).toBe(1);
+
+        // Cleaned items:
+        expect(existsSync(orphanEmpty)).toBe(false);
+        expect(existsSync(orphanClean)).toBe(false);
+        expect(existsSync(landedTask.folder!)).toBe(false);
+        expect(existsSync(prTask.folder!)).toBe(false);
+        expect(git(["branch", "--list", "task/orphan-clean-33333333"]).trim()).toBe("");
+        expect(git(["branch", "--list", prTask.branch!]).trim()).toBe("");
+
+        expect(report.cleaned.map((c) => c.kind).sort()).toEqual([
+          "landed-leftover",
+          "merged-pr",
+          "orphan-folder",
+          "orphan-worktree",
+        ]);
+
+        // Protected items survived with clear reasons:
+        expect(existsSync(orphanWithFile)).toBe(true);
+        expect(existsSync(join(orphanWithFile, "keep-me.txt"))).toBe(true);
+        expect(existsSync(join(orphanWithFile, "dist"))).toBe(false); // disposable cache cleared, user file preserved
+        expect(existsSync(orphanBusy)).toBe(true);
+        expect(existsSync(orphanNonTaskBranch)).toBe(true);
+        expect(existsSync(standaloneRepo)).toBe(true);
+        expect(existsSync(join(standaloneRepo, "node_modules", "keep.js"))).toBe(true);
+        expect(existsSync(orphanDirty)).toBe(true);
+        expect(existsSync(orphanUnpushed)).toBe(true);
+        expect(report.skipped).toHaveLength(6);
+        expect(report.skipped.find((s) => s.folder === orphanWithFile)?.reason).toMatch(/non-disposable/);
+        expect(report.skipped.find((s) => s.folder === orphanBusy)?.reason).toMatch(/vite\.exe \(PID 9001\)/);
+        expect(report.skipped.find((s) => s.folder === orphanNonTaskBranch)?.reason).toMatch(/not a task\/ branch/);
+        expect(report.skipped.find((s) => s.folder === standaloneRepo)?.reason).toMatch(/not a registered worktree of this project/);
+        expect(report.skipped.find((s) => s.folder === orphanDirty)?.reason).toMatch(/uncommitted changes/);
+        expect(report.skipped.find((s) => s.folder === orphanUnpushed)?.reason).toMatch(/1 unpushed commit/);
+
+        // Landed tasks in store are updated cleanly:
+        const sessions = await reloadedChat.listSessions("demo");
+        expect(sessions.find((s) => s.id === prTask.id)?.landed).toBe(true);
+        expect(sessions.find((s) => s.id === landedTask.id)?.cleanupError).toBeUndefined();
+
+        // Summary logged:
+        expect(logs.some((line) => line.includes("[task-sweep] scanned 1 project(s): cleaned 4, skipped 6"))).toBe(true);
+      } finally {
+        await sweeper.dispose();
+        await reloadedChat.dispose();
+      }
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("refuses to sweep rowless worktrees when project-chat.json is corrupt or taskHome belongs to another Bridge", async () => {
+    const projectTaskDir = join(taskHome, "demo");
+    mkdirSync(projectTaskDir, { recursive: true });
+    const orphanClean = join(projectTaskDir, "live-task-99999999");
+    git(["worktree", "add", "-q", "-b", "task/live-task-99999999", orphanClean, "HEAD"]);
+
+    // Case 1: Corrupt project-chat.json -> sweep must NOT delete rowless worktree OR rowless non-.git folder,
+    // even after a later save() writes a new session to disk (sticky load fault).
+    const orphanEmpty = join(projectTaskDir, "orphan-empty-88888888");
+    mkdirSync(orphanEmpty, { recursive: true });
+    writeFileSync(join(taskHome, ".meridian-owner"), `${dataDir}\n`);
+    writeFileSync(join(dataDir, "project-chat.json"), "{not-valid-json");
+    const corruptChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const corruptSweeper = new TaskWorktreeSweeper({
+      projectChat: corruptChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      // Trigger a save on the corrupt-loaded store (e.g. creating a draft) to verify save() cannot clear the sticky fault.
+      await corruptChat.createSession({ key: "demo", folder: projectRoot }, { title: "Draft after corrupt", draft: true });
+      const report = await corruptSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(existsSync(orphanEmpty)).toBe(true);
+      expect(report.cleaned).toHaveLength(0);
+      expect(report.skipped.every((s) => /could not be parsed on load/.test(s.reason))).toBe(true);
+    } finally {
+      await corruptSweeper.dispose();
+      await corruptChat.dispose();
+    }
+
+    // Case 1b: Store with a malformed/dropped row -> sticky fault prevents sweeping rowless worktrees.
+    writeFileSync(
+      join(dataDir, "project-chat.json"),
+      JSON.stringify({ "demo\u0000bad": { provider: "claude", model: "codex:bad-mismatch", sessionId: "" } }),
+    );
+    const droppedChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const droppedSweeper = new TaskWorktreeSweeper({
+      projectChat: droppedChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      const report = await droppedSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(report.cleaned).toHaveLength(0);
+      expect(report.skipped.some((s) => /skipped 1 malformed row/.test(s.reason))).toBe(true);
+    } finally {
+      await droppedSweeper.dispose();
+      await droppedChat.dispose();
+    }
+
+    // Case 1c: Valid store with rows, but no `.meridian-owner` marker -> sweep refuses and does NOT auto-claim.
+    rmSync(join(taskHome, ".meridian-owner"), { force: true });
+    writeFileSync(join(dataDir, "project-chat.json"), "{}");
+    const unmarkedChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const unmarkedSweeper = new TaskWorktreeSweeper({
+      projectChat: unmarkedChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      const report = await unmarkedSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(existsSync(join(taskHome, ".meridian-owner"))).toBe(false);
+      expect(report.skipped.some((s) => /ownership marker is absent/.test(s.reason))).toBe(true);
+    } finally {
+      await unmarkedSweeper.dispose();
+      await unmarkedChat.dispose();
+    }
+
+    // Case 1d: Missing project-chat.json at startup stays fail-closed for rowless worktrees even after saving a new row.
+    rmSync(join(dataDir, "project-chat.json"), { force: true });
+    writeFileSync(join(taskHome, ".meridian-owner"), `${dataDir}\n`);
+    const missingChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const missingSweeper = new TaskWorktreeSweeper({
+      projectChat: missingChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      await missingChat.createSession({ key: "demo", folder: projectRoot }, { title: "Fresh draft", draft: true });
+      const report = await missingSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(report.cleaned).toHaveLength(0);
+      expect(report.skipped.some((s) => /not loaded cleanly \(missing\)/.test(s.reason))).toBe(true);
+    } finally {
+      await missingSweeper.dispose();
+      await missingChat.dispose();
+    }
+
+    // Case 2: Valid store, but taskHome is owned by a different Bridge dataDir -> must NOT delete rowless worktree.
+    const otherDataDir = join(workspace, "other-bridge-data");
+    mkdirSync(otherDataDir, { recursive: true });
+    writeFileSync(join(dataDir, "project-chat.json"), "{}");
+    writeFileSync(join(taskHome, ".meridian-owner"), `${otherDataDir}\n`);
+
+    const secondChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    const secondSweeper = new TaskWorktreeSweeper({
+      projectChat: secondChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      const report = await secondSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(report.cleaned).toHaveLength(0);
+      expect(report.skipped[0]?.reason).toMatch(/belongs to another Meridian instance/);
+    } finally {
+      await secondSweeper.dispose();
+      await secondChat.dispose();
+    }
+
+    // Case 3: Process check returns `unknown` -> sweep fails closed and leaves folder untouched.
+    writeFileSync(join(taskHome, ".meridian-owner"), `${dataDir}\n`);
+    const unknownChat = new ProjectChat(dataDir, {
+      taskHome,
+      findProcessesInFolder: async () => ({ status: "unknown", reason: "process query timed out" }),
+    });
+    const unknownSweeper = new TaskWorktreeSweeper({
+      projectChat: unknownChat,
+      listProjects: async () => [{ key: "demo", folder: projectRoot }],
+      git: runGit,
+      findProcessesInFolder: async () => ({ status: "unknown", reason: "process query timed out" }),
+      removeRetryDelayMs: 1,
+    });
+    try {
+      const report = await unknownSweeper.sweepNow();
+      expect(existsSync(orphanClean)).toBe(true);
+      expect(report.cleaned).toHaveLength(0);
+      expect(report.skipped[0]?.reason).toMatch(/process query timed out/);
+    } finally {
+      await unknownSweeper.dispose();
+      await unknownChat.dispose();
+    }
+  });
+
+  it("exposes POST /diagnostics/sweep-tasks via seatDiagnostics and rejects non-POST methods", async () => {
+    const headers: Record<string, string> = {};
+    let statusCode = 0;
+    let body = "";
+    const fakeResObj = {
+      headersSent: false,
+      writableEnded: false,
+      setHeader(name: string, value: string) { headers[name.toLowerCase()] = value; },
+      writeHead(code: number) { statusCode = code; return this; },
+      end(chunk?: string) { if (chunk) body += chunk; fakeResObj.writableEnded = true; },
+    };
+    const fakeRes = fakeResObj as unknown as ServerResponse;
+
+    const fakeReport = {
+      startedAt: "2026-12-09T12:00:00Z",
+      finishedAt: "2026-12-09T12:00:01Z",
+      projectsScanned: 2,
+      cleaned: [],
+      skipped: [],
+    };
+    const feature = createSeatDiagnostics(
+      {
+        options: {} as never,
+        config: { appDataDir: dataDir, maxBodyBytes: 4096 } as never,
+        token: "t",
+        termhostOrigin: "http://127.0.0.1:8750",
+        log: () => {},
+        requireAuth: () => true,
+        originInput: () => ({} as never),
+        isClosing: () => false,
+      },
+      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
+      createWorkerActivityStore(dataDir),
+      undefined,
+      async () => fakeReport,
+    );
+
+    const handledGet = await feature.handle(
+      {} as IncomingMessage,
+      fakeRes,
+      { method: "GET", path: "/diagnostics/sweep-tasks", url: new URL("http://127.0.0.1/diagnostics/sweep-tasks") },
+    );
+    expect(handledGet).toBe(true);
+    expect(statusCode).toBe(405);
+    expect(headers.allow).toBe("POST");
+
+    statusCode = 0;
+    body = "";
+    fakeResObj.writableEnded = false;
+    const handledPost = await feature.handle(
+      Object.assign(Readable.from([]), { headers: {} }) as unknown as IncomingMessage,
+      fakeRes,
+      { method: "POST", path: "/diagnostics/sweep-tasks", url: new URL("http://127.0.0.1/diagnostics/sweep-tasks") },
+    );
+    expect(handledPost).toBe(true);
+    expect(statusCode).toBe(200);
+    expect(JSON.parse(body)).toMatchObject({ ok: true, reconciliation: fakeReport });
+  });
+
+  it("retries cleanup for pr.state === 'merged' && !landed tasks once blocking processes exit and rotates capped open-PR checks", async () => {
+    const runningProcs = new Map<string, ProcessCheckResult>();
+    const checkedPrUrls: string[] = [];
+    const fakeGh: GitRunner = async (args) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        const url = args[2] ?? "";
+        checkedPrUrls.push(url);
+        return {
+          code: 0,
+          stdout: JSON.stringify({ number: 1, url, state: "OPEN", baseRefName: "main", mergeable: "MERGEABLE" }),
+          stderr: "",
+        };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected gh" };
+    };
+
+    const chat = new ProjectChat(dataDir, {
+      taskHome,
+      gh: fakeGh,
+      closeRetryDelayMs: 1,
+      findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+    });
+    try {
+      // 1. Task whose PR merged while a process was running -> stays landed: false with cleanupError.
+      const stuckMerged = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Stuck merged" });
+      runningProcs.set(stuckMerged.folder!, {
+        status: "ok",
+        processes: [{ pid: 7777, name: "dev.exe", executablePath: join(stuckMerged.folder!, "dev.exe") }],
+      });
+      const initialLand = await chat.landExternallyMergedTask("demo", stuckMerged.id, {
+        number: 88,
+        url: "https://github.com/example/demo/pull/88",
+        state: "merged",
+        base: "main",
+      });
+      expect(initialLand.landed).toBe(false);
+      expect(initialLand.cleanupError).toMatch(/dev\.exe \(PID 7777\)/);
+      expect(existsSync(stuckMerged.folder!)).toBe(true);
+
+      // 2. Two open-PR tasks with maxPrChecksPerSweep: 1 -> successive sweeps must rotate between them.
+      const openA = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Open A" });
+      const openB = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Open B" });
+      const storeFile = join(dataDir, "project-chat.json");
+      const rawStore = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+      rawStore[`demo\u0000${openA.id}`]!.pr = { number: 101, url: "https://github.com/example/demo/pull/101", state: "open", base: "main" };
+      rawStore[`demo\u0000${openB.id}`]!.pr = { number: 102, url: "https://github.com/example/demo/pull/102", state: "open", base: "main" };
+      writeFileSync(storeFile, JSON.stringify(rawStore));
+
+      await chat.dispose();
+      const reloaded = new ProjectChat(dataDir, {
+        taskHome,
+        gh: fakeGh,
+        closeRetryDelayMs: 1,
+        findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+      });
+      const sweeper = new TaskWorktreeSweeper({
+        projectChat: reloaded,
+        listProjects: async () => [{ key: "demo", folder: projectRoot }],
+        git: runGit,
+        gh: fakeGh,
+        findProcessesInFolder: async (folder) => runningProcs.get(folder) ?? { status: "ok", processes: [] },
+        maxPrChecksPerSweep: 1,
+        removeRetryDelayMs: 1,
+      });
+
+      try {
+        // While process is still running, two consecutive sweep retries must NOT append duplicate transcript notices!
+        const beforeRetry = (await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id);
+        const msgCountBefore = beforeRetry?.messageCount ?? 0;
+        const fail1 = await sweeper.sweepNow();
+        expect(existsSync(stuckMerged.folder!)).toBe(true);
+        expect(fail1.skipped.some((s) => s.session === stuckMerged.id && /dev\.exe \(PID 7777\)/.test(s.reason))).toBe(true);
+        expect((await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id)?.messageCount).toBe(msgCountBefore);
+
+        const fail2 = await sweeper.sweepNow();
+        expect(existsSync(stuckMerged.folder!)).toBe(true);
+        expect(fail2.skipped.some((s) => s.session === stuckMerged.id)).toBe(true);
+        expect((await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id)?.messageCount).toBe(msgCountBefore);
+
+        // Two sweeps rotated across both open PRs (no starvation).
+        expect(checkedPrUrls).toHaveLength(2);
+        expect(new Set(checkedPrUrls)).toEqual(
+          new Set(["https://github.com/example/demo/pull/101", "https://github.com/example/demo/pull/102"]),
+        );
+
+        // Process exits before sweep 3 -> cleanup-only retry succeeds, adds exactly 1 completion notice, and clears cleanupError.
+        runningProcs.delete(stuckMerged.folder!);
+        const recovered = await sweeper.sweepNow();
+        expect(existsSync(stuckMerged.folder!)).toBe(false);
+        expect(recovered.cleaned.some((c) => c.kind === "merged-pr" && c.prNumber === 88)).toBe(true);
+        const afterRecovered = (await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id);
+        expect(afterRecovered?.landed).toBe(true);
+        expect(afterRecovered?.cleanupError).toBeUndefined();
+        expect(afterRecovered?.messageCount).toBe(msgCountBefore + 1);
+
+        // If a landed row has a stale cleanupError whose folder was deleted by hand, sweep clears it.
+        reloaded.setTaskCleanupError("demo", stuckMerged.id, "stale leftover error");
+        expect((await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id)?.cleanupError).toBe("stale leftover error");
+        await sweeper.sweepNow();
+        expect((await reloaded.listSessions("demo")).find((s) => s.id === stuckMerged.id)?.cleanupError).toBeUndefined();
+
+        // A merged, not-landed task that gets a post-merge local commit must NOT be deleted by the sweep!
+        const postMergeTask = await reloaded.createSession({ key: "demo", folder: projectRoot }, { title: "Post merge commit" });
+        const rawStorePost = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+        rawStorePost[`demo\u0000${postMergeTask.id}`]!.pr = {
+          number: 99,
+          url: "https://github.com/example/demo/pull/99",
+          state: "merged",
+          base: "main",
+        };
+        writeFileSync(storeFile, JSON.stringify(rawStorePost));
+        writeFileSync(join(postMergeTask.folder!, "after-merge.txt"), "local follow-up\n");
+        git(["add", "after-merge.txt"], postMergeTask.folder!);
+        git(["commit", "-q", "-m", "post-merge local work"], postMergeTask.folder!);
+
+        const reloadedPost = new ProjectChat(dataDir, {
+          taskHome,
+          gh: fakeGh,
+          closeRetryDelayMs: 1,
+          findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+        });
+        const sweeperPost = new TaskWorktreeSweeper({
+          projectChat: reloadedPost,
+          listProjects: async () => [{ key: "demo", folder: projectRoot }],
+          git: runGit,
+          gh: fakeGh,
+          findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+          removeRetryDelayMs: 1,
+        });
+        try {
+          // Attach a live idle conversation driver to verify the pre-check does NOT stop it when cleanup is refused.
+          let driverClosed = false;
+          const postKey = `demo\u0000${postMergeTask.id}`;
+          (reloadedPost as unknown as {
+            projects: Map<string, { conversation?: { driver: { close: () => void } }; turn: null; editing: boolean; opening: undefined; streams: Set<unknown> }>;
+          }).projects.set(postKey, {
+            conversation: { driver: { close: () => { driverClosed = true; } } },
+            turn: null,
+            editing: false,
+            opening: undefined,
+            streams: new Set(),
+          });
+
+          const postReport = await sweeperPost.sweepNow();
+          expect(driverClosed).toBe(false);
+          expect(existsSync(postMergeTask.folder!)).toBe(true);
+          expect(postReport.skipped.some((s) => s.session === postMergeTask.id && /1 unpushed commit/.test(s.reason))).toBe(true);
+          const postRow = (await reloadedPost.listSessions("demo")).find((s) => s.id === postMergeTask.id);
+          expect(postRow?.landed).toBe(false);
+          expect(postRow?.cleanupError).toMatch(/1 unpushed commit/);
+
+          // When GitHub reports the exact headRefOid matching the local tip (e.g. after a squash-merge
+          // whose remote-tracking ref was already pruned), the sweep cleans it up cleanly!
+          const tipSha = git(["rev-parse", "HEAD"], postMergeTask.folder!).trim();
+          const rawStoreHead = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+          rawStoreHead[`demo\u0000${postMergeTask.id}`]!.pr = {
+            number: 99,
+            url: "https://github.com/example/demo/pull/99",
+            state: "merged",
+            base: "main",
+            headSha: tipSha,
+          };
+          writeFileSync(storeFile, JSON.stringify(rawStoreHead));
+          const reloadedHead = new ProjectChat(dataDir, {
+            taskHome,
+            gh: fakeGh,
+            closeRetryDelayMs: 1,
+            findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+          });
+          const sweeperHead = new TaskWorktreeSweeper({
+            projectChat: reloadedHead,
+            listProjects: async () => [{ key: "demo", folder: projectRoot }],
+            git: runGit,
+            gh: fakeGh,
+            findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+            removeRetryDelayMs: 1,
+          });
+          try {
+            const headReport = await sweeperHead.sweepNow();
+            expect(existsSync(postMergeTask.folder!)).toBe(false);
+            expect(headReport.cleaned.some((c) => c.kind === "merged-pr" && c.prNumber === 99)).toBe(true);
+          } finally {
+            await sweeperHead.dispose();
+            await reloadedHead.dispose();
+          }
+        } finally {
+          await sweeperPost.dispose();
+          await reloadedPost.dispose();
+        }
+      } finally {
+        await sweeper.dispose();
+        await reloaded.dispose();
+      }
+    } finally {
+      await chat.dispose();
+    }
+  });
+});

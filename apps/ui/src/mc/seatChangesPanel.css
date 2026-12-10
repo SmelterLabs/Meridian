@@ -1,0 +1,165 @@
+/* Seat-changes entry row, and the shared dismissible panel shell used by the
+   seat-changes view and the title bar's diagnostics view (slice F-W). */
+
+.mc-seat-tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--dt-space-2, 8px);
+  min-height: 28px;
+  padding: 2px var(--dt-space-2, 8px);
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--panel-subtle, var(--panel));
+}
+
+.mc-seat-tools-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-insight-button {
+  flex: 0 0 auto;
+  padding: 2px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm, 4px);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mc-insight-button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.mc-insight-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.mc-insight-button:disabled {
+  color: var(--text-dim);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.mc-insight-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-modal);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px var(--dt-space-3, 12px) var(--dt-space-3, 12px);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.mc-insight-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  max-height: calc(100vh - 64px);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-tile, 8px);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+
+.mc-insight-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dt-space-2, 8px);
+  padding: var(--dt-space-2, 8px) var(--dt-space-3, 12px);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.mc-insight-panel-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-insight-panel-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--dt-space-2, 8px);
+}
+
+.mc-insight-panel-body {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--dt-space-3, 12px);
+}
+
+.mc-insight-error {
+  margin: 0 0 var(--dt-space-2, 8px);
+  color: var(--err-text);
+  font-size: 12px;
+}
+
+.mc-insight-status {
+  margin: var(--dt-space-2, 8px) 0 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.mc-insight-status.is-failed {
+  color: var(--err-text);
+}
+
+@media (max-width: 600px) {
+  .mc-insight-backdrop {
+    padding: 0;
+  }
+
+  .mc-insight-panel {
+    max-height: 100vh;
+    border-radius: 0;
+  }
+}
+
+/* Title-bar Diagnostics button: sized like the boxed clock beside it. */
+.atlas-titlebar-diagnostics {
+  flex: 0 0 auto;
+  align-self: center;
+  height: 20px;
+  margin-right: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--chrome-tag-border);
+  border-radius: 4px;
+  background: var(--chrome-panel);
+  color: var(--chrome-text-dim);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.atlas-titlebar-diagnostics:hover,
+.atlas-titlebar-diagnostics[aria-expanded="true"] {
+  color: var(--chrome-text);
+}
+
+.atlas-titlebar-diagnostics:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.atlas-titlebar-settings {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}

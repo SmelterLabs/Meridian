@@ -1,0 +1,30 @@
+# Security checks on every pull request (the maintainer, 2026-10-31). Both jobs look only at what the PR changes,
+# so older code does not block new work. Free tools, run on GitHub Actions minutes.
+name: security
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  secrets:
+    name: leaked secrets (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Scan the PR's commits for passwords, keys and tokens
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks git --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" --redact --verbose --exit-code 1
+  code:
+    name: security mistakes (semgrep)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Scan the PR's changes for common security mistakes
+        run: |
+          pip install --quiet semgrep
+          semgrep scan --config p/default --baseline-commit "${{ github.event.pull_request.base.sha }}" --error --metrics off

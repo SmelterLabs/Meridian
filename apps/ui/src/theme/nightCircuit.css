@@ -1,0 +1,354 @@
+/* Night Circuit is a whole-document paint authority. Layout, density, and
+   lifecycle remain owned by the existing production styles. */
+:root[data-theme="night-circuit"] {
+  --bg: #03070b;
+  --panel: #071319;
+  --panel-subtle: #0a1a21;
+  --panel-border: #356875;
+  --line: #14343e;
+  --text: #d8f5f7;
+  --text-dim: #789da6;
+  --ink: #f1fcff;
+  --accent: #00ddf2;
+  --accent-soft: #0b2831;
+  --accent-2: #ff78c0;
+  --indigo: #a996ff;
+  --ok: #b6ff4a;
+  --ok-text: #b6ff4a;
+  --ok-soft: #102716;
+  --warn: #ffc061;
+  --warn-text: #ffc061;
+  --warn-soft: #2a1c08;
+  --err: #ff718a;
+  --err-text: #ff8296;
+  --err-soft: #2a1018;
+  --focus-ring: #00ddf2;
+  --control-hover: #0d2530;
+  --control-active: #123541;
+  --overlay: rgba(1, 5, 8, 0.78);
+  --scrollbar-thumb: #34636d;
+  --scrollbar-thumb-hover: #4f7e88;
+  --shadow: 0 18px 44px -28px #000000;
+  --radius: 5px;
+  --font-display: "Bahnschrift", "Arial Narrow", "Segoe UI", sans-serif;
+  --font: "Bahnschrift", "Arial Narrow", "Segoe UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+
+  --chrome-bg: #040b0f;
+  --chrome-panel: #071319;
+  --chrome-border: #3c7482;
+  --chrome-muted: #0d2530;
+  --chrome-text: #d8f5f7;
+  --chrome-text-dim: #789da6;
+  --chrome-tag-border: #316876;
+  --chrome-control-hover: #0d2530;
+  --chrome-control-active: #123541;
+  --chrome-active-bg: #102716;
+  --chrome-active-text: #b6ff4a;
+  --chrome-active-line: #00ddf2;
+  --chrome-focus-ring: #00ddf2;
+  --chrome-close: #ff718a;
+  --chrome-close-text: #03070b;
+  --chrome-white: #f1fcff;
+
+  --kb-pod-bg: #050e13;
+  --kb-pod-grad-start: #0d2530;
+  --kb-pod-grad-end: #071319;
+  --kb-approve: #5a941d;
+  --kb-reject: #ef5574;
+  --kb-route: #178ba6;
+
+  --widget-vellum-tint: #0a1a21;
+  --inset-hairline: #163c46;
+  --prio-high: #421528;
+  --rail-active: #b6ff4a;
+
+  --agent-claude: #ff9a62;
+  --agent-claude-accent: #ffb08e;
+  --agent-claude-secondary: #e99170;
+  --agent-claude-soft: #25130f;
+  --agent-codex: #00ddf2;
+  --agent-codex-accent: #54e8f7;
+  --agent-codex-secondary: #7ccfe0;
+  --agent-codex-soft: #08212a;
+  --agent-grok: #c8d6da;
+  --agent-grok-accent: #edf8fa;
+  --agent-grok-secondary: #a9c2c8;
+  --agent-grok-soft: #131b1f;
+  --agent-antigravity: #9b86ff;
+  --agent-antigravity-accent: #c3b3ff;
+  --agent-antigravity-secondary: #b49cf0;
+  --agent-antigravity-soft: #1d1734;
+  --agent-opencode: #4fe3a0;
+  --agent-opencode-accent: #8af0c2;
+  --agent-opencode-secondary: #5ccf93;
+  --agent-opencode-soft: #0f2a1d;
+
+  --brand-claude: #ff9a62;
+  --brand-codex: #00ddf2;
+  --brand-antigravity: #9b86ff;
+  --brand-grok: #edf8fa;
+  --meter-ok: #b6ff4a;
+  --meter-warn: #ffc061;
+  --meter-err: #ff718a;
+
+  /* Glass roles. Night Circuit does not use theme/glass.css; they are declared
+     so every theme answers every token. */
+  --glass-ambient: none;
+  --glass: rgba(0, 221, 242, 0.04);
+  --glass-hover: rgba(0, 221, 242, 0.08);
+  --glass-active: rgba(0, 221, 242, 0.13);
+  --glass-panel: rgba(4, 11, 15, 0.92);
+  --glass-panel-strong: rgba(7, 19, 25, 0.94);
+  --glass-card: rgba(7, 19, 25, 0.9);
+  --glass-card-hover: rgba(13, 37, 48, 0.94);
+  --glass-pill: rgba(13, 37, 48, 0.85);
+  --glass-pill-hover: rgba(18, 53, 65, 0.92);
+  --glass-float: rgba(7, 19, 25, 0.9);
+  --glass-selected: rgba(182, 255, 74, 0.16);
+  --glass-selected-edge: rgba(182, 255, 74, 0.38);
+  --glass-edge: rgba(0, 221, 242, 0.14);
+  --glass-sheen: rgba(241, 252, 255, 0.12);
+  --glass-hairline: rgba(84, 232, 247, 0.16);
+  --glass-hairline-strong: rgba(84, 232, 247, 0.32);
+  --glass-shadow: rgba(0, 0, 0, 0.78);
+  --glass-lift: rgba(0, 0, 0, 0.65);
+  --glass-lift-near: rgba(0, 0, 0, 0.28);
+  --g-blur-pane: none;
+  --g-blur-float: none;
+  --g-blur-pill: none;
+  --g-pane:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 12px 28px -18px var(--glass-lift),
+    0 1px 2px var(--glass-lift-near);
+  --g-pill-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 4px 12px -6px var(--glass-lift);
+  --g-selected-shadow:
+    inset 0 0 0 1px var(--glass-selected-edge),
+    inset 0 1px 0 var(--glass-sheen);
+  --g-float-shadow:
+    var(--g-pane),
+    0 24px 60px -20px var(--glass-shadow);
+  --glass-bubble: #0b2831;
+  --glass-tile: #071319;
+  --glass-fill: #00ddf2;
+  --glass-fill-hover: #54e8f7;
+  --glass-on-fill: #03070b;
+  --glass-glow: rgba(0, 221, 242, 0.1);
+  --glass-glow-soft: rgba(0, 221, 242, 0.05);
+  --glass-frame-working: #7ab9ff;
+  --glass-frame-spark: #f1fcff;
+  --glass-frame-done: rgba(182, 255, 74, 0.4);
+  --glass-frame-needs: #ffc061;
+  --glass-frame-fixing: #ffd890;
+  --glass-frame-reviewing: #a996ff;
+
+  --dt-surface-0: #03070b;
+  --dt-surface-1: #071319;
+  --dt-surface-2: #0a1a21;
+  --dt-surface-3: #0d2530;
+  --dt-surface-4: #102d37;
+  --dt-text: #d8f5f7;
+  --dt-text-dim: #83a6ae;
+  --dt-text-faint: #6f929a;
+  --dt-code-surface: #050e13;
+  --dt-code-keyword: #ff78c0;
+  --dt-code-string: #b6ff4a;
+  --dt-code-number: #ffc061;
+  --dt-code-comment: #83a6ae;
+  --dt-code-diff-add: #a9f66a;
+  --dt-code-diff-add-bg: rgba(182, 255, 74, 0.13);
+  --dt-code-diff-del: #ff718a;
+  --dt-code-diff-del-bg: rgba(255, 113, 138, 0.14);
+  --dt-border: rgba(84, 232, 247, 0.16);
+  --dt-border-strong: rgba(84, 232, 247, 0.43);
+  /* Provider-tint shares (see designTokens.css). One extra point each on the
+     dark deck, because a bright accent mixed into a near-black surface reads
+     weaker than the same share on vellum. Still read < chrome: the transcript
+     is the calmest surface in either theme. */
+  --dt-tint-read: 3%;
+  --dt-tint-chrome: 10%;
+  --dt-tint-edge: 48%;
+  --dt-tint-live: 84%;
+  --dt-success: #b6ff4a;
+  --dt-success-wash: #14301a;
+  --dt-success-wash-strong: #1a3d20;
+  --dt-success-border: rgba(182, 255, 74, 0.56);
+  --dt-success-edge: rgba(182, 255, 74, 0.38);
+  --dt-success-glow: rgba(182, 255, 74, 0.18);
+  --dt-success-glow-soft: rgba(182, 255, 74, 0.1);
+  --dt-radius-tile: 10px;
+  --dt-radius-inner: 7px;
+  --dt-radius-sm: 5px;
+  --dt-space-1: 4px;
+  --dt-space-2: 8px;
+  --dt-space-3: 12px;
+  --dt-space-4: 16px;
+  --dt-space-5: 24px;
+  /* Theme-independent; same value and reason as designTokens.css. */
+  --layer-modal: 10000;
+  --dt-elevation-1: 0 1px 2px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(0, 221, 242, 0.04);
+  --dt-elevation-2: 0 12px 28px -16px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(0, 221, 242, 0.08);
+  --dt-elevation-3: 0 24px 54px -22px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 120, 192, 0.1);
+  --dt-transition-fast: 140ms ease;
+
+}
+
+:root[data-theme="night-circuit"] body,
+:root[data-theme="night-circuit"] #root {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+/* Global instrument glass: the gradients are static paint, not new layers. */
+:root[data-theme="night-circuit"] .atlas-titlebar {
+  background: linear-gradient(90deg, var(--chrome-bg), var(--chrome-panel));
+  border-color: var(--chrome-border);
+  box-shadow: 0 8px 24px -20px var(--accent);
+}
+
+:root[data-theme="night-circuit"] .atlas-rail {
+  background: linear-gradient(180deg, var(--chrome-bg), var(--bg));
+  border-color: var(--chrome-border);
+  box-shadow: inset -1px 0 var(--line);
+}
+
+/* The approved preview's signature current: a two-color circuit spine with a
+   bright charge that physically travels down the shell boundary. Fixed paint
+   keeps it aligned to the rail without changing the rail's layout box. */
+:root[data-theme="night-circuit"] .atlas-rail::before {
+  content: "";
+  position: fixed;
+  top: 32px;
+  bottom: 0;
+  left: 139px;
+  width: 1px;
+  pointer-events: none;
+  z-index: 12;
+  opacity: 0.78;
+  background: linear-gradient(180deg, transparent, var(--accent) 28%, var(--accent-2) 72%, transparent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--accent) 48%, transparent);
+}
+
+:root[data-theme="night-circuit"] .atlas-rail::after {
+  content: "";
+  position: fixed;
+  top: 42px;
+  left: 137px;
+  width: 5px;
+  height: 34px;
+  pointer-events: none;
+  z-index: 13;
+  opacity: 0;
+  background: linear-gradient(180deg, transparent, var(--accent) 28%, var(--accent), transparent);
+  box-shadow: 0 0 5px var(--accent), 0 0 13px color-mix(in srgb, var(--accent) 72%, transparent);
+  transform: translate3d(0, 0, 0);
+  animation: night-circuit-rail-current 7s linear infinite;
+}
+
+:root[data-theme="night-circuit"] .surface-container {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(rgba(0, 221, 242, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 221, 242, 0.035) 1px, transparent 1px),
+    radial-gradient(circle at 76% 8%, rgba(0, 221, 242, 0.08), transparent 32%);
+  background-size: 32px 32px, 32px 32px, auto;
+}
+
+/* Fine CRT survey lines and a separate traveling registration current make
+   the working field feel live without covering or intercepting any control. */
+:root[data-theme="night-circuit"] .surface-container::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+  opacity: 0.34;
+  background-image: repeating-linear-gradient(
+    180deg,
+    transparent 0,
+    transparent 6px,
+    color-mix(in srgb, var(--accent) 7%, transparent) 7px
+  );
+}
+
+:root[data-theme="night-circuit"] .surface-container::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22%;
+  height: 1px;
+  pointer-events: none;
+  z-index: 11;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--accent) 66%, transparent);
+  transform: translate3d(-110%, 0, 0);
+  animation: night-circuit-surface-current 9s linear infinite;
+}
+
+:root[data-theme="night-circuit"] .atlas-rail-btn.active {
+  background-color: var(--chrome-active-bg);
+  color: var(--chrome-active-text);
+  box-shadow: inset 2px 0 var(--chrome-active-line), inset 0 0 0 1px rgba(182, 255, 74, 0.12);
+}
+
+/* Mission Control and Dockview. */
+:root[data-theme="night-circuit"] .mc-root {
+  background-color: transparent;
+  color: var(--text);
+}
+
+:root[data-theme="night-circuit"] .dv-shell {
+  background-color: var(--dt-surface-0);
+  color: var(--dt-text);
+}
+
+/* A narrow live current. It cannot intercept input or grow beyond its stage. */
+:root[data-theme="night-circuit"] .mc-stage::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+  transform-origin: left center;
+  animation: night-circuit-current 8s ease-in-out infinite;
+}
+
+:root[data-theme="night-circuit"] [data-stage-hidden] .mc-stage::before {
+  animation-play-state: paused !important;
+}
+
+@keyframes night-circuit-current {
+  0%, 100% { opacity: 0.18; transform: scaleX(0.14); }
+  50% { opacity: 0.72; transform: scaleX(1); }
+}
+
+@keyframes night-circuit-rail-current {
+  0% { opacity: 0; transform: translate3d(0, -42px, 0); }
+  8% { opacity: 1; }
+  86% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(0, calc(100vh - 76px), 0); }
+}
+
+@keyframes night-circuit-surface-current {
+  0% { opacity: 0; transform: translate3d(-110%, 0, 0); }
+  10% { opacity: 0.82; }
+  88% { opacity: 0.82; }
+  100% { opacity: 0; transform: translate3d(505%, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="night-circuit"] .atlas-rail::after,
+  :root[data-theme="night-circuit"] .surface-container::after,
+  :root[data-theme="night-circuit"] .mc-stage::before {
+    animation: none;
+  }
+}

@@ -1,0 +1,7 @@
+# Seat seeding (P4): files copied from the main checkout into every new seat.
+# One gitignore-style relative path per line; # comments; copied only if
+# present in the main checkout, never overwriting a file the seat has.
+.env
+opencode.json
+.codex/config.toml
+.claude/settings.local.json

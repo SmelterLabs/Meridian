@@ -1,0 +1,5 @@
+#!/bin/sh
+# git merge does not run post-commit. A fast-forward creates no commit and
+# still runs this hook. The push is the same one post-commit starts.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 0
+exec "$dir/post-commit"

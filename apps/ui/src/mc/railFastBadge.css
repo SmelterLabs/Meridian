@@ -1,0 +1,65 @@
+/* At-a-glance Fast marker on a worker seat row. Agent and chrome/text tokens
+   share the active light authority in theme/tokens.css. */
+.mc-rail-fast-badge {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  color: var(--chrome-white);
+  background: color-mix(in srgb, var(--accent) 70%, var(--panel));
+}
+.mc-rail-fast-badge--claude {
+  background: color-mix(in srgb, var(--agent-claude) 78%, var(--panel));
+}
+.mc-rail-fast-badge--codex {
+  background: color-mix(in srgb, var(--agent-codex) 78%, var(--panel));
+}
+.mc-fleet-review-badge {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  color: var(--chrome-white);
+  background: color-mix(in srgb, var(--accent) 70%, var(--panel));
+}
+/* Solid for the reviewer, outlined for the backup: told apart at a glance and from the
+   FAST pill, in the rail and on the tile heading, using only the existing tokens. */
+.mc-fleet-review-badge.mc-fleet-review-badge--backup {
+  border: 1px solid color-mix(in srgb, var(--accent) 62%, var(--panel-border));
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mc-fleet-name-with-badge {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.mc-fleet-name-with-badge .mc-fleet-name {
+  min-width: 0;
+}
+
+/* A worker on standby in the rail's plain list, quieter than the role badges. */
+.mc-fleet-standby-tag {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.3;
+  color: var(--text-dim);
+}

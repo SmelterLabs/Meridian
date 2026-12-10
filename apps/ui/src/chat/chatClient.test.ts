@@ -1,0 +1,581 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat";
+import {
+  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, createChatSession, isTaskMerged, listChatSessions,
+  openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
+  shipChatPullRequest, startDraftSession, taskProgress, taskStatus, updateDraftSession,
+} from "./chatClient";
+
+const snapshot: Extract<ProjectChatEvent, { type: "snapshot" }> = {
+  type: "snapshot",
+  messages: [{ id: "question", role: "user", text: "What does this project do?" }],
+  model: "claude-opus",
+  models: [{ id: "claude-opus", label: "Anthropic · Opus" }, { id: "nous:hermes", label: "Nous · Hermes" }],
+  turnId: null,
+  interrupting: false,
+  permission: null,
+};
+const permission: Extract<ProjectChatEvent, { type: "permission" }> = {
+  type: "permission",
+  permission: {
+    id: "approval-7",
+    title: "Create notes.txt?",
+    options: [
+      { id: "allow_once", label: "Allow once", kind: "allow_once" },
+      { id: "reject_once", label: "Deny", kind: "reject_once" },
+    ],
+  },
+};
+
+function stream() {
+  let writer!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
+  const body = new ReadableStream<Uint8Array>({ start: (controller) => { writer = controller; }, cancel });
+  const encode = (line: string) => new TextEncoder().encode(line);
+  return {
+    body, cancel,
+    bytes(data: Uint8Array) { writer.enqueue(data); },
+    event(event: ProjectChatEvent) { writer.enqueue(encode(JSON.stringify(event) + "\n")); },
+    end() { writer.close(); },
+  };
+}
+
+const sessions: ChatSession[] = [];
+function open(project: string, isSelected = () => true) {
+  const session = new ChatSession(project, isSelected);
+  sessions.push(session);
+  session.connect();
+  return session;
+}
+
+afterEach(() => {
+  sessions.splice(0).forEach((session) => session.close());
+  vi.unstubAllGlobals();
+});
+
+describe("project chat browser session", () => {
+  it("publishes one ordered update for a read with a snapshot and multiple message events", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    const listener = vi.fn(() => session.getState());
+    session.subscribe(listener);
+
+    const answer = { id: "answer", role: "assistant" } as const;
+    const events: ProjectChatEvent[] = [
+      { ...snapshot, turnId: "turn-1" },
+      { type: "message", mode: "append", message: { ...answer, text: "First" } },
+      { type: "message", mode: "append", message: { ...answer, text: " second" } },
+      { type: "message", mode: "replace", message: { ...answer, text: "Revised" } },
+      { type: "message", mode: "append", message: { ...answer, text: " third" } },
+      { type: "message", mode: "append", message: { ...answer, text: " fourth" } },
+    ];
+    wire.bytes(new TextEncoder().encode(events.map((event) => JSON.stringify(event) + "\n").join("")));
+
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledOnce());
+    expect(listener.mock.results[0]?.value.messages).toEqual([
+      snapshot.messages[0], { ...answer, text: "Revised third fourth" },
+    ]);
+    const question = session.getState().messages[0];
+    wire.event({ type: "message", mode: "append", message: { ...answer, text: " fifth" } });
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
+    expect(session.getState().messages[1]?.text).toBe("Revised third fourth fifth");
+    expect(session.getState().messages[0]).toBe(question);
+  });
+
+  it("accepts live title events on the stream", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event(snapshot);
+    wire.event({ type: "title", title: "Fix login redirect loop" });
+    await vi.waitFor(() => expect(session.getState().title).toBe("Fix login redirect loop"));
+  });
+
+  it("reads split UTF-8 lines and replaces the streamed final answer by ID", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body));
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("location", { pathname: "/chat/", origin: "https://cockpit.example" });
+    vi.stubGlobal("localStorage", { getItem: () => "fixture-token" });
+    const session = open("project-a");
+    wire.event(snapshot);
+    const first = new TextEncoder().encode(JSON.stringify({
+      type: "message", mode: "append", message: { id: "answer", role: "assistant", text: "🙂" },
+    }) + "\n");
+    const split = first.indexOf(0xf0) + 1;
+    wire.bytes(first.slice(0, split));
+    wire.bytes(first.slice(split));
+    wire.event({ type: "message", mode: "append", message: { id: "answer", role: "assistant", text: " partial" } });
+    await vi.waitFor(() => expect(session.getState().messages[1]?.text).toBe("🙂 partial"));
+    wire.event({ type: "message", mode: "replace", message: { id: "answer", role: "assistant", text: "🙂 final" } });
+    await vi.waitFor(() => expect(session.getState().messages).toEqual([
+      snapshot.messages[0], { id: "answer", role: "assistant", text: "🙂 final" },
+    ]));
+    expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a",
+      expect.objectContaining({ headers: { Authorization: "Bearer fixture-token", Accept: "application/x-ndjson" } }));
+  });
+
+  it("accepts image attachments on a message, keeps them across appends, and rejects malformed ones", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    const images = [{ name: "shot.png", mediaType: "image/png", base64: "iVBORw0KGgo=" }];
+    const pasted = { id: "pasted", role: "user" } as const;
+    // The first append carries the images; the next one in the same read and one in a later read do not.
+    wire.bytes(new TextEncoder().encode([
+      snapshot,
+      { type: "message", mode: "append", message: { ...pasted, text: "", images } },
+      { type: "message", mode: "append", message: { ...pasted, text: "See this" } },
+    ].map((event) => JSON.stringify(event) + "\n").join("")));
+    await vi.waitFor(() => expect(session.getState().messages[1]).toEqual({ ...pasted, text: "See this", images }));
+    wire.event({ type: "message", mode: "append", message: { ...pasted, text: " please" } });
+    await vi.waitFor(() => expect(session.getState().messages[1]).toEqual({ ...pasted, text: "See this please", images }));
+
+    for (const malformed of [
+      [{ ...images[0], mediaType: "application/pdf" }],
+      [{ name: "shot.png", mediaType: "image/png" }],
+      "shot.png",
+    ]) {
+      const bad = stream();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(bad.body)));
+      const rejecting = open("project-a");
+      bad.bytes(new TextEncoder().encode(JSON.stringify(snapshot) + "\n" + JSON.stringify({
+        type: "message", mode: "replace", message: { ...pasted, text: "", images: malformed },
+      }) + "\n"));
+      await vi.waitFor(() => expect(rejecting.getState().connection).toBe("disconnected"));
+      expect(rejecting.getState().messages).toEqual(snapshot.messages);
+    }
+  });
+
+  it("preserves valid events before a malformed line in the same read", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.bytes(new TextEncoder().encode(JSON.stringify(snapshot) + "\n{malformed}\n"));
+    await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
+    expect(session.getState().messages).toEqual(snapshot.messages);
+  });
+
+  it("suppresses stale events and actions immediately on selection change and aborts on teardown", async () => {
+    const a = stream();
+    const b = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(a.body)).mockResolvedValueOnce(new Response(b.body));
+    vi.stubGlobal("fetch", fetch);
+    let selected = "a";
+    const old = open("a", () => selected === "a");
+    a.event({ ...snapshot, turnId: "a-turn" });
+    await vi.waitFor(() => expect(old.getState().turnId).toBe("a-turn"));
+
+    selected = "b";
+    a.event({ type: "message", mode: "append", message: { id: "late", role: "assistant", text: "a-only" } });
+    expect(await old.act({ route: "cancel", body: { turnId: "a-turn" } })).toBe(false);
+    const current = open("b", () => selected === "b");
+    b.event({ ...snapshot, messages: [], turnId: "b-turn" });
+    await vi.waitFor(() => expect(current.getState().turnId).toBe("b-turn"));
+    expect(current.getState().messages).toEqual([]);
+    expect(old.getState().messages).toEqual(snapshot.messages);
+    old.close();
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(a.cancel).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual(["project=a", "project=b"]);
+  });
+
+  it("posts the exact turn ID and accepts a follow-up as soon as interruption is confirmed", async () => {
+    const wire = stream();
+    let cancelReply!: (response: Response) => void;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockImplementationOnce(() => new Promise((resolve) => { cancelReply = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: "turn-1" });
+    wire.event({ type: "message", mode: "append", message: { id: "partial", role: "assistant", text: "Here’s a start" } });
+    await vi.waitFor(() => expect(session.getState().messages).toHaveLength(2));
+
+    expect(await session.act({ route: "cancel", body: { turnId: "wrong-turn" } })).toBe(false);
+    const cancel = session.act({ route: "cancel", body: { turnId: "turn-1" } });
+    expect(session.getState().interrupting).toBe(true);
+    const send = () => session.act({ route: "send", body: { text: "Continue", attachments: [] } });
+    expect(await send()).toBe(false);
+    wire.event({ type: "turn", state: "interrupted", turnId: "other-turn" });
+    wire.event({ type: "turn", state: "interrupting", turnId: "turn-1" });
+    expect(await send()).toBe(false);
+
+    wire.event({ type: "turn", state: "interrupted", turnId: "turn-1" });
+    await vi.waitFor(() => expect(session.getState().turnId).toBeNull());
+    expect(session.getState().messages[1]?.text).toBe("Here’s a start");
+    expect(session.getState().turnNotice).toBe("Stopped.");
+    expect(await send()).toBe(true);
+    wire.event({ type: "turn", state: "running", turnId: "turn-2" });
+    await vi.waitFor(() => expect(session.getState().turnId).toBe("turn-2"));
+    cancelReply(Response.json({ error: "stale" }, { status: 409 }));
+    await cancel;
+    expect(session.getState()).toMatchObject({ turnId: "turn-2", interrupting: false, error: null });
+    const posts = fetch.mock.calls.slice(1).map(([url, init]) => [String(url).split("/").pop(), JSON.parse(String(init?.body))]);
+    expect(posts).toEqual([
+      ["cancel", { project: "project-a", turnId: "turn-1" }],
+      ["send", { project: "project-a", text: "Continue", attachments: [] }],
+    ]);
+  });
+
+  it("sends a message while a turn runs and keeps tool rows in the transcript", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: "turn-1" });
+    wire.event({ type: "message", mode: "replace", message: { id: "t", role: "tool", text: "$ ls", title: "terminal: ls", status: "running" } });
+    await vi.waitFor(() => expect(session.getState().messages.at(-1)).toMatchObject({ role: "tool", status: "running" }));
+    expect(await session.act({ route: "model", body: { model: "nous:hermes" } })).toBe(false);
+    expect(await session.act({ route: "send", body: { text: "also this", attachments: [] } })).toBe(true);
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ project: "project-a", text: "also this", attachments: [] });
+    expect(session.getState().turnId).toBe("turn-1");
+    // A mid-turn send starts no new turn, so nothing on the stream releases it: the reply does.
+    expect(session.getState().pending).toBeNull();
+    expect(await session.act({ route: "send", body: { text: "and this", attachments: [] } })).toBe(true);
+    wire.event({ type: "turn", state: "finished", turnId: "turn-1" });
+    await vi.waitFor(() => expect(session.getState().turnId).toBeNull());
+    expect(session.getState().pending).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps what a CLI said on screen when the turn ends", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: "turn-1" });
+    // A CLI refuses a message sent mid-turn; the turn it was sent into then finishes normally.
+    wire.event({ type: "error", message: "Could not send mid-turn message." });
+    wire.event({ type: "turn", state: "finished", turnId: "turn-1" });
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({
+      turnId: null, error: "The CLI did not take the message you sent mid-turn. Send it again when this turn ends.",
+    }));
+    // A turn the CLI refused outright: its own sentence is not replaced by the generic failure line.
+    wire.event({ type: "turn", state: "running", turnId: "turn-2" });
+    wire.event({ type: "error", message: "Could not complete the turn: Insufficient balance or no resource package" });
+    wire.event({ type: "turn", state: "failed", turnId: "turn-2" });
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({
+      turnId: null, error: "Could not complete the turn: Insufficient balance or no resource package",
+    }));
+    // The next turn clears it, and a failure with nothing said still gets the generic line.
+    wire.event({ type: "turn", state: "running", turnId: "turn-3" });
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({ turnId: "turn-3", error: null }));
+    wire.event({ type: "error", message: "Could not complete the turn." });
+    wire.event({ type: "turn", state: "failed", turnId: "turn-3" });
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({
+      turnId: null, error: "The turn failed. You can send another message.",
+    }));
+  });
+
+  it("keeps the exact approval options during interruption and unlocks retry on failure", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockResolvedValueOnce(Response.json({ error: "raw backend trace" }, { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: "turn-1" });
+    wire.event(permission);
+    await vi.waitFor(() => expect(session.getState().permission).toEqual(permission.permission));
+    const stop = () => session.act({ route: "cancel", body: { turnId: "turn-1" } });
+    const failed = stop();
+    expect(session.getState()).toMatchObject({ interrupting: true, permission: permission.permission });
+    await failed;
+    expect(session.getState()).toMatchObject({
+      turnId: "turn-1", interrupting: false, permission: permission.permission, error: "Couldn’t stop this turn. Try again.",
+    });
+
+    await stop();
+    expect(session.getState().interrupting).toBe(true);
+    expect(await session.act({ route: "permission", body: { id: "approval-7", optionId: "allow_all" } })).toBe(false);
+    await session.act({ route: "permission", body: { id: "approval-7", optionId: "reject_once" } });
+    expect(JSON.parse(String(fetch.mock.calls[3]?.[1]?.body))).toEqual({
+      project: "project-a", id: "approval-7", optionId: "reject_once",
+    });
+    wire.event({ type: "permission", permission: null });
+    wire.event({ type: "error", message: "private backend trace" });
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({
+      turnId: "turn-1", interrupting: false, permission: null, error: "Couldn’t confirm the stop. Try again.",
+    }));
+    await stop();
+    wire.event({ type: "turn", state: "interrupted", turnId: "turn-1" });
+    await vi.waitFor(() => expect(session.getState().turnId).toBeNull());
+  });
+
+  it("honors the server's model and snapshot and replays the conversation after reconnect", async () => {
+    const wire = stream();
+    const replay = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(new Response(replay.body));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().model).toBe(snapshot.model));
+    expect(fetch).toHaveBeenCalledOnce();
+    await session.act({ route: "model", body: { model: "nous:hermes" } });
+    expect(session.getState().model).toBe(snapshot.model);
+    wire.event({ type: "model", model: "nous:hermes" });
+    await vi.waitFor(() => expect(session.getState().model).toBe("nous:hermes"));
+    await session.act({ route: "new" });
+    expect(session.getState().messages).toEqual(snapshot.messages);
+    wire.event({ ...snapshot, messages: [] });
+    await vi.waitFor(() => expect(session.getState().messages).toEqual([]));
+    wire.end();
+    await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
+    session.connect();
+    replay.event({ ...snapshot, model: "nous:hermes", messages: [{ id: "r", role: "assistant", text: "Replay" }] });
+    await vi.waitFor(() => expect(session.getState().messages[0]?.text).toBe("Replay"));
+    expect(session.getState().connection).toBe("connected");
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("preserves model attribution on streamed messages and model-switch notices", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event({ ...snapshot, turnId: "t1", messages: [] });
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    wire.event({ type: "message", mode: "append", message: { id: "a1", role: "assistant", model: "claude:opus", text: "Hel" } });
+    wire.event({ type: "message", mode: "append", message: { id: "a1", role: "assistant", text: "lo" } });
+    wire.event({
+      type: "message",
+      mode: "replace",
+      message: { id: "sw1", role: "notice", status: "model", model: "codex:gpt", text: "Switched to Codex · GPT" },
+    });
+    await vi.waitFor(() => expect(session.getState().messages).toHaveLength(2));
+    expect(session.getState().messages).toEqual([
+      { id: "a1", role: "assistant", model: "claude:opus", text: "Hello" },
+      { id: "sw1", role: "notice", status: "model", model: "codex:gpt", text: "Switched to Codex · GPT" },
+    ]);
+  });
+});
+
+describe("closing a task", () => {
+  it("carries what a close would lose from the refusal, and what was agreed to in the retry", async () => {
+    const stamp = "a".repeat(64);
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ error: "Closing deletes commits.", commits: ["second", "first"], commitCount: 2, commitStamp: stamp }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const refused = await closeChatSession("project-a", "task-1").catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ChatSessionError);
+    expect(refused).toMatchObject({ message: "Closing deletes commits.", commits: { subjects: ["second", "first"], count: 2, stamp } });
+    await closeChatSession("project-a", "task-1", { commits: stamp, ignored: [{ path: "dist", stamp: "b".repeat(64) }] });
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
+      project: "project-a", session: "task-1", discardCommits: stamp, discardIgnored: [{ path: "dist", stamp: "b".repeat(64) }],
+    });
+  });
+});
+
+describe("a task's pull request", () => {
+  const row = { id: "task-1", title: "Rail", model: "claude:opus", provider: "claude", branch: "task/rail", folder: "C:/tasks/rail", running: false, landed: false, createdAt: null, updatedAt: null };
+
+  it("says where a task's work stands and what can be done about it", () => {
+    expect(taskProgress({ commits: 0, pr: null })).toEqual({ label: "", sentence: "", action: null });
+    expect(taskProgress({ commits: 1, pr: null })).toMatchObject({ label: "1 commit", action: "ship" });
+    expect(taskProgress({ commits: 3, pr: null })).toMatchObject({ label: "3 commits", sentence: "3 commits ready to ship.", action: "ship" });
+    const pr = { number: 12, url: "https://example.test/o/r/pull/12" };
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "open" } })).toMatchObject({ label: "PR #12 open", action: "merge" });
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "merged" } })).toMatchObject({ label: "PR #12 merged", sentence: "Pull request #12 was merged.", action: "view" });
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "merged" }, landed: true }).sentence).toBe("Pull request #12 was merged. This task's copy is deleted.");
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "merged" }, landed: true }).label).toBe("PR #12 merged");
+    // One that was closed without merging counts as none: another can be shipped.
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "closed" } })).toMatchObject({ label: "3 commits", action: "ship" });
+    // A conflicting open PR offers to resolve its conflicts instead of merging.
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "open", base: "main", conflicted: true } })).toEqual({
+      label: "PR #12 · conflict", sentence: "Pull request #12 has merge conflicts with main.", action: "resolve",
+    });
+    expect(taskProgress({ commits: 3, pr: { ...pr, state: "open", conflicted: false } }).action).toBe("merge");
+  });
+
+  it("gives a task one status: merging, needs approval, working, merged/done, open/conflicted PR, ready to ship, replied, or idle", () => {
+    const pr = { number: 12, url: "https://example.test/o/r/pull/12" };
+    const task = { id: "task-1", running: false, landed: false, pr: null, commits: 0 };
+    expect(taskStatus(task)).toEqual({ kind: "idle", label: "Idle" });
+    expect(taskStatus(task, { unread: true })).toEqual({ kind: "replied", label: "Replied" });
+    expect(taskStatus({ ...task, commits: 2 })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, commits: 2 }, { unread: false })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, running: true, needsAttention: true })).toEqual({ kind: "waiting", label: "Needs approval" });
+    expect(taskStatus({ ...task, running: true, pr: { ...pr, state: "open" } })).toEqual({ kind: "working", label: "Working" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open" } })).toEqual({ kind: "pr", label: "PR #12 · open" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open", conflicted: true } })).toEqual({ kind: "pr", label: "PR #12 · conflict" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "merged" } }).kind).toBe("done");
+    expect(taskStatus({ ...task, landed: true }).kind).toBe("done");
+    expect(taskStatus({ ...task, done: true })).toEqual({ kind: "done", label: "Done" });
+    expect(taskStatus({ ...task, done: true, running: true })).toEqual({ kind: "working", label: "Working" });
+    expect(taskStatus({ ...task, done: true, landed: true })).toEqual({ kind: "done", label: "Merged" });
+    // A pull request closed without merging falls back to unshipped commits or unread/idle.
+    expect(taskStatus({ ...task, pr: { ...pr, state: "closed" } })).toEqual({ kind: "idle", label: "Idle" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "closed" } }, { unread: true })).toEqual({ kind: "replied", label: "Replied" });
+    expect(taskStatus({ ...task, commits: 1, pr: { ...pr, state: "closed" } })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, id: MAIN_SESSION })).toEqual({ kind: "idle", label: "Idle" });
+    expect(taskStatus({ ...task, id: MAIN_SESSION, running: true }).kind).toBe("working");
+    // Merging takes precedence over regular working and resting states, including the active PR number when known.
+    expect(taskStatus({ ...task, merging: true })).toEqual({ kind: "merging", label: "Merging…" });
+    expect(taskStatus({ ...task, running: true, merging: true })).toEqual({ kind: "merging", label: "Merging…" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "closed" }, merging: true })).toEqual({ kind: "merging", label: "Merging…" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open" }, merging: true })).toEqual({ kind: "merging", label: "Merging PR #12…" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "merged" }, merging: true })).toEqual({ kind: "merging", label: "Merging PR #12…" });
+    // Automated review in flight surfaces `reviewing` over resting states, with precedence merging > needsAttention > running > reviewing.
+    const runningReview = {
+      id: "rev-1", commitSha: "abc1234", model: "claude:claude-opus-4-6",
+      status: "running" as const, verdict: null, findingCount: 0, stale: false, finishedAt: null,
+    };
+    const completedReview = {
+      ...runningReview, status: "completed" as const, verdict: "approve" as const, finishedAt: "2026-12-08T10:00:00.000Z",
+    };
+    expect(taskStatus({ ...task, latestReview: runningReview })).toEqual({ kind: "reviewing", label: "Reviewing…" });
+    expect(taskStatus({ ...task, commits: 2, latestReview: runningReview })).toEqual({ kind: "reviewing", label: "Reviewing…" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open", conflicted: true }, latestReview: runningReview })).toEqual({ kind: "reviewing", label: "Reviewing…" });
+    expect(taskStatus({ ...task, latestReview: runningReview }, { unread: true })).toEqual({ kind: "reviewing", label: "Reviewing…" });
+    expect(taskStatus({ ...task, running: true, latestReview: runningReview })).toEqual({ kind: "working", label: "Working" });
+    expect(taskStatus({ ...task, needsAttention: true, latestReview: runningReview })).toEqual({ kind: "waiting", label: "Needs approval" });
+    expect(taskStatus({ ...task, merging: true, latestReview: runningReview })).toEqual({ kind: "merging", label: "Merging…" });
+    expect(taskStatus({ ...task, commits: 2, latestReview: completedReview })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, latestReview: { ...completedReview, status: "failed" as const, verdict: null } })).toEqual({ kind: "idle", label: "Idle" });
+    expect(taskStatus({ ...task, latestReview: { ...completedReview, status: "canceled" as const, verdict: null } })).toEqual({ kind: "idle", label: "Idle" });
+  });
+
+  it("reads a task's commits, pull request, and latestReview from the list, and normalizes unrecognized advisory review shapes", async () => {
+    const pr = { number: 12, url: "https://example.test/o/r/pull/12", state: "open" };
+    const latestReview = {
+      id: "rev-1", commitSha: "abc1234", model: "claude:claude-opus-4-6",
+      status: "running", verdict: null, findingCount: 0, stale: false, finishedAt: null,
+    };
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr, latestReview }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr, latestReview: null }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr, latestReview: { ...latestReview, status: "queued" } }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr: { ...pr, url: "javascript:alert(1)" } }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr, landed: undefined }] })));
+    expect(await listChatSessions("project-a")).toEqual([{ ...row, commits: 2, pr, latestReview }]);
+    expect(await listChatSessions("project-a")).toEqual([{ ...row, commits: 2, pr, latestReview: null }]);
+    // Unrecognized advisory latestReview status normalizes to null without rejecting the whole sidebar list.
+    expect(await listChatSessions("project-a")).toEqual([{ ...row, commits: 2, pr, latestReview: null }]);
+    await expect(listChatSessions("project-a")).rejects.toThrow("Invalid session list");
+    await expect(listChatSessions("project-a")).rejects.toThrow("Invalid session list");
+  });
+
+  it("ships and merges a task's pull request, and passes on the Bridge's own refusal", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ error: "This task has no commits to open a pull request for." }, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    await shipChatPullRequest("project-a", "task-1");
+    expect(String(fetch.mock.calls[0]?.[0])).toContain("/project-chat/pr");
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ project: "project-a", session: "task-1", merge: true });
+    await expect(shipChatPullRequest("project-a", "task-1")).rejects.toThrow("This task has no commits to open a pull request for.");
+  });
+
+  it("opens a PR without merging, and asks the task to resolve its PR's conflicts", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ error: "This task has no open pull request." }, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    await openChatPullRequest("project-a", "task-1");
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ project: "project-a", session: "task-1", merge: false });
+    await resolveChatPullRequestConflicts("project-a", "task-1");
+    expect(String(fetch.mock.calls[1]?.[0])).toContain("/project-chat/pr");
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ project: "project-a", session: "task-1", resolveConflicts: true });
+    await expect(resolveChatPullRequestConflicts("project-a", "task-1")).rejects.toThrow("This task has no open pull request.");
+  });
+
+  it("reads a PR's conflict mark from the session list", async () => {
+    const pr = { number: 12, url: "https://example.test/o/r/pull/12", state: "open", base: "main", conflicted: true, mergeError: "not mergeable" };
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 2, pr: { ...pr, conflicted: "yes" } }] })));
+    expect((await listChatSessions("project-a"))[0]?.pr).toEqual(pr);
+    await expect(listChatSessions("project-a")).rejects.toThrow("Invalid session list");
+  });
+
+  it("marks a task done or not done via POST /project-chat/session/done and validates done on session summaries", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 0, pr: null, done: true }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 0, pr: null, done: "yes" }] }));
+    vi.stubGlobal("fetch", fetch);
+    await setChatSessionDone("project-a", "task-1", true);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain("/project-chat/session/done");
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ project: "project-a", session: "task-1", done: true });
+    await setChatSessionDone("project-a", "task-1", false);
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ project: "project-a", session: "task-1", done: false });
+    expect(await listChatSessions("project-a")).toEqual([{ ...row, commits: 0, pr: null, done: true }]);
+    await expect(listChatSessions("project-a")).rejects.toThrow("Invalid session list");
+  });
+
+  it("validates optional merging flag on session summaries", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 1, pr: null, running: true, merging: true }] }))
+      .mockResolvedValueOnce(Response.json({ sessions: [{ ...row, commits: 1, pr: null, merging: "yes" }] }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await listChatSessions("project-a")).toEqual([{ ...row, commits: 1, pr: null, running: true, merging: true }]);
+    await expect(listChatSessions("project-a")).rejects.toThrow("Invalid session list");
+  });
+
+  it("supports draft task status, creation, update, and start routes", async () => {
+    const draftRow = { ...row, id: "draft-1", branch: null, folder: null, commits: 0, pr: null, draft: true, draftPrompt: "Follow-up prompt" };
+    const startedRow = { ...row, id: "draft-1", branch: "task/follow-up-1", folder: "/tasks/a/follow-up-1", commits: 0, pr: null, running: true };
+    expect(taskStatus(draftRow)).toEqual({ kind: "draft", label: "Draft" });
+
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, session: draftRow }))
+      .mockResolvedValueOnce(Response.json({ ok: true, session: { ...draftRow, title: "Updated", draftPrompt: "New prompt" } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, session: startedRow }));
+    vi.stubGlobal("fetch", fetch);
+
+    const created = await createChatSession("project-a", "Follow-up", "claude:opus", { draft: true, prompt: "Follow-up prompt" });
+    expect(created.draft).toBe(true);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      project: "project-a", title: "Follow-up", model: "claude:opus", draft: true, prompt: "Follow-up prompt",
+    });
+
+    const updated = await updateDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    expect(updated.title).toBe("Updated");
+    expect(String(fetch.mock.calls[1]?.[0])).toContain("/project-chat/session/draft");
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
+      project: "project-a", session: "draft-1", title: "Updated", prompt: "New prompt",
+    });
+
+    const started = await startDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    expect(started.draft).toBeUndefined();
+    expect(started.branch).toBe("task/follow-up-1");
+    expect(String(fetch.mock.calls[2]?.[0])).toContain("/project-chat/session/start");
+  });
+
+  it("treats both landed tasks and merged-but-unlanded PRs as merged in isTaskMerged and taskStatus", () => {
+    expect(isTaskMerged(null)).toBe(false);
+    expect(isTaskMerged(undefined)).toBe(false);
+    expect(isTaskMerged({ landed: false, pr: null })).toBe(false);
+    expect(isTaskMerged({ landed: false, pr: { number: 5, url: "https://example.test/o/r/pull/5", state: "open" } })).toBe(false);
+    expect(isTaskMerged({ landed: false, pr: { number: 5, url: "https://example.test/o/r/pull/5", state: "closed" } })).toBe(false);
+    expect(isTaskMerged({ landed: true, pr: null })).toBe(true);
+    const mergedUnlanded = {
+      ...row,
+      commits: 2,
+      landed: false,
+      done: false,
+      pr: { number: 19, url: "https://example.test/o/r/pull/19", state: "merged" as const },
+    };
+    expect(isTaskMerged(mergedUnlanded)).toBe(true);
+    expect(taskStatus(mergedUnlanded)).toEqual({ kind: "done", label: "Merged" });
+    expect(taskProgress(mergedUnlanded)).toEqual({
+      label: "PR #19 merged",
+      sentence: "Pull request #19 was merged.",
+      action: "view",
+    });
+  });
+});

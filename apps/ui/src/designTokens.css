@@ -1,0 +1,124 @@
+/* Design language v1 — Celestial LIGHT baseline for Builder (Mission Control)
+   tiles and chat. Retinted 2026-08-11 (Slice 3 of the whole-app Celestial light
+   overhaul): every --dt-* value below is now a light vellum/ink equivalent of
+   the former dark palette, so the terminal tiles, code interiors, and Dockview
+   chrome that read these names render on the same warm light surface as the
+   Dashboard. The names are unchanged, so no consumer had to move off --dt-*.
+   Loaded from main.tsx AFTER theme/tokens.css and styles.css — never before
+   dockview.css (dockview.css is imported inside TerminalStage.tsx, this file
+   doesn't touch that ordering). */
+:root {
+  /* Surface scale — warm vellum neutrals, most-recessed to most-elevated. Used
+     for the Dockview stage void, tile backgrounds, code interiors, and floating
+     chrome (popovers, menus). surface-0 reads as a subtly recessed code/stage
+     surface against the surface-1 tile face. */
+  --dt-surface-0: #ece3cf; /* recessed code / stage surface */
+  --dt-surface-1: #fbf8f0; /* resting tile background (= --panel) */
+  --dt-surface-2: #f4eede; /* header/status strips, inactive tabs */
+  --dt-surface-3: #efe6d1; /* hover states, active tab */
+  --dt-surface-4: #fffdf6; /* floating/popover chrome, menus */
+
+  /* Text scale — midnight ink on vellum (depth-pass specific; distinct from
+     tokens.css --text/--text-dim so existing usages are untouched). Dim is a
+     touch darker than tokens' --text-dim for readability on light code panels. */
+  --dt-text: #2b2a2e;
+  --dt-text-dim: #7c7362;
+  --dt-text-faint: #a99f89;
+
+  /* Terminal-style code palette — jewel tones tuned to read on the light code
+     surface. Components blend these with their harness hue so Claude/Codex/Grok/
+     Antigravity stay visually distinct without literals. */
+  --dt-code-surface: #f1ead9;
+  --dt-code-keyword: #7b3fb0;
+  --dt-code-string: #2f7d4f;
+  --dt-code-number: #b5560f;
+  --dt-code-comment: #8d8472;
+  --dt-code-diff-add: #1a7f37;
+  --dt-code-diff-add-bg: rgba(63, 125, 82, 0.16);
+  --dt-code-diff-del: #a4442e;
+  --dt-code-diff-del-bg: rgba(164, 68, 46, 0.14);
+
+  /* Hairline borders — midnight-ink tinted, matching the Celestial hairlines */
+  --dt-border: rgba(27, 36, 56, 0.1);
+  --dt-border-strong: rgba(27, 36, 56, 0.22);
+
+  /* Provider-tint intensity scale — ONE authority for how much of an agent's hue
+     is allowed to reach a surface. Consumers mix these shares of --tile-agent
+     into a NEUTRAL --dt-surface-*, so the surface stays neutral and the accent
+     stays an accent:
+
+       --dt-tint-read    reading surfaces (transcript, user bubble, composer,
+                         code interiors). The place text is read is calm, so this
+                         is the smallest share and must stay <= 4%.
+       --dt-tint-chrome  tile chrome (tab, control strip, status strip, attach
+                         tray). Identity lives here, not on the prose. <= 10%.
+       --dt-tint-edge    identity hairlines: the tab's top rule, the user
+                         bubble's left rule, a streamed block's spine.
+       --dt-tint-live    the ONE loud share, and only for an operational state:
+                         a running worker's tile edge, and composer focus.
+
+     Reading < chrome is the whole contract: provider tint can never dominate a
+     conversation surface, because the surface reads the smallest share there is.
+     Asserted in chat/tileChromeCss.test.ts. */
+  --dt-tint-read: 2%;
+  --dt-tint-chrome: 8%;
+  --dt-tint-edge: 45%;
+  --dt-tint-live: 82%;
+
+  /* Completion chrome — one semantic authority for task-complete and
+     [SLICE-DONE] foregrounds, washes, edges, and restrained glow. */
+  --dt-success: #166b31;
+  --dt-success-wash: rgba(34, 197, 94, 0.18);
+  --dt-success-wash-strong: rgba(34, 197, 94, 0.22);
+  --dt-success-border: rgba(26, 127, 55, 0.5);
+  --dt-success-edge: rgba(26, 127, 55, 0.35);
+  --dt-success-glow: rgba(34, 197, 94, 0.15);
+  --dt-success-glow-soft: rgba(34, 197, 94, 0.12);
+
+  /* Radius scale */
+  --dt-radius-tile: 12px;
+  --dt-radius-inner: 9px;
+  --dt-radius-sm: 6px;
+
+  /* Spacing scale */
+  --dt-space-1: 4px;
+  --dt-space-2: 8px;
+  --dt-space-3: 12px;
+  --dt-space-4: 16px;
+  --dt-space-5: 24px;
+
+  /* Modal layer for every full-screen panel the title bar opens (Insights,
+     Diagnostics, Fleet, seat changes, account settings). It must stay above
+     Dockview's floating tiles, which stack at --dv-overlay-z-index (999) + 2
+     per tile, and above the usage strip (5000); it must stay below the tile
+     close menu (20000). Same value in theme/nightCircuit.css;
+     theme/modalLayer.test.ts holds these bounds. */
+  --layer-modal: 10000;
+
+  /* Elevation scale — layered ambient + key shadows tuned for a light surface
+     (soft midnight-ink drop shadows, not black). 1 = resting inline elements
+     (bubbles, code blocks). 2 = panels/groups. 3 = the focused/active group,
+     floating chrome, modals. */
+  --dt-elevation-1:
+    0 1px 2px rgba(27, 36, 56, 0.1),
+    0 1px 1px rgba(27, 36, 56, 0.06);
+  --dt-elevation-2:
+    0 6px 16px -6px rgba(27, 36, 56, 0.18),
+    0 2px 6px -2px rgba(27, 36, 56, 0.12),
+    0 0 0 1px rgba(27, 36, 56, 0.04);
+  --dt-elevation-3:
+    0 20px 48px -12px rgba(27, 36, 56, 0.22),
+    0 6px 16px -4px rgba(27, 36, 56, 0.14),
+    0 0 0 1px rgba(27, 36, 56, 0.05);
+
+  /* Subtle hover/focus/elevation transition. Declared BEFORE the reduced-motion
+     override below so that override actually wins when it matches (equal
+     specificity → later source wins). */
+  --dt-transition-fast: 140ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dt-transition-fast: 0ms;
+  }
+}

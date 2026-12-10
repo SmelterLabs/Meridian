@@ -1,0 +1,1373 @@
+/* Glass: the shape shared by Dusk to Morning Glass and Celestial Light. One
+   set of rules for both, so the two themes differ only in colour.
+
+   The page canvas carries a fixed dual-light ambient glow, and every major
+   chrome surface (left sidebar, right details pane, title bar, chat header,
+   deploy banner, composer, cards, pills, and floating modals) is a translucent
+   glass pane with a hairline edge, top specular sheen, and soft lift so the
+   ambient light shines through.
+
+   Performance guard: backdrop-filter is never applied to live xterm terminal
+   panes (.mc-dock, .dv-groupview, .xterm) or the usage strip, so PTY
+   rendering stays at 60fps.
+
+   No colour is written in this file. Each theme supplies the --glass-* and
+   --g-* roles (tokens.css for Celestial, dusk.css for Dusk); a test fails on
+   a literal. */
+
+/* ---------- Page ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) body {
+  background: var(--glass-ambient), var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) #root {
+  background: transparent;
+  color: var(--text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) body {
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv11", "ss03";
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) ::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+}
+
+/* ---------- Title bar ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar {
+  background: var(--glass-panel);
+  border-bottom-color: var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-brand-mark {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-brand .atlas-brand-mark {
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-brand .atlas-brand-version {
+  border-left: 0;
+  padding-left: 0;
+  color: var(--chrome-text-dim);
+}
+
+/* The five title-bar controls become quiet text buttons: no box until hover. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-clock {
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle {
+  height: 22px;
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat[aria-expanded="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights[aria-expanded="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics[aria-expanded="true"] {
+  border-color: transparent;
+  background: var(--glass-hover);
+  color: var(--chrome-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-name {
+  color: var(--chrome-text-dim);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-track {
+  height: 8px;
+  padding: 0 1px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--glass-active);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-node {
+  border-radius: 50%;
+  background: var(--accent-2);
+  box-shadow: none;
+}
+
+/* ---------- Left rail ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-rail,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail {
+  background: var(--glass-panel);
+  border-right-color: var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-header {
+  border-bottom: 0;
+  letter-spacing: 0;
+}
+
+/* The heading is typed in capitals in the markup; show it in sentence case. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-eyebrow {
+  display: inline-block;
+  font-family: var(--font);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-transform: lowercase;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title::first-letter,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-eyebrow::first-letter {
+  text-transform: uppercase;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-current {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* Rows: a rounded pill of shade on hover and when selected, no accent bar. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-row,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-home-row,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-row {
+  margin: 1px 6px;
+  border-left: 0;
+  border-radius: 8px;
+  transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-row:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-home-row:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-row:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-subrow:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-history-row:hover {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-row.active,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-home-row.active,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-row.active {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-sublist {
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-subrow {
+  margin: 0 6px;
+  border-radius: 6px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-separator,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-history-divider {
+  background: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-homebase-header {
+  border-bottom-color: var(--line);
+}
+
+/* Small in-row triggers ("More actions") stay available but stop shouting. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn {
+  border-color: transparent;
+  border-radius: 6px;
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger[aria-expanded="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn:hover {
+  border-color: transparent;
+  background: var(--glass-active);
+  color: var(--text);
+}
+
+/* A project row's "More actions" trigger is drawn as three dots, so the
+   project name keeps the width. Its accessible name and tooltip are unchanged. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-overflow .mc-overflow-trigger {
+  min-width: 22px;
+  padding: 0 4px;
+  font-size: 0;
+  line-height: 0;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-overflow .mc-overflow-trigger::before {
+  content: "\22EF";
+  font-size: 15px;
+  line-height: 18px;
+}
+
+/* The pin is an emoji; keep it quiet until it is pointed at. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-pin-btn {
+  filter: grayscale(1);
+  opacity: 0.45;
+  transition: opacity var(--dt-transition-fast), filter var(--dt-transition-fast);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-pin-btn:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-pin-btn:focus-visible {
+  filter: none;
+  opacity: 1;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn.is-active {
+  border-color: transparent;
+  background: var(--glass-selected);
+}
+
+/* Rail cards: a wash of glass with a hairline, instead of a drawn box. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs {
+  border-color: var(--line);
+  border-radius: 12px;
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention-section + .mc-attention-section {
+  border-top-color: var(--line);
+}
+
+/* The Apps row sits under the same hairline as the cards. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-apps-group {
+  border-top-color: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-app-button:hover {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row {
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row:hover {
+  border-color: transparent;
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.reviewer,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.backup-reviewer {
+  /* The reviewer is marked by its tint and its badge. No bar down the left
+     edge: on a rounded row that reads as a stuck-on tab. */
+  border: 1px solid transparent;
+  background: var(--glass-selected);
+  box-shadow: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.backup-reviewer {
+  background: color-mix(in srgb, var(--glass-selected) 55%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-switch-thumb {
+  box-shadow: none;
+}
+
+/* ---------- Buttons and fields ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-new,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tidy,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-toggle,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-refresh,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-hidden-running,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .term-popout-redock,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tile-dead button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal-cancel,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-load-error-retry,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-project-delete-cancel {
+  border-color: transparent;
+  border-radius: 8px;
+  background: var(--glass-hover);
+  color: var(--text);
+  transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-new:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tidy:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-toggle:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-refresh:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-button:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-hidden-running:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tile-dead button:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal-cancel:hover {
+  border-color: transparent;
+  background: var(--glass-active);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-button:disabled {
+  background: transparent;
+  color: var(--text-dim);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-input,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-search-input {
+  border-color: var(--panel-border);
+  border-radius: 8px;
+  background: var(--glass);
+}
+
+/* ---------- Strips above and below the stage ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-seat-tools {
+  border-bottom: 0;
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-strip,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-detail {
+  border-top-color: var(--line);
+  background: var(--bg);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-detail {
+  box-shadow: var(--dt-elevation-2);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip {
+  border-radius: 999px;
+  border-color: transparent;
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip--near {
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip--capped {
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip--error,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip--login,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-chip--unknown {
+  border-color: var(--panel-border);
+}
+
+/* ---------- Stage and tiles ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .surface-container {
+  background: transparent;
+  color: var(--text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root {
+  background-color: transparent;
+  color: var(--text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .dv-shell {
+  background-color: var(--bg);
+  color: var(--dt-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .mc-dock {
+  background:
+    radial-gradient(60% 45% at 85% 0%, var(--glass-glow-soft), transparent 70%),
+    var(--dt-surface-0);
+}
+
+/* Each docked tile is its own rounded card. The border is the stage colour,
+   so it reads as a gap between cards rather than as a line. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .mc-dock {
+  --dv-group-view-background-color: transparent;
+  --dv-tabs-and-actions-container-background-color: var(--glass-tile);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--glass-tile);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--glass-tile);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--glass-tile);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--glass-tile);
+  --dv-tab-divider-color: transparent;
+  --dv-separator-border: transparent;
+  --dv-paneview-header-border-color: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-groupview {
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 3px solid transparent;
+  border-radius: 15px;
+  background: var(--glass-tile);
+  background-clip: padding-box;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-resize-container > .dv-groupview {
+  border-width: 0;
+  border-radius: var(--dt-radius-tile);
+}
+
+/* A hairline of light on every card; the tile in use gets a touch more. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-groupview {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-groupview.dv-active-group,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-resize-container > .dv-groupview.dv-active-group {
+  box-shadow: inset 0 0 0 1px var(--dt-border-strong);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-root .dv-tab.dv-active-tab {
+  box-shadow: none;
+}
+
+/* The dividers between tiles are the gaps; the sash only lights up when used. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-stage .dv-split-view-container > .dv-sash-container > .dv-sash {
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-stage .dv-split-view-container > .dv-sash-container > .dv-sash:not(.dv-disabled):is(:hover, :active) {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  background-clip: content-box;
+  border-radius: 999px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tab {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-slice-strip {
+  border-bottom: 0;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .term-popout-bar {
+  border-bottom-color: var(--line);
+}
+
+/* Worker state stays a coloured edge on the terminal, drawn as a hairline
+   with a soft inner glow instead of a 3px box. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame {
+  border-radius: 9px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--working {
+  box-shadow: inset 0 0 0 1px var(--glass-frame-working), inset 0 0 14px -6px var(--glass-frame-working);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--working::before {
+  height: 1px;
+  background: var(--glass-frame-spark);
+  box-shadow: 0 0 6px var(--glass-frame-working);
+}
+
+/* Finished is the resting state, and the pill in the heading already says so:
+   its edge is the faintest of the set. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--ready,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--done {
+  box-shadow: inset 0 0 0 1px var(--glass-frame-done);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--needs-input {
+  box-shadow: inset 0 0 0 1px var(--glass-frame-needs), inset 0 0 14px -6px var(--glass-frame-needs);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--fixing {
+  box-shadow: inset 0 0 0 1px var(--glass-frame-fixing);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--reviewing {
+  box-shadow: inset 0 0 0 1px var(--glass-frame-reviewing);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--unknown {
+  box-shadow: inset 0 0 0 1px var(--dt-border-strong);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tile-attention::after {
+  box-shadow: inset 0 0 0 1.5px var(--warn), inset 0 0 18px -6px var(--warn);
+}
+
+/* ---------- Things that float: menus and dialogs ---------- */
+
+/* 200px, not the base 208px: Dusk insets rail rows by 6px, and the menu is
+   placed with its right edge on the trigger's. At 208px that lands left of the
+   8px screen margin, the placement flips to left-aligned, and the menu hangs
+   out of the rail under the stage. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-menu {
+  box-sizing: border-box;
+  max-width: 200px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-menu,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-dropdown {
+  padding: 5px;
+  border-color: var(--glass-hairline-strong);
+  border-radius: 12px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-item,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-dropdown-item {
+  border-radius: 7px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-item:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-dropdown-item:hover {
+  background: var(--glass-active);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-item.refused:hover {
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-panel {
+  border-color: var(--panel-border);
+  box-shadow: var(--dt-elevation-3);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 14px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal-overlay,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-backdrop {
+  background: var(--overlay);
+}
+
+/* The confirm question: a floating glass card, glass buttons, the theme's
+   bright fill for a plain yes and its error colour for a destructive one. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-backdrop {
+  background: var(--overlay);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-dialog {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 14px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-path {
+  border-color: var(--line);
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-cancel {
+  border-color: transparent;
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-cancel:hover {
+  background: var(--glass-active);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-ok {
+  border-color: transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-ok:hover {
+  background: var(--glass-fill-hover);
+  filter: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-confirm-dialog.is-danger .meridian-confirm-ok {
+  background: var(--err);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-panel-header {
+  border-bottom-color: var(--line);
+}
+
+/* ---------- Project chat ---------- */
+
+/* The chat's own stylesheet is already built from tokens, so Dusk only takes
+   the boxes off: named classes only, never a bare `.project-chat button`,
+   which would outrank the chat's own send and stop buttons. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat {
+  border-left-color: var(--glass-hairline);
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat[data-main="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-workspace,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-shell,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-transcript {
+  background: transparent;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions {
+  border-right-color: var(--glass-hairline);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions-head,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-head {
+  border-bottom-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session {
+  border-color: transparent;
+  border-radius: 9px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session:hover {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session[aria-current="true"] {
+  border-color: transparent;
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sidebar-controls {
+  border-bottom-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-filter-pills {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-filter-pill:hover {
+  background: var(--glass-pill-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-filter-pill[aria-pressed="true"] {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-search-input,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-draft-project,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-newtask-project,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-newtask-title,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-select {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-search-input:focus {
+  border-color: transparent;
+  background: var(--glass-pill-hover);
+  box-shadow: var(--g-selected-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="open"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="merging"] {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+  background: var(--ok-soft);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="conflict"] {
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+  background: var(--err-soft);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-organize-field {
+  border-color: var(--line);
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-organize-field:focus-within {
+  border-color: var(--chrome-border);
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-badge {
+  border-color: var(--line);
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session-row:hover .project-chat-row-actions,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session-row:focus-within .project-chat-row-actions {
+  background: var(--glass-float);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details {
+  border-left-color: var(--glass-hairline);
+  background: transparent;
+  box-shadow: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-head {
+  margin: 10px 10px 0;
+  padding: 8px 8px 8px 13px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass-panel);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section {
+  border-color: var(--glass-edge);
+  border-radius: 15px;
+  background: var(--glass-card);
+  box-shadow: var(--g-pane);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section[data-highlighted="true"] {
+  border-color: var(--glass-selected-edge);
+  box-shadow: var(--g-pane), 0 0 0 2px var(--glass-selected);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section-toggle:hover {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section-toggle[aria-expanded="true"] {
+  border-bottom-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-splitter-grip {
+  background: var(--glass-hairline-strong);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-splitter:hover .right-rail-splitter-grip,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-splitter:focus-visible .right-rail-splitter-grip,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-splitter[data-resizing="true"] .right-rail-splitter-grip {
+  background: color-mix(in srgb, var(--accent) 82%, var(--glass-sheen));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-section-status-pill,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-section-review-indicator,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-review-pill {
+  box-shadow: var(--g-pill-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-section-status-pill[data-state="commits"] {
+  border-color: transparent;
+  background: var(--glass-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer:focus-visible,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer[data-resizing="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer:hover::after,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer:focus-visible::after,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-resizer[data-resizing="true"]::after {
+  background: color-mix(in srgb, var(--accent) 80%, var(--glass-sheen));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-expand-btn[aria-pressed="true"] {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .chat-model-trigger {
+  border-color: transparent;
+  border-radius: 8px;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .chat-model-trigger:is(:hover:enabled, [aria-expanded="true"]) {
+  background: var(--glass-pill-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-group-menu,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .chat-model-popover {
+  border-color: var(--glass-hairline-strong);
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-header {
+  border-bottom-color: var(--glass-hairline);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tabs {
+  border-color: var(--line);
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tab:hover {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tab[data-active="true"] {
+  border-color: transparent;
+  background: var(--glass-selected);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tab-add:hover:enabled,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tab-close:hover:enabled {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-new-btn,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-file-chip,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer-file,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-model-switch-pill {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-new-btn:hover:enabled,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn:hover:enabled {
+  border-color: transparent;
+  background: var(--glass-pill-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-message[data-role="user"] {
+  border-color: transparent;
+  background: var(--glass-bubble);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-tool-group,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-status,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-approval,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-resolving,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-subagent-card,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-landed-footer {
+  border-color: transparent;
+  background: var(--glass-card);
+  box-shadow: var(--g-pane);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-subagent-card[data-status="running"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-subagent-card[data-status="error"] {
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-subagent-trigger:hover:enabled {
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-subagents-count {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--chrome-active-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-lifecycle {
+  border-color: var(--glass-hairline);
+  border-radius: 12px;
+  background: var(--glass-card);
+  box-shadow: var(--g-pane), inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-lifecycle[data-tone="accent"] {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-hairline));
+  background: var(--accent-soft);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-lifecycle[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--ok) 42%, var(--glass-hairline));
+  background: var(--ok-soft);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-lifecycle[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--warn) 44%, var(--glass-hairline));
+  background: var(--warn-soft);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-lifecycle[data-tone="danger"] {
+  border-color: color-mix(in srgb, var(--err) 44%, var(--glass-hairline));
+  background: var(--err-soft);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-round-trail {
+  border-bottom-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-sha-pill {
+  border-color: var(--glass-hairline);
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-run-btn-secondary {
+  border-color: var(--glass-hairline);
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  color: var(--text-dim);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-run-btn-secondary:hover:enabled {
+  border-color: var(--glass-hairline-strong);
+  background: var(--glass-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-controls,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-verdict-card,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-live,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-transcript,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-superseded {
+  border-color: var(--glass-hairline);
+  border-radius: 12px;
+  background: var(--glass);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-finding-item,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-shot-card,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-select {
+  border-color: var(--glass-hairline);
+  border-radius: 10px;
+  background: var(--glass-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .task-review-shot-card:hover {
+  background: var(--glass-pill-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-conflict,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-status-error {
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
+  background: var(--err-soft);
+  box-shadow: var(--g-pane);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer-card {
+  border-color: transparent;
+  background: var(--glass-card);
+  box-shadow: var(--g-pane);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-send-btn:enabled {
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-scroll-bottom,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-drop-card {
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sidebar-footer {
+  border-top-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-add-project-btn {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-add-project-btn:hover {
+  border-color: transparent;
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-btn {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-btn:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-btn[data-open="true"] {
+  border-color: transparent;
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-badge {
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-popover {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 14px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-head,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-foot {
+  border-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-head-count {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-item {
+  border-color: transparent;
+  border-radius: 10px;
+  background: var(--glass-card);
+  box-shadow: var(--g-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-action-btn,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-provider-badge {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-action-btn:hover:enabled {
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-run-btn {
+  border-color: transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-run-btn:hover:enabled {
+  background: var(--glass-fill-hover);
+  filter: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-close-btn:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-dismiss-btn:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-updates-settings-btn:hover {
+  background: var(--glass-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-backdrop {
+  background: var(--overlay);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-dialog {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 14px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-input {
+  border-color: var(--glass-hairline);
+  background: var(--glass-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-cancel,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-open-btn {
+  border-color: transparent;
+  background: var(--glass-hover);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-cancel:hover:enabled,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-open-btn:hover:enabled {
+  background: var(--glass-active);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-submit {
+  border-color: transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-submit:hover:enabled {
+  background: var(--glass-fill-hover);
+  filter: none;
+}
+
+/* ---------- Panels: Insights, Diagnostics, Changes, Fleet, Accounts ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention-wrap {
+  border-bottom-color: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-header,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-header,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-header,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-header {
+  border-bottom-color: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-header {
+  background: transparent;
+}
+
+/* Every plain panel button: a wash of glass, no outline until focused. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-close-button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-error button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-load-error button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row button,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-remove-confirm button {
+  border-color: transparent;
+  border-radius: 8px;
+  background: var(--glass-hover);
+  color: var(--text);
+  transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights button:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-close-button:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row button:hover:not(:disabled),
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-remove-confirm button:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--glass-active);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions .account-settings-save {
+  border-color: transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+  font-weight: 600;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions .account-settings-save:hover:not(:disabled) {
+  background: var(--glass-fill-hover);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field input,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field select,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-field select {
+  border-color: var(--panel-border);
+  border-radius: 8px;
+  background: var(--glass);
+}
+
+/* Cards inside a panel: shade and a hairline, never a second drawn box. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-card,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-chart,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-coverage,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-attribution,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-table-scroll,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .cli-updates-row,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-provider,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-account-row,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-files,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-overlaps-list,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mpk-group,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-setup {
+  border-color: var(--line);
+  border-radius: 12px;
+  background: var(--glass);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-banner,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-small {
+  border-radius: 10px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-diff-code {
+  border-color: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-file.is-selected {
+  background: var(--glass-selected);
+  box-shadow: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-eyebrow,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-origin,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-file-status,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details h3 {
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-search-bar {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 12px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .settings-window {
+  border-color: var(--glass-hairline-strong);
+  border-radius: 14px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .settings-nav {
+  background: var(--glass-panel);
+  border-right-color: var(--glass-hairline);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .settings-nav-item.is-selected {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details section + section {
+  border-top-color: var(--line);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-fast-badge,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-review-badge {
+  border: 0;
+  border-radius: 999px;
+  background: var(--glass-selected);
+  color: var(--chrome-active-text);
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+/* ---------- Top deploy banner ---------- */
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner {
+  background: var(--glass-panel);
+  border-bottom-color: var(--glass-hairline);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
+  backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-item {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  backdrop-filter: var(--g-blur-pill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-item--error {
+  border-color: color-mix(in srgb, var(--err) 40%, transparent);
+  background: var(--err-soft);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--err-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-count {
+  background: var(--glass-selected);
+  box-shadow: var(--g-selected-shadow);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn {
+  border-color: transparent;
+  background: var(--glass-pill);
+  box-shadow: var(--g-pill-shadow);
+  color: var(--text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--glass-pill-hover);
+  color: var(--ink);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn--primary {
+  border-color: transparent;
+  background: var(--glass-fill);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn--primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--glass-fill-hover);
+  color: var(--glass-on-fill);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn--danger {
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+  background: var(--err-soft);
+  color: var(--err-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-btn--danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--err) 55%, transparent);
+  background: var(--err-soft);
+  color: var(--err-text);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .deploy-banner-dismiss:hover {
+  background: var(--glass-hover);
+}

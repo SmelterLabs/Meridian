@@ -1,0 +1,415 @@
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 16.5px;
+  line-height: 1.45;
+}
+
+/* Quiet scrollbars, app-wide: invisible until you hover a scrollable area —
+   kills the Windows-style gray tracks on widgets that barely overflow. */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 5px;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+.atlas-crash-fallback {
+  min-height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 32px;
+  background: var(--err-soft);
+  color: var(--err);
+  border-left: 4px solid var(--err);
+  font-family: var(--font);
+}
+
+.atlas-crash-fallback strong {
+  color: var(--err-text);
+  font-family: var(--font-display);
+  font-size: 22px;
+}
+
+.atlas-brand-mark {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 21px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+/* Titlebar */
+.atlas-titlebar {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  flex: 0 0 32px;
+  background: var(--chrome-bg);
+  color: var(--chrome-text);
+  border-bottom: 1px solid var(--chrome-border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.atlas-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 12px;
+  height: 100%;
+}
+
+.atlas-titlebar-brand .atlas-brand-mark {
+  font-size: 14px;
+  color: var(--chrome-text);
+  letter-spacing: 0.25em;
+}
+
+.atlas-titlebar-brand .atlas-brand-version {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--chrome-text);
+  border-left: 1px solid var(--chrome-tag-border);
+  padding-left: 10px;
+  white-space: nowrap;
+}
+
+.atlas-titlebar-brand .atlas-brand-updated {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: var(--chrome-text-dim);
+  white-space: nowrap;
+}
+
+.atlas-titlebar-brand .atlas-brand-sha {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: var(--chrome-text-dim);
+  white-space: nowrap;
+}
+
+/* "Build mismatch" beside the build stamps. It had no rule of its own, so it
+   inherited the page's 16.5px body text and stood taller than the brand mark. */
+.atlas-titlebar-brand .atlas-brand-mismatch {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* UTC + CT clock (86akmca5j): far right of the titlebar, boxed, a hair larger
+   than the sha chips (the maintainer, 2026-09-19). Tabular numerals so the minute flip
+   does not shift the row. */
+.atlas-titlebar-clock {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 7px;
+  align-self: center;
+  border: 1px solid var(--chrome-tag-border);
+  border-radius: 4px;
+  padding: 0 8px;
+  height: 20px;
+  background: var(--chrome-panel);
+}
+
+.atlas-titlebar-clock .atlas-brand-clock {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--chrome-text-dim);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.atlas-titlebar-drag {
+  flex: 1;
+  height: 100%;
+}
+
+.atlas-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  height: 24px;
+  align-self: center;
+  border: 1px solid var(--chrome-tag-border);
+  border-radius: 4px;
+  padding: 0 7px;
+  background: var(--chrome-panel);
+  color: var(--chrome-text);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.atlas-theme-toggle:hover {
+  border-color: var(--chrome-active-line);
+  background: var(--chrome-control-hover);
+}
+
+.atlas-theme-toggle:focus-visible {
+  outline: 2px solid var(--chrome-focus-ring);
+  outline-offset: -2px;
+}
+
+.atlas-theme-toggle-name {
+  color: var(--chrome-text);
+  white-space: nowrap;
+}
+
+.atlas-theme-toggle-track {
+  display: flex;
+  align-items: center;
+  width: 24px;
+  height: 10px;
+  padding: 1px;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-muted);
+  box-sizing: border-box;
+}
+
+.atlas-theme-toggle-node {
+  width: 6px;
+  height: 6px;
+  background: var(--chrome-active-line);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--chrome-active-line) 48%, transparent);
+  transform: translateX(0);
+  transition: transform var(--dt-transition-fast), background var(--dt-transition-fast);
+}
+
+.atlas-theme-toggle[data-theme-choice="night-circuit"] .atlas-theme-toggle-node {
+  background: var(--ok);
+  transform: translateX(7px);
+}
+
+.atlas-theme-toggle[data-theme-choice="dusk"] .atlas-theme-toggle-node {
+  transform: translateX(14px);
+}
+
+.atlas-theme-toggle-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.termhost-degrade-banner {
+  position: fixed;
+  top: 32px;
+  left: 0;
+  right: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 14px;
+  box-sizing: border-box;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--warn);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.termhost-degrade-reason {
+  color: var(--text-dim);
+}
+
+.termhost-degrade-dismiss {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.termhost-degrade-dismiss:hover {
+  background: var(--control-hover);
+}
+
+.stale-bundle-banner {
+  position: fixed;
+  top: 32px;
+  left: 0;
+  right: 0;
+  z-index: 10001;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 14px;
+  box-sizing: border-box;
+  background: var(--panel);
+  color: var(--text);
+  border-bottom: 1px solid var(--panel-border);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.stale-bundle-reload {
+  border: 1px solid var(--panel-border);
+  background: var(--panel-subtle);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.stale-bundle-reload:hover {
+  background: var(--control-hover);
+  border-color: var(--accent);
+}
+
+.stale-bundle-reload:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+Shell v2 B Left Rail Nav */
+.shell-row {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.surface-container {
+  flex: 1;
+  min-width: 0; /* allow shrink below content min-width so Kanban/etc don't blow past the rail */
+  min-height: 0;
+  position: relative;
+  height: 100%;
+  background: var(--bg);
+}
+
+.atlas-rail {
+  width: 140px;
+  background: var(--chrome-bg);
+  border-right: 1px solid var(--chrome-border);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 8px 0;
+  box-sizing: border-box;
+}
+
+.atlas-rail-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.atlas-rail-bottom {
+  display: flex;
+  flex-direction: column;
+  margin-top: auto;
+  width: 100%;
+}
+
+.atlas-rail-btn {
+  background: transparent;
+  border: none;
+  color: var(--chrome-text-dim);
+  font-family: inherit;
+  min-height: 36px;
+  font-size: 13px;
+  padding: 8px 12px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+  width: 100%;
+}
+
+.atlas-rail-btn .icon {
+  opacity: 0.9;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.atlas-rail-btn .label {
+  font-weight: 500;
+}
+
+.atlas-rail-btn:hover {
+  background: var(--chrome-control-hover);
+  color: var(--chrome-text);
+}
+
+.atlas-rail-btn:active {
+  background: var(--chrome-control-active);
+}
+
+.atlas-rail-btn.active {
+  color: var(--chrome-active-text);
+  background: var(--chrome-active-bg);
+  box-shadow: inset 3px 0 0 var(--chrome-active-line);
+}
+
+@keyframes atlas-attention-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+}

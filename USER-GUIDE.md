@@ -1,0 +1,210 @@
+# Meridian User Guide
+
+Meridian is your coding cockpit. It runs in your browser as a grid of terminal tiles. Each numbered worker seat runs a chosen coding harness (Claude Code, Codex, OpenCode, Grok, Antigravity or Muse) in its own git worktree.
+
+Cheaper models run in the worker tiles inside Meridian to do the coding.
+
+**Settings.** The gear at the right of the title bar opens one window for everything you set up rather than use all day: **Projects** (every project and its workers), **Accounts**, **Workers** (the Fast switches), **Appearance**, **Updates** and **Diagnostics**. Escape or the close button shuts it. The version and build codes are at the foot of its section list.
+
+**Look and feel.** **Settings → Appearance** offers three looks: **Celestial Light** (warm and light) and **Dusk Glass** (calm indigo dark) share one sleek shape: rounded tile cards, almost no lines, frosted menus. **Night Circuit** is the neon dark look with its boxed panels. The choice is remembered per browser.
+
+CLI updates, model lists and the default model for each harness are in **Settings → Updates**. Private remote entry: https://cockpit.example.ts.net/chat/.
+
+---
+
+## Where Planning Happens
+
+Planning does not happen inside a Meridian tile.
+
+Instead, you open a separate session at the project root outside Meridian (for example, in the Claude Code desktop app, Codex, Antigravity, or Grok). In this root session, you can use an expensive model, paste screenshots, attach files, and plan features. When a plan slice is ready, you hand it off to a worker seat inside Meridian.
+
+---
+
+## Opening the Cockpit
+
+Open your web browser and go to:
+
+```text
+http://localhost:8740
+```
+
+This opens the Meridian cockpit with the navigation rail on the left and terminal tiles on the right.
+
+---
+
+## Adding a Worker
+
+To add a new worker seat to your active project:
+
+1. Click **+ Add worker** in the left rail, beside **Default fleet** under the project list.
+2. In the dialog, choose a **Harness** from the dropdown (Claude, Codex, Grok, Antigravity, OpenCode or Muse).
+3. If you chose Claude or Codex, select an **Account**.
+4. If you chose OpenCode, select a **Model**.
+5. Click **Add worker**.
+
+Meridian creates a new git worktree for that seat, sets up the workspace, and opens its terminal tile.
+
+---
+
+## Opening, Closing, and Reopening Tiles
+
+Each worker seat runs in a terminal tile.
+
+- **Open a closed worker:** In the left rail under **Workers**, click **Reopen** next to any inactive seat (or click the row). You can also reopen seats from the **+ Add worker** dialog.
+- **Close a tile:** Click the **✕** button on the tile tab and select **Close — keeps the worktree**. The terminal process stops and the tile disappears from the screen, but its worktree folder and git branch remain intact.
+- **Restart a tile:** Click the **↻** button on the tile tab to restart the terminal process in place.
+
+If a registered worker is already running, Open/Reopen shows its existing process and original launch settings. The reused view begins read-only; select **Take over** to control it. Ordinary intentional attachment keeps its existing ownership behavior. Changing launch settings does not silently replace a running worker.
+
+If stopping a process cannot be confirmed, Meridian keeps the terminal tracked and shows the failure so you can retry Close. A successful API request alone is not treated as proof that the process stopped.
+
+If an older saved worker cannot be identified safely, Meridian leaves that entry closed and shows a notice. Use **Open/Reopen** to make an explicit new start when it is safe.
+
+---
+
+## Updating the Coding CLIs
+
+Open **Settings → Updates**. It has three parts.
+
+**Update CLIs** shows the six installations used by this Meridian host. **Refresh versions** reads installed versions. Choose **Update all** or an individual **Update** button to install updates. Results show each provider separately; an unchanged version is reported as **No version change**, rather than a promise that it is the latest release. A CLI with open tiles is skipped: close its tiles and update again.
+
+**Models** shows where each harness's model list comes from (the CLI itself for Codex, Grok and Antigravity; a built-in list for Claude, OpenCode and Muse). **Refresh models** re-reads the CLIs; this also happens by itself after every CLI update. When a refresh first sees a newer model of a family you were using (for example GPT-6.3 Sol after GPT-6.2 Sol), every saved default and worker on the older one moves to the newer one, and the change is listed under **Last changes**. This happens once per new model: if you then set something back to the older model, it stays there until the next release.
+
+**Defaults** sets the model and effort each harness starts with. A worker that is on its harness's default follows the default when you change it; a worker you set to a different model keeps it. Open tiles are never restarted for you: any tile still running an older model than its worker is set to is listed at the bottom, and picks up the new model the next time you restart it.
+
+Updates apply across all projects on this host. A CLI with an open tile or a detected process using the same installation is skipped. Finish that work, close the affected sessions, then refresh and retry. Meridian does not close sessions for you. New terminal launches briefly pause while an update job runs; existing terminals keep running.
+
+You can close and reopen the panel while a job runs. Its latest results remain available until the Bridge restarts. Failed providers can be retried when their installation is available. Missing or unrecognized installations show an explanation instead of running a guessed command.
+
+Updates are manual. This panel does not schedule background installs or update CLIs on other machines.
+
+---
+
+## Retiring a Worker
+
+When you are completely finished with a worker seat and want to remove it:
+
+1. Click the **✕** button on the tile tab and choose **Retire worker — deletes the seat**.
+2. Meridian checks that the seat has no uncommitted changes and that its commits are merged.
+3. Confirm the retirement.
+
+Retiring a seat deletes its worktree folder and frees up its worker number for future workers. If the seat's branch still holds commits that are not in main, the folder goes but the branch is kept, and the dialog says how many commits and what to do with them. Press Confirm again once that branch is merged or deleted.
+
+An untouched default `opencode.json` added by setup does not count as unfinished
+work when Meridian can prove it still matches its original seed. You do not need
+to commit that generated file just to retire the worker. Edited fallback configs,
+other unfinished files and commits that are not merged still block retirement.
+
+---
+
+## Arranging the Grid
+
+When you have multiple tiles open, click **Arrange grid** in the rail. Meridian organizes all open tiles side by side into equal, full-height columns without gutters. When the window is too narrow for every tile to be at least 320 pixels wide, the tiles wrap into balanced rows instead (for example four on top and three below, or three, two and two).
+
+---
+
+## Worker Eligibility List
+
+Open **Settings → Projects** and pick a project. You do not have to switch to it. Its page shows the **Worker eligibility** list, an **Add or remove workers** button, and **Close project** and **Delete project** at the foot. The left rail shows the same workers as a plain list (name, model, Fast and reviewer badges, **Reopen**) with nothing to configure. In the settings list:
+
+- **Order:** The top-to-bottom order here is the left-to-right order of tiles when you click **Arrange grid**. Drag the grip handle (⠿) or use `Ctrl` + `Shift` + `Up`/`Down` to reorder workers.
+- **Toggle switch:** Each seat has a toggle switch. Turn it on for **Eligible** or off for **Standby**.
+- **Reopen:** Any worker whose tile is currently closed shows a **Reopen** button. Click it to launch that worker's terminal again.
+
+---
+
+## Switching Projects
+
+The rail lists your registered projects:
+
+- Click any project name in the rail to switch your active workspace to that project.
+- Click the arrow next to a project name to view its open terminals and recent sessions.
+
+---
+
+## Needs you
+
+The rail lists, across every project, the workers that are waiting on a person. **Needs input** means a worker stopped and asked a question; the line shows what it asked. **Submitted for review** means a worker finished and handed its work to the PM; it leaves the list once the PM has reviewed and acknowledged it. Each line shows how long ago the report was made. Nothing else appears here: an empty panel means no worker is waiting.
+
+Select a worker row to visit its exact terminal. A cold attachment starts read-only; use **Take over** when you want control. Clicking attention does not complete a task or start a replacement process. If the target changed or is not mounted, Meridian explains why it could not focus it.
+
+---
+
+## Shared paths
+
+Select **Shared paths** for the current registered project to see uncommitted paths touched by more than one worker. These are potential overlaps, not proven merge conflicts. The scan runs when you open the panel or choose **Refresh**; it does not scan continuously.
+
+Changing projects closes the panel and cancels its request. Read partial-coverage and stale-result messages before treating an empty result as clear. Per-seat **Changes** remains available for inspecting one worker.
+
+---
+
+## Accounts Dialog
+
+To manage accounts and fallback behavior:
+
+1. Open **Settings → Accounts**.
+2. For Codex, pick a primary account and optionally check **Automatically try fallback only after verified quota exhaustion**.
+3. For Claude, select your preferred active account.
+4. Click **Save for next Restart/Open** to apply changes. The choice takes effect the next time that tile is restarted or opened.
+
+---
+
+## Reading the Quota Strip
+
+At the bottom of the screen, the quota strip displays current usage for your metered accounts:
+
+- **Usage summaries:** You will see plain text summaries such as `Claude Work · weekly 50%` or `Codex Personal · unknown · weekly 15%`.
+- **Unknown:** The label `unknown` means the provider has not reported usage data yet.
+- **Details:** Click **▾ Quota** / **▸ Quota** to expand or collapse detailed quota information and reset timers.
+- **Refresh:** Click **Refresh** to query providers for updated usage immediately.
+
+
+## Chat
+
+**Chat** in the title bar opens a panel on the right, beside the tiles. It can run any of the six coding programs: **Claude Code**, **Codex**, **Antigravity**, **Grok**, **OpenCode** or **Muse** (Claude and Codex use your primary accounts from **Accounts**). Conversations are still there after a reload.
+
+**Tasks.** The list on the left of the panel holds this project's chats. **Project chat** is the original one and works in the project folder. Click **+** to start a task: say what it is for, pick a model, and press **Start task**. Each task gets its own copy of the project on its own branch, so several tasks can run at once without touching each other's files. A pulsing dot means that task is working. Double-click a task to rename it; hover and click × to close it. Closing removes the task's copy and keeps its branch. A task with uncommitted changes cannot be closed, and if its copy holds other files git ignores (build output, scratch files), Meridian lists them and asks before deleting them. Once a task's pull request is merged, the task becomes finished and read-only (Meridian does not start a CLI when you open it, and the message box is replaced by a read-only footer). If the local copy was kept on disk because it held ignored files or uncommitted changes, the footer notes that the copy still exists and closing the task removes it (after confirming ignored files, or once any uncommitted changes in that folder are cleared). The list button in the panel's header hides or shows the list.
+
+**Expand** (the arrows button) spreads the chat across the whole cockpit, with the task list on the left and the conversation in the middle. Click it again to dock the chat beside the tiles.
+
+- **Enter** sends; **Shift+Enter** starts a new line.
+- Drag the panel's left edge to change its width. Click **Chat** again, or ×, to close it. It follows the project you select in the list.
+- **Send while working** and the CLI sees the message straight away and keeps going. It is not queued behind the turn.
+- **Stop** appears under Send while working. It ends the turn and keeps what was already written.
+- **Tool calls** show as they happen: each command with its output, and each file edit with the lines it changed.
+- **Approvals** are for exceptions only: file edits go through on their own, and commands the CLI flags as needing approval ask above the message box.
+- **Model** picks between the six programs' models. Switching models within the same CLI keeps the conversation; switching to a different CLI starts a fresh conversation on that CLI.
+- **Attach file** or paste a screenshot into the message box.
+- **New** starts an empty conversation for this project.
+- Closing the panel does not stop a running turn. After a reload the panel is open or closed as you left it.
+
+### Automated PR Review
+
+Every task's right-side Details drawer has a **Review** tab alongside **PR**. It runs a read-only CLI reviewer directly in the task's worktree to inspect the diff, check edge cases, and optionally verify UI changes in a headless browser before you merge.
+
+- **What a review does:** The reviewer is given the task's diff up front and reads the surrounding code. It runs only the tests that settle a specific doubt about the change, not the whole suite, and says in its summary which tests it ran. It is also given what you asked for in the task, in your own words, and checks the change against it: a requirement the change does not meet, or a change in behaviour nobody asked for, is reported as a finding. A **blocker** is wrong results, lost data, a security hole, a crash or an unmet requirement in a case the reviewer can name; a **warning** is a defect in an unusual case, changed behaviour with no test, or a risk for the author to decide; a **nit** is cosmetic, and a review reports at most three. Each blocker and warning says what triggers it. A review with no findings is a normal result.
+- **Re-reviews are short:** When a task has been reviewed before and you review it again with the same reviewer model after more commits, the reviewer gets the earlier findings and only the changes since. It checks each earlier finding, reviews the new changes, and gives a verdict for the whole task. A review posted to a pull request says when it was a re-review. If the branch was rebased or had the base branch merged in since the last review, or you pick a different reviewer model, the whole task is reviewed again.
+- **Live UI check:** Off unless you turn it on, either for one run in the Review tab or as the default in **Settings → Review**. It only applies when the task changed UI files. If the project has a `review:ui` script in its `package.json`, the reviewer runs that and looks at the screenshots it produces; otherwise it writes a short browser script itself, with a limit on retries. When the check could not be completed the review says so instead of reporting the UI as verified.
+
+- **Reviewer model ladder:** Configure your preferred reviewer order, cross-provider preference, live UI verification default, and custom review instructions in **Settings → Review**. Meridian auto-picks the highest-ranked available model (avoiding the author's provider when enabled), and you can override it per run.
+- **Follow-up questions:** After a review finishes, use the follow-up box directly under the verdict card to ask why something was flagged or push back on a finding. The reviewer answers read-only in place and can revise its verdict and findings if convinced.
+- **Retry with next model:** If a review fails because of a provider quota limit, rate limit, or CLI startup/process error, the error banner offers a one-click **Retry with `<next model>`** button from your ranked ladder, skipping models already tried on that commit.
+- **Send findings & Post to PR:** Click **Send findings to task** to copy actionable findings into the task's chat box, or **Post to PR `#N`** (when the task has an open GitHub pull request) to publish the review as a PR comment.
+- **After merge:** Once a task's pull request has merged, review controls, stale-commit prompts, send-back buttons, and the follow-up box are hidden while earlier review rounds and transcripts remain readable.
+
+### Task Storage, Build-Cache Pruning & `sccache`
+
+Each task worktree keeps its own copy of the repository under `MERIDIAN_TASK_HOME`, which can grow quickly if Rust or frontend build outputs accumulate.
+
+- **Automatic idle build-cache pruning:** Two minutes after a task finishes a turn and is waiting for review (has commits or an open PR, no active turn or running review, and no detected process running from the folder), Meridian automatically removes unambiguous gitignored build output directories (`target`, `target-staging`, `dist`, `.vite`, `.turbo`, `__pycache__`, `.next`, `.nuxt`, `.svelte-kit`, `.parcel-cache`). Tracked files, uncommitted work, and `node_modules` are kept by default; if a background hook or process is still using the folder, pruning retries after another 2 minutes (up to 3 retries), and starting a new turn cancels the timer or waits for any in-flight delete to finish.
+- **Per-project `meridian.yaml` options:** A project can opt into pruning `node_modules` or additional gitignored build directory names by adding `prune_node_modules: true` and/or `prune_extra_dirs: [build, out, coverage]` to its root `meridian.yaml`.
+- **Disk usage & 80% drive warning:** When the drive holding `MERIDIAN_TASK_HOME` reaches 80% used, a dismissible warning banner appears at the top of the cockpit with **Sweep now** and **Diagnostics** actions. Open **Settings → Diagnostics** to see drive utilization, per-project apparent task-copy sizes (hard-linked dependencies such as pnpm `node_modules` are counted per copy), and a global **Sweep now** button; open **Settings → Projects** for a per-project **Sweep project** button. Reclaimed-space figures shown after a sweep are approximate drive free-space deltas.
+- **Optional `sccache` for Rust builds:** Set `MERIDIAN_USE_SCCACHE=1` in the Bridge environment when `sccache` is installed on the host to pass `RUSTC_WRAPPER=sccache` to task CLIs and worker seats (when `RUSTC_WRAPPER` is not already set), letting Rust worktrees share a compiled artifact cache after `target/` is pruned.
+
+## Insights
+
+Open **Insights** to inspect model-performance assessments and observed usage. Filters apply before the displayed row limit, so totals describe the full matching set. Collection runs at Bridge startup or when explicitly requested; reading a page does not start another collection.
+
+Unknown attribution and incomplete provider coverage remain visible. Current worker folders do not prove which historical seat produced a record. Manual history repair has separate preview and publication steps; no historical facts are automatically rewritten.
+
+---

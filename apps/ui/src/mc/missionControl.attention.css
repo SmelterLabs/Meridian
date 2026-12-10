@@ -1,0 +1,18 @@
+/* Mission Control, the rail's attention summary section. Part of missionControl.css (imported from there, in order). */
+/* ---- Attention summary (I-WIRE-U): the rail section that raises existing
+   sessions across projects. The summary itself styles rows in
+   AttentionSummary.css; this wraps it into the rail flow. ---- */
+.mc-attention-wrap {
+  flex: none;
+  padding: 6px 8px 2px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.mc-attention-notice {
+  margin-top: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--panel) 92%, var(--bg));
+  color: var(--text-dim, var(--text));
+  font-size: 11px;
+  line-height: 1.3;
+}

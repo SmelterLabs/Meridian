@@ -1,0 +1,170 @@
+/**
+ * Single declarative route table for the Bridge.
+ * Drives `allowedMethodsFor`, the termhost proxy allowlist/deny-list, and the
+ * static-UI reserved API path list so adding a route happens in one place.
+ */
+
+export interface BridgeRouteSpec {
+  readonly path: string;
+  readonly methods: readonly string[];
+  /** When true, subpaths under `<path>/...` also match this entry's methods. */
+  readonly prefix?: boolean;
+  /** Match an API route with a dynamic path segment. */
+  readonly pattern?: RegExp;
+  /** When true, the termhost proxy must refuse this exact path (Bridge-native). */
+  readonly proxyDenied?: boolean;
+}
+
+export const PROJECT_MUTATION_PATHS = [
+  "/projects/scaffold", "/projects/pinned", "/projects/order", "/projects/delete", "/projects/touch",
+] as const;
+
+export const PROJECT_CHAT_PATHS = [
+  "/project-chat/stream", "/project-chat/send", "/project-chat/permission",
+  "/project-chat/model", "/project-chat/cancel", "/project-chat/new",
+  "/project-chat/sessions", "/project-chat/status", "/project-chat/session/create",
+  "/project-chat/session/draft", "/project-chat/session/start",
+  "/project-chat/session/rename", "/project-chat/session/done", "/project-chat/session/close",
+  "/project-chat/pr",
+] as const;
+const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/project-chat/sessions", "/project-chat/status"];
+
+export const DEPLOY_PATHS = [
+  "/deploy/status", "/deploy/restart-bridge", "/deploy/restart-runtime", "/deploy/ui-loaded", "/deploy/clear",
+] as const;
+
+export const APP_UPDATE_PATHS = [
+  "/app-update/status", "/app-update/check", "/app-update/channel", "/app-update/apply",
+] as const;
+
+export const GITHUB_PATHS = [
+  "/github/status", "/github/repos", "/github/clone", "/github/remote", "/github/link-remote",
+] as const;
+const GITHUB_GET_PATHS: readonly string[] = ["/github/status", "/github/repos", "/github/remote"];
+
+export const REVIEW_PATHS = [
+  "/review/settings",
+  "/project-chat/review",
+  "/project-chat/review/stream",
+  "/project-chat/review/start",
+  "/project-chat/review/cancel",
+  "/project-chat/review/reply",
+  "/project-chat/review/post-pr",
+  "/project-chat/review/send-back",
+] as const;
+
+export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
+  { path: "/health", methods: ["GET"] },
+  { path: "/token-bootstrap", methods: ["GET"] },
+  { path: "/accounts", methods: ["GET"] },
+  { path: "/accounts/policy", methods: ["PUT"] },
+  { path: "/models/policy", methods: ["GET", "PUT"] },
+  { path: "/models/catalog", methods: ["GET"] },
+  { path: "/models/codex", methods: ["GET"] },
+  { path: "/models/inventory", methods: ["GET"] },
+  { path: "/models/inventory/refresh", methods: ["POST"] },
+  { path: "/models/defaults", methods: ["PUT"] },
+  { path: "/profiles", methods: ["GET", "PUT"] },
+  { path: "/usage", methods: ["GET"] },
+  { path: "/usage/refresh", methods: ["POST"] },
+  { path: "/projects", methods: ["GET"], proxyDenied: true },
+  { path: "/projects/reload", methods: ["POST"], proxyDenied: true },
+  ...PROJECT_MUTATION_PATHS.map((path) => ({ path, methods: ["POST"], proxyDenied: true })),
+  { path: "/projects/workers", methods: ["GET"], proxyDenied: true },
+  { path: "/projects/workers/add", methods: ["POST"], proxyDenied: true },
+  { path: "/projects/workers/cancel", methods: ["POST"], proxyDenied: true },
+  { path: "/projects/workers/remove", methods: ["POST"], proxyDenied: true },
+  { path: "/projects/workers/prepare", methods: ["POST"], proxyDenied: true },
+  { path: "/projects/seat-eligibility", methods: ["POST"], proxyDenied: true },
+  { path: "/seats/open", methods: ["POST"], proxyDenied: true },
+  { path: "/seats/launch-prefs", methods: ["GET", "PUT"], proxyDenied: true },
+  { path: "/seats/restore", methods: ["GET"], proxyDenied: true },
+  { path: "/seats/restore/settings", methods: ["PUT"], proxyDenied: true },
+  { path: "/worker-activity", methods: ["GET", "POST"] },
+  { path: "/seat-changes", methods: ["GET"] },
+  { path: "/diagnostics", methods: ["GET"] },
+  { path: "/diagnostics/task-disk", methods: ["GET"] },
+  { path: "/diagnostics/sweep-tasks", methods: ["POST"] },
+  { path: "/insights/collect", methods: ["POST"] },
+  { path: "/insights", methods: ["GET"], prefix: true },
+  { path: "/project-overlaps", methods: ["GET"] },
+  { path: "/cli-updates", methods: ["GET"] },
+  { path: "/cli-updates/refresh", methods: ["POST"] },
+  { path: "/cli-updates/run", methods: ["POST"] },
+  ...PROJECT_CHAT_PATHS.map((path) => ({ path, methods: [PROJECT_CHAT_GET_PATHS.includes(path) ? "GET" : "POST"] })),
+  ...DEPLOY_PATHS.map((path) => ({ path, methods: [path === "/deploy/status" ? "GET" : "POST"] })),
+  { path: "/app-update/status", methods: ["GET"] },
+  { path: "/app-update/check", methods: ["POST"] },
+  { path: "/app-update/channel", methods: ["PUT"] },
+  { path: "/app-update/apply", methods: ["POST"] },
+  ...GITHUB_PATHS.map((path) => ({ path, methods: [GITHUB_GET_PATHS.includes(path) ? "GET" : "POST"] })),
+  { path: "/review/settings", methods: ["GET", "PUT"] },
+  { path: "/project-chat/review", methods: ["GET"] },
+  { path: "/project-chat/review/stream", methods: ["GET"] },
+  { path: "/project-chat/review/start", methods: ["POST"] },
+  { path: "/project-chat/review/cancel", methods: ["POST"] },
+  { path: "/project-chat/review/reply", methods: ["POST"] },
+  { path: "/project-chat/review/post-pr", methods: ["POST"] },
+  { path: "/project-chat/review/send-back", methods: ["POST"] },
+] as const;
+
+/**
+ * Termhost-owned prefixes the Bridge forwards verbatim to the runtime.
+ * The browser never talks to 8750 directly: the Bridge adds the runtime token
+ * server-side so the runtime's CORS/Origin rules stay untouched.
+ */
+export const TERMHOST_PROXY_PREFIXES = [
+  "/projects",
+  "/pty",
+  "/tiles",
+  "/opencode",
+  "/seats",
+  "/dialog",
+  "/external-apps",
+  "/fleet",
+] as const;
+
+/** Paths the Bridge serves natively under a proxied prefix (defense in depth). */
+export const TERMHOST_PROXY_DENIED_PATHS: readonly string[] = [
+  ...BRIDGE_NATIVE_ROUTES.filter((route) => route.proxyDenied).map((route) => route.path),
+  // Pre-cleanup Runtime builds can still expose these retired registry writers.
+  "/projects/fleet",
+  "/projects/upsert",
+];
+
+/** True when a path enters the authenticated Runtime/registry dispatcher. */
+export function isTermhostProxyPath(path: string): boolean {
+  return TERMHOST_PROXY_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(prefix + "/"),
+  );
+}
+
+/** True when a path is on the Bridge-native deny list (exact match). */
+export function isTermhostProxyDenied(path: string): boolean {
+  return TERMHOST_PROXY_DENIED_PATHS.includes(path);
+}
+
+/** Allowed methods for CORS preflight, derived from `BRIDGE_NATIVE_ROUTES`. */
+export function allowedMethodsFor(path: string): string {
+  const exact = BRIDGE_NATIVE_ROUTES.find((route) => route.pattern ? route.pattern.test(path) : route.path === path);
+  if (exact) return exact.methods.join(", ");
+  const prefix = BRIDGE_NATIVE_ROUTES.find(
+    (route) => route.prefix && path.startsWith(route.path + "/"),
+  );
+  if (prefix) return prefix.methods.join(", ");
+  return "GET, POST";
+}
+
+/**
+ * Paths the SPA fallback must never shadow: every native Bridge API route (and
+ * subpaths under any native API namespace), plus every termhost-proxied prefix.
+ */
+export function isBridgeApiPath(path: string): boolean {
+  if (path === "/project-chat" || path.startsWith("/project-chat/")) return true;
+  for (const route of BRIDGE_NATIVE_ROUTES) {
+    if (path === route.path || path.startsWith(route.path + "/")) {
+      return true;
+    }
+  }
+  return isTermhostProxyPath(path);
+}

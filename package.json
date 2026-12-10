@@ -1,0 +1,11 @@
+{
+  "name": "meridian",
+  "private": true,
+  "version": "0.2.0",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build",
+    "gate": "node scripts/gate.mjs"
+  }
+}

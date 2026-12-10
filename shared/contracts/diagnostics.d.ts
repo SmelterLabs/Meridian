@@ -1,0 +1,116 @@
+/** One side's build identity. Missing identity nulls its fields and marks the side unstamped. */
+export interface DiagnosticsBuildEntry {
+  readonly version: string | null;
+  readonly sha: string | null;
+  readonly date: string | null;
+  readonly dirty: boolean | null;
+  readonly source: "stamped" | "unstamped" | "invalid";
+}
+
+export type DiagnosticsHealthState = "ok" | "unreachable" | "mismatch" | "unknown";
+
+/** One endpoint probe reading. An unreadable probe is `unknown`, never a guess. */
+export interface DiagnosticsHealthEntry {
+  readonly state: DiagnosticsHealthState;
+  readonly checkedAt: string | null;
+  readonly detail: string | null;
+}
+
+export type DiagnosticsFreshnessState = "ok" | "stale" | "unknown";
+
+/** Last activity refresh. The caller judges staleness; the assembler only normalizes. */
+export interface DiagnosticsFreshness {
+  readonly lastActivityRefreshAt: string | null;
+  readonly state: DiagnosticsFreshnessState;
+}
+
+/** Last recorded error. Null means none recorded, not "checked and clean". */
+export interface DiagnosticsLastError {
+  readonly at: string;
+  readonly kind: string;
+  readonly message: string;
+}
+
+/** No last-error input was supplied at all — distinct from "none recorded". */
+export interface DiagnosticsLastErrorUnknown {
+  readonly state: "unknown";
+  readonly reason: string;
+}
+
+/** Replay recovery state. Counts are null — never zero-filled — when unknown. */
+export interface DiagnosticsLifecycle {
+  readonly replayResyncCount: number | null;
+  readonly lastResyncAt: string | null;
+  readonly lastError: DiagnosticsLastError | DiagnosticsLastErrorUnknown | null;
+}
+
+/** A source the report could not evaluate, or a finding such as a build mismatch. */
+export interface DiagnosticsUnsupportedEntry {
+  readonly source: string;
+  readonly reason: string;
+}
+
+/**
+ * GET /diagnostics response: read-only support snapshot, facts never
+ * actions. `unsupported` carries every gap and finding behind the numbers.
+ */
+export interface DiagnosticsResponse {
+  readonly schema: "meridian-diagnostics/v1";
+  readonly build: {
+    readonly ui: DiagnosticsBuildEntry;
+    readonly bridge: DiagnosticsBuildEntry;
+    readonly runtime: DiagnosticsBuildEntry;
+  };
+  readonly health: {
+    readonly bridgeHttp: DiagnosticsHealthEntry;
+    readonly runtimeHttp: DiagnosticsHealthEntry;
+    readonly runtimeWs: DiagnosticsHealthEntry;
+  };
+  readonly freshness: DiagnosticsFreshness;
+  readonly lifecycle: DiagnosticsLifecycle;
+  readonly unsupported: readonly DiagnosticsUnsupportedEntry[];
+  readonly generatedAt: string;
+}
+
+/** Per-project task-home disk usage summary under `<taskHome>/<projectKey>`. */
+export interface TaskDiskProjectEntry {
+  readonly projectKey: string;
+  readonly copyCount: number;
+  readonly bytes: number;
+}
+
+/** Capacity and utilization for the drive holding `MERIDIAN_TASK_HOME`. */
+export interface TaskDiskDriveInfo {
+  readonly path: string;
+  readonly totalBytes: number;
+  readonly freeBytes: number;
+  readonly usedBytes: number;
+  readonly usedPercent: number;
+}
+
+/** GET /diagnostics/task-disk response. */
+export interface TaskDiskResponse {
+  readonly taskHome: string;
+  readonly projects: readonly TaskDiskProjectEntry[];
+  readonly totalTaskBytes: number;
+  readonly totalCopies: number;
+  readonly drive: TaskDiskDriveInfo | null;
+  /** True when the drive holding `taskHome` is at or above `warningThresholdPercent` (80%). */
+  readonly warning: boolean;
+  readonly warningThresholdPercent: number;
+  readonly measuredAt: string;
+  /** ISO timestamp of the last completed per-project directory scan, or null before the first scan finishes. */
+  readonly projectsMeasuredAt: string | null;
+  readonly refreshing: boolean;
+}
+
+/** POST /diagnostics/sweep-tasks response. */
+export interface TaskSweepResponse {
+  readonly ok: true;
+  readonly sweptTasks: number;
+  readonly prunedDirs: number;
+  readonly reclaimedBytes: number;
+  readonly skippedInUse: number;
+  readonly skippedActive: number;
+  readonly errors: readonly string[];
+}

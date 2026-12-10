@@ -1,0 +1,142 @@
+import type { TaskReviewSummary } from "./review.js";
+
+/** Same-origin, bearer-authenticated /project-chat API. Project is the registry key, never a client path. */
+export interface ProjectChatAttachment {
+  name: string;
+  mediaType: string;
+  base64: string;
+}
+export interface ProjectChatFileRef {
+  name: string;
+  mediaType: string;
+}
+export interface ProjectChatSend {
+  project: string;
+  text: string;
+  attachments: ProjectChatAttachment[];
+}
+export interface ProjectChatModel { id: string; label: string }
+export interface ProjectChatPermission {
+  id: string;
+  title: string;
+  options: { id: string; label: string; kind: string }[];
+}
+/** A tool row is one tool call in place in the transcript: `title` is the call, `text` its command,
+ *  output or file diff, `status` is running, completed, failed, or interrupted. */
+export interface ProjectChatMessage {
+  id: string;
+  /** `notice` is a line Meridian itself adds to a transcript (e.g. a task's changes were committed, the model was switched, or Bridge restarted mid-turn); `status: "failed"` reports a failure, `status: "model"` marks a model switch, and `status: "interrupted"` marks a turn interrupted by a Bridge restart. */
+  role: "user" | "assistant" | "tool" | "notice";
+  text: string;
+  title?: string;
+  status?: string;
+  /** Model id (`<provider>:<modelId>`) that produced an assistant message or was switched to in a model-switch notice. */
+  model?: string;
+  images?: ProjectChatAttachment[];
+  files?: ProjectChatFileRef[];
+}
+/** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream. */
+export type ProjectChatEvent =
+  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
+  | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
+  | { type: "model"; model: string }
+  | { type: "title"; title: string }
+  | { type: "turn"; turnId: string; state: "running" | "interrupting" | "finished" | "interrupted" | "failed" }
+  | { type: "permission"; permission: ProjectChatPermission | null }
+  | { type: "error"; message: string };
+/** POST /project-chat/send starts a turn. During a running turn it hands the text to that turn at once
+ *  (Hermes steering): the agent sees it after its current step and keeps working. Text only then;
+ *  attachments wait for the turn to end (409). All mutations respond JSON {ok:true} on acceptance. */
+export interface ProjectChatInterrupt { project: string; turnId: string }
+export interface ProjectChatPermissionChoice { project: string; id: string; optionId: string | null }
+export interface ProjectChatModelChoice { project: string; model: string }
+/** A task's pull request. `conflicted` is set when GitHub reports it cannot merge into its base (a refused
+ *  merge, or `mergeable: CONFLICTING`); a push to it or a clean merge clears it. `mergeError` is the last refusal. */
+export interface ProjectChatPullRequest {
+  number: number;
+  url: string;
+  state: "open" | "merged" | "closed";
+  base?: string;
+  conflicted?: boolean;
+  mergeError?: string;
+}
+export type ProjectChatSessionKind = "task" | "project-chat";
+/** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
+export interface ProjectChatSessionSummary {
+  id: string;
+  title: string;
+  model: string;
+  provider: string;
+  /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
+  kind?: ProjectChatSessionKind;
+  branch: string | null;
+  folder: string | null;
+  running: boolean;
+  /** True while Ship & Merge (`openPr` with `merge: true`) or `landMergedTask` is actively running for this task. */
+  merging?: boolean;
+  /** True while this session's active turn is paused waiting for a user permission/approval response. */
+  needsAttention?: boolean;
+  /** Commits on the task's branch since it started; 0 for the project chat. */
+  commits: number;
+  pr: ProjectChatPullRequest | null;
+  /** Its pull request was merged and its copy and branch are deleted: only the conversation is left. */
+  landed: boolean;
+  /** Marked done by the person. `false` on newly landed tasks until checked off; `undefined` on legacy landed rows (treated as done). */
+  done?: boolean;
+  /** True for a lightweight draft task saved in the sidebar with no worktree, branch, or CLI process yet. */
+  draft?: boolean;
+  /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
+  draftPrompt?: string;
+  messageCount?: number;
+  /** ID of the latest assistant message in this session's transcript, used by the UI to detect new unread replies. */
+  lastAssistantMessageId?: string | null;
+  /** Model id (`<provider>:<modelId>`) that authored the task's latest committed changes. */
+  lastCommitModel?: string | null;
+  /** Compact summary of the task's latest automated PR review, when one exists. */
+  latestReview?: TaskReviewSummary | null;
+  /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
+  cleanupError?: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+/** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
+ *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
+ *  turn in which the task's CLI merges its base and resolves the conflicts. */
+export interface ProjectChatPrAction { project: string; session: string; merge?: boolean; resolveConflicts?: boolean }
+/** Live progress while a conflict-resolution turn is running for a task. */
+export interface ProjectChatConflictResolution {
+  active: boolean;
+  step: string;
+  remainingFiles: string[];
+}
+/** Read-only snapshot returned by GET /project-chat/status for the right-side Details drawer. */
+export interface ProjectChatStatus {
+  project: {
+    key: string;
+    folder: string;
+    branch: string | null;
+    uncommitted: string[];
+    uncommittedCount: number;
+    leftBehind: string[];
+  };
+  task: {
+    id: string;
+    title: string;
+    branch: string | null;
+    folder: string | null;
+    landed: boolean;
+    pr: ProjectChatPullRequest | null;
+    commits: Array<{ sha: string; subject: string }>;
+    changedFiles: Array<{ status: string; path: string }>;
+    uncommitted: string[];
+    /** Commits `origin/<base>` is ahead of the task branch (`HEAD..origin/<base>`). */
+    behindCount?: number;
+    /** Exact conflicting file paths when the PR has merge conflicts or a merge conflict is active. */
+    conflictingFiles?: string[];
+    /** Populated while a conflict-resolution turn is running for this task. */
+    resolvingConflicts?: ProjectChatConflictResolution | null;
+    /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
+    cleanupError?: string | null;
+  } | null;
+}
+/** POST /project-chat/new takes { project }, followed by a fresh snapshot on the open stream. */

@@ -1,0 +1,937 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import type { ProjectChatPermission } from "../../../../shared/contracts/project-chat.js";
+import {
+  JsonRpcStdio, fields, limitedString, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
+} from "./acp.js";
+
+/** Every Meridian CLI can chat (the maintainer, 2026-12-05): Claude over stream-json, Codex over app-server,
+ *  and the other four over the Agent Client Protocol (`agy acp`, `grok agent stdio`, `opencode acp`, `muse acp`). */
+export type ChatProvider = "claude" | "codex" | "antigravity" | "grok" | "opencode" | "muse";
+export const CHAT_PROVIDERS: readonly ChatProvider[] = ["claude", "codex", "antigravity", "grok", "opencode", "muse"];
+export type AcpProvider = Exclude<ChatProvider, "claude" | "codex">;
+
+export function isChatProvider(value: string): value is ChatProvider {
+  return (CHAT_PROVIDERS as readonly string[]).includes(value);
+}
+
+export interface PreparedAttachment {
+  name: string;
+  mediaType: string;
+  base64: string;
+  /** Temp file on disk when the driver needs a path (non-image files, or Codex localImage). */
+  path?: string | undefined;
+}
+
+export interface ChatDriverCallbacks {
+  onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
+  onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
+  onPermission(req: {
+    title: string;
+    toolId?: string | undefined;
+    toolKind?: string | undefined;
+    command?: string | undefined;
+    options: ProjectChatPermission["options"];
+    respond: (optionId: string | null) => void;
+  }): void;
+  onSessionId(sessionId: string): void;
+  onClose(reason?: string | undefined): void;
+}
+
+export interface ChatDriver {
+  readonly provider: ChatProvider;
+  readonly exited: Promise<void>;
+  /** `cut-short`: the CLI did not say the model ended the reply itself (it ran out of tokens or requests, it
+   *  refused, or it gave no reason at all). A chat shows such a reply like any other; nothing is published from it. */
+  send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short">;
+  steer(text: string): Promise<void>;
+  cancel(): void;
+  setModel(modelId: string): Promise<void>;
+  close(): void;
+}
+
+export interface ChatSpawnRequest {
+  provider: ChatProvider;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  modelId: string;
+  resumeId?: string | undefined;
+  readOnly?: boolean | undefined;
+}
+
+export type ChatSpawnFn = (req: ChatSpawnRequest) => ChildProcessWithoutNullStreams;
+
+export function parseProviderModel(fullId: string): { provider: ChatProvider; modelId: string } | null {
+  const colon = fullId.indexOf(":");
+  if (colon <= 0) return null;
+  const provider = fullId.slice(0, colon);
+  const modelId = fullId.slice(colon + 1);
+  if (!isChatProvider(provider) || !modelId) return null;
+  return { provider, modelId };
+}
+
+export function defaultSpawnCli(req: ChatSpawnRequest): ChildProcessWithoutNullStreams {
+  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly);
+  if (req.provider === "codex") return spawnCodex(req.cwd, req.env);
+  return spawnAcp(req.provider, req.cwd, req.env);
+}
+
+const FRAME_BYTES = 12 * 1024 * 1024;
+const PROMPT_WAIT_MS = 6 * 60 * 60_000;
+
+function formatToolTitle(name: string, input: Fields): string {
+  const cmd = typeof input.command === "string" ? input.command : typeof input.CommandLine === "string" ? input.CommandLine : "";
+  if (cmd) return `${name}: ${cmd.split(/\r?\n/)[0]!.slice(0, 140)}`;
+  const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "";
+  if (path) return `${name}: ${path}`;
+  const pattern = typeof input.pattern === "string" ? input.pattern : "";
+  if (pattern) return `${name}: ${pattern}`;
+  const role = typeof input.Role === "string" ? input.Role.trim()
+    : typeof input.subagent_type === "string" ? input.subagent_type.trim()
+      : typeof input.name === "string" ? input.name.trim()
+        : "";
+  const desc = typeof input.description === "string" ? input.description.trim()
+    : typeof input.Prompt === "string" ? input.Prompt.trim()
+      : typeof input.prompt === "string" ? input.prompt.trim()
+        : "";
+  if (role && desc) return `${name}: ${role} — ${desc.split(/\r?\n/)[0]!.slice(0, 120)}`;
+  if (role) return `${name}: ${role.split(/\r?\n/)[0]!.slice(0, 140)}`;
+  if (desc) return `${name}: ${desc.split(/\r?\n/)[0]!.slice(0, 140)}`;
+  return name;
+}
+
+function extractTextContent(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  const parts: string[] = [];
+  for (const item of value.slice(0, 32)) {
+    const obj = fields(item);
+    if (obj?.type === "text" && typeof obj.text === "string") parts.push(obj.text);
+  }
+  return parts.join("\n");
+}
+
+function cleanCodexShellCommand(command: string): string {
+  // Codex wraps shell commands in `"...bash.exe" -lc "..."` on Windows; show the inner command when present.
+  const match = command.match(/(?:bash(?:\.exe)?|cmd(?:\.exe)?|powershell(?:\.exe)?)"?\s+(?:-lc|-c|\/c)\s+([\s\S]+)$/i);
+  if (!match) return command;
+  const inner = match[1]!.trim();
+  if ((inner.startsWith("\"") && inner.endsWith("\"")) || (inner.startsWith("'") && inner.endsWith("'"))) {
+    return inner.slice(1, -1).replace(/\"/g, "\"");
+  }
+  return inner;
+}
+
+const CODEX_900K_WINDOW = 872_000;
+
+/** Meridian's `-900k` Codex suffix is a launch config flag, never a provider model id (see runtime/src/harness/codex.rs). */
+function resolveCodexModel(modelId: string): { model: string; extended: boolean } {
+  const extended = /-900k$/i.test(modelId);
+  return { model: extended ? modelId.replace(/-900k$/i, "") : modelId, extended };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Claude Code (stream-json bidirectional NDJSON)                     */
+/* ------------------------------------------------------------------ */
+
+export class ClaudeDriver implements ChatDriver {
+  readonly provider = "claude" as const;
+  readonly exited: Promise<void>;
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private childClosed: Promise<void> | undefined;
+  private readonly pendingKills = new Set<Promise<void>>();
+  private closed = false;
+  private sessionId: string | undefined;
+  private modelId: string;
+  private currentTurn: { resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
+  private currentReplyKey = "";
+  private streamedReplies = new Set<string>();
+  private resolveExited!: () => void;
+
+  constructor(
+    private readonly cwd: string,
+    private readonly env: NodeJS.ProcessEnv,
+    modelId: string,
+    resumeId: string | undefined,
+    private readonly spawnCli: ChatSpawnFn,
+    private readonly cb: ChatDriverCallbacks,
+    private readonly readOnly?: boolean,
+  ) {
+    this.modelId = modelId;
+    this.sessionId = resumeId;
+    this.exited = new Promise((resolve) => { this.resolveExited = resolve; });
+  }
+
+  private ensureChild(): ChildProcessWithoutNullStreams {
+    if (this.closed) throw new Error("Claude chat is closed.");
+    if (this.child) return this.child;
+    const child = this.spawnCli({
+      provider: "claude",
+      cwd: this.cwd,
+      env: this.env,
+      modelId: this.modelId,
+      resumeId: this.sessionId,
+      ...(this.readOnly !== undefined ? { readOnly: this.readOnly } : {}),
+    });
+    this.child = child;
+    const childClosed = new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      child.once("close", finish);
+      child.once("error", () => { if (child.pid === undefined) finish(); });
+    });
+    this.childClosed = childClosed;
+    let fragments: Buffer[] = [];
+    let frameBytes = 0;
+    const handleExit = () => {
+      if (this.child !== child) return;
+      this.child = null;
+      this.childClosed = undefined;
+      if (this.currentTurn) {
+        const turn = this.currentTurn;
+        this.currentTurn = null;
+        turn.reject(new Error("Claude process exited during turn."));
+      }
+      if (!this.closed) {
+        this.closed = true;
+        this.cb.onClose("Claude connection closed.");
+        void Promise.allSettled([...this.pendingKills]).finally(() => this.resolveExited());
+      }
+    };
+    child.once("error", handleExit);
+    child.once("close", handleExit);
+    child.stdin.on("error", () => this.killChild(child, childClosed));
+    child.stderr.on("error", () => {});
+    child.stderr.resume();
+    child.stdout.on("data", (chunk: Buffer) => {
+      let start = 0;
+      while (this.child === child && start < chunk.length) {
+        const newline = chunk.indexOf(10, start);
+        const end = newline === -1 ? chunk.length : newline;
+        frameBytes += end - start;
+        if (frameBytes > FRAME_BYTES) { this.killChild(child, childClosed); return; }
+        if (end > start) fragments.push(chunk.subarray(start, end));
+        if (newline === -1) return;
+        const line = Buffer.concat(fragments, frameBytes).toString("utf8").trim();
+        fragments = [];
+        frameBytes = 0;
+        start = end + 1;
+        if (!line.startsWith("{")) continue;
+        let frame: Fields | undefined;
+        try { frame = fields(JSON.parse(line)); } catch { continue; }
+        if (frame) this.onFrame(child, frame);
+      }
+    });
+    return child;
+  }
+
+  private killChild(child: ChildProcessWithoutNullStreams, childClosed?: Promise<void>): Promise<void> {
+    const done = terminateChildProcess(child, childClosed);
+    this.pendingKills.add(done);
+    void done.finally(() => this.pendingKills.delete(done));
+    return done;
+  }
+
+  private write(child: ChildProcessWithoutNullStreams, frame: Fields): void {
+    if (this.child !== child || !child.stdin.writable) return;
+    child.stdin.write(JSON.stringify(frame) + "\n");
+  }
+
+  private onFrame(child: ChildProcessWithoutNullStreams, frame: Fields): void {
+    const type = frame.type;
+    if (type === "system" && frame.subtype === "init" && limitedString(frame.session_id, 256)) {
+      this.sessionId = frame.session_id;
+      this.cb.onSessionId(frame.session_id);
+      return;
+    }
+    if (type === "stream_event") {
+      const event = fields(frame.event);
+      if (!event) return;
+      if (event.type === "message_start") {
+        const msg = fields(event.message);
+        this.currentReplyKey = limitedString(msg?.id, 256) ? msg.id : randomUUID();
+        return;
+      }
+      if (event.type === "content_block_start") {
+        const block = fields(event.content_block);
+        if (block?.type === "tool_use" && limitedString(block.id, 256) && limitedString(block.name, 256)) {
+          this.cb.onToolCall(block.id, block.name, "running", "");
+        }
+        return;
+      }
+      if (event.type === "content_block_delta") {
+        const delta = fields(event.delta);
+        if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
+          const key = limitedString(frame.api_message_id, 256) ? frame.api_message_id : (this.currentReplyKey || randomUUID());
+          this.currentReplyKey = key;
+          this.streamedReplies.add(key);
+          this.cb.onMessageDelta(key, delta.text, "append");
+        }
+      }
+      return;
+    }
+    if (type === "assistant") {
+      const msg = fields(frame.message);
+      const content = Array.isArray(msg?.content) ? msg.content : [];
+      const msgId = limitedString(msg?.id, 256) ? msg.id : randomUUID();
+      for (const raw of content) {
+        const block = fields(raw);
+        if (!block) continue;
+        if (block.type === "tool_use" && limitedString(block.id, 256) && limitedString(block.name, 256)) {
+          const input = fields(block.input) ?? {};
+          const title = formatToolTitle(block.name, input);
+          const start = block.name === "Bash" && typeof input.command === "string"
+            ? `$ ${input.command}`
+            : typeof input.prompt === "string" && (block.name === "Agent" || block.name === "Task")
+              ? input.prompt
+              : "";
+          const isEdit = block.name === "Edit" || block.name === "Write" || block.name === "MultiEdit";
+          const editPath = isEdit && limitedString(input.file_path, 4096) ? input.file_path : undefined;
+          this.cb.onToolCall(block.id, title, "running", start, { editPath });
+        } else if (block.type === "text" && typeof block.text === "string" && block.text && !this.streamedReplies.has(msgId)) {
+          this.cb.onMessageDelta(msgId, block.text, "replace");
+        }
+      }
+      return;
+    }
+    if (type === "user") {
+      const msg = fields(frame.message);
+      const content = Array.isArray(msg?.content) ? msg.content : [];
+      for (const raw of content) {
+        const block = fields(raw);
+        if (block?.type === "tool_result" && limitedString(block.tool_use_id, 256)) {
+          const text = extractTextContent(block.content);
+          this.cb.onToolCall(block.tool_use_id, "", block.is_error ? "failed" : "completed", text);
+        }
+      }
+      return;
+    }
+    if (type === "control_request" && limitedString(frame.request_id, 256)) {
+      const requestId = frame.request_id;
+      const req = fields(frame.request);
+      if (req?.subtype === "can_use_tool") {
+        const toolName = limitedString(req.tool_name, 256) ? req.tool_name : "Tool";
+        const input = fields(req.input) ?? {};
+        const title = formatToolTitle(toolName, input);
+        const command = typeof input.command === "string"
+          ? input.command
+          : typeof input.CommandLine === "string"
+            ? input.CommandLine
+            : undefined;
+        const toolKind = /^(?:Write|Edit|MultiEdit|NotebookEdit|DeleteFile|FileWrite|FileEdit)$/i.test(toolName)
+          ? "edit"
+          : /^(?:ExitPlanMode|exit_plan_mode)$/i.test(toolName)
+            ? "switch_mode"
+            : undefined;
+        this.cb.onPermission({
+          title,
+          toolKind,
+          command,
+          options: [
+            { id: "allow", label: "Allow once", kind: "allow_once" },
+            { id: "deny", label: "Deny", kind: "reject_once" },
+          ],
+          respond: (optionId) => {
+            const response = optionId === "allow"
+              ? { behavior: "allow", updatedInput: input }
+              : { behavior: "deny", message: "Denied by user." };
+            this.write(child, { type: "control_response", response: { subtype: "success", request_id: requestId, response } });
+          },
+        });
+      } else {
+        this.write(child, { type: "control_response", response: { subtype: "error", request_id: requestId, error: "Unsupported control request." } });
+      }
+      return;
+    }
+    if (type === "result") {
+      if (limitedString(frame.session_id, 256)) {
+        this.sessionId = frame.session_id;
+        this.cb.onSessionId(frame.session_id);
+      }
+      const turn = this.currentTurn;
+      this.currentTurn = null;
+      this.streamedReplies.clear();
+      if (turn) {
+        if (frame.is_error === true && !turn.interrupted) {
+          const message = typeof frame.result === "string" && frame.result ? frame.result : "Claude turn failed.";
+          turn.reject(new Error(message));
+        } else {
+          turn.resolve(turn.interrupted ? "interrupted" : "finished");
+        }
+      }
+    }
+  }
+
+  async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted"> {
+    const child = this.ensureChild();
+    let content: unknown = text;
+    if (attachments.length) {
+      const blocks: Fields[] = [];
+      if (text) blocks.push({ type: "text", text });
+      for (const att of attachments) {
+        if (att.mediaType.startsWith("image/")) {
+          blocks.push({ type: "image", source: { type: "base64", media_type: att.mediaType, data: att.base64 } });
+        } else if (att.path) {
+          blocks.push({ type: "text", text: `Attached file "${att.name}" (${att.mediaType}): ${att.path}` });
+        }
+      }
+      content = blocks;
+    }
+    return new Promise((resolve, reject) => {
+      this.currentTurn = { resolve, reject, interrupted: false };
+      this.write(child, { type: "user", message: { role: "user", content } });
+    });
+  }
+
+  async steer(text: string): Promise<void> {
+    if (!this.child || !this.currentTurn) throw new Error("No active Claude turn.");
+    this.write(this.child, { type: "user", message: { role: "user", content: text } });
+  }
+
+  cancel(): void {
+    if (!this.child || !this.currentTurn) return;
+    this.currentTurn.interrupted = true;
+    this.write(this.child, {
+      type: "control_request",
+      request_id: randomUUID(),
+      request: { subtype: "interrupt" },
+    });
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    this.modelId = modelId;
+    // Restart idle child so the next turn launches with --model <modelId> --resume <sessionId>.
+    const old = this.child;
+    const oldClosed = this.childClosed;
+    if (old) {
+      this.child = null;
+      this.childClosed = undefined;
+      void this.killChild(old, oldClosed);
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    const old = this.child;
+    const oldClosed = this.childClosed;
+    this.child = null;
+    this.childClosed = undefined;
+    if (this.currentTurn) {
+      const turn = this.currentTurn;
+      this.currentTurn = null;
+      turn.reject(new Error("Claude chat closed."));
+    }
+    if (old) {
+      this.killChild(old, oldClosed);
+    }
+    // Exited means every spawned process tree is gone: Windows keeps its working folder locked until then.
+    void Promise.allSettled([...this.pendingKills]).finally(() => this.resolveExited());
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Codex (codex app-server --stdio JSON-RPC 2.0)                      */
+/* ------------------------------------------------------------------ */
+
+export class CodexDriver implements ChatDriver {
+  readonly provider = "codex" as const;
+  readonly exited: Promise<void>;
+  private readonly rpc: JsonRpcStdio;
+  private readonly cwd: string;
+  private threadId = "";
+  private modelId: string;
+  private extended: boolean;
+  private activeTurn: { turnId: string; resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
+  private streamedReplies = new Set<string>();
+
+  private constructor(
+    child: ChildProcessWithoutNullStreams,
+    cwd: string,
+    modelId: string,
+    private readonly cb: ChatDriverCallbacks,
+  ) {
+    this.cwd = cwd;
+    this.modelId = modelId;
+    this.extended = resolveCodexModel(modelId).extended;
+    this.rpc = new JsonRpcStdio(
+      child,
+      (method, params) => this.onNotification(method, params),
+      (id, method, params) => this.onRequest(id, method, params),
+      () => {
+        if (this.activeTurn) {
+          const turn = this.activeTurn;
+          this.activeTurn = null;
+          turn.reject(new Error("Codex connection closed."));
+        }
+        this.cb.onClose("Codex connection closed.");
+      },
+    );
+    this.exited = this.rpc.exited;
+  }
+
+  static async create(
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    modelId: string,
+    resumeId: string | undefined,
+    spawnCli: ChatSpawnFn,
+    cb: ChatDriverCallbacks,
+    readOnly?: boolean,
+  ): Promise<CodexDriver> {
+    const child = spawnCli({
+      provider: "codex",
+      cwd,
+      env,
+      modelId,
+      resumeId,
+      ...(readOnly !== undefined ? { readOnly } : {}),
+    });
+    const driver = new CodexDriver(child, cwd, modelId, cb);
+    try {
+      await driver.rpc.request("initialize", {
+        clientInfo: { name: "meridian", version: "0.1.0" },
+        capabilities: { experimentalApi: true },
+      });
+      driver.rpc.notify("initialized", {});
+      const resolved = resolveCodexModel(modelId);
+      const threadBase: Fields = {
+        cwd,
+        approvalPolicy: "on-request",
+        sandbox: "danger-full-access",
+        model: resolved.model,
+        ...(resolved.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
+      };
+      let threadRes: Fields | undefined;
+      if (resumeId) {
+        try {
+          threadRes = fields(await driver.rpc.request("thread/resume", { threadId: resumeId, ...threadBase }));
+        } catch {
+          threadRes = undefined;
+        }
+      }
+      if (!threadRes) {
+        threadRes = fields(await driver.rpc.request("thread/start", threadBase));
+      }
+      const thread = fields(threadRes?.thread);
+      if (!limitedString(thread?.id, 256)) throw new Error("Codex did not return a thread id.");
+      driver.threadId = thread.id;
+      cb.onSessionId(thread.id);
+      return driver;
+    } catch (error) {
+      driver.close();
+      await driver.exited.catch(() => {});
+      throw error;
+    }
+  }
+
+  private onNotification(method: string, params: Fields): void {
+    if (method === "item/agentMessage/delta") {
+      if (limitedString(params.itemId, 256) && typeof params.delta === "string" && params.delta) {
+        this.streamedReplies.add(params.itemId);
+        this.cb.onMessageDelta(params.itemId, params.delta, "append");
+      }
+      return;
+    }
+    if (method === "item/commandExecution/outputDelta") {
+      if (limitedString(params.itemId, 256) && typeof params.delta === "string" && params.delta) {
+        this.cb.onToolCall(params.itemId, "", "running", params.delta, { append: true });
+      }
+      return;
+    }
+    if (method === "item/started" || method === "item/completed") {
+      const item = fields(params.item);
+      if (!item || !limitedString(item.id, 256)) return;
+      const done = method === "item/completed";
+      if (item.type === "agentMessage" && done && typeof item.text === "string" && item.text && !this.streamedReplies.has(item.id)) {
+        this.cb.onMessageDelta(item.id, item.text, "replace");
+      } else if (item.type === "commandExecution") {
+        const cmd = typeof item.command === "string" ? cleanCodexShellCommand(item.command) : "command";
+        const title = `shell: ${cmd.split(/\r?\n/)[0]!.slice(0, 140)}`;
+        if (!done) {
+          this.cb.onToolCall(item.id, title, "running", `$ ${cmd}`);
+        } else {
+          const status = item.status === "failed" || item.status === "declined" ? "failed" : "completed";
+          const exit = typeof item.exitCode === "number" && item.exitCode !== 0 ? `\n[exit ${item.exitCode}]` : "";
+          const out = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "";
+          this.cb.onToolCall(item.id, title, status, `$ ${cmd}${out ? "\n" + out.trimEnd() : ""}${exit}`);
+        }
+      } else if (item.type === "fileChange") {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        const paths = changes.map((c) => fields(c)?.path).filter((p): p is string => typeof p === "string");
+        const title = paths.length ? `edit: ${paths.join(", ").slice(0, 140)}` : "edit files";
+        const diffs = changes.map((c) => fields(c)?.diff).filter((d): d is string => typeof d === "string").join("\n");
+        const status = !done ? "running" : (item.status === "failed" || item.status === "declined" ? "failed" : "completed");
+        this.cb.onToolCall(item.id, title, status, diffs);
+      } else if (item.type === "mcpToolCall") {
+        const title = `${typeof item.server === "string" ? item.server : "mcp"}: ${typeof item.tool === "string" ? item.tool : "call"}`;
+        const status = !done ? "running" : (item.status === "failed" ? "failed" : "completed");
+        this.cb.onToolCall(item.id, title, status, "");
+      }
+      return;
+    }
+    if (method === "turn/completed") {
+      const turnObj = fields(params.turn);
+      const turn = this.activeTurn;
+      if (!turn) return;
+      this.activeTurn = null;
+      this.streamedReplies.clear();
+      const status = turnObj?.status;
+      if (status === "failed" && !turn.interrupted) {
+        const errObj = fields(turnObj?.error);
+        const message = typeof errObj?.message === "string" && errObj.message ? errObj.message : "Codex turn failed.";
+        turn.reject(new Error(message));
+        return;
+      }
+      turn.resolve(turn.interrupted || status === "interrupted" ? "interrupted" : "finished");
+    }
+  }
+
+  private onRequest(id: number | string, method: string, params: Fields): void {
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+      const isCmd = method === "item/commandExecution/requestApproval";
+      const cmd = typeof params.command === "string" ? cleanCodexShellCommand(params.command) : "";
+      const reason = typeof params.reason === "string" ? params.reason : "";
+      const title = isCmd ? (cmd ? `Run: ${cmd.slice(0, 200)}` : reason || "Approve command") : (reason || "Approve file edit");
+      const toolId = limitedString(params.itemId, 256) ? params.itemId : undefined;
+      const toolKind = isCmd ? "execute" : "edit";
+      this.cb.onPermission({
+        title,
+        toolId,
+        toolKind,
+        command: isCmd && cmd ? cmd : undefined,
+        options: [
+          { id: "accept", label: "Allow once", kind: "allow_once" },
+          { id: "acceptForSession", label: "Allow for session", kind: "allow_always" },
+          { id: "decline", label: "Deny", kind: "reject_once" },
+        ],
+        respond: (optionId) => {
+          this.rpc.respond(id, { decision: optionId ?? "cancel" });
+        },
+      });
+      return;
+    }
+    this.rpc.respondError(id, -32601, "Unsupported Codex callback.");
+  }
+
+  async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted"> {
+    const input: Fields[] = [];
+    if (text) input.push({ type: "text", text });
+    for (const att of attachments) {
+      if (att.mediaType.startsWith("image/") && att.path) {
+        input.push({ type: "localImage", path: att.path });
+      } else if (att.path) {
+        input.push({ type: "text", text: `Attached file "${att.name}" (${att.mediaType}): ${att.path}` });
+      }
+    }
+    const done = new Promise<"finished" | "interrupted">((resolve, reject) => {
+      this.activeTurn = { turnId: "", resolve, reject, interrupted: false };
+    });
+    const resolved = resolveCodexModel(this.modelId);
+    const res = fields(await this.rpc.request("turn/start", {
+      threadId: this.threadId, input, model: resolved.model,
+    }));
+    const turnObj = fields(res?.turn);
+    if (this.activeTurn && limitedString(turnObj?.id, 256)) {
+      this.activeTurn.turnId = turnObj.id;
+      if (this.activeTurn.interrupted) {
+        void this.rpc.request("turn/interrupt", {
+          threadId: this.threadId,
+          turnId: turnObj.id,
+        }).catch(() => {});
+      }
+    }
+    return done;
+  }
+
+  async steer(text: string): Promise<void> {
+    if (!this.activeTurn?.turnId) throw new Error("No active Codex turn.");
+    await this.rpc.request("turn/steer", {
+      threadId: this.threadId,
+      expectedTurnId: this.activeTurn.turnId,
+      input: [{ type: "text", text }],
+    });
+  }
+
+  cancel(): void {
+    if (!this.activeTurn) return;
+    this.activeTurn.interrupted = true;
+    if (!this.activeTurn.turnId) return;
+    void this.rpc.request("turn/interrupt", {
+      threadId: this.threadId,
+      turnId: this.activeTurn.turnId,
+    }).catch(() => {});
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    const next = resolveCodexModel(modelId);
+    const windowChanged = next.extended !== this.extended;
+    this.modelId = modelId;
+    this.extended = next.extended;
+    if (windowChanged && this.threadId) {
+      await this.rpc.request("thread/resume", {
+        threadId: this.threadId,
+        cwd: this.cwd,
+        approvalPolicy: "on-request",
+        sandbox: "danger-full-access",
+        model: next.model,
+        ...(next.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
+      }).catch(() => {});
+    }
+  }
+
+  close(): void {
+    this.rpc.close();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Agent Client Protocol: Antigravity, Grok, OpenCode, Muse           */
+/* ------------------------------------------------------------------ */
+
+const ACP_LABELS: Record<AcpProvider, string> = {
+  antigravity: "Antigravity", grok: "Grok", opencode: "OpenCode", muse: "Muse",
+};
+/** Each CLI names its "never ask" mode differently; the first one it accepts wins. */
+const ACP_MODES: Record<AcpProvider, readonly string[]> = {
+  antigravity: ["auto"],
+  grok: ["always-approve", "alwaysApprove", "auto", "yolo"],
+  opencode: ["build"],
+  muse: ["allowAll"],
+};
+/** Model ids Meridian keeps only as a label: the CLI chooses its own model (Muse bills the subscription). */
+const ACP_NO_MODEL = new Set(["subscription-default", "default"]);
+
+export class AcpDriver implements ChatDriver {
+  readonly exited: Promise<void>;
+  private readonly rpc: JsonRpcStdio;
+  private sessionId = "";
+  private readonly steers = new Set<Promise<void>>();
+  private replySegment = 0;
+  private replyEmitted = false;
+
+  protected constructor(
+    readonly provider: AcpProvider,
+    child: ChildProcessWithoutNullStreams,
+    private readonly cb: ChatDriverCallbacks,
+  ) {
+    this.rpc = new JsonRpcStdio(
+      child,
+      (method, params) => { if (method === "session/update") this.onUpdate(params); },
+      (id, method, params) => this.onRequest(id, method, params),
+      () => this.cb.onClose(`${ACP_LABELS[provider]} connection closed.`),
+    );
+    this.exited = this.rpc.exited;
+  }
+
+  static async create(
+    provider: AcpProvider,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    modelId: string,
+    resumeId: string | undefined,
+    spawnCli: ChatSpawnFn,
+    cb: ChatDriverCallbacks,
+    readOnly?: boolean,
+  ): Promise<AcpDriver> {
+    const child = spawnCli({
+      provider,
+      cwd,
+      env,
+      modelId,
+      resumeId,
+      ...(readOnly !== undefined ? { readOnly } : {}),
+    });
+    const driver = new AcpDriver(provider, child, cb);
+    try {
+      const init = fields(await driver.rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} }));
+      if (init?.protocolVersion !== 1) throw new Error("Unsupported ACP version.");
+      let sid = "";
+      if (resumeId) {
+        try {
+          await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId });
+          sid = resumeId;
+        } catch {
+          sid = "";
+        }
+      }
+      if (!sid) {
+        const created = fields(await driver.rpc.request("session/new", { cwd, mcpServers: [] }));
+        if (!limitedString(created?.sessionId, 256)) throw new Error(`${ACP_LABELS[provider]} did not return a session id.`);
+        sid = created.sessionId;
+      }
+      driver.sessionId = sid;
+      cb.onSessionId(sid);
+      for (const modeId of ACP_MODES[provider]) {
+        const ok = await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).then(() => true, () => false);
+        if (ok) break;
+      }
+      await driver.setModel(modelId).catch(() => {});
+      return driver;
+    } catch (error) {
+      driver.close();
+      await driver.exited.catch(() => {});
+      throw error;
+    }
+  }
+
+  private advanceReplySegment(): void {
+    if (this.replyEmitted) {
+      this.replySegment++;
+      this.replyEmitted = false;
+    }
+  }
+
+  private onUpdate(params: Fields): void {
+    if (params.sessionId !== this.sessionId) return;
+    const update = fields(params.update);
+    if (!update) return;
+    const kind = update.sessionUpdate;
+    if (kind === "agent_message_chunk") {
+      const content = fields(update.content);
+      if (content?.type === "text" && typeof content.text === "string" && content.text) {
+        const key = limitedString(update.messageId, 256) ? update.messageId : `agy-reply-${this.replySegment}`;
+        this.replyEmitted = true;
+        this.cb.onMessageDelta(key, content.text, "append");
+      }
+      return;
+    }
+    if ((kind === "tool_call" || kind === "tool_call_update") && limitedString(update.toolCallId, 256)) {
+      this.advanceReplySegment();
+      const status = limitedString(update.status, 64) ? (update.status === "in_progress" ? "running" : update.status) : "running";
+      const args = fields(update.args) ?? {};
+      const name = limitedString(update.name, 256) ? update.name : "";
+      const title = limitedString(update.title, 1024)
+        ? update.title
+        : name ? formatToolTitle(name, args) : "";
+      let said = "";
+      if (Array.isArray(update.content)) {
+        for (const value of update.content.slice(0, 32)) {
+          const content = fields(fields(value)?.content);
+          if (content?.type === "text" && typeof content.text === "string") said += (said ? "\n" : "") + content.text;
+        }
+      }
+      if (!said && kind === "tool_call") {
+        if (typeof args.CommandLine === "string") said = `$ ${args.CommandLine}`;
+        else if (typeof args.Prompt === "string") said = args.Prompt;
+      }
+      const location = Array.isArray(update.locations) ? fields(update.locations[0]) : undefined;
+      const editPath = update.kind === "edit" && limitedString(location?.path, 4096) ? location.path : undefined;
+      this.cb.onToolCall(update.toolCallId, title, status, said, { editPath });
+    }
+  }
+
+  private onRequest(id: number | string, method: string, params: Fields): void {
+    // Vendor extension calls (Grok's `_x.ai/...`) are notices that expect an empty answer.
+    if (method.startsWith("_")) {
+      this.rpc.respond(id, null);
+      return;
+    }
+    if (method !== "session/request_permission" || params.sessionId !== this.sessionId) {
+      this.rpc.respondError(id, -32601, "Unsupported ACP callback.");
+      return;
+    }
+    const toolCall = fields(params.toolCall);
+    const options: ProjectChatPermission["options"] = [];
+    if (Array.isArray(params.options) && params.options.length <= 16) {
+      for (const value of params.options) {
+        const option = fields(value);
+        if (!limitedString(option?.optionId, 256) || !limitedString(option?.name, 256) || !limitedString(option?.kind, 64)) continue;
+        options.push({ id: option.optionId, label: option.name, kind: option.kind });
+      }
+    }
+    if (!options.length || !toolCall) {
+      this.rpc.respond(id, { outcome: { outcome: "cancelled" } });
+      return;
+    }
+    const rawInput = fields(toolCall.rawInput) ?? fields(toolCall.args);
+    const command = typeof rawInput?.command === "string"
+      ? rawInput.command
+      : typeof rawInput?.CommandLine === "string"
+        ? rawInput.CommandLine
+        : undefined;
+    this.cb.onPermission({
+      title: typeof toolCall.title === "string" ? toolCall.title.slice(0, 1024) : "Permission requested",
+      toolId: limitedString(toolCall.toolCallId, 256) ? toolCall.toolCallId : undefined,
+      toolKind: limitedString(toolCall.kind, 64) ? toolCall.kind : undefined,
+      command,
+      options,
+      respond: (optionId) => {
+        const outcome = optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId };
+        this.rpc.respond(id, { outcome });
+      },
+    });
+  }
+
+  async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short"> {
+    this.replySegment++;
+    this.replyEmitted = false;
+    const prompt: Fields[] = [];
+    if (text) prompt.push({ type: "text", text });
+    for (const att of attachments) {
+      if (att.mediaType.startsWith("image/")) {
+        prompt.push({ type: "image", mimeType: att.mediaType, data: att.base64 });
+      } else if (att.path) {
+        prompt.push({ type: "resource_link", uri: pathToFileURL(att.path).href, name: att.name, mimeType: att.mediaType });
+      }
+    }
+    const result = fields(await this.rpc.request(
+      "session/prompt",
+      { sessionId: this.sessionId, prompt },
+      PROMPT_WAIT_MS,
+      () => this.advanceReplySegment(),
+    ));
+    while (this.steers.size) await Promise.all(this.steers);
+    if (result?.stopReason === "cancelled") return "interrupted";
+    return result?.stopReason === "end_turn" ? "finished" : "cut-short";
+  }
+
+  async steer(text: string): Promise<void> {
+    const sent = this.rpc.request(
+      "session/prompt",
+      { sessionId: this.sessionId, prompt: [{ type: "text", text }] },
+      PROMPT_WAIT_MS,
+      () => this.advanceReplySegment(),
+    );
+    // `send` waits for this prompt however it ends; a CLI that refuses it tells the caller, which says so in the chat.
+    const settled = sent.then(() => {}, () => {}).finally(() => this.steers.delete(settled));
+    this.steers.add(settled);
+    await sent;
+  }
+
+  cancel(): void {
+    this.rpc.notify("session/cancel", { sessionId: this.sessionId });
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    if (!modelId || ACP_NO_MODEL.has(modelId)) return;
+    const viaModel = await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId })
+      .then(() => true, () => false);
+    if (viaModel) return;
+    // OpenCode exposes its model as a session config option instead.
+    await this.rpc.request("session/set_config_option", { sessionId: this.sessionId, configId: "model", value: modelId });
+  }
+
+  close(): void {
+    this.rpc.close();
+  }
+}
+
+export async function createChatDriver(
+  req: ChatSpawnRequest,
+  spawnCli: ChatSpawnFn,
+  cb: ChatDriverCallbacks,
+): Promise<ChatDriver> {
+  if (req.provider === "claude") {
+    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+  }
+  if (req.provider === "codex") {
+    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+  }
+  return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+}

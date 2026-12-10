@@ -1,0 +1,113 @@
+/* Overlay only. The frame does not pad or resize the terminal, and it does not
+   take pointer events, so scroll, selection, and clicks still hit xterm.
+   Dead-tile chrome in missionControl.css stays at z-index 10, above this. */
+
+.mc-worker-frame,
+.mc-worker-badge {
+  position: absolute;
+  pointer-events: none;
+}
+
+.mc-worker-frame {
+  inset: 0;
+  z-index: 5;
+  border-radius: 2px;
+  --worker-working: #2f6fed;
+  --worker-working-highlight: #ffffff;
+}
+
+.mc-worker-frame--working {
+  box-shadow: inset 0 0 0 3px #2f6fed;
+}
+
+.mc-worker-frame--working::before {
+  content: "";
+  position: absolute;
+  width: 36px;
+  height: 3px;
+  background: #ffffff;
+  box-shadow: 0 0 6px #ffffff;
+  offset-path: inset(0 round 2px);
+  animation: mc-worker-edge-sweep 3s linear infinite;
+}
+
+@keyframes mc-worker-edge-sweep {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+
+.mc-worker-frame--ready {
+  box-shadow: inset 0 0 0 3px var(--ok, #3f7d52);
+}
+
+.mc-worker-frame--needs-input {
+  box-shadow: inset 0 0 0 3px #ca651d;
+}
+
+.mc-worker-frame--fixing { box-shadow: inset 0 0 0 3px #c89b24; }
+.mc-worker-frame--reviewing { box-shadow: inset 0 0 0 3px #8561bc; }
+.mc-worker-frame--unknown { box-shadow: inset 0 0 0 3px #888888; }
+.mc-worker-frame--done { box-shadow: inset 0 0 0 3px var(--ok, #3f7d52); }
+.mc-worker-badge--fixing { background: #f5e8c9; color: #765911; }
+.mc-worker-badge--reviewing { background: #ede6f8; color: #634290; }
+.mc-worker-badge--unknown { background: #eeeeee; color: #555555; }
+.mc-worker-badge--done { background: var(--ok-soft, #e5efe3); color: var(--ok-text, #2f633e); }
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-worker-frame--working::before {
+    animation: none;
+    display: none;
+  }
+  .mc-worker-frame--working {
+    box-shadow: inset 0 0 0 3px #2f6fed;
+  }
+}
+
+.mc-worker-badge {
+  top: 6px;
+  right: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 600 11px/1.3 var(--font, Inter, system-ui, sans-serif);
+}
+
+.mc-worker-badge--working {
+  background: #2f6fed;
+  color: #ffffff;
+}
+
+.mc-worker-badge--ready {
+  background: var(--ok-soft, #e5efe3);
+  color: var(--ok-text, #2f633e);
+}
+
+.mc-worker-badge-check {
+  color: var(--ok, #3f7d52);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.mc-worker-badge--needs-input {
+  background: #fae4d5;
+  color: #8a4012;
+}
+
+/* Header slot. The tab owns the badge so it does not sit on terminal text.
+   `.mc-tab` is the existing tab row; this only overrides the overlay position. */
+.mc-tab .mc-worker-badge {
+  position: static;
+  top: auto;
+  right: auto;
+  flex: 0 0 auto;
+  margin-left: 6px;
+}
+
+.mc-worker-badge-time {
+  font-weight: 500;
+  font-size: 10px;
+  white-space: nowrap;
+}

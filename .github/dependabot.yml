@@ -1,0 +1,56 @@
+# Monthly update pull requests. A release is proposed only once it is a week old, so a bad or
+# malicious one has time to be pulled.
+#
+# Updates are bundled: one pull request per ecosystem for minor and patch releases, and a
+# separate one for major releases, which are the ones likely to need code changes. Security
+# fixes are not held for the monthly run; they arrive when published, bundled the same way.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      npm-major:
+        patterns: ["*"]
+        update-types: [major]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /apps/runtime
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      rust-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      rust-major:
+        patterns: ["*"]
+        update-types: [major]
+      rust-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      actions-major:
+        patterns: ["*"]
+        update-types: [major]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]

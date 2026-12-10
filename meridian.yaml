@@ -1,0 +1,7 @@
+# Seat seeding. Decision 2026-09-09 (card 86akfxdye): seats do NOT junction node_modules to the main
+# checkout — a pnpm run inside a seat rewrote main's modules metadata through the junction (14:38).
+# Each seat installs its own node_modules from pnpm's shared content-addressable store instead:
+# fast (hardlinks), and the seat's metadata is its own. sharedDirectories stays empty on purpose.
+seat:
+  sharedDirectories: []
+  setup: ["pnpm install --frozen-lockfile --prefer-offline"]

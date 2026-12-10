@@ -1,0 +1,3622 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type {
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
+  ProjectChatModel, ProjectChatPermission, ProjectChatSessionKind, ProjectChatSessionSummary, ProjectChatStatus,
+} from "../../../shared/contracts/project-chat.js";
+import type { TaskReviewSummary } from "../../../shared/contracts/review.js";
+export type { ProjectChatConflictResolution, ProjectChatStatus };
+import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
+import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
+import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
+import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
+import type { ModelFleet } from "./model-fleet.js";
+import { ChatBackendError, fields } from "./project-chat/acp.js";
+import {
+  CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
+  type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
+} from "./project-chat/cli-drivers.js";
+import {
+  appendRestartNoticeIfMissing, compactLandedMessages, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
+  summarizeMessages, type PersistedMessage, type PersistedSessionMeta,
+} from "./project-chat/store.js";
+import {
+  branchBehindCount, checkSessionClose, commitTaskWork, createFolderInUseChecker, createSessionWorktree,
+  DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
+  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePullRequest,
+  openPullRequest, parseUnmergedPaths, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig,
+  recordSeeded, relinkShared, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
+  taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree,
+  type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
+  type TaskPlace, type TaskPullRequest, type TaskStand,
+} from "./sessions/worktree.js";
+
+/** One chat: `session` names the task inside the project; `folder` is where its CLI works. */
+type Project = { key: string; folder: string; session?: string | undefined };
+/** The session every project had before task sessions: the old one-per-project chat, in the project root. */
+export const MAIN_SESSION = "main";
+/** Start of the refusal that lists ignored files a close would delete; the UI asks before retrying. */
+export const IGNORED_FILES_NOTICE = "Closing deletes files git ignores that Meridian did not put there: ";
+/** Start of the refusal that lists commits a close would delete; the UI asks before retrying. */
+const MAX_LISTED_IGNORED = 200;
+const CLOSE_ATTEMPTS = 5;
+const CLI_EXIT_WAIT_MS = 20_000;
+type Snapshot = Extract<ProjectChatEvent, { type: "snapshot" }>;
+type PendingPermission = { toolId?: string | undefined; visible: ProjectChatPermission; respond: (optionId: string | null) => void };
+type Turn = {
+  id: string;
+  interrupting: boolean;
+  driver: ChatDriver | null;
+  permission: PendingPermission | null;
+  replies: Map<string, { id: string; raw: string }>;
+  steers: Set<Promise<void>>;
+  /** The turn in which the task's model writes its pull request, which is opened when the turn ends. */
+  pr: boolean;
+  /** Whether to also merge the pull request right after opening it (Ship & Merge). */
+  merge: boolean;
+  /** True when a tool call in this turn invoked `gh` (so we check once at turn end if the agent merged a PR). */
+  sawGh?: boolean;
+  /** The pull request is being opened or merged: from here the turn cannot be stopped. */
+  publishing?: boolean;
+  /** True while this turn is resolving merge conflicts for an open pull request. */
+  resolvingConflicts?: boolean;
+  /** Latest human-readable action/phase while `resolvingConflicts` is true. */
+  resolveStep?: string;
+  /** First-turn auto-title state: captures and strips a leading `[TITLE: ...]` line from the first reply. */
+  autoTitle?: {
+    key: string;
+    replyKey?: string;
+    settled: boolean;
+  };
+};
+type ToolRow = { message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
+type Conversation = {
+  driver: ChatDriver;
+  provider: ChatProvider;
+  /** Account id whose credential home the live driver was spawned with (for account-managed providers). */
+  accountId: AccountId | undefined;
+  id: string;
+  folder: string;
+  messages: ProjectChatMessage[];
+  imageOrder: WeakMap<ProjectChatMessage, number>;
+  models: ProjectChatModel[];
+  model: string;
+  tools: Map<string, ToolRow>;
+  /** The CLI session that has been given the task briefing; another id here means a session that has not. */
+  briefed: string | undefined;
+  /** True right after switching to a different provider CLI so its first prompt carries the prior transcript. */
+  needsHandoff?: boolean;
+  /** Monotonic sequence updated on open/send/edit/turn-end for LRU eviction of idle drivers. */
+  lastUsedAt: number;
+};
+type ProjectState = {
+  conversation: Conversation | undefined;
+  opening: { folder: string; result: Promise<Conversation> } | undefined;
+  editing: boolean;
+  turn: Turn | null;
+  streams: Set<ServerResponse>;
+};
+type PersistedProject = PersistedSessionMeta;
+
+export interface ChatSessionSummary extends ProjectChatSessionSummary {
+  provider: ChatProvider;
+  pr: TaskPullRequest | null;
+  /** Marked done by the person (`false` on newly landed tasks until checked off; `undefined` on legacy landed rows). */
+  done?: boolean;
+}
+
+const LANDED = "This task's pull request was merged and its copy is deleted. Start a new task to go on.";
+const MERGED_UNLANDED = "This task's pull request was merged. Close the task to remove its copy, or start a new task to go on.";
+
+/** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
+export function isTaskMerged(
+  row: { landed?: boolean | undefined; pr?: { state: string } | null | undefined } | null | undefined,
+): boolean {
+  return Boolean(row?.landed || row?.pr?.state === "merged");
+}
+
+export interface ProjectChatDeps {
+  readonly accountManager?: AccountManager | undefined;
+  readonly accountBindings?: AccountBindingRegistry | undefined;
+  readonly modelFleet?: ModelFleet | null | undefined;
+  readonly spawnCli?: ChatSpawnFn | undefined;
+  readonly git?: GitRunner | undefined;
+  /** GitHub's command line. Default: `gh` on the PATH, with the sign-in it holds. */
+  readonly gh?: GitRunner | undefined;
+  /** The one folder every task's copy is made under. Default: `tasks` beside the chat store. */
+  readonly taskHome?: string | undefined;
+  /** Seeds a new task's worktree like a seat (Meridian's `prepareSeat`: .seatinclude copies, shared
+   *  folders, the OpenCode provider seed). A failure is reported to the log, never fatal. */
+  readonly prepare?: ((projectFolder: string, folder: string, harness: ChatProvider) => Promise<{ copied: string[]; linked: string[] }>) | undefined;
+  readonly log?: ((message: string) => void) | undefined;
+  /** Told when a landing moved the project folder forward (post-merge builds). Must not throw. */
+  readonly onLanded?: ((event: { folder: string; beforeSha: string; afterSha: string }) => void) | undefined;
+  /** Told when a turn finishes and no active chat turns remain (auto-restart pending Bridge builds). Must not throw. */
+  readonly onChatIdle?: (() => void) | undefined;
+  /** Delay before retrying `gh pr merge` once after a clean base-branch sync push (default 1500 ms). */
+  readonly mergeRetryDelayMs?: number | undefined;
+  /** OS process check before removing a worktree (Rule 3). Defaults to `findProcessesInFolder`. */
+  readonly findProcessesInFolder?: ProcessFinder | undefined;
+  /** Base backoff delay in ms between locked worktree removal retries (default 500 ms). */
+  readonly closeRetryDelayMs?: number | undefined;
+  /** Override process-in-use check before pruning idle build caches (tests). */
+  readonly isFolderInUse?: FolderInUseChecker | undefined;
+  /** Notified when task worktrees are pruned or removed so disk-usage caches can refresh. */
+  readonly onTaskDiskChanged?: (() => void) | undefined;
+  /** Grace delay after a turn ends before automatic idle build-cache pruning runs (default 2 min). */
+  readonly idlePruneDelayMs?: number | undefined;
+  /** Retry delay when an automatic idle prune is skipped because a process is in use (default 2 min). */
+  readonly idlePruneRetryMs?: number | undefined;
+  /** Recent-write grace window inside candidate build dirs before auto-pruning (default 2 min; 0 disables). */
+  readonly idlePruneRecentWriteMs?: number | undefined;
+  /** Recent-write grace window inside candidate build dirs during manual sweeps (default 30 s; 0 disables). */
+  readonly manualSweepRecentWriteMs?: number | undefined;
+  /** Idle TTL before closing an inactive chat's live CLI child (default 10 min; 0 disables timer eviction). */
+  readonly idleDriverTimeoutMs?: number | undefined;
+  /** Maximum number of idle non-running chats allowed to keep a live CLI child at once (default 4; <= 0 disables cap). */
+  readonly maxIdleDrivers?: number | undefined;
+}
+
+const MAX_PROJECTS = 48;
+const MAX_SESSIONS_PER_PROJECT = 64;
+const MAX_STREAMS = 8;
+const MAX_TOOL_TEXT = 16 * 1024;
+const MAX_DIFF_FILE = 512 * 1024;
+const MAX_HISTORY = 2 * 1024 * 1024;
+// Leave room for transcript text and JSON in the stream's backpressure budget.
+const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
+const MAX_MESSAGES = 800;
+/** How a message that sends review findings back to the task's author begins (the review panel writes it).
+ *  Such a message is the reviewer's words, so a later review does not read it as a request. */
+const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
+const IN_FLIGHT_SAVE_MS = 2_000;
+/** Wait 2 minutes of idle time before auto-pruning so rapid follow-ups and background post-commit autopush finish first. */
+const DEFAULT_IDLE_PRUNE_DELAY_MS = 2 * 60_000;
+const DEFAULT_IDLE_PRUNE_RETRY_MS = 2 * 60_000;
+const MAX_IDLE_PRUNE_RETRIES = 3;
+/** Close an idle non-running CLI child after 10 minutes so finished chats do not hold processes for hours. */
+const DEFAULT_IDLE_DRIVER_TIMEOUT_MS = 10 * 60_000;
+/** Keep at most 4 idle CLI children warm at once; older idle ones close and resume seamlessly on next message. */
+const DEFAULT_MAX_IDLE_DRIVERS = 4;
+const UNAVAILABLE = "Project chat is unavailable.";
+
+const PROVIDERS: readonly ChatProvider[] = CHAT_PROVIDERS;
+
+/** Read from the project's own folder, when they are there, before a task does anything else. */
+const BRIEFING_FILES = ["AGENTS.md", "CLAUDE.md", "TECHNICAL-GUIDE.md", "current-work.md", ".claude/current-work.md"];
+
+const SPAWN_TASK_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "pm", "spawn_task.py");
+
+/** What a project's main Project Chat session is told ahead of its first message: it coordinates and
+ *  intakes work in the project's main folder and spawns isolated task sessions for code changes instead
+ *  of editing the main checkout directly unless explicitly overridden by the user. */
+function projectChatBriefing(projectKey: string, folder: string): string {
+  return [
+    `[Meridian] You are Project Chat for the project "${projectKey}" (${folder}).`,
+    "Hard rule: do NOT edit source files, write code, or implement features or fixes directly in the project's main folder unless the user explicitly overrides this rule for the current request.",
+    `Whenever the user asks to build a feature, fix a bug, refactor, or change code, immediately create an isolated task session and send it a clear, self-contained brief by running: python "${SPAWN_TASK_SCRIPT}" --project "${projectKey}" --title "<short title>" --prompt "<self-contained brief>" (add --model "<provider:model>" only if the user specifies a different model; omitting --model uses Project Chat's current model automatically). Add --draft to save a follow-up task as a draft in the sidebar without creating a worktree or starting it yet.`,
+    "After spawning a task, reply concisely with the created task title, model, and branch so the user can keep rapid-firing requests. Answer questions, diagnose, plan, check status, and coordinate directly here without spawning a task.",
+  ].join("\n") + "\n\n";
+}
+
+/** What a task's CLI session is told ahead of its first message: which project, what it is, where to write
+ *  and what to read first. A task starts in a copy, and a copy holds neither what git ignores nor what is
+ *  uncommitted, which is where a project's instructions and work list often are; and instructions that tell
+ *  an agent its role from the folder it is in do not know this folder. So the note names the role, and the
+ *  files by their full path in the project's own folder. */
+function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): string {
+  const guides = BRIEFING_FILES.filter((name) => existsSync(join(root, name))).map((name) => join(root, name));
+  return [
+    `[Meridian] You are a task session in the project "${projectKey}".`,
+    `Your copy of the project is ${folder}, on branch ${branch}. Make every change there. The project's own folder is ${root}: read from it, never write to it.`,
+    guides.length
+      ? `Before anything else, read these from the project's own folder; they may be missing from your copy, or newer than it: ${guides.join(", ")}.`
+      : "",
+    "Where the project's instructions tell you your role from the folder you are in, yours is this one: a task session, doing the one task below. Leave routine commits to Meridian (it commits your work on your branch after each reply). Do not push or merge on your own; when the user asks you to open a pull request or merge, push your branch, open the pull request with product-only text, and merge it with `gh pr merge --squash` (omit `--delete-branch`; Meridian cleans up the worktree and branches). Do not work in any other copy.",
+    "Do not end a turn just to post an interim \"still running\" status update while background subagents or commands are still in flight — wait for them to finish before replying unless a user decision is genuinely needed.",
+    "The task follows.",
+  ].filter(Boolean).join("\n") + "\n\n";
+}
+
+/** Compact transcript handoff prepended once when switching to a different provider CLI so the new model
+ *  continues the same conversation without losing context. */
+function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
+  const MAX_CHARS = 16_000;
+  const lines: string[] = [];
+  let total = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.role === "tool" || (msg.role === "notice" && msg.status === "model") || !msg.text.trim()) continue;
+    const who = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : "Note";
+    const entry = `${who}: ${msg.text.trim().slice(0, 3000)}`;
+    if (total + entry.length > MAX_CHARS && lines.length > 0) break;
+    lines.push(entry);
+    total += entry.length;
+  }
+  if (!lines.length) return "";
+  lines.reverse();
+  return `[Meridian] Continuing this conversation after switching models. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
+}
+
+function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string): string {
+  const match = models.find(({ id }) => id === modelId);
+  return formatProviderModelLabel(SHARED_MODELS, modelId, { preferredLabel: match?.label });
+}
+
+/** Records a model switch inline in a non-empty transcript. Consecutive switches before another message
+ *  update the trailing switch divider in place instead of stacking duplicates. */
+function recordModelSwitch(
+  conversation: Conversation,
+  nextModel: string,
+  previousModel: string,
+): ProjectChatMessage | null {
+  if (!nextModel || nextModel === previousModel || conversation.messages.length === 0) return null;
+  const text = `Switched to ${modelSwitchLabel(conversation.models, nextModel)}`;
+  const last = conversation.messages.at(-1);
+  if (last?.role === "notice" && last.status === "model") {
+    last.text = text;
+    last.model = nextModel;
+    return last;
+  }
+  const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", status: "model", model: nextModel, text };
+  conversation.messages.push(notice);
+  return notice;
+}
+
+/** The mark that a CLI session has been given the briefing as it reads now. The number goes up when what a
+ *  task is told changes in a way a session already at work must hear, so that it is told once more. */
+const told = (sessionId: string) => `3:${sessionId}`;
+const toldProject = (sessionId: string) => `project-1:${sessionId}`;
+
+const AUTO_TITLE_PREFIX = "[TITLE:";
+const AUTO_TITLE_LINE = /^\s*(?:\*\*|`)?\[TITLE:\s*([^\r\n\]]+?)\s*\](?:\*\*|`)?(?:[ \t]*\r?\n)?(?:\r?\n)?/i;
+
+/** Added once on a task's first user turn so the model names the task from the prompt in the same turn. */
+function autoTitleInstruction(): string {
+  return [
+    "[Meridian] On the very first line of your text reply, output `[TITLE: <short 3-7 word title>]` summarizing what this task is about based on the user's request (plain text, no quotes, no trailing period), followed by a blank line, then your normal reply.",
+    "Meridian strips that line automatically and uses it as the task's title in the sidebar.",
+  ].join(" ") + "\n\n";
+}
+
+function cleanAutoTitle(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^["'“”`]+|["'“”`]+$/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\.+$/, "")
+    .trim()
+    .slice(0, 120);
+}
+
+/** Inspects a streaming assistant reply for a leading `[TITLE: ...]` line. Returns `"pending"` while the
+ *  prefix is still arriving so partial tags never flash in the transcript. */
+function extractLeadingTitle(raw: string): { state: "pending" } | { state: "none" } | { state: "found"; title: string; rest: string } {
+  const trimmedStart = raw.replace(/^\s+/, "");
+  if (!trimmedStart) return { state: "pending" };
+  const probe = trimmedStart.replace(/^(?:\*\*|`)/, "");
+  if (probe.length < AUTO_TITLE_PREFIX.length) {
+    return AUTO_TITLE_PREFIX.startsWith(probe.toUpperCase()) ? { state: "pending" } : { state: "none" };
+  }
+  if (!probe.toUpperCase().startsWith(AUTO_TITLE_PREFIX)) return { state: "none" };
+  const closeIdx = probe.indexOf("]");
+  const nlIdx = probe.indexOf("\n");
+  if (closeIdx === -1) {
+    if (nlIdx !== -1 || raw.length > 240) return { state: "none" };
+    return { state: "pending" };
+  }
+  if (nlIdx !== -1 && nlIdx < closeIdx) return { state: "none" };
+  const match = raw.match(AUTO_TITLE_LINE);
+  if (!match) return { state: "none" };
+  const title = cleanAutoTitle(match[1] ?? "");
+  if (!title) return { state: "none" };
+  return { state: "found", title, rest: raw.slice(match[0].length) };
+}
+
+/** What a task's CLI session is asked when the person presses Open PR. Its reply is the pull request: the
+ *  model that did the work says what it is, and the Bridge does the pushing and the opening. */
+/** Derives a concise, human-readable status line for the live conflict-resolution card from a tool call. */
+function describeResolveStep(title: string, text: string, editPath?: string): string {
+  const combined = `${title}\n${text}`;
+  const baseName = (raw: string) => raw.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || raw;
+  const mergeMatch = /\bgit\s+merge\s+(origin\/[^\s"'`]+)/i.exec(combined);
+  if (mergeMatch) return `Merging ${mergeMatch[1]}…`;
+  if (/\bgit\s+fetch\b/i.test(combined)) return "Fetching origin…";
+  if (/\bgit\s+merge\b/i.test(combined)) return "Merging base branch…";
+  if (/\bgit\s+(?:add|commit)\b/i.test(combined)) return "Committing resolved files…";
+  if (/\b(?:vitest|jest|pytest|cargo\s+test|pnpm\s+(?:test|gate|typecheck)|npm\s+test|tsc\b)/i.test(combined)) {
+    return "Running tests…";
+  }
+  if (editPath) return `Editing ${baseName(editPath)}…`;
+  const colon = title.indexOf(":");
+  if (colon > 0) {
+    const kind = title.slice(0, colon).trim().toLowerCase();
+    const detail = title.slice(colon + 1).trim();
+    if (/^(?:edit|write|multiedit|edit_file|write_file|replace)/.test(kind) && detail) {
+      return `Editing ${baseName(detail)}…`;
+    }
+    if (/^(?:read|read_file|view_file)/.test(kind) && detail) {
+      return `Reading ${baseName(detail)}…`;
+    }
+  }
+  const clean = title.trim().slice(0, 80);
+  if (!clean) return "Resolving conflicts…";
+  return /[….]$/.test(clean) ? clean : `${clean}…`;
+}
+
+/** What the task's CLI is asked when its open pull request conflicts with its base. */
+function conflictBrief(base: string, branch: string): string {
+  return [
+    `[Meridian] This task's pull request has merge conflicts with ${base}. Resolve them now:`,
+    `1. Run \`git fetch origin\`, then \`git merge origin/${base}\` on this task's branch (${branch}).`,
+    "2. Resolve every conflict cleanly, keeping the intent of both sides, and remove all conflict markers.",
+    "3. Finish the merge (`git add` the resolved files and `git commit --no-edit`).",
+    "4. Run targeted tests for the files you touched.",
+    "5. Stop and say in one or two sentences what you resolved. Do not push, open or merge a pull request: Meridian commits and pushes your branch to the open pull request when you stop.",
+  ].join("\n");
+}
+
+function pullRequestBrief({ base, branch }: { base?: string | undefined; branch: string }): string {
+  return [
+    "[Meridian] The person pressed Open PR for this task. Write the pull request for the work on your branch"
+      + (base ? ` (\`git log ${base}..${branch}\` and \`git diff ${base} ${branch}\` show it).` : "."),
+    "Reply with the pull request's text and nothing else: the title on the first line (plain text, under 70 characters), a blank line, then the description, which says what changes for someone using the project and why.",
+    "It is read by people outside the project: product terms only, no names of people, machines or folders, nothing about who asked or how the work was done, and no signature or generated-by line.",
+    "Change no files. Meridian pushes your branch and opens the pull request with what you write.",
+  ].join("\n") + "\n\n";
+}
+
+function storeKey(projectKey: string, session: string | undefined): string {
+  return !session || session === MAIN_SESSION ? projectKey : `${projectKey}\u0000${session}`;
+}
+
+/** Resolves the PR's base branch for auto-sync without ever guessing from the project folder's
+ *  currently checked-out branch. Prefers the explicit PR base (from GitHub), then falls back to
+ *  `refs/remotes/origin/HEAD`; returns `null` when unknown so the caller skips auto-sync safely. */
+async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: GitRunner = runGit): Promise<string | null> {
+  if (explicitBase && explicitBase.trim()) return explicitBase.trim();
+  const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], root, 15_000);
+  if (originHead.code === 0) {
+    const trimmed = originHead.stdout.trim().replace(/^origin\//, "");
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
+
+export class ProjectChatError extends Error {
+  /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
+  constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
+}
+
+function snapshot(state: ProjectState): Snapshot {
+  const conversation = state.conversation;
+  return {
+    type: "snapshot",
+    messages: conversation?.messages ?? [],
+    models: conversation?.models ?? [],
+    model: conversation?.model ?? "",
+    turnId: state.turn?.id ?? null,
+    interrupting: state.turn?.interrupting ?? false,
+    permission: state.turn?.permission?.visible ?? null,
+  };
+}
+
+function publish(state: ProjectState, event: ProjectChatEvent): void {
+  if (!state.streams.size) return;
+  const line = JSON.stringify(event) + "\n";
+  for (const stream of state.streams) {
+    if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
+      state.streams.delete(stream);
+      stream.destroy();
+    } else {
+      stream.write(line);
+    }
+  }
+}
+
+function trimHistory(conversation: Conversation): boolean {
+  const { messages } = conversation;
+  let chars = 0;
+  let keepFrom = messages.length;
+  while (keepFrom > 0 && messages.length - keepFrom < MAX_MESSAGES) {
+    chars += messages[keepFrom - 1]!.text.length;
+    if (chars > MAX_HISTORY) break;
+    keepFrom--;
+  }
+  if (keepFrom) messages.splice(0, keepFrom);
+
+  let imageChars = 0;
+  let changed = keepFrom > 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (!message.images) continue;
+    imageChars += message.images.reduce((total, image) => total + image.base64.length, 0);
+    if (imageChars <= MAX_HISTORY_IMAGE_CHARS) continue;
+    conversation.imageOrder.delete(message);
+    delete message.images;
+    changed = true;
+  }
+  return changed;
+}
+
+function fileText(path: string): string | undefined {
+  try {
+    return statSync(path).size > MAX_DIFF_FILE ? undefined : readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function lineDiff(before: string, after: string): string {
+  const a = before.split(/\r?\n/);
+  const b = after.split(/\r?\n/);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  if (head === a.length && head === b.length) return "";
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  return [
+    `@@ line ${head + 1}`,
+    ...b.slice(Math.max(0, head - 3), head).map((line) => "  " + line),
+    ...a.slice(head, a.length - tail).map((line) => "- " + line),
+    ...b.slice(head, b.length - tail).map((line) => "+ " + line),
+    ...b.slice(b.length - tail, b.length - tail + 3).map((line) => "  " + line),
+  ].join("\n");
+}
+
+/** OpenCode keeps sessions and logins in a home Meridian derives from the working folder (runtime
+ *  harness/opencode.rs). The chat uses the same home, so "Take over in terminal" resumes the same session. */
+function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
+  const env = cliChildEnvironment();
+  const home = opencodeSeatHome(cwd, env);
+  const config = join(home, "config");
+  const data = join(home, "data");
+  const userHome = env.USERPROFILE || env.HOME || "";
+  const globalAuth = join(userHome, ".local", "share", "opencode", "auth.json");
+  try {
+    if (userHome && existsSync(globalAuth)) {
+      mkdirSync(join(data, "opencode"), { recursive: true });
+      copyFileSync(globalAuth, join(data, "opencode", "auth.json"));
+    }
+  } catch {
+    // A missing login shows as the CLI's own sign-in error in the chat.
+  }
+  return {
+    ...env,
+    XDG_CONFIG_HOME: config,
+    XDG_DATA_HOME: data,
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    OPENCODE_CONFIG_DIR: join(config, "opencode"),
+  };
+}
+
+export class ProjectChat {
+  private readonly projects = new Map<string, ProjectState>();
+  private readonly operations = new Set<Promise<void>>();
+  private readonly children = new Set<Promise<void>>();
+  private readonly spawnCli: ChatSpawnFn;
+  /** The one folder every new task's copy is made under. */
+  readonly taskHome: string;
+  private readonly chatStore: ProjectChatStore;
+  /** Tasks being closed: no stream, send or reopen may start on them meanwhile. */
+  private readonly closing = new Set<string>();
+  /** Tasks actively shipping/merging (`openPr` with `merge: true` or `landMergedTask`). */
+  private readonly merging = new Set<string>();
+  /** Tasks being created: their rows are in the store, marked, and hidden until the create finishes. */
+  private readonly creating = new Set<string>();
+  /** Marked rows a read is settling right now, so a second read arriving meanwhile leaves them alone. */
+  private readonly settling = new Set<string>();
+  /** Tasks whose commits this Bridge has counted since it started. A count saved by an earlier run can be
+   *  behind (it was stopped between a commit and the save), so each task is counted once more after a start. */
+  private readonly counted = new Set<string>();
+  /** Every CLI child still alive per chat, including ones already replaced or evicted: a close waits for
+   *  all of them, so none can write into the folder after it is checked. */
+  private readonly exits = new Map<string, Set<Promise<void>>>();
+  /** Per-project promise chain serializing PR merges and post-merge cleanup so concurrent Ship & Merge
+   *  calls on the same project cannot collide on its shared `.git` directory. */
+  private readonly mergeQueues = new Map<string, Promise<void>>();
+  /** Throttled mid-turn save timers keyed by storeKey so long turns checkpoint without writing on every token. */
+  private readonly saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Delayed idle build-cache prune timers keyed by storeKey; cancelled when a new turn, PR action, close, or dispose starts. */
+  private readonly idlePruneTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Idle CLI driver eviction timers keyed by storeKey; cancelled when activity resumes, on close, or on dispose. */
+  private readonly idleDriverTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
+   *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
+  private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
+  /** Monotonic activity counter for deterministic LRU ordering of idle live CLI drivers. */
+  private useSeq = 0;
+  /** In-flight build-cache prunes (both automatic and manual sweeps) keyed by storeKey so send(), closeSession(), and dispose() wait cleanly. */
+  private readonly pruneOperations = new Map<string, Promise<unknown>>();
+  private disposed = false;
+  private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
+  private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
+
+  setLatestReviewProvider(
+    provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
+  ): void {
+    this.latestReviewProvider = provider;
+  }
+
+  setTaskClosedReviewCleanup(
+    cleanup: ((projectKey: string, sessionId: string) => void) | undefined,
+  ): void {
+    this.onTaskClosedCleanup = cleanup;
+  }
+
+  getTaskForReview(projectKey: string, sessionId: string): {
+    root: string;
+    folder: string;
+    branch: string;
+    base?: string | undefined;
+    title: string;
+    model: string;
+    lastCommitModel?: string | undefined;
+    pr: TaskPullRequest | null;
+    landed: boolean;
+    running: boolean;
+    requests: string[];
+    latestAssistantReply?: string | undefined;
+  } | null {
+    const key = storeKey(projectKey, sessionId);
+    const row = this.loadStore().get(key);
+    if (!this.isTask(key, row, projectKey)) return null;
+    const live = this.projects.get(key);
+    const messages: readonly { role: string; text: string }[] =
+      live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    let latestAssistantReply: string | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i]!;
+      if (msg.role === "assistant" && msg.text.trim()) {
+        latestAssistantReply = msg.text.trim();
+        break;
+      }
+    }
+    return {
+      requests: messages
+        .filter((message) => message.role === "user" && !message.text.startsWith(REVIEW_SEND_BACK_PREFIX))
+        .map((message) => message.text),
+      ...(latestAssistantReply ? { latestAssistantReply } : {}),
+      root: row.root,
+      folder: row.folder,
+      branch: row.branch,
+      base: row.base,
+      title: row.title || "Task",
+      model: live?.conversation?.model ?? row.model,
+      lastCommitModel: row.lastCommitModel,
+      pr: row.pr ?? null,
+      landed: Boolean(row.landed),
+      running: Boolean(live?.turn),
+    };
+  }
+
+  getAvailableModels(): Promise<ProjectChatModel[]> {
+    return this.buildModels();
+  }
+
+  resolveProviderEnv(
+    provider: ChatProvider,
+    cwd: string,
+  ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
+    return this.resolveAccountEnv(provider, cwd);
+  }
+
+  private isReviewRunning(projectKey: string, sessionId: string): boolean {
+    try {
+      return this.latestReviewProvider?.(projectKey, sessionId)?.status === "running";
+    } catch {
+      return false;
+    }
+  }
+
+  private cancelIdlePruneTimer(key: string): void {
+    const timer = this.idlePruneTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.idlePruneTimers.delete(key);
+  }
+
+  private cancelIdleDriverTimer(key: string): void {
+    const timer = this.idleDriverTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.idleDriverTimers.delete(key);
+  }
+
+  /** Schedules idle eviction for a non-running conversation's live CLI child so finished chats do not hold
+   *  CLI processes (and their helper subprocesses) open for hours. Preserves the persisted `sessionId` so the
+   *  next turn seamlessly resumes via `session/load` / `thread/resume` / `--resume`. */
+  private scheduleIdleDriverEviction(key: string): void {
+    this.cancelIdleDriverTimer(key);
+    if (this.disposed) return;
+    const timeoutMs = this.deps.idleDriverTimeoutMs ?? DEFAULT_IDLE_DRIVER_TIMEOUT_MS;
+    if (timeoutMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleDriverTimers.delete(key);
+      this.evictIdleDriver(key);
+    }, timeoutMs);
+    timer.unref();
+    this.idleDriverTimers.set(key, timer);
+  }
+
+  /** Silently closes an idle conversation's live CLI driver without publishing an error to any open stream.
+   *  Preserves the full in-memory transcript (bounded by MAX_PROJECTS) so reopening does not truncate long
+   *  chats to the 200 persisted messages. Returns true if a live driver was evicted. */
+  private evictIdleDriver(key: string): boolean {
+    const state = this.projects.get(key);
+    if (!state?.conversation || state.turn || state.editing || state.opening || this.closing.has(key)) {
+      return false;
+    }
+    this.cancelIdleDriverTimer(key);
+    const conversation = state.conversation;
+    if (this.saveTimers.has(key)) {
+      this.persistConversation(key, conversation);
+    }
+    this.evictedTranscripts.delete(key);
+    this.evictedTranscripts.set(key, {
+      messages: conversation.messages,
+      imageOrder: conversation.imageOrder,
+    });
+    if (this.evictedTranscripts.size > MAX_PROJECTS) {
+      const oldest = this.evictedTranscripts.keys().next().value;
+      if (oldest !== undefined) this.evictedTranscripts.delete(oldest);
+    }
+    // Detach before closing so the driver's onClose callback does not emit an error event to open streams.
+    state.conversation = undefined;
+    conversation.driver.close();
+    if (state.streams.size === 0) {
+      this.clearSaveTimer(key);
+      this.projects.delete(key);
+    }
+    return true;
+  }
+
+  /** Enforces the LRU cap on idle live CLI drivers, evicting background sessions (no open streams) first,
+   *  then oldest-used idle sessions, while never touching active turns or the just-used session. */
+  private enforceIdleDriverLimit(excludeKey?: string): void {
+    const maxIdle = this.deps.maxIdleDrivers ?? DEFAULT_MAX_IDLE_DRIVERS;
+    if (maxIdle <= 0) return;
+    const idle: Array<{ key: string; hasStreams: boolean; lastUsedAt: number }> = [];
+    for (const [key, state] of this.projects) {
+      if (!state.conversation || state.turn || state.editing || state.opening || this.closing.has(key)) continue;
+      idle.push({ key, hasStreams: state.streams.size > 0, lastUsedAt: state.conversation.lastUsedAt });
+    }
+    if (idle.length <= maxIdle) return;
+    const candidates = idle
+      .filter((entry) => entry.key !== excludeKey)
+      .sort((a, b) => {
+        if (a.hasStreams !== b.hasStreams) return a.hasStreams ? 1 : -1;
+        return a.lastUsedAt - b.lastUsedAt;
+      });
+    let remaining = idle.length;
+    for (const candidate of candidates) {
+      if (remaining <= maxIdle) break;
+      if (this.evictIdleDriver(candidate.key)) remaining--;
+    }
+  }
+
+  private async waitForPendingPrune(key: string): Promise<void> {
+    const pending = this.pruneOperations.get(key);
+    if (pending) await pending.catch(() => {});
+  }
+
+  /** Serializes and tracks per-task prune work (automatic or manual sweep) so send(), closeSession(), and dispose() wait cleanly. */
+  private runTrackedPrune<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.pruneOperations.get(key);
+    const task = (previous ? previous.catch(() => {}) : Promise.resolve())
+      .then(() => work());
+    const tracked = task.finally(() => {
+      if (this.pruneOperations.get(key) === tracked) this.pruneOperations.delete(key);
+    });
+    this.pruneOperations.set(key, tracked);
+    return task;
+  }
+
+  /** Cancels any scheduled idle prune and awaits any in-flight prune for this task (used before review/PR actions). */
+  async waitForTaskPrune(projectKey: string, sessionId: string): Promise<void> {
+    if (!sessionId || sessionId === MAIN_SESSION) return;
+    const key = storeKey(projectKey, sessionId);
+    this.cancelIdlePruneTimer(key);
+    await this.waitForPendingPrune(key);
+  }
+
+  /** Schedules an automatic idle build-cache prune for a task (e.g. after a turn or review finishes). */
+  scheduleTaskIdlePrune(projectKey: string, sessionId: string): void {
+    if (!sessionId || sessionId === MAIN_SESSION) return;
+    this.scheduleIdlePrune(projectKey, sessionId, storeKey(projectKey, sessionId));
+  }
+
+  private hasPrunableTaskRow(key: string): boolean {
+    const row = this.loadStore().get(key);
+    if (!row || row.kind === "project-chat" || row.landed || row.draft || row.creating || row.closing) return false;
+    return Boolean(row.folder && row.root && ((row.commits ?? 0) > 0 || row.pr?.state === "open"));
+  }
+
+  /**
+   * Schedules automatic idle build-cache pruning after a grace period so rapid
+   * follow-up messages avoid cold rebuilds and background post-commit autopush
+   * hooks finish first. If the task is busy when the timer fires (review, merge,
+   * turn, `in_use`, or `aborted`), reschedules up to `MAX_IDLE_PRUNE_RETRIES`
+   * times while the task still exists and is unlanded.
+   */
+  private scheduleIdlePrune(projectKey: string, sessionId: string, key: string, attempt = 0): void {
+    if (this.disposed) return;
+    this.cancelIdlePruneTimer(key);
+    const delayMs = attempt === 0
+      ? (this.deps.idlePruneDelayMs ?? DEFAULT_IDLE_PRUNE_DELAY_MS)
+      : (this.deps.idlePruneRetryMs ?? DEFAULT_IDLE_PRUNE_RETRY_MS);
+    const retryIfEligible = () => {
+      if (attempt < MAX_IDLE_PRUNE_RETRIES && !this.disposed && this.hasPrunableTaskRow(key)) {
+        this.scheduleIdlePrune(projectKey, sessionId, key, attempt + 1);
+      }
+    };
+    const timer = setTimeout(() => {
+      this.idlePruneTimers.delete(key);
+      if (this.disposed || !this.hasPrunableTaskRow(key)) return;
+      if (!this.isTaskSafeToPrune(projectKey, sessionId, key)) {
+        retryIfEligible();
+        return;
+      }
+      void this.runTrackedPrune(key, () => this.pruneTaskCachesIfIdle(projectKey, sessionId))
+        .then((result) => {
+          if (result === null || result.skipped === "in_use" || result.skipped === "aborted") {
+            retryIfEligible();
+          }
+        })
+        .catch((error: unknown) =>
+          this.deps.log?.(`[project-chat] idle build-cache prune skipped: ${error instanceof Error ? error.message : String(error)}`),
+        );
+    }, delayMs);
+    timer.unref();
+    this.idlePruneTimers.set(key, timer);
+  }
+
+  private isTaskSafeToPrune(projectKey: string, sessionId: string, key: string): boolean {
+    if (this.disposed) return false;
+    const live = this.projects.get(key);
+    if (live?.turn || live?.editing || this.isMerging(key) || this.closing.has(key)) return false;
+    if (this.isReviewRunning(projectKey, sessionId)) return false;
+    return true;
+  }
+
+  /**
+   * Automatically prune unambiguous regenerable build output directories
+   * (`target`, `src-tauri/target`, `dist`, `.vite`, `.turbo`, `__pycache__`, etc.)
+   * when a task transitions to idle / waiting for review (has commits or an open
+   * PR, no active turn, no running review, and no detected process in use).
+   * Re-checks all active-work guards right before each async deletion so a newly
+   * started turn or review is never disrupted.
+   */
+  async pruneTaskCachesIfIdle(projectKey: string, sessionId: string): Promise<PruneBuildCachesResult | null> {
+    if (this.disposed || !sessionId || sessionId === MAIN_SESSION) return null;
+    const key = storeKey(projectKey, sessionId);
+    const row = this.loadStore().get(key);
+    if (!row || row.kind === "project-chat" || row.landed || row.draft || row.creating || row.closing) return null;
+    if (!row.folder || !row.root) return null;
+    const waitingForReview = (row.commits ?? 0) > 0 || row.pr?.state === "open";
+    if (!waitingForReview) return null;
+    if (!this.isTaskSafeToPrune(projectKey, sessionId, key)) return null;
+
+    const pruneConfig = readProjectPruneConfig(row.root);
+    const result = await pruneIdleBuildCaches(row.folder, {
+      taskHome: this.taskHome,
+      branch: row.branch,
+      linked: row.linked ?? [],
+      includeNodeModules: pruneConfig.includeNodeModules,
+      extraDirs: pruneConfig.extraDirs,
+      git: this.deps.git,
+      isInUse: this.deps.isFolderInUse,
+      recentWriteGraceMs: this.deps.idlePruneRecentWriteMs ?? DEFAULT_PRUNE_RECENT_WRITE_MS,
+      shouldAbort: () => !this.isTaskSafeToPrune(projectKey, sessionId, key),
+    });
+    if (result.pruned.length > 0) {
+      this.deps.log?.(
+        `[project-chat] pruned ${result.pruned.length} build cache dir(s) in ${row.folder}: ${result.pruned.join(", ")}`,
+      );
+      try { this.deps.onTaskDiskChanged?.(); } catch { /* Never fail pruning on callback error. */ }
+    }
+    if (result.failed.length > 0) {
+      this.deps.log?.(
+        `[project-chat] could not fully remove build cache dir(s) in ${row.folder} (locked): ${result.failed.join(", ")}`,
+      );
+    }
+    return result;
+  }
+
+  /**
+   * Manual sweep of idle task worktrees across all projects (or one `projectKeyFilter`
+   * when scoped). Unlike automatic post-turn pruning, a manual sweep also prunes idle
+   * tasks that have no commits or PR yet, while still skipping any task with an active
+   * turn, running review, merge/close in flight, or detected process in use.
+   */
+  async sweepIdleTaskCaches(projectKeyFilter?: string): Promise<{
+    sweptTasks: number;
+    prunedDirs: number;
+    reclaimedBytes: number;
+    skippedInUse: number;
+    skippedActive: number;
+    errors: string[];
+  }> {
+    let sweptTasks = 0;
+    let prunedDirs = 0;
+    let skippedInUse = 0;
+    let skippedActive = 0;
+    const errors: string[] = [];
+
+    // Take one OS process snapshot per sweep (lazily, on first eligible task) instead of spawning PowerShell per task.
+    let sharedInUseChecker: FolderInUseChecker | undefined = this.deps.isFolderInUse;
+    const sweepInUseChecker: FolderInUseChecker = async (folder) => {
+      if (!sharedInUseChecker) {
+        sharedInUseChecker = await createFolderInUseChecker();
+      }
+      return sharedInUseChecker(folder);
+    };
+
+    for (const [key, row] of this.loadStore().entries()) {
+      if (row.kind === "project-chat" || row.landed || row.draft || row.creating || row.closing) continue;
+      if (!row.project || !row.session || row.session === MAIN_SESSION || !row.folder || !row.root) continue;
+      if (projectKeyFilter && row.project !== projectKeyFilter) continue;
+      if (!this.isTaskSafeToPrune(row.project, row.session, key)) {
+        skippedActive++;
+        continue;
+      }
+      try {
+        this.cancelIdlePruneTimer(key);
+        const pruneConfig = readProjectPruneConfig(row.root);
+        const result = await this.runTrackedPrune(key, () =>
+          pruneIdleBuildCaches(row.folder!, {
+            taskHome: this.taskHome,
+            branch: row.branch,
+            linked: row.linked ?? [],
+            includeNodeModules: pruneConfig.includeNodeModules,
+            extraDirs: pruneConfig.extraDirs,
+            git: this.deps.git,
+            isInUse: sweepInUseChecker,
+            recentWriteGraceMs: this.deps.manualSweepRecentWriteMs ?? DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS,
+            shouldAbort: () => !this.isTaskSafeToPrune(row.project!, row.session!, key),
+          }),
+        );
+        if (result.skipped === "in_use") {
+          skippedInUse++;
+        } else if (result.skipped === "aborted") {
+          skippedActive++;
+        }
+        if (result.pruned.length > 0) {
+          sweptTasks++;
+          prunedDirs += result.pruned.length;
+        }
+        if (result.failed.length > 0) {
+          errors.push(`${row.project}/${row.session}: could not fully remove ${result.failed.join(", ")}`);
+        }
+      } catch (error) {
+        errors.push(`${row.project}/${row.session}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (prunedDirs > 0) {
+      try { this.deps.onTaskDiskChanged?.(); } catch { /* Never fail sweep on callback error. */ }
+    }
+    return { sweptTasks, prunedDirs, reclaimedBytes: 0, skippedInUse, skippedActive, errors };
+  }
+
+  get activeTurns(): number {
+    let count = 0;
+    for (const state of this.projects.values()) {
+      if (state.turn) count++;
+    }
+    return count;
+  }
+
+  constructor(
+    private readonly dataDir: string,
+    private readonly deps: ProjectChatDeps = {},
+  ) {
+    this.spawnCli = deps.spawnCli ?? defaultSpawnCli;
+    this.taskHome = deps.taskHome ?? join(dataDir, "tasks");
+    this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
+  }
+
+  private loadStore(): Map<string, PersistedProject> {
+    return this.chatStore.load();
+  }
+
+  /** False when the index is over its ceiling or could not be written. */
+  private saveStore(): boolean {
+    return this.chatStore.saveIndex();
+  }
+
+  /** Whether a folder in the task home is some task's, one still being made included. */
+  private readonly heldByTask = (folder: string): boolean =>
+    [...this.loadStore().values()].some((row) => row.folder !== undefined && !row.landed && resolve(row.folder) === resolve(folder));
+
+  /** The row of a task whose pull request has merged (whether or not its local copy was removed). */
+  private mergedRow(project: Project): PersistedProject | undefined {
+    if (!project.session || project.session === MAIN_SESSION) return undefined;
+    const row = this.loadStore().get(storeKey(project.key, project.session));
+    return row && isTaskMerged(row) ? row : undefined;
+  }
+
+  private assertNotMerged(project: Project): void {
+    const row = this.mergedRow(project);
+    if (row) throw new ProjectChatError(409, row.landed ? LANDED : MERGED_UNLANDED);
+  }
+
+  /** Adds a line of Meridian's own to a chat's transcript, whether or not the chat is open, and shows it to
+   *  whoever is looking. It saves the row, so a change made to the row just before it is saved with the line. */
+  private async note(key: string, text: string, status?: "failed"): Promise<void> {
+    const message: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
+    const state = this.projects.get(key);
+    // A chat being opened copied its transcript before this line existed: it is waited for, and then has it.
+    if (state?.opening) await state.opening.result.catch(() => {});
+    if (state?.conversation) {
+      // An open chat saves its own transcript over the row's: the line goes in there.
+      state.conversation.messages.push(message);
+      this.persistConversation(key, state.conversation);
+    } else {
+      const cached = this.evictedTranscripts.get(key);
+      if (cached) cached.messages.push(message);
+      const row = this.loadStore().get(key);
+      if (!row) return;
+      const messages = this.chatStore.getMessages(key);
+      messages.push(message);
+      const stats = summarizeMessages(messages);
+      row.messageCount = stats.messageCount;
+      row.lastAssistantMessageId = stats.lastAssistantMessageId;
+      row.updatedAt = new Date().toISOString();
+      if (!this.chatStore.trySaveMessages(key, messages)) {
+        this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
+      }
+      this.trySave();
+    }
+    if (state) publish(state, { type: "message", message, mode: "replace" });
+  }
+
+  /** False when the store did not reach disk, whatever the reason. */
+  private trySave(): boolean {
+    try { return this.saveStore(); } catch { return false; }
+  }
+
+  /** Task list changes must reach disk, or a restart would lose or resurrect a task. */
+  private saveStoreOrThrow(): void {
+    if (!this.trySave()) {
+      throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+    }
+  }
+
+  private clearSaveTimer(key: string): void {
+    const timer = this.saveTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.saveTimers.delete(key);
+  }
+
+  private scheduleSave(key: string, state: ProjectState, conversation: Conversation): void {
+    if (this.disposed || this.saveTimers.has(key)) return;
+    const timer = setTimeout(() => {
+      this.saveTimers.delete(key);
+      if (this.disposed || state.conversation !== conversation) return;
+      this.persistConversation(key, conversation);
+    }, IN_FLIGHT_SAVE_MS);
+    timer.unref();
+    this.saveTimers.set(key, timer);
+  }
+
+  private persistConversation(projectKey: string, conversation: Conversation): void {
+    this.clearSaveTimer(projectKey);
+    const store = this.loadStore();
+    const previous = store.get(projectKey);
+    // A task row exists only while the task does: a late turn of a closed task must not bring it back.
+    if (!previous && projectKey.includes("\u0000")) return;
+    const messages: PersistedMessage[] = conversation.messages.slice(-MAX_PERSISTED_MESSAGES).map((message) => {
+      const imageOrder = conversation.imageOrder.get(message);
+      return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
+    });
+    const stats = summarizeMessages(messages);
+    store.set(projectKey, {
+      // Everything a task's row carries besides its conversation stays as it is.
+      ...previous,
+      updatedAt: new Date().toISOString(),
+      provider: conversation.provider,
+      accountId: conversation.accountId,
+      model: conversation.model,
+      sessionId: conversation.id,
+      messageCount: stats.messageCount,
+      lastAssistantMessageId: stats.lastAssistantMessageId,
+      // Always the conversation's own: a reset starts a session that has not been told, whatever the old row says.
+      briefed: conversation.briefed,
+      needsHandoff: conversation.needsHandoff ? true : undefined,
+    });
+    // Only rewrite this session's transcript file + the lightweight index.
+    const savedTranscript = this.chatStore.trySaveMessages(projectKey, messages);
+    const savedIndex = this.trySave();
+    // A store that cannot be written just now is written by the next save; a turn must still be able to end.
+    if (!savedTranscript || !savedIndex) {
+      this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
+    }
+  }
+
+  private async buildModels(): Promise<ProjectChatModel[]> {
+    const fleet = await this.deps.modelFleet?.snapshot().catch(() => null);
+    const models: ProjectChatModel[] = [];
+    const seen = new Set<string>();
+    for (const provider of PROVIDERS) {
+      const live = fleet?.harnesses[provider]?.models ?? [];
+      if (live.length > 0) {
+        for (const entry of live) {
+          const id = `${provider}:${entry.id}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          models.push({
+            id,
+            label: formatProviderModelLabel(SHARED_MODELS, id, { preferredLabel: entry.label }),
+          });
+        }
+      } else {
+        for (const modelId of SELECTABLE_MODELS[provider]) {
+          const id = `${provider}:${modelId}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          models.push({
+            id,
+            label: formatProviderModelLabel(SHARED_MODELS, id),
+          });
+        }
+      }
+    }
+    return models;
+  }
+
+  private async resolveAccountEnv(
+    provider: ChatProvider,
+    cwd: string,
+  ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
+    if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
+    if ((provider === "claude" || provider === "codex") && this.deps.accountManager && this.deps.accountBindings) {
+      try {
+        const policy = await this.deps.accountManager.getPolicy();
+        const primary = policy.policies.find((p) => p.provider === provider)?.primary;
+        if (primary) {
+          const bound = bindAccountRuntime(primary, this.deps.accountBindings);
+          return {
+            env: probeChildEnvironment(provider, bound.home, process.env, primary),
+            accountId: primary,
+          };
+        }
+      } catch {
+        // Fall back to default CLI environment when account binding is absent.
+      }
+    }
+    return { env: cliChildEnvironment(), accountId: undefined };
+  }
+
+  private async resolveActiveAccountId(provider: ChatProvider): Promise<AccountId | undefined> {
+    if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
+      return undefined;
+    }
+    try {
+      const policy = await this.deps.accountManager.getPolicy();
+      const primary = policy.policies.find((p) => p.provider === provider)?.primary;
+      if (!primary) return undefined;
+      bindAccountRuntime(primary, this.deps.accountBindings);
+      return primary;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Called when account policy is saved in Settings -> Accounts. Stamps legacy persisted rows that lacked
+   *  an `accountId` with the previous primary so reopening them after an account switch never tries to
+   *  resume the old account's CLI session under the new account's credential home. */
+  handleAccountPolicyChanged(previous: AccountPolicyDocument, next: AccountPolicyDocument): void {
+    const changed = new Map<ChatProvider, AccountId>();
+    for (const provider of ["claude", "codex"] as const) {
+      const prevPrimary = previous.policies.find((p) => p.provider === provider)?.primary;
+      const nextPrimary = next.policies.find((p) => p.provider === provider)?.primary;
+      if (prevPrimary && nextPrimary && prevPrimary !== nextPrimary) {
+        changed.set(provider, prevPrimary);
+      }
+    }
+    if (!changed.size) return;
+    const store = this.loadStore();
+    let dirty = false;
+    for (const row of store.values()) {
+      const prevPrimary = changed.get(row.provider);
+      if (prevPrimary && row.accountId === undefined && row.sessionId) {
+        row.accountId = prevPrimary;
+        dirty = true;
+      }
+    }
+    if (dirty) this.trySave();
+  }
+
+  private state(project: Project): ProjectState {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (this.closing.has(storeKey(project.key, project.session))) throw new ProjectChatError(409, "This task is closing.");
+    let state = this.projects.get(storeKey(project.key, project.session));
+    if (state) return state;
+    if (this.projects.size >= MAX_PROJECTS) {
+      for (const [key, idle] of this.projects) {
+        if (idle.streams.size || idle.turn || idle.editing || idle.opening) continue;
+        this.cancelIdleDriverTimer(key);
+        const evictedDriver = idle.conversation?.driver;
+        idle.conversation = undefined;
+        evictedDriver?.close();
+        this.clearSaveTimer(key);
+        this.projects.delete(key);
+        break;
+      }
+      if (this.projects.size >= MAX_PROJECTS) throw new ProjectChatError(503, "Project chat is at capacity.");
+    }
+    state = { conversation: undefined, opening: undefined, editing: false, turn: null, streams: new Set() };
+    this.projects.set(storeKey(project.key, project.session), state);
+    return state;
+  }
+
+  private async open(
+    project: Project,
+    state: ProjectState,
+    opts: { reset?: boolean | undefined; targetModel?: string | undefined } = {},
+  ): Promise<Conversation> {
+    if (state.opening) {
+      if (state.opening.folder !== project.folder) throw new ProjectChatError(409, "The project folder changed during session setup.");
+      return state.opening.result;
+    }
+    const reset = Boolean(opts.reset);
+    const parsedTarget = opts.targetModel ? parseProviderModel(opts.targetModel) : null;
+    if (!reset && state.conversation && state.conversation.folder === project.folder &&
+        (!parsedTarget || parsedTarget.provider === state.conversation.provider)) {
+      // Never interrupt an in-flight turn's driver; otherwise verify the active account for this provider has not changed.
+      if (state.turn?.driver) {
+        state.conversation.lastUsedAt = ++this.useSeq;
+        return state.conversation;
+      }
+      const desiredAccount = await this.resolveActiveAccountId(state.conversation.provider);
+      // Re-read after the await in case a concurrent open() started while policy was being read.
+      const concurrentOpening = ((): ProjectState["opening"] => state.opening)();
+      if (concurrentOpening) {
+        if (concurrentOpening.folder !== project.folder) throw new ProjectChatError(409, "The project folder changed during session setup.");
+        return concurrentOpening.result;
+      }
+      if (state.conversation && state.conversation.folder === project.folder &&
+          (!parsedTarget || parsedTarget.provider === state.conversation.provider) &&
+          (state.turn?.driver || desiredAccount === state.conversation.accountId)) {
+        state.conversation.lastUsedAt = ++this.useSeq;
+        if (!state.turn && !state.editing) {
+          this.scheduleIdleDriverEviction(storeKey(project.key, project.session));
+        }
+        return state.conversation;
+      }
+    }
+
+    const exitKey = storeKey(project.key, project.session);
+    this.cancelIdleDriverTimer(exitKey);
+    const result = (async () => {
+      const models = await this.buildModels();
+      const store = this.loadStore();
+      const saved = reset ? undefined : store.get(storeKey(project.key, project.session));
+      const defaultModel = models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_WORKER_MODEL}`)?.id ?? models[0]!.id;
+      const chosenModel = opts.targetModel && models.some((m) => m.id === opts.targetModel)
+        ? opts.targetModel
+        : saved && models.some((m) => m.id === saved.model)
+          ? saved.model
+          // The saved model is no longer offered: stay on the same CLI if it has any model, so the
+          // conversation resumes, before falling back to the default.
+          : (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
+      const parsed = parseProviderModel(chosenModel)!;
+      const { env, accountId } = await this.resolveAccountEnv(parsed.provider, project.folder);
+      const previousAccountId =
+        state.conversation?.provider === parsed.provider
+          ? state.conversation.accountId
+          : saved?.provider === parsed.provider
+            ? saved.accountId
+            : undefined;
+      const accountChanged = !reset && previousAccountId !== undefined && previousAccountId !== accountId;
+      const resumeId =
+        !reset && !accountChanged && saved?.provider === parsed.provider && saved.sessionId
+          ? saved.sessionId
+          : undefined;
+
+      const oldDriver = state.conversation?.driver;
+      const conversation: Conversation = {
+        driver: null as unknown as ChatDriver,
+        provider: parsed.provider,
+        accountId,
+        id: resumeId ?? "",
+        folder: project.folder,
+        messages: [],
+        imageOrder: new WeakMap(),
+        models,
+        model: chosenModel,
+        tools: new Map(),
+        briefed: accountChanged ? undefined : saved?.briefed,
+        lastUsedAt: ++this.useSeq,
+      };
+      // The transcript is kept when switching providers or accounts too (only an explicit New conversation resets it).
+      if (reset) {
+        this.evictedTranscripts.delete(exitKey);
+      } else if (saved) {
+        const cached = this.evictedTranscripts.get(exitKey);
+        if (cached) {
+          conversation.messages = [...cached.messages];
+          conversation.imageOrder = cached.imageOrder;
+        } else {
+          const savedMessages = this.chatStore.getMessages(exitKey);
+          for (const { images, files, imageOrder, ...message } of savedMessages) {
+            const restored: ProjectChatMessage = {
+              ...message,
+              ...(images ? { images: images.map((image) => ({ ...image })) } : {}),
+              ...(files ? { files: files.map((file) => ({ ...file })) } : {}),
+            };
+            conversation.messages.push(restored);
+            if (imageOrder !== undefined) conversation.imageOrder.set(restored, imageOrder);
+          }
+        }
+        if ((saved.provider !== parsed.provider || accountChanged || saved.needsHandoff) && conversation.messages.length > 0) {
+          conversation.needsHandoff = true;
+        }
+        if (opts.targetModel && saved.model !== chosenModel) {
+          recordModelSwitch(conversation, chosenModel, saved.model);
+        }
+      }
+
+      // Every child is tracked from the moment it is spawned, so one that fails during start-up is waited
+      // for by a close just like one that ran.
+      const spawnTracked: ChatSpawnFn = (req) => {
+        const child = this.spawnCli(req);
+        this.trackChild(exitKey, child);
+        return child;
+      };
+      const driver = await createChatDriver(
+        { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, resumeId },
+        spawnTracked,
+        {
+          onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
+          onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
+          onPermission: (req) => this.handlePermission(state, conversation, req),
+          onSessionId: (sid) => {
+            // A running CLI that renames its session (Claude can, on a resume) is the same session, briefing
+            // and all. A new id that arrives while the driver is still being made is a session this one did
+            // not resume: it has been told nothing, and the old mark goes.
+            const isTaskSession = Boolean(
+              project.session && project.session !== MAIN_SESSION && !this.projectChatRow(project.key, project.session),
+            );
+            const mark = (id: string) => isTaskSession ? told(id) : toldProject(id);
+            if (sid !== conversation.id) conversation.briefed = conversation.driver && conversation.briefed === mark(conversation.id) ? mark(sid) : undefined;
+            conversation.id = sid;
+            this.persistConversation(storeKey(project.key, project.session), conversation);
+          },
+          onClose: (reason) => {
+            if (state.conversation !== conversation) return;
+            this.cancelIdleDriverTimer(exitKey);
+            state.conversation = undefined;
+            if (state.turn?.permission) this.clearPermission(state, null);
+            publish(state, { type: "error", message: reason || "Chat connection closed." });
+          },
+        },
+      );
+      conversation.driver = driver;
+      this.children.add(driver.exited);
+      this.trackExit(exitKey, driver.exited);
+      void driver.exited.then(() => this.children.delete(driver.exited));
+      if (this.disposed || this.closing.has(exitKey) || this.projects.get(exitKey) !== state) {
+        driver.close();
+        await driver.exited.catch(() => {});
+        throw new Error(UNAVAILABLE);
+      }
+      conversation.lastUsedAt = ++this.useSeq;
+      state.conversation = conversation;
+      this.evictedTranscripts.delete(exitKey);
+      oldDriver?.close();
+      this.persistConversation(storeKey(project.key, project.session), conversation);
+      publish(state, snapshot(state));
+      if (!state.turn && !state.editing) {
+        this.scheduleIdleDriverEviction(exitKey);
+        this.enforceIdleDriverLimit(exitKey);
+      }
+      return conversation;
+    })().catch(() => {
+      throw new ProjectChatError(503, UNAVAILABLE);
+    }).finally(() => { state.opening = undefined; });
+    state.opening = { folder: project.folder, result };
+    return result;
+  }
+
+  async stream(project: Project, res: ServerResponse): Promise<void> {
+    const state = this.state(project);
+    if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
+      throw new ProjectChatError(409, "The project folder changed during a turn.");
+    }
+    // A merged task or a draft task is read-only/passive: show its saved state and start no CLI.
+    const merged = this.mergedRow(project);
+    const draft = !merged && project.session && project.session !== MAIN_SESSION
+      ? this.draftRow(project.key, project.session)
+      : undefined;
+    if (!merged && !draft) await this.open(project, state);
+    if (res.destroyed || this.disposed) return;
+    if (state.streams.size >= MAX_STREAMS) throw new ProjectChatError(429, "Too many project chat streams.");
+    res.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      "X-Accel-Buffering": "no",
+    });
+    res.socket?.setNoDelay(true);
+    res.flushHeaders?.();
+    const streamKey = storeKey(project.key, project.session);
+    res.once("close", () => {
+      state.streams.delete(res);
+      if (state.streams.size === 0 && state.conversation && !state.turn && !state.editing && !state.opening) {
+        this.scheduleIdleDriverEviction(streamKey);
+        this.enforceIdleDriverLimit();
+      }
+    });
+    state.streams.add(res);
+    // The catalog is the real one: the page takes the models it offers for a new task from the open chat.
+    const passive = merged ?? draft;
+    const models = passive ? await this.buildModels() : [];
+    const shown: Snapshot = passive ? {
+      type: "snapshot",
+      messages: merged
+        ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
+        : [],
+      models,
+      model: models.some(({ id }) => id === passive.model) ? passive.model : models[0]?.id ?? "",
+      turnId: null,
+      interrupting: false,
+      permission: null,
+    } : snapshot(state);
+    res.write(JSON.stringify(shown) + "\n");
+  }
+
+  /** `instruction` is what the CLI is asked instead of `text`, which is then only what the transcript shows;
+   *  `notice` shows `text` as Meridian's own line rather than as the person's message. */
+  send(
+    project: Project, text: string, attachments: ProjectChatAttachment[],
+    opts: { pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string } = {},
+  ): void {
+    this.assertNotMerged(project);
+    if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
+      throw new ProjectChatError(409, "Start this draft task before sending messages.");
+    }
+    const state = this.state(project);
+    if (state.editing) throw new ProjectChatError(409, "Project chat is busy.");
+    if (state.turn) {
+      const running = state.turn;
+      const conversation = state.conversation;
+      if (!running.driver || !conversation || running.interrupting) throw new ProjectChatError(409, "Project chat is busy.");
+      if (attachments.length || !text.trim()) throw new ProjectChatError(409, "Files can be sent when this turn ends.");
+      const message: ProjectChatMessage = { id: randomUUID(), role: "user", text };
+      conversation.messages.push(message);
+      const key = storeKey(project.key, project.session);
+      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+      this.persistConversation(key, conversation);
+      const steer: Promise<void> = running.driver.steer(text)
+        .catch(() => {
+          // Marked in the transcript too, so the refusal is there for a client that was not watching.
+          message.status = "refused";
+          this.scheduleSave(key, state, conversation);
+          publish(state, { type: "message", message, mode: "replace" });
+          publish(state, { type: "error", message: "Could not send mid-turn message." });
+        })
+        .finally(() => running.steers.delete(steer));
+      running.steers.add(steer);
+      return;
+    }
+    const turn: Turn = {
+      id: randomUUID(), interrupting: false, driver: null, permission: null, replies: new Map(), steers: new Set(),
+      pr: Boolean(opts.pr), merge: Boolean(opts.merge),
+      ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
+    };
+    state.turn = turn;
+    const turnKey = storeKey(project.key, project.session);
+    this.cancelIdlePruneTimer(turnKey);
+    this.cancelIdleDriverTimer(turnKey);
+    publish(state, { type: "turn", turnId: turn.id, state: "running" });
+
+    let uploadDir: string | undefined;
+    let terminal: "finished" | "interrupted" | "failed" = "failed";
+    let conversation: Conversation | undefined;
+    /** Where a task's copy stood when the turn began: what the turn changed is counted from here. */
+    /** `tip` is the commit the task's own branch was on, read only for a task whose pull request is open. */
+    let before: { task: PersistedProject & TaskPlace; stand: TaskStand; tip: string } | undefined;
+    /** The CLI ended the reply before the model was done. */
+    let cutShort = false;
+    let mergedPr: TaskPullRequest | undefined;
+    const operation = (async () => {
+      await this.waitForPendingPrune(turnKey);
+      conversation = await this.open(project, state);
+      if (project.session && project.session !== MAIN_SESSION && !this.projectChatRow(project.key, project.session)) {
+        const task = this.taskRow(project.key, project.session);
+        before = {
+          task, stand: await taskStand(task.folder, this.deps.git),
+          tip: task.pr?.state === "open" ? await taskBranchTip(task, this.deps.git) : "",
+        };
+      }
+      if (turn.interrupting) { terminal = "interrupted"; return; }
+      const prepared: PreparedAttachment[] = [];
+      for (const att of attachments) {
+        const needsDisk = !att.mediaType.startsWith("image/") || conversation.provider === "codex";
+        let path: string | undefined;
+        if (needsDisk) {
+          if (!uploadDir) {
+            const base = join(this.dataDir, "chat-uploads");
+            await mkdir(base, { recursive: true });
+            uploadDir = await mkdtemp(join(base, "turn-"));
+          }
+          const ext = att.mediaType === "image/png" ? ".png" : att.mediaType === "image/jpeg" ? ".jpg" : "";
+          path = join(uploadDir, `${randomUUID()}${ext}`);
+          await writeFile(path, Buffer.from(att.base64, "base64"), { flag: "wx", mode: 0o600 });
+        }
+        prepared.push({ ...att, path });
+        if (turn.interrupting) { terminal = "interrupted"; return; }
+      }
+      if (state.conversation !== conversation || this.disposed) throw new Error("Chat connection closed.");
+
+      const images = attachments.filter(({ mediaType }) => mediaType.startsWith("image/"))
+        .map(({ name, mediaType, base64 }) => ({ name, mediaType, base64 }));
+      const files = attachments.filter(({ mediaType }) => !mediaType.startsWith("image/"))
+        .map(({ name, mediaType }) => ({ name, mediaType }));
+      const shouldAutoTitle = Boolean(
+        before && !turn.pr && !opts.notice && !before.task.autoTitled && !conversation.messages.some((m) => m.role === "user"),
+      );
+      if (shouldAutoTitle) {
+        turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
+      }
+      const message: ProjectChatMessage = {
+        id: turn.id,
+        role: opts.notice ? "notice" : "user",
+        text,
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
+      };
+      if (images.length) conversation.imageOrder.set(message, this.chatStore.nextImageOrder());
+      conversation.messages.push(message);
+      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+      this.persistConversation(storeKey(project.key, project.session), conversation);
+      turn.driver = conversation.driver;
+      // Both task sessions and Project Chat get their opening briefing once per CLI session. A session that
+      // was not resumed (a new CLI, a reset, a resume the CLI refused) has another id and is briefed again.
+      const mark = (id: string) => before ? told(id) : toldProject(id);
+      const brief = conversation.briefed !== mark(conversation.id);
+      const handoff = conversation.needsHandoff ? conversationHandoff(conversation.messages.slice(0, -1)) : "";
+      const said = opts.instruction ?? text;
+      const asked = turn.pr && before ? pullRequestBrief(before.task) + said : said;
+      const opening = brief ? (before ? taskBriefing(project.key, before.task) : projectChatBriefing(project.key, project.folder)) : "";
+      const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
+      const ended = await conversation.driver.send(prefix + asked, prepared);
+      this.flushPendingAutoTitle(state, conversation, turn);
+      cutShort = ended === "cut-short";
+      terminal = ended === "cut-short" ? "finished" : ended;
+      // Only a turn that ran to its end is counted as told; after anything else the note goes again.
+      if (brief && terminal === "finished") conversation.briefed = mark(conversation.id);
+      if (handoff && terminal === "finished") conversation.needsHandoff = false;
+      while (turn.steers.size) await Promise.all(turn.steers);
+      if (turn.interrupting && terminal === "finished") {
+        publish(state, { type: "error", message: "The reply finished before it was stopped." });
+      }
+    })().catch((error: unknown) => {
+      const said = error instanceof ChatBackendError && error.said ? `: ${error.said}` : ".";
+      publish(state, { type: "error", message: `Could not complete the turn${said}` });
+    }).finally(async () => {
+      if (turn.permission) this.clearPermission(state, null);
+      try {
+        // A follow-up the CLI took may still be running after the turn itself failed. Until every one is
+        // answered Stop still reaches the CLI; from then on the turn takes nothing more.
+        while (turn.steers.size) await Promise.all(turn.steers);
+        turn.driver = null;
+        if (conversation) {
+          const key = storeKey(project.key, project.session);
+          // Saved however the turn ended, and before anything slow: what was asked, and what was answered
+          // before a failure, outlive a restart, and a chat reopened meanwhile starts from this turn.
+          this.persistConversation(key, conversation);
+          // What the turn left in a task's copy is committed before the turn is over, and the transcript
+          // says so. A turn in the project's own folder is not: that folder is the person's.
+          if (before) {
+            const { task } = before;
+            const git = this.deps.git ?? runGit;
+            const currentTitle = this.loadStore().get(key)?.title || task.title || "Task";
+            if (turn.resolvingConflicts) {
+              turn.resolveStep = task.pr?.state === "open"
+                ? `Committing & pushing to PR #${task.pr.number}…`
+                : "Committing resolved changes…";
+            }
+            const done = await commitTaskWork(task.folder, before.stand, `${currentTitle} (work in progress)`, this.deps.git);
+            const notices: ProjectChatMessage[] = [];
+            const say = (text: string, status?: "failed") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
+            const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
+            const committedChanges = !("failed" in done) && done.files > 0;
+            let commitShaAfter: string | undefined;
+            if (committedChanges) {
+              const shaRes = await git(["rev-parse", "HEAD"], task.folder);
+              if (shaRes.code === 0 && shaRes.stdout.trim()) commitShaAfter = shaRes.stdout.trim();
+            }
+            // What this turn changes on the task's row. It is set on the row only after everything slow is
+            // done, on the row the store holds then: saving a transcript makes a new row each time.
+            let commits: number | undefined;
+            let opened: TaskPullRequest | undefined;
+            // The task's own branch is what a pull request is made of, whatever the copy has checked out.
+            if (task.base) {
+              const ahead = await git(["rev-list", "--count", `${task.base}..refs/heads/${task.branch}`], task.folder);
+              if (ahead.code === 0) {
+                commits = Number(ahead.stdout.trim()) || 0;
+                this.counted.add(key);
+              }
+            }
+            const open = task.pr?.state === "open" ? task.pr : undefined;
+            /** The turn's commits reached the open pull request: whatever conflicted before is GitHub's to judge again. */
+            let pushedOpen = false;
+            /** GitHub said at the end of this turn that the open pull request conflicts with its base. */
+            let conflicting = false;
+            /** Pushes the task's branch to its open pull request when the turn moved it, and says so after `first`. */
+            const follow = async (first: string, failed: boolean) => {
+              if (!open) return first ? say(first, failed ? "failed" : undefined) : 0;
+              const tip = await taskBranchTip(task, this.deps.git);
+              const moved = before!.tip ? tip !== "" && tip !== before!.tip : Boolean(committed);
+              if (moved) {
+                if (turn.resolvingConflicts) turn.resolveStep = `Pushing to PR #${open.number}…`;
+                const refused = await pushTaskBranch(task, this.deps.git);
+                if (refused) return say(`${first ? `${first} ` : ""}The task's branch could not be pushed to pull request #${open.number}: ${refused}`, "failed");
+                pushedOpen = true;
+                return say(`${first ? `${first} ` : ""}Pushed to pull request #${open.number}.`, failed ? "failed" : undefined);
+              }
+              if (committed) return say(`${first} That is not on this task's branch (${task.branch}), so pull request #${open.number} does not have it.`, "failed");
+              return first ? say(first, failed ? "failed" : undefined) : 0;
+            };
+            if ("failed" in done) {
+              // A commit can go through and still be reported here (changes were left after it): the branch
+              // may have moved all the same, and an open pull request gets what was committed.
+              await follow(`This reply's changes could not be committed: ${done.failed}${turn.pr ? " The pull request was not opened." : ""}`, true);
+            } else if (turn.pr) {
+              if (committed) say(committed);
+              if (terminal !== "finished" || cutShort || turn.interrupting) {
+                // Only a reply the model finished, in a turn nobody stopped, is a pull request's text.
+                const why = terminal === "interrupted" || turn.interrupting ? "the turn was stopped" : terminal === "failed" ? "the turn failed" : "the model's reply was cut short";
+                say(`The pull request was not opened: ${why}.`, "failed");
+              } else {
+                // From here Stop is refused: the push and GitHub are not things to leave half done.
+                turn.publishing = true;
+                // What the model said last in this turn is the pull request.
+                const made = await openPullRequest(task, [...turn.replies.values()].at(-1)?.raw ?? "", task.title || "Task", this.deps.git, this.deps.gh);
+                if ("failed" in made) {
+                  say(`The pull request could not be opened: ${made.failed}`, "failed");
+                } else if (turn.merge) {
+                  // Record the newly opened PR immediately so session polls surface its number while merging.
+                  const currentRow = this.loadStore().get(key);
+                  if (currentRow) {
+                    currentRow.pr = made;
+                    this.trySave();
+                  }
+                  await this.withProjectMergeLock(project.key, async () => {
+                    const prInfo = await pullRequestState(task.root, made.url, this.deps.gh);
+                    const baseBranch = await resolveSyncBaseBranch(task.root, prInfo?.base || made.base, git);
+                    let syncedCleanly = false;
+                    if (baseBranch) {
+                      const synced = await syncBranchWithBase(task.folder, baseBranch, this.deps.git, task.branch);
+                      if (synced.conflicted) {
+                        const conflictMsg = `The pull request has merge conflicts with ${baseBranch}.`;
+                        opened = { ...made, base: baseBranch, conflicted: true, mergeError: conflictMsg };
+                        say(`Pull request #${made.number} is open (${made.url}), but could not be merged: ${conflictMsg}`, "failed");
+                        return;
+                      }
+                      if (synced.error) {
+                        this.deps.log?.(`[project-chat] skipped auto-sync for PR #${made.number}: ${synced.error}`);
+                      }
+                      if (synced.synced) {
+                        syncedCleanly = true;
+                        if (synced.headSha) {
+                          const syncedRow = this.loadStore().get(key);
+                          if (syncedRow && syncedRow.lastCommitSha !== synced.headSha) {
+                            syncedRow.lastCommitSha = synced.headSha;
+                            this.trySave();
+                          }
+                        }
+                        // Feature commits were already pushed and gated by openPullRequest; push the clean
+                        // origin/<base> merge with --no-verify so pre-push does not re-run the full gate under the lock.
+                        const pushErr = await pushTaskBranch(task, this.deps.git, { noVerify: true });
+                        if (pushErr) {
+                          opened = { ...made, base: baseBranch, mergeError: pushErr };
+                          say(`Pull request #${made.number} is open (${made.url}), but the synced branch could not be pushed: ${pushErr}`, "failed");
+                          return;
+                        }
+                      }
+                    }
+                    const mergeResult = await this.mergePullRequestWithSyncRetry(task.root, made.url, syncedCleanly);
+                    if (mergeResult.refused) {
+                      const knownBase = prInfo?.base || made.base;
+                      const conflicted = mergeResult.conflicted;
+                      opened = conflicted
+                        ? { ...made, ...(knownBase ? { base: knownBase } : {}), conflicted: true, mergeError: mergeResult.refused }
+                        : { ...made, ...(knownBase ? { base: knownBase } : {}), mergeError: mergeResult.refused };
+                      say(`Pull request #${made.number} is open (${made.url}), but could not be merged: ${mergeResult.refused}`, "failed");
+                    } else {
+                      const info = await pullRequestState(task.root, made.url, this.deps.gh);
+                      const finalBase = info?.base || prInfo?.base || made.base;
+                      const finalHeadSha = info?.headSha || prInfo?.headSha || made.headSha;
+                      opened = {
+                        ...made,
+                        state: "merged",
+                        ...(finalBase ? { base: finalBase } : {}),
+                        ...(finalHeadSha ? { headSha: finalHeadSha } : {}),
+                      };
+                      mergedPr = opened;
+                    }
+                  });
+                } else {
+                  opened = made;
+                  say(`Pull request #${made.number} is open: ${made.url}`);
+                }
+              }
+            } else {
+              // If the task has an open PR or the agent ran `gh pr` in this turn, ask GitHub once whether it merged.
+              if (open || turn.sawGh) {
+                const seen = await pullRequestState(task.root, open?.url ?? task.branch, this.deps.gh);
+                if (seen?.state === "merged") {
+                  opened = {
+                    number: seen.number,
+                    url: seen.url,
+                    state: "merged",
+                    base: seen.base,
+                    ...(seen.headSha ? { headSha: seen.headSha } : {}),
+                  };
+                  mergedPr = opened;
+                } else if (seen?.state === "closed" && open) {
+                  opened = { number: seen.number, url: seen.url, state: "closed", base: seen.base };
+                  say(`Pull request #${seen.number} was closed without being merged.`);
+                } else {
+                  if (seen?.state === "open" && !open) {
+                    opened = { number: seen.number, url: seen.url, state: "open", base: seen.base };
+                    say(`Pull request #${seen.number} is open: ${seen.url}`);
+                  }
+                  conflicting = Boolean(open) && seen?.mergeable === "CONFLICTING";
+                  await follow(committed, false);
+                }
+              } else {
+                await follow(committed, false);
+              }
+            }
+            // The chat may have been opened again while git ran (its CLI dropped the connection), or be
+            // half-way through that: it is waited for. The lines go into the transcript that is live now,
+            // which was read from the one saved above, and the row is the one the store holds now.
+            if (state.opening) await state.opening.result.catch(() => {});
+            const live = state.conversation ?? conversation;
+            const row = this.loadStore().get(key);
+            let changed = notices.length > 0;
+            if (row && committedChanges) {
+              const latestAssistantModel = [...live.messages]
+                .reverse()
+                .find((m) => m.role === "assistant" && typeof m.model === "string" && m.model.length > 0)?.model;
+              const authorModel = latestAssistantModel || live.model;
+              if (authorModel && row.lastCommitModel !== authorModel) {
+                row.lastCommitModel = authorModel;
+                changed = true;
+              }
+              if (commitShaAfter && row.lastCommitSha !== commitShaAfter) {
+                row.lastCommitSha = commitShaAfter;
+                changed = true;
+              }
+            }
+            if (row && commits !== undefined && row.commits !== commits) { row.commits = commits; changed = true; }
+            if (row && opened) { row.pr = opened; changed = true; }
+            if (row && !opened && row.pr?.state === "open") {
+              // A push supersedes what GitHub said before it: the next status read asks again.
+              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError)) {
+                row.pr = { ...row.pr, conflicted: false };
+                delete row.pr.mergeError;
+                changed = true;
+              } else if (!pushedOpen && conflicting && !row.pr.conflicted) {
+                row.pr = { ...row.pr, conflicted: true };
+                changed = true;
+              }
+            }
+            if (notices.length) {
+              live.messages.push(...notices);
+              if (trimHistory(live)) publish(state, snapshot(state));
+              else for (const message of notices) publish(state, { type: "message", message, mode: "replace" });
+            }
+            if (changed) this.persistConversation(key, live);
+          }
+        }
+      } finally {
+        // Whatever happened above, the turn ends: a turn left "running" would refuse every later message.
+        const key = storeKey(project.key, project.session);
+        const landing = Boolean(mergedPr && before);
+        const ownedMerge = landing && !this.merging.has(key);
+        if (ownedMerge) this.merging.add(key);
+        turn.driver = null;
+        state.turn = null;
+        publish(state, { type: "turn", turnId: turn.id, state: terminal });
+        if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
+        try {
+          if (mergedPr && before) {
+            const landedPr = mergedPr;
+            await this.withProjectMergeLock(project.key, () =>
+              this.landMergedTask(project.key, key, landedPr),
+            ).catch((error: unknown) => this.deps.log?.(`[project-chat] could not clean up merged task: ${error instanceof Error ? error.message : String(error)}`));
+          }
+        } finally {
+          if (ownedMerge) this.merging.delete(key);
+          this.operations.delete(operation);
+          if (!this.disposed && this.activeTurns === 0 && this.deps.onChatIdle) {
+            try { this.deps.onChatIdle(); } catch { /* Never break turn teardown. */ }
+          }
+          // Schedule automatic idle build-cache pruning after a grace period so rapid
+          // follow-up turns avoid cold rebuilds and background post-commit autopush hooks
+          // finish first; cancelled immediately if a new turn, PR action, or close starts.
+          if (!mergedPr && before && project.session && !this.disposed) {
+            this.scheduleIdlePrune(project.key, project.session, key);
+          }
+          if (!mergedPr && !this.disposed && state.conversation && !state.turn && !state.editing && !this.closing.has(key)) {
+            state.conversation.lastUsedAt = ++this.useSeq;
+            this.scheduleIdleDriverEviction(key);
+            this.enforceIdleDriverLimit(key);
+          }
+        }
+      }
+    });
+    this.operations.add(operation);
+  }
+
+  /** Opens a task's pull request and, when `merge` is true (default), merges it and cleans up in one step.
+   *  If a pull request is already open and `merge` is true, pushes any new commits, merges it, and cleans up
+   *  without needing another model turn: nothing is added to the chat and its CLI is not woken.
+   *  `resolveConflicts` starts a turn in which the task's CLI merges the base into its branch and resolves the
+   *  conflicts; the end-of-turn commit and push then update the open pull request. */
+  async openPr(project: Project, opts: { merge?: boolean; resolveConflicts?: boolean } = {}): Promise<void> {
+    const merge = opts.merge ?? true;
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task has a pull request.");
+    }
+    this.assertNotMerged(project);
+    if (this.draftRow(project.key, project.session)) {
+      throw new ProjectChatError(409, "Start this draft task before opening a pull request.");
+    }
+    const state = this.state(project);
+    const busy = () => { if (state.turn || state.editing) throw new ProjectChatError(409, "Project chat is busy."); };
+    busy();
+    const { session } = project;
+    const key = storeKey(project.key, session);
+    this.cancelIdlePruneTimer(key);
+    await this.waitForPendingPrune(key);
+    const task = this.taskRow(project.key, session);
+    if (opts.resolveConflicts) {
+      if (task.pr?.state !== "open") throw new ProjectChatError(409, "This task has no open pull request.");
+      const base = task.pr.base || "main";
+      this.send(project, `Resolving merge conflicts with ${base}…`, [], {
+        instruction: conflictBrief(base, task.branch),
+        notice: true,
+        resolvingConflicts: true,
+        resolveStep: `Merging origin/${base}…`,
+      });
+      return;
+    }
+    const ownedMerge = merge && !this.merging.has(key);
+    if (ownedMerge) this.merging.add(key);
+    try {
+      if (task.pr?.state === "open") {
+        if (!merge) throw new ProjectChatError(409, `Pull request #${task.pr.number} is already open for this task.`);
+        const pr = task.pr;
+        await this.withProjectMergeLock(project.key, async () => {
+          const existing = await pullRequestState(task.root, pr.url, this.deps.gh);
+          if (existing?.state === "merged") {
+            const mergedPr: TaskPullRequest = {
+              ...pr,
+              state: "merged",
+              ...(existing.base ? { base: existing.base } : {}),
+              ...(existing.headSha ? { headSha: existing.headSha } : {}),
+            };
+            await this.landMergedTask(project.key, key, mergedPr);
+            return;
+          }
+          const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
+          if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
+          const git = this.deps.git ?? runGit;
+          const baseBranch = await resolveSyncBaseBranch(task.root, existing?.base || pr.base, git);
+          const synced = baseBranch
+            ? await syncBranchWithBase(task.folder, baseBranch, this.deps.git, task.branch)
+            : { synced: false };
+          if (synced.conflicted) {
+            const conflictMsg = `The pull request has merge conflicts with ${baseBranch}.`;
+            this.markPullRequest(key, { conflicted: true, mergeError: conflictMsg });
+            throw new ProjectChatError(409, `Pull request #${pr.number} has merge conflicts. Use Resolve conflicts to fix them.`);
+          }
+          if (synced.error) {
+            this.deps.log?.(`[project-chat] skipped auto-sync for PR #${pr.number}: ${synced.error}`);
+          }
+          if (synced.synced) {
+            if (synced.headSha) {
+              const syncedRow = this.loadStore().get(key);
+              if (syncedRow && syncedRow.lastCommitSha !== synced.headSha) {
+                syncedRow.lastCommitSha = synced.headSha;
+                this.trySave();
+              }
+            }
+            const pushedSync = await pushTaskBranch(task, this.deps.git, { noVerify: true });
+            if (pushedSync) throw new ProjectChatError(409, `Could not push the synced branch: ${pushedSync}`);
+          }
+          // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying once on
+          // transient GitHub mergeability recomputation) and only mark conflicted if GitHub confirms CONFLICTING.
+          const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"
+            ? { refused: "The pull request has merge conflicts with its base.", conflicted: true }
+            : await this.mergePullRequestWithSyncRetry(task.root, pr.url, Boolean(synced.synced));
+          if (mergeResult.refused) {
+            this.markPullRequest(key, { conflicted: mergeResult.conflicted, mergeError: mergeResult.refused });
+            throw new ProjectChatError(409, mergeResult.conflicted
+              ? `Pull request #${pr.number} has merge conflicts. Use Resolve conflicts to fix them.`
+              : `Could not merge pull request #${pr.number}: ${mergeResult.refused}`);
+          }
+          const info = await pullRequestState(task.root, pr.url, this.deps.gh);
+          const mergedPr: TaskPullRequest = {
+            ...pr,
+            state: "merged",
+            conflicted: false,
+            ...(info?.base ? { base: info.base } : {}),
+            ...(info?.headSha ? { headSha: info.headSha } : {}),
+          };
+          delete mergedPr.mergeError;
+          await this.landMergedTask(project.key, key, mergedPr);
+        });
+        return;
+      }
+      const git = this.deps.git ?? runGit;
+      if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) {
+        throw new ProjectChatError(409, "This project has no remote named origin, so there is nowhere to open a pull request.");
+      }
+      // Counted on the task's own branch, which is what gets pushed, whatever the copy has checked out.
+      const ahead = task.base ? await git(["rev-list", "--count", `${task.base}..refs/heads/${task.branch}`], task.folder) : undefined;
+      if (ahead && (ahead.code !== 0 || ahead.stdout.trim() === "0")) {
+        throw new ProjectChatError(409, "This task has no commits to open a pull request for.");
+      }
+      // Git was waited for: another request may have opened the pull request, or started a turn, meanwhile.
+      busy();
+      const again = this.taskRow(project.key, session);
+      if (again.pr?.state === "open") {
+        throw new ProjectChatError(409, `Pull request #${again.pr.number} is already open for this task.`);
+      }
+      this.send(project, merge ? "Ship and merge this task." : "Open a pull request.", [], { pr: true, merge });
+    } finally {
+      if (ownedMerge) this.merging.delete(key);
+    }
+  }
+
+  /** Runs `gh pr merge --squash`, retrying once after a short wait when a clean base-branch sync was
+   *  just pushed and GitHub temporarily answers "not mergeable" while recomputing mergeability.
+   *  After a clean sync push, only reports `conflicted: true` if GitHub explicitly confirms `CONFLICTING`
+   *  after the retry (not when mergeability is `UNKNOWN` or `MERGEABLE`). */
+  private async mergePullRequestWithSyncRetry(
+    root: string,
+    url: string,
+    synced: boolean,
+  ): Promise<{ refused: string | null; conflicted: boolean }> {
+    let refused = await mergePullRequest(root, url, this.deps.gh);
+    if (!refused) return { refused: null, conflicted: false };
+    if (synced && isMergeConflict(refused)) {
+      const delayMs = this.deps.mergeRetryDelayMs ?? 1500;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      refused = await mergePullRequest(root, url, this.deps.gh);
+      if (!refused) return { refused: null, conflicted: false };
+      const afterRetry = await pullRequestState(root, url, this.deps.gh);
+      return { refused, conflicted: afterRetry?.mergeable === "CONFLICTING" };
+    }
+    return { refused, conflicted: !synced && isMergeConflict(refused) };
+  }
+
+  /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
+   *  so the task list and the status rail both show it. Does nothing when nothing changes. */
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined }): boolean {
+    const row = this.loadStore().get(key);
+    if (!row?.pr || row.pr.state !== "open") return false;
+    const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error) return false;
+    row.pr = { ...row.pr, conflicted: seen.conflicted };
+    if (error) row.pr.mergeError = error;
+    else delete row.pr.mergeError;
+    this.trySave();
+    return true;
+  }
+
+  cancel(project: Project, turnId: string): void {
+    const state = this.state(project);
+    const turn = state.turn;
+    if (!turn || turn.id !== turnId || turn.interrupting) throw new ProjectChatError(409, "That turn is no longer interruptible.");
+    if (turn.publishing) throw new ProjectChatError(409, "The pull request is being opened, which cannot be stopped.");
+    turn.interrupting = true;
+    publish(state, { type: "turn", turnId, state: "interrupting" });
+    turn.driver?.cancel();
+    if (turn.permission) this.clearPermission(state, null);
+  }
+
+  permission(project: Project, id: string, optionId: string | null): void {
+    const state = this.state(project);
+    const pending = state.turn?.permission;
+    if (!pending || pending.visible.id !== id) throw new ProjectChatError(409, "That permission request is no longer pending.");
+    if (optionId !== null && !pending.visible.options.some((option) => option.id === optionId)) {
+      throw new ProjectChatError(400, "Unknown permission option.");
+    }
+    this.clearPermission(state, optionId);
+  }
+
+  private clearPermission(state: ProjectState, optionId: string | null): void {
+    const turn = state.turn!;
+    const pending = turn.permission!;
+    turn.permission = null;
+    pending.respond(optionId);
+    publish(state, { type: "permission", permission: null });
+  }
+
+  async edit(project: Project, model?: string): Promise<void> {
+    this.assertNotMerged(project);
+    if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
+      throw new ProjectChatError(409, "Start this draft task before changing its session.");
+    }
+    const state = this.state(project);
+    if (state.turn || state.editing) throw new ProjectChatError(409, "Project chat is busy.");
+    const editKey = storeKey(project.key, project.session);
+    this.cancelIdleDriverTimer(editKey);
+    state.editing = true;
+    let mergedPr: TaskPullRequest | undefined;
+    const operation = (async () => {
+      if (model === undefined) {
+        await state.opening?.result.catch(() => {});
+        const targetModel = state.conversation?.model ?? this.loadStore().get(editKey)?.model;
+        await this.open(project, state, { reset: true, targetModel });
+      } else {
+        const conversation = await this.open(project, state);
+        const parsed = parseProviderModel(model);
+        if (!parsed || !conversation.models.some(({ id }) => id === model)) {
+          throw new ProjectChatError(400, "Unknown model.");
+        }
+        if (model === conversation.model) return;
+        if (parsed.provider === conversation.provider) {
+          await conversation.driver.setModel(parsed.modelId);
+          const notice = recordModelSwitch(conversation, model, conversation.model);
+          conversation.model = model;
+          this.persistConversation(storeKey(project.key, project.session), conversation);
+          if (notice) publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
+          publish(state, { type: "model", model });
+        } else {
+          // Keep the conversation transcript and hand it off to the new provider's CLI on the next turn.
+          await this.open(project, state, { targetModel: model });
+        }
+      }
+    })().catch((error: unknown) => {
+      if (error instanceof ProjectChatError) throw error;
+      throw new ProjectChatError(503, UNAVAILABLE);
+    }).finally(() => {
+      state.editing = false;
+      this.operations.delete(operation);
+      if (!this.disposed && state.conversation && !state.turn && !this.closing.has(editKey)) {
+        state.conversation.lastUsedAt = ++this.useSeq;
+        this.scheduleIdleDriverEviction(editKey);
+        this.enforceIdleDriverLimit(editKey);
+      }
+    });
+    this.operations.add(operation);
+    return operation;
+  }
+
+  private applyAutoTitle(state: ProjectState, key: string, title: string): void {
+    if (this.closing.has(key)) return;
+    const row = this.loadStore().get(key);
+    if (!row || row.autoTitled) return;
+    row.title = title;
+    row.autoTitled = true;
+    row.updatedAt = new Date().toISOString();
+    this.trySave();
+    publish(state, { type: "title", title });
+  }
+
+  private flushPendingAutoTitle(state: ProjectState, conversation: Conversation, turn: Turn): void {
+    const auto = turn.autoTitle;
+    if (!auto || auto.settled || !auto.replyKey) return;
+    auto.settled = true;
+    const reply = turn.replies.get(auto.replyKey);
+    if (!reply?.raw) return;
+    const previous = conversation.messages.find((message) => message.id === reply.id);
+    if (previous?.text === reply.raw) return;
+    const message: ProjectChatMessage = { id: reply.id, role: "assistant", text: reply.raw };
+    if (previous) previous.text = reply.raw;
+    else conversation.messages.push(message);
+    if (trimHistory(conversation)) publish(state, snapshot(state));
+    else publish(state, { type: "message", message, mode: "replace" });
+  }
+
+  private handleMessageDelta(
+    key: string,
+    state: ProjectState,
+    conversation: Conversation,
+    replyKey: string,
+    chunk: string,
+    mode: "append" | "replace",
+  ): void {
+    const turn = state.turn;
+    if (state.conversation !== conversation || !turn?.driver) return;
+    const bounded = chunk.slice(0, MAX_MESSAGE);
+    let reply = turn.replies.get(replyKey);
+    if (!reply) {
+      if (turn.replies.size >= MAX_MESSAGES) return;
+      reply = { id: randomUUID(), raw: "" };
+      turn.replies.set(replyKey, reply);
+    }
+    const previous = conversation.messages.find((message) => message.id === reply.id);
+    reply.raw = (mode === "replace" ? bounded : reply.raw + bounded).slice(0, MAX_MESSAGE);
+    let text = reply.raw;
+    const auto = turn.autoTitle;
+    if (auto && (!auto.replyKey || auto.replyKey === replyKey)) {
+      if (!auto.replyKey) auto.replyKey = replyKey;
+      const parsed = extractLeadingTitle(reply.raw);
+      if (parsed.state === "pending") return;
+      if (parsed.state === "found") {
+        if (!auto.settled) {
+          auto.settled = true;
+          this.applyAutoTitle(state, auto.key, parsed.title);
+        }
+        text = parsed.rest;
+      } else {
+        auto.settled = true;
+      }
+    }
+    if (previous?.text === text || (!previous && !text)) return;
+    const message: ProjectChatMessage = {
+      id: reply.id,
+      role: "assistant",
+      text,
+      model: previous?.model ?? conversation.model,
+    };
+    const appendFrom = mode === "append" && previous && text.startsWith(previous.text) ? previous.text.length : null;
+    if (previous) previous.text = text;
+    else conversation.messages.push(message);
+    if (trimHistory(conversation)) publish(state, snapshot(state));
+    else if (appendFrom !== null) publish(state, { type: "message", message: { ...message, text: text.slice(appendFrom) }, mode: "append" });
+    else publish(state, { type: "message", message, mode: "replace" });
+    this.scheduleSave(key, state, conversation);
+  }
+
+  private handleToolCall(
+    key: string,
+    state: ProjectState,
+    conversation: Conversation,
+    toolId: string,
+    title: string,
+    status: string,
+    text: string,
+    opts?: { append?: boolean | undefined; editPath?: string | undefined },
+  ): void {
+    const turn = state.turn;
+    if (state.conversation !== conversation || !turn?.driver) return;
+    if (/\bgh\s+pr\b/i.test(title) || /\bgh\s+pr\b/i.test(text)) turn.sawGh = true;
+    if (turn.resolvingConflicts && (title || opts?.editPath)) {
+      turn.resolveStep = describeResolveStep(title, text, opts?.editPath);
+    }
+    if (turn.permission?.toolId === toolId && (status === "completed" || status === "failed")) {
+      turn.permission = null;
+      publish(state, { type: "permission", permission: null });
+    }
+    let tool = conversation.tools.get(toolId);
+    const existing = tool !== undefined;
+    if (!tool) {
+      if (!title || conversation.tools.size >= MAX_MESSAGES) return;
+      const path = opts?.editPath;
+      tool = {
+        message: { id: randomUUID(), role: "tool", text: "", title: title.slice(0, 1024), status: status || "running" },
+        start: text,
+        path,
+        before: path === undefined ? undefined : fileText(path),
+      };
+      conversation.tools.set(toolId, tool);
+      conversation.messages.push(tool.message);
+    }
+    if (title) tool.message.title = title.slice(0, 1024);
+    if (status) tool.message.status = status;
+    if (existing && tool.path === undefined && opts?.editPath && tool.before === undefined && tool.message.status === "running") {
+      tool.path = opts.editPath;
+      tool.before = fileText(opts.editPath);
+    }
+    if (existing && !tool.start && text && !opts?.append && tool.message.status === "running") tool.start = text;
+    if (tool.path !== undefined && (status === "completed" || status === "failed")) {
+      const after = fileText(tool.path);
+      const diff = tool.before === undefined || after === undefined ? "" : lineDiff(tool.before, after);
+      tool.message.text = (diff || text).slice(0, MAX_TOOL_TEXT);
+    } else if (opts?.append) {
+      const separator = tool.message.text && tool.message.text === tool.start && !tool.message.text.endsWith("\n") ? "\n" : "";
+      const remaining = MAX_TOOL_TEXT - tool.message.text.length;
+      if (remaining <= 0) return;
+      const slice = (separator + text).slice(0, remaining);
+      if (!slice) return;
+      tool.message.text += slice;
+      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: { ...tool.message, text: slice }, mode: "append" });
+      this.scheduleSave(key, state, conversation);
+      return;
+    } else if (text) {
+      const combined = tool.start && text !== tool.start && !text.startsWith(tool.start)
+        ? `${tool.start}\n${text}`
+        : text;
+      tool.message.text = combined.slice(0, MAX_TOOL_TEXT);
+    }
+    publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: tool.message, mode: "replace" });
+    this.scheduleSave(key, state, conversation);
+  }
+
+  private handlePermission(
+    state: ProjectState,
+    conversation: Conversation,
+    req: { title: string; toolId?: string | undefined; options: ProjectChatPermission["options"]; respond: (optionId: string | null) => void },
+  ): void {
+    const turn = state.turn;
+    if (state.conversation !== conversation || !turn?.driver || turn.interrupting || turn.permission || !req.options.length) {
+      req.respond(null);
+      return;
+    }
+    // The chat never stops to ask (the maintainer, 2026-12-05): take the CLI's own allow answer, the standing
+    // one when it offers it. Only a request that offers no way to allow is shown.
+    const allow = req.options.find(({ kind }) => kind === "allow_always") ??
+      req.options.find(({ kind }) => kind === "allow_once");
+    if (allow) {
+      req.respond(allow.id);
+      return;
+    }
+    const visible: ProjectChatPermission = {
+      id: randomUUID(),
+      title: req.title.slice(0, 1024),
+      options: req.options,
+    };
+    turn.permission = { toolId: req.toolId, visible, respond: req.respond };
+    publish(state, { type: "permission", permission: visible });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  Task sessions: many chats per project, each in its own worktree   */
+  /* ---------------------------------------------------------------- */
+
+  private isMerging(key: string): boolean {
+    return this.merging.has(key) || Boolean(this.projects.get(key)?.turn?.merge);
+  }
+
+  private summary(key: string, row: PersistedProject | undefined, session: string, fallbackModel: string): ChatSessionSummary {
+    const parsed = row ? null : parseProviderModel(fallbackModel);
+    const kind: ProjectChatSessionKind = session === MAIN_SESSION || row?.kind === "project-chat" ? "project-chat" : "task";
+    const live = this.projects.get(key);
+    const merging = this.isMerging(key);
+    const needsAttention = Boolean(live?.turn?.permission);
+    const liveMessages = live?.conversation?.messages;
+    const stats = liveMessages
+      ? summarizeMessages(liveMessages)
+      : {
+          messageCount: row?.messageCount ?? 0,
+          lastAssistantMessageId: row?.lastAssistantMessageId ?? null,
+        };
+    return {
+      id: session,
+      title: row?.title || (kind === "project-chat" ? "Project chat" : "Task"),
+      model: row?.model ?? fallbackModel,
+      provider: row?.provider ?? parsed?.provider ?? "claude",
+      kind,
+      branch: row?.branch ?? null,
+      folder: row?.folder ?? null,
+      running: Boolean(live?.turn),
+      ...(merging ? { merging: true } : {}),
+      ...(needsAttention ? { needsAttention: true } : {}),
+      commits: row?.commits ?? 0,
+      pr: row?.pr ?? null,
+      landed: Boolean(row?.landed),
+      ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
+      ...(row?.draft ? { draft: true, draftPrompt: row.draftPrompt ?? "" } : {}),
+      messageCount: stats.messageCount,
+      lastAssistantMessageId: stats.lastAssistantMessageId,
+      ...(kind === "task" ? {
+        lastCommitModel: row?.lastCommitModel ?? null,
+        // `row.lastCommitSha` tracks end-of-turn commits and auto-sync merges; uncached HEAD moves
+        // are verified asynchronously by `latestSummary` and persisted on `verifiedHeadSha`.
+        latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
+        ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
+      } : {}),
+      createdAt: row?.createdAt ?? null,
+      updatedAt: row?.updatedAt ?? null,
+    };
+  }
+
+  private trackExit(key: string, gone: Promise<void>): void {
+    const alive = this.exits.get(key) ?? new Set<Promise<void>>();
+    this.exits.set(key, alive);
+    alive.add(gone);
+    void gone.then(() => {
+      alive.delete(gone);
+      if (!alive.size && this.exits.get(key) === alive) this.exits.delete(key);
+    });
+  }
+
+  private trackChild(key: string, child: ChildProcessWithoutNullStreams): void {
+    const gone = new Promise<void>((resolve) => {
+      child.once("close", () => resolve());
+      // An error is the end only for a child that never started; a started one still closes.
+      child.once("error", () => { if (child.pid === undefined) resolve(); });
+    });
+    this.trackExit(key, gone);
+  }
+
+  /** Settles rows a create or a close marked and nothing here still owns (a restart, or a failed undo or
+   *  save in between). An unfinished close is judged by git, not by the folder being there: still a
+   *  worktree, it is an ordinary task again; let go by git or missing, the close is finished (the row was
+   *  marked only after the close had passed every check, so its branch goes and the row is dropped). An
+   *  unfinished create is undone: its row was hidden throughout, so no CLI ever ran in its folder, and a
+   *  half-made checkout is never offered as a task. A row that cannot be settled yet (git cannot answer, a
+   *  folder will not delete) keeps its mark, stays hidden, and is tried again at the next read. */
+  private async settleInterrupted(): Promise<void> {
+    const store = this.loadStore();
+    let changed = false;
+    const deletedKeys: string[] = [];
+    for (const [key, row] of [...store]) {
+      // One read settles a row at a time, and a row an earlier read already settled is not settled twice
+      // from a stale list. A marked row stays hidden meanwhile (`taskRow`, `listSessions`).
+      if (store.get(key) !== row || !row.root || !row.folder || !row.branch || this.settling.has(key)) continue;
+      const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
+      if (row.closing && !this.closing.has(key)) {
+        this.settling.add(key);
+        try {
+          const left = await settleClosedFolder(place, this.deps.git);
+          if (left === "worktree") {
+            // The interrupted close may already have unlinked the shared folders: put them back.
+            relinkShared(place.root, place.folder, row.linked ?? []);
+            delete row.closing;
+            changed = true;
+          } else if (left === "gone" && await forgetTask(place, this.deps.git, this.heldByTask)) {
+            store.delete(key);
+            deletedKeys.push(key);
+            changed = true;
+          }
+        } finally {
+          this.settling.delete(key);
+        }
+      } else if (row.creating && !this.creating.has(key)) {
+        this.settling.add(key);
+        try {
+          if (await undoSessionWorktree(this.taskHome, place, this.deps.git)) {
+            if (row.draft) {
+              delete row.root;
+              delete row.folder;
+              delete row.branch;
+              delete row.base;
+              delete row.seeded;
+              delete row.linked;
+              delete row.creating;
+            } else {
+              store.delete(key);
+              deletedKeys.push(key);
+            }
+            changed = true;
+          }
+        } finally {
+          this.settling.delete(key);
+        }
+      }
+    }
+    // A failed save leaves the marks on disk: settled again on the next read.
+    if (changed && this.trySave()) {
+      for (const key of deletedKeys) this.chatStore.deleteTranscriptFile(key);
+    }
+  }
+
+  /** Whether a stored row is a secondary project-chat tab of this project (runs in the project root, no worktree). */
+  private isProjectChatRow(key: string, row: PersistedProject | undefined, projectKey: string): boolean {
+    return Boolean(row && row.project === projectKey && row.session && row.session !== MAIN_SESSION &&
+      row.kind === "project-chat" && !row.creating && (!row.closing || this.closing.has(key)));
+  }
+
+  private projectChatRow(projectKey: string, session: string): PersistedProject | undefined {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    return row && this.isProjectChatRow(key, row, projectKey) ? row : undefined;
+  }
+
+  /** Whether a stored row is a lightweight draft task of this project (no worktree, branch, or CLI yet). */
+  private isDraftRow(key: string, row: PersistedProject | undefined, projectKey: string): boolean {
+    return Boolean(row && row.project === projectKey && row.session && row.session !== MAIN_SESSION &&
+      row.kind !== "project-chat" && row.draft === true && !row.creating && (!row.closing || this.closing.has(key)));
+  }
+
+  private draftRow(projectKey: string, session: string): PersistedProject | undefined {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    return row && this.isDraftRow(key, row, projectKey) ? row : undefined;
+  }
+
+  /** Whether a stored row is a task of this project that can be used: not a project chat, not a draft, not one still
+   *  being created, and not one whose interrupted close is not settled yet. */
+  private isTask(key: string, row: PersistedProject | undefined, projectKey: string): row is PersistedProject & TaskPlace {
+    return Boolean(row && row.project === projectKey && row.session && row.session !== MAIN_SESSION &&
+      row.kind !== "project-chat" && !row.draft && row.root && row.folder && row.branch &&
+      !row.creating && (!row.closing || this.closing.has(key)));
+  }
+
+  private taskRow(projectKey: string, session: string): PersistedProject & TaskPlace {
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (!this.isTask(key, row, projectKey)) throw new ProjectChatError(404, "Unknown session.");
+    return row;
+  }
+
+  async listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    await this.settleInterrupted();
+    const store = this.loadStore();
+    const models = await this.buildModels();
+    const fallback = models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_WORKER_MODEL}`)?.id ?? models[0]?.id ?? "";
+    const projectChats: ChatSessionSummary[] = [];
+    const tasks: ChatSessionSummary[] = [];
+    let counted = false;
+    for (const [key, row] of [...store]) {
+      if (this.isProjectChatRow(key, row, projectKey)) {
+        projectChats.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
+        continue;
+      }
+      if (this.isDraftRow(key, row, projectKey)) {
+        tasks.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
+        continue;
+      }
+      if (!this.isTask(key, row, projectKey)) continue;
+      // The saved count is taken on trust only once this Bridge has counted the task itself: an earlier run
+      // may have been stopped between a commit and the save, and older rows have no count at all.
+      if (!this.counted.has(key) && row.base && !row.landed && !this.projects.get(key)?.turn && !this.merging.has(key)) {
+        const ahead = await (this.deps.git ?? runGit)(["rev-list", "--count", `${row.base}..refs/heads/${row.branch}`], row.folder);
+        const now = store.get(key);
+        if (ahead.code === 0 && now && !this.projects.get(key)?.turn) {
+          this.counted.add(key);
+          const commits = Number(ahead.stdout.trim()) || 0;
+          if (now.commits !== commits) {
+            now.commits = commits;
+            counted = true;
+          }
+        }
+      }
+      tasks.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
+    }
+    if (counted) this.trySave();
+    projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
+    tasks.sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
+    return [this.summary(projectKey, store.get(projectKey), MAIN_SESSION, fallback), ...projectChats, ...tasks];
+  }
+
+  /** Read-only snapshot of a project's git/worktree health and (when a task session is named) that task's
+   *  commits, changed files, PR, and working-tree status. Never mutates anything. */
+  async projectStatus(project: { key: string; folder: string }, session?: string): Promise<ProjectChatStatus> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const git = this.deps.git ?? runGit;
+    const store = this.loadStore();
+
+    // 1. Project folder status (tolerates non-git folders cleanly).
+    const branchRes = await git(["symbolic-ref", "--short", "-q", "HEAD"], project.folder);
+    const projectBranch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
+    const statusRes = await git(["status", "--porcelain", "--untracked-files=normal"], project.folder, 30_000);
+    const allUncommitted = statusRes.code === 0 ? statusRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+
+    // 2. Stray folders under `<taskHome>/<projectKey>` that no active task row owns.
+    const ownedFolders = new Set<string>();
+    for (const row of store.values()) {
+      if (row.project === project.key && row.folder && !row.landed) ownedFolders.add(resolve(row.folder).toLowerCase());
+    }
+    const projectTaskDir = join(this.taskHome, project.key);
+    const leftBehind: string[] = [];
+    try {
+      for (const name of readdirSync(projectTaskDir)) {
+        const full = join(projectTaskDir, name);
+        if (!ownedFolders.has(resolve(full).toLowerCase())) leftBehind.push(name);
+      }
+    } catch {
+      // No task home directory for this project yet — tidy.
+    }
+
+    // 3. Selected task details (when a task session other than `main` is requested).
+    let taskDetail: ProjectChatStatus["task"] = null;
+    if (session && session !== MAIN_SESSION) {
+      const key = storeKey(project.key, session);
+      const row = store.get(key);
+      if (this.isTask(key, row, project.key)) {
+        const commits: Array<{ sha: string; subject: string }> = [];
+        const changedFiles: Array<{ status: string; path: string }> = [];
+        let taskUncommitted: string[] = [];
+        let rawCopyStatus = "";
+        const copyExists = !row.landed && existsSync(row.folder);
+        if (copyExists) {
+          if (row.base) {
+            const logRes = await git(["log", "--max-count=20", "--format=%h%x00%s", `${row.base}..refs/heads/${row.branch}`], row.folder);
+            if (logRes.code === 0) {
+              for (const line of logRes.stdout.split(/\r?\n/).filter(Boolean)) {
+                const sepIdx = line.indexOf("\0");
+                if (sepIdx > 0) commits.push({ sha: line.slice(0, sepIdx), subject: line.slice(sepIdx + 1) });
+              }
+            }
+            const diffRes = await git(["diff", "--name-status", `${row.base}..refs/heads/${row.branch}`], row.folder);
+            if (diffRes.code === 0) {
+              for (const line of diffRes.stdout.split(/\r?\n/).filter(Boolean).slice(0, 60)) {
+                const [st = "M", ...rest] = line.split("\t");
+                const filePath = rest.join(" → ");
+                if (filePath) changedFiles.push({ status: st.slice(0, 1), path: filePath });
+              }
+            }
+          }
+          const copyStatus = await git(["status", "--porcelain", "--untracked-files=normal"], row.folder, 30_000);
+          if (copyStatus.code === 0) {
+            rawCopyStatus = copyStatus.stdout;
+            taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
+          }
+        }
+        // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
+        // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN (still computing) changes nothing.
+        if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
+          const seen = await pullRequestState(row.root, row.pr.url, this.deps.gh);
+          if (seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
+            this.markPullRequest(key, { conflicted: seen.mergeable === "CONFLICTING" });
+          }
+        }
+        const now = store.get(key) ?? row;
+        const activeTurn = this.projects.get(key)?.turn;
+        const base = now.pr?.base || projectBranch || "main";
+        const unmergedFiles = rawCopyStatus ? parseUnmergedPaths(rawCopyStatus) : [];
+        let behindCount: number | undefined;
+        let conflictingFiles: string[] | undefined;
+        if (copyExists) {
+          behindCount = await branchBehindCount(row.folder, base, git);
+          if (now.pr?.conflicted || unmergedFiles.length > 0 || activeTurn?.resolvingConflicts) {
+            conflictingFiles = await detectConflictingFiles(row.folder, base, git, rawCopyStatus);
+          }
+        }
+        const resolvingConflicts: ProjectChatConflictResolution | null = activeTurn?.resolvingConflicts
+          ? {
+            active: true,
+            step: activeTurn.resolveStep || `Resolving conflicts with ${base}…`,
+            remainingFiles: unmergedFiles,
+          }
+          : null;
+        taskDetail = {
+          id: session,
+          title: row.title || "Task",
+          branch: row.branch,
+          folder: row.folder,
+          landed: Boolean(row.landed),
+          pr: now.pr ?? null,
+          commits,
+          changedFiles,
+          uncommitted: taskUncommitted,
+          ...(behindCount !== undefined ? { behindCount } : {}),
+          ...(conflictingFiles && conflictingFiles.length > 0 ? { conflictingFiles } : {}),
+          resolvingConflicts,
+          ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
+        };
+      }
+    }
+
+    return {
+      project: {
+        key: project.key,
+        folder: project.folder,
+        branch: projectBranch,
+        uncommitted: allUncommitted.slice(0, 40),
+        uncommittedCount: allUncommitted.length,
+        leftBehind,
+      },
+      task: taskDetail,
+    };
+  }
+
+  /** Runs `fn` inside a per-project FIFO chain so same-project PR merges and post-merge cleanup
+   *  never overlap, while different projects proceed in parallel. Cleans up the map entry once idle. */
+  private async withProjectMergeLock<T>(projectKey: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.mergeQueues.get(projectKey) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    const tail = previous.then(() => current);
+    this.mergeQueues.set(projectKey, tail);
+    try {
+      await previous;
+      return await fn();
+    } finally {
+      release();
+      if (this.mergeQueues.get(projectKey) === tail) {
+        this.mergeQueues.delete(projectKey);
+      }
+    }
+  }
+
+  /** Trims oversized raw tool-call outputs on a landed task's transcript so archived Done tasks stay tiny
+   *  and fast to load while preserving all user messages, assistant replies, notices, and tool titles/statuses. */
+  private compactLandedTranscript(key: string): void {
+    this.evictedTranscripts.delete(key);
+    const state = this.projects.get(key);
+    if (state?.conversation) {
+      state.conversation.messages = compactLandedMessages(state.conversation.messages);
+    }
+    const stored = this.chatStore.getMessages(key);
+    if (stored.length === 0) return;
+    const compacted = compactLandedMessages(stored);
+    const changed = compacted.some((msg, idx) => msg.text !== stored[idx]?.text);
+    if (changed && !this.chatStore.trySaveMessages(key, compacted)) {
+      this.deps.log?.("[project-chat] could not compact landed task transcript");
+    }
+  }
+
+  /** Cleans up a task whose pull request just merged: deletes its copy and local/remote branches,
+   *  fast-forwards the project's main folder when clean, marks the task `landed` (read-only), and writes
+   *  a single summary line into the chat transcript. Returns `true` when this call completed the cleanup. */
+  private async landMergedTask(
+    projectKey: string,
+    key: string,
+    pr: TaskPullRequest,
+    opts?: { extraHeld?: ((folder: string) => boolean) | undefined; checkUnpushedCommits?: boolean | undefined },
+  ): Promise<boolean> {
+    const row = this.loadStore().get(key);
+    if (!this.isTask(key, row, projectKey) || row.landed) return false;
+    const owned = !this.merging.has(key);
+    if (owned) this.merging.add(key);
+    try {
+      row.pr = { ...pr, state: "merged" };
+      this.trySave();
+      const git = this.deps.git ?? runGit;
+      let closeError: string | null = null;
+      let transientBusy = false;
+      try {
+        await this.closeSession({ key: projectKey, folder: row.root }, row.session!, {
+          landing: true,
+          extraHeld: opts?.extraHeld,
+          checkUnpushedCommits: opts?.checkUnpushedCommits,
+          mergedHeadSha: pr.headSha,
+        });
+      } catch (error) {
+        closeError = error instanceof Error ? error.message : String(error);
+        transientBusy = error instanceof ProjectChatError && (
+          error.message === "Stop the task's reply before closing it." ||
+          error.message === "This task is already closing."
+        );
+      }
+      if (!closeError) {
+        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
+      }
+      const head = async () => { const r = await git(["rev-parse", "HEAD"], row.root); return r.code === 0 ? r.stdout.trim() : ""; };
+      const beforeSha = pr.base && this.deps.onLanded ? await head() : "";
+      const folder = pr.base ? await fastForwardFolder(row.root, pr.base, git) : { updated: false, said: "" };
+      if (folder.updated && beforeSha && this.deps.onLanded) {
+        const afterSha = await head();
+        if (afterSha && afterSha !== beforeSha) {
+          try { this.deps.onLanded({ folder: row.root, beforeSha, afterSha }); } catch { /* Builds never block a landing. */ }
+        }
+      }
+      const now = this.loadStore().get(key);
+      if (closeError) {
+        if (now) {
+          if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
+            delete now.cleanupError;
+            now.landed = true;
+            now.done = false;
+            this.compactLandedTranscript(key);
+            this.trySave();
+          } else if (!transientBusy) {
+            now.cleanupError = closeError.slice(0, 500);
+            this.trySave();
+          }
+        }
+        const summary = [
+          `Pull request #${pr.number} was merged.`,
+          folder.said,
+          `The task copy could not be removed automatically (${closeError}). Close the task to remove it.`,
+        ].filter(Boolean).join(" ");
+        await this.note(key, summary);
+        return false;
+      }
+      if (now) {
+        delete now.cleanupError;
+        now.landed = true;
+        now.done = false;
+        this.compactLandedTranscript(key);
+      }
+      await this.note(key, `Pull request #${pr.number} was merged. The task copy and branches were deleted. ${folder.said}`.trim());
+      return true;
+    } finally {
+      if (owned) this.merging.delete(key);
+    }
+  }
+
+  /** Records this Bridge's `dataDir` as the owner of `taskHome` if no owner marker exists yet. */
+  private claimTaskHomeOwnership(): void {
+    try {
+      mkdirSync(this.taskHome, { recursive: true });
+      writeFileSync(join(this.taskHome, ".meridian-owner"), `${resolve(this.dataDir)}\n`, { flag: "wx", encoding: "utf8" });
+    } catch {
+      // Already claimed or task home not writable right now.
+    }
+  }
+
+  /** Whether this Bridge's store positively owns `taskHome` and loaded cleanly from disk (zero parse errors
+   *  and zero dropped rows), making it safe to sweep rowless orphans. Never auto-claims an unmarked task home
+   *  and never upgrades a sticky load fault after a later save. */
+  canSweepRowlessWorktrees(): { allowed: boolean; reason?: string } {
+    this.loadStore();
+    if (!this.chatStore.loadedCleanly) {
+      return {
+        allowed: false,
+        reason: `${this.chatStore.loadFault ?? `project-chat store was not loaded cleanly (${this.chatStore.loadState})`}; skipping rowless worktree`,
+      };
+    }
+    const ownerFile = join(this.taskHome, ".meridian-owner");
+    const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+    if (!existsSync(ownerFile)) {
+      return {
+        allowed: false,
+        reason: "task home ownership marker is absent; skipping rowless worktree",
+      };
+    }
+    try {
+      const owner = readFileSync(ownerFile, "utf8").trim();
+      if (!owner || norm(owner) !== norm(this.dataDir)) {
+        return {
+          allowed: false,
+          reason: "task home belongs to another Meridian instance; skipping rowless worktree",
+        };
+      }
+      return { allowed: true };
+    } catch {
+      return {
+        allowed: false,
+        reason: "could not read task home owner marker; skipping rowless worktree",
+      };
+    }
+  }
+
+  /** Settles any interrupted create/close rows (used by the background task worktree sweeper). */
+  async reconcileInterrupted(): Promise<void> {
+    if (this.disposed) return;
+    await this.settleInterrupted();
+  }
+
+  /** Read-only snapshot of persisted task rows and live busy flags for a project (used by the task sweeper). */
+  getSweepSnapshot(projectKey: string): {
+    rows: Array<{
+      key: string;
+      session: string;
+      root: string;
+      folder: string;
+      branch: string;
+      seeded: readonly { path: string; sha256: string }[];
+      linked: readonly string[];
+      pr: TaskPullRequest | null;
+      landed: boolean;
+      busy: boolean;
+      cleanupError?: string;
+    }>;
+    heldByTask: (folder: string) => boolean;
+  } {
+    const store = this.loadStore();
+    const rows: Array<{
+      key: string;
+      session: string;
+      root: string;
+      folder: string;
+      branch: string;
+      seeded: readonly { path: string; sha256: string }[];
+      linked: readonly string[];
+      pr: TaskPullRequest | null;
+      landed: boolean;
+      busy: boolean;
+      cleanupError?: string;
+    }> = [];
+    for (const [key, row] of store) {
+      if (row.project !== projectKey || !row.session || row.session === MAIN_SESSION) continue;
+      if (row.kind === "project-chat" || row.draft) continue;
+      if (!row.root || !row.folder || !row.branch) continue;
+      const live = this.projects.get(key);
+      const busy = Boolean(
+        row.creating || row.closing ||
+        this.creating.has(key) || this.closing.has(key) || this.merging.has(key) || this.settling.has(key) ||
+        live?.turn || live?.editing || live?.opening,
+      );
+      rows.push({
+        key,
+        session: row.session,
+        root: row.root,
+        folder: row.folder,
+        branch: row.branch,
+        seeded: row.seeded ?? [],
+        linked: row.linked ?? [],
+        pr: row.pr ?? null,
+        landed: Boolean(row.landed),
+        busy,
+        ...(row.cleanupError ? { cleanupError: row.cleanupError } : {}),
+      });
+    }
+    return { rows, heldByTask: this.heldByTask };
+  }
+
+  /** Records or clears `cleanupError` on a task row so failed worktree cleanups stay visible in the UI. */
+  setTaskCleanupError(projectKey: string, sessionId: string, error: string | null): void {
+    const key = storeKey(projectKey, sessionId);
+    const row = this.loadStore().get(key);
+    if (!row) return;
+    if (error) {
+      row.cleanupError = error.slice(0, 500);
+    } else {
+      delete row.cleanupError;
+    }
+    this.trySave();
+  }
+
+  /** Lands a task whose PR was merged outside Meridian, serialized under the project merge lock.
+   *  Verifies zero unpushed commits before removing the copy so post-merge local work is never lost. */
+  async landExternallyMergedTask(
+    projectKey: string,
+    sessionId: string,
+    pr: TaskPullRequest,
+    extraHeld?: (folder: string) => boolean,
+  ): Promise<{ landed: boolean; didCleanup: boolean; cleanupError?: string }> {
+    const key = storeKey(projectKey, sessionId);
+    let didCleanup = false;
+    await this.withProjectMergeLock(projectKey, async () => {
+      didCleanup = await this.landMergedTask(projectKey, key, pr, { extraHeld, checkUnpushedCommits: true });
+    });
+    const now = this.loadStore().get(key);
+    return {
+      landed: Boolean(now?.landed),
+      didCleanup,
+      ...(now?.cleanupError ? { cleanupError: now.cleanupError } : {}),
+    };
+  }
+
+  /** Cleanup-only retry for a task whose PR is already marked `"merged"` (`landed: false`) after an earlier
+   *  landing could not remove its copy (e.g. copy in use or transient Windows lock). Verifies zero unpushed
+   *  commits so post-merge local work is never deleted unattended, never repeats `fastForwardFolder`,
+   *  `onLanded`, or duplicate failure notices in the transcript, and skips recording transient busy refusals. */
+  async retryMergedTaskCleanup(
+    projectKey: string,
+    sessionId: string,
+    extraHeld?: (folder: string) => boolean,
+  ): Promise<{ landed: boolean; didCleanup: boolean; cleanupError?: string }> {
+    const key = storeKey(projectKey, sessionId);
+    let didCleanup = false;
+    await this.withProjectMergeLock(projectKey, async () => {
+      const row = this.loadStore().get(key);
+      if (!this.isTask(key, row, projectKey) || row.landed || row.pr?.state !== "merged") return;
+      const owned = !this.merging.has(key);
+      if (owned) this.merging.add(key);
+      try {
+        // Pre-check before closeSession so a refused retry does not stop an idle CLI driver that the
+        // user may still be conversing with in this copy.
+        const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
+        if (this.projects.get(key)?.conversation && existsSync(place.folder)) {
+          const preCheckError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
+            checkUnpushedCommits: true,
+            mergedHeadSha: row.pr.headSha,
+          });
+          if (preCheckError) {
+            const bounded = preCheckError.slice(0, 500);
+            if (row.cleanupError !== bounded) {
+              row.cleanupError = bounded;
+              this.trySave();
+            }
+            return;
+          }
+        }
+        let closeError: string | null = null;
+        let transientBusy = false;
+        try {
+          await this.closeSession({ key: projectKey, folder: row.root }, row.session!, {
+            landing: true,
+            extraHeld,
+            checkUnpushedCommits: true,
+            mergedHeadSha: row.pr.headSha,
+          });
+        } catch (error) {
+          closeError = error instanceof Error ? error.message : String(error);
+          transientBusy = error instanceof ProjectChatError && (
+            error.message === "Stop the task's reply before closing it." ||
+            error.message === "This task is already closing."
+          );
+        }
+        const now = this.loadStore().get(key);
+        if (closeError) {
+          if (now) {
+            if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
+              delete now.cleanupError;
+              now.landed = true;
+              now.done = false;
+              this.compactLandedTranscript(key);
+              this.trySave();
+            } else if (!transientBusy) {
+              const bounded = closeError.slice(0, 500);
+              if (now.cleanupError !== bounded) {
+                now.cleanupError = bounded;
+                this.trySave();
+              }
+            }
+          }
+          return;
+        }
+        const git = this.deps.git ?? runGit;
+        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
+        if (now) {
+          delete now.cleanupError;
+          now.landed = true;
+          now.done = false;
+          this.compactLandedTranscript(key);
+        }
+        didCleanup = true;
+        await this.note(key, `Pull request #${row.pr.number}'s task copy and local branch were cleaned up.`);
+      } finally {
+        if (owned) this.merging.delete(key);
+      }
+    });
+    const now = this.loadStore().get(key);
+    return {
+      landed: Boolean(now?.landed),
+      didCleanup,
+      ...(now?.cleanupError ? { cleanupError: now.cleanupError } : {}),
+    };
+  }
+
+  /** Shared read-only landing safety check used by both `closeSession({ landing: true })` and
+   *  `retryMergedTaskCleanup`'s idle-CLI pre-check so the two paths can never diverge. Returns an error
+   *  sentence when landing cleanup must be refused, or `null` when it is safe to proceed. */
+  private async checkLandingCleanup(
+    place: TaskPlace,
+    seeded: readonly { path: string; sha256: string }[],
+    linked: readonly string[],
+    opts: { checkUnpushedCommits?: boolean | undefined; mergedHeadSha?: string | undefined } = {},
+  ): Promise<string | null> {
+    if (taskFolderUnreachable(place.folder)) {
+      return "The task's folder cannot be reached right now, so it was not closed.";
+    }
+    if (existsSync(place.folder)) {
+      const checkProcesses = this.deps.findProcessesInFolder ?? findProcessesInFolder;
+      const procCheck = await checkProcesses(place.folder);
+      if (procCheck.status !== "ok") {
+        return `could not verify whether processes are running in its copy (${procCheck.reason})`;
+      }
+      if (procCheck.processes.length > 0) {
+        return `its copy is still in use (${formatProcessesInFolder(procCheck.processes)})`;
+      }
+    }
+    let found;
+    try {
+      found = await checkSessionClose(place.folder, seeded, linked, this.deps.git, { allowDisposableCaches: true });
+    } catch {
+      return "Could not read the task's changes.";
+    }
+    if (found.dirty.length) {
+      return `its copy has uncommitted changes (${found.dirty.slice(0, 5).join(", ")})`;
+    }
+    if (found.extraIgnored.length) {
+      return "its copy holds ignored files that are not in git";
+    }
+    if (opts.checkUnpushedCommits) {
+      return this.checkMergedBranchUnpushed(place, opts.mergedHeadSha);
+    }
+    return null;
+  }
+
+  /** Verifies a merged task's branch has no local-only commits beyond what GitHub merged. When `mergedHeadSha`
+   *  matches both the branch tip and `HEAD`, the copy holds the exact commit GitHub merged even if its
+   *  remote-tracking ref was pruned after squash-merge. */
+  private async checkMergedBranchUnpushed(place: TaskPlace, mergedHeadSha?: string): Promise<string | null> {
+    const git = this.deps.git ?? runGit;
+    if (mergedHeadSha) {
+      const tip = await taskBranchTip(place, git);
+      const head = existsSync(place.folder)
+        ? await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], place.folder)
+        : { code: 0, stdout: tip, stderr: "" };
+      const headSha = head.code === 0 ? head.stdout.trim() : "";
+      if (tip && tip === mergedHeadSha && (!headSha || headSha === mergedHeadSha)) {
+        return null;
+      }
+    }
+    try {
+      const only = await taskOnlyCommits(place, git);
+      if (only.count > 0) {
+        return `its branch has ${only.count} unpushed commit${only.count === 1 ? "" : "s"}`;
+      }
+      return null;
+    } catch {
+      return "Could not read the task's commits.";
+    }
+  }
+
+  /** The folder a session's CLI works in: the project root for any project chat or draft, its worktree otherwise. */
+  async sessionFolder(project: { key: string; folder: string }, session: string | undefined): Promise<string> {
+    if (!session || session === MAIN_SESSION) return project.folder;
+    await this.settleInterrupted();
+    if (this.projectChatRow(project.key, session) || this.draftRow(project.key, session)) return project.folder;
+    return this.taskRow(project.key, session).folder;
+  }
+
+  /** Creates a task (in its own git worktree), a lightweight draft task (`draft: true`, no worktree or CLI yet),
+   *  or a secondary project-chat tab (`projectChat: true`, running in the project's own root folder). */
+  async createSession(
+    project: { key: string; folder: string },
+    opts: {
+      title: string;
+      model?: string | undefined;
+      projectChat?: boolean | undefined;
+      draft?: boolean | undefined;
+      prompt?: string | undefined;
+    },
+  ): Promise<ChatSessionSummary> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const models = await this.buildModels();
+    const model = opts.model ?? models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_WORKER_MODEL}`)?.id ?? models[0]?.id;
+    const parsed = model ? parseProviderModel(model) : null;
+    if (!model || !parsed || !models.some(({ id }) => id === model)) throw new ProjectChatError(400, "Unknown model.");
+
+    if (opts.projectChat) {
+      const store = this.loadStore();
+      const existing = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
+      if (existing.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open sessions; close some first.");
+      const id = `chat-${randomUUID().slice(0, 8)}`;
+      const key = storeKey(project.key, id);
+      const now = new Date().toISOString();
+      const title = opts.title.trim().slice(0, 120) || "Project chat";
+      const row: PersistedProject = {
+        provider: parsed.provider,
+        model,
+        sessionId: "",
+        messageCount: 0,
+        lastAssistantMessageId: null,
+        project: project.key,
+        session: id,
+        kind: "project-chat",
+        title,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.set(key, row);
+      if (!this.trySave()) {
+        store.delete(key);
+        throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+      }
+      return this.summary(key, row, id, model);
+    }
+
+    if (opts.draft) {
+      const store = this.loadStore();
+      const existing = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
+      if (existing.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open tasks; close some first.");
+      const id = `draft-${randomUUID().slice(0, 8)}`;
+      const key = storeKey(project.key, id);
+      const now = new Date().toISOString();
+      const draftPrompt = (opts.prompt ?? "").slice(0, 32_768);
+      const title = opts.title.trim().slice(0, 120) || "Draft task";
+      const row: PersistedProject = {
+        provider: parsed.provider,
+        model,
+        sessionId: "",
+        messageCount: 0,
+        lastAssistantMessageId: null,
+        project: project.key,
+        session: id,
+        kind: "task",
+        title,
+        draft: true,
+        draftPrompt,
+        commits: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.set(key, row);
+      if (!this.trySave()) {
+        store.delete(key);
+        throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+      }
+      return this.summary(key, row, id, model);
+    }
+
+    const title = opts.title.trim().slice(0, 120) || "New task";
+    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), title, this.deps.git).catch((error: unknown) => {
+      throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
+    });
+    // Nothing awaits between here and the row going into the store, so creates in flight are counted, and
+    // one of them cannot have taken the same name.
+    const store = this.loadStore();
+    const tasks = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
+    if (tasks.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open tasks; close some first.");
+    if (tasks.some((row) => row.folder === names.folder)) throw new ProjectChatError(409, "Could not name the task. Try again.");
+    const key = storeKey(project.key, id);
+    const now = new Date().toISOString();
+    const place: TaskPlace = { root: project.folder, ...names };
+    const row: PersistedProject = {
+      provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
+      project: project.key, session: id, title, createdAt: now, updatedAt: now,
+      ...place, creating: true,
+    };
+    store.set(key, row);
+    if (!this.trySave()) {
+      // Git has made nothing and nothing is on disk: there is no create to undo, only the row to take back.
+      store.delete(key);
+      throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+    }
+    this.creating.add(key);
+    try {
+      this.claimTaskHomeOwnership();
+      row.base = await createSessionWorktree(place, this.deps.git).catch((error: unknown) => {
+        throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not create the task's copy.");
+      });
+      let copied: string[] = [];
+      let linked: string[] = [];
+      if (this.deps.prepare) {
+        try {
+          const report = await this.deps.prepare(place.root, place.folder, parsed.provider);
+          copied = report.copied;
+          linked = report.linked;
+        } catch (error) {
+          const said = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+          this.deps.log?.(`[project-chat] task ${place.branch}: seat preparation failed: ${said.slice(0, 300)}`);
+          // Whatever it did manage to copy or link is still recorded, so a close never mistakes it for work.
+          const partial = error && typeof error === "object" && "seat" in error ? fields((error as { seat: unknown }).seat) : undefined;
+          if (Array.isArray(partial?.copied)) copied = partial.copied.filter((item): item is string => typeof item === "string");
+          if (Array.isArray(partial?.linked)) linked = partial.linked.filter((item): item is string => typeof item === "string");
+        }
+      }
+      // Hashed now, before any CLI runs here: only a file still matching is Meridian's to delete at close.
+      row.seeded = recordSeeded(place.folder, copied);
+      row.linked = linked;
+      delete row.creating;
+      this.saveStoreOrThrow();
+      this.creating.delete(key);
+      return this.summary(key, row, id, model);
+    } catch (error) {
+      // Whatever step failed, this is now an unfinished create nothing owns: undone like any other.
+      row.creating = true;
+      this.creating.delete(key);
+      await this.settleInterrupted();
+      throw error;
+    }
+  }
+
+  /** Updates a draft task's saved title, prompt, or model. Refuses with 409 if the session is not a draft. */
+  async updateDraft(
+    project: { key: string },
+    session: string,
+    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined },
+  ): Promise<ChatSessionSummary> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!session || session === MAIN_SESSION) throw new ProjectChatError(409, "This session is not a draft task.");
+    const key = storeKey(project.key, session);
+    const store = this.loadStore();
+    const row = store.get(key);
+    if (!row || row.project !== project.key || row.session !== session || (row.closing && !this.closing.has(key))) {
+      throw new ProjectChatError(404, "Unknown session.");
+    }
+    if (!row.draft || row.creating) throw new ProjectChatError(409, "This session is not a draft task.");
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+
+    let nextModel = row.model;
+    let nextProvider = row.provider;
+    if (opts.model !== undefined) {
+      const models = await this.buildModels();
+      const parsed = parseProviderModel(opts.model);
+      if (!parsed || !models.some(({ id }) => id === opts.model)) {
+        throw new ProjectChatError(400, "Unknown model.");
+      }
+      nextModel = opts.model;
+      nextProvider = parsed.provider;
+    }
+
+    // Re-read after await in case the draft was started or closed concurrently.
+    if (store.get(key) !== row || !row.draft || row.creating) {
+      throw new ProjectChatError(409, "This session is no longer a draft task.");
+    }
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+
+    const before = {
+      title: row.title,
+      draftPrompt: row.draftPrompt,
+      model: row.model,
+      provider: row.provider,
+      updatedAt: row.updatedAt,
+    };
+    if (opts.title !== undefined) row.title = opts.title.trim().slice(0, 120) || "Draft task";
+    if (opts.prompt !== undefined) row.draftPrompt = opts.prompt.slice(0, 32_768);
+    row.model = nextModel;
+    row.provider = nextProvider;
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      if (before.title === undefined) delete row.title; else row.title = before.title;
+      if (before.draftPrompt === undefined) delete row.draftPrompt; else row.draftPrompt = before.draftPrompt;
+      row.model = before.model;
+      row.provider = before.provider;
+      if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      throw error;
+    }
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Converts a draft task into a real worktree task cut from the project's current HEAD, runs seat preparation,
+   *  clears its draft state, and immediately kicks off the opening turn when its prompt is non-empty. */
+  async startDraft(
+    project: { key: string; folder: string },
+    session: string,
+    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined } = {},
+  ): Promise<ChatSessionSummary> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!session || session === MAIN_SESSION) throw new ProjectChatError(409, "This session is not a draft task.");
+    const key = storeKey(project.key, session);
+    const store = this.loadStore();
+    const row = store.get(key);
+    if (!row || row.project !== project.key || row.session !== session || (row.closing && !this.closing.has(key))) {
+      throw new ProjectChatError(404, "Unknown session.");
+    }
+    if (!row.draft || row.creating) throw new ProjectChatError(409, "This session is not a draft task.");
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+
+    const models = await this.buildModels();
+    const requestedModel = opts.model ?? row.model;
+    const model = opts.model !== undefined
+      ? opts.model
+      : models.some(({ id }) => id === requestedModel)
+        ? requestedModel
+        : models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_WORKER_MODEL}`)?.id ?? models[0]?.id;
+    const parsed = model ? parseProviderModel(model) : null;
+    if (!model || !parsed || !models.some(({ id }) => id === model)) {
+      throw new ProjectChatError(400, "Unknown model.");
+    }
+
+    const finalTitle = (opts.title !== undefined ? opts.title : row.title ?? "").trim().slice(0, 120) || "New task";
+    const finalPrompt = (opts.prompt !== undefined ? opts.prompt : row.draftPrompt ?? "").slice(0, 32_768);
+    const { id: _reservedId, ...names } = await reserveSessionNames(
+      project.folder,
+      join(this.taskHome, project.key),
+      finalTitle,
+      this.deps.git,
+    ).catch((error: unknown) => {
+      throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
+    });
+
+    // Re-check after awaits: no concurrent start or close may have raced ahead.
+    if (store.get(key) !== row || !row.draft || row.creating) {
+      throw new ProjectChatError(409, "This session is no longer a draft task.");
+    }
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    const tasks = [...store.values()].filter((entry) => entry !== row && entry.project === project.key && entry.session !== MAIN_SESSION);
+    if (tasks.some((entry) => entry.folder === names.folder)) {
+      throw new ProjectChatError(409, "Could not name the task. Try again.");
+    }
+
+    const before = {
+      title: row.title,
+      draft: row.draft,
+      draftPrompt: row.draftPrompt,
+      model: row.model,
+      provider: row.provider,
+      updatedAt: row.updatedAt,
+      commits: row.commits,
+    };
+    const place: TaskPlace = { root: project.folder, ...names };
+    row.title = finalTitle;
+    row.model = model;
+    row.provider = parsed.provider;
+    row.root = place.root;
+    row.folder = place.folder;
+    row.branch = place.branch;
+    row.creating = true;
+    row.updatedAt = new Date().toISOString();
+    if (!this.trySave()) {
+      delete row.root;
+      delete row.folder;
+      delete row.branch;
+      delete row.creating;
+      Object.assign(row, before);
+      throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+    }
+
+    this.creating.add(key);
+    try {
+      this.claimTaskHomeOwnership();
+      row.base = await createSessionWorktree(place, this.deps.git).catch((error: unknown) => {
+        throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not create the task's copy.");
+      });
+      let copied: string[] = [];
+      let linked: string[] = [];
+      if (this.deps.prepare) {
+        try {
+          const report = await this.deps.prepare(place.root, place.folder, parsed.provider);
+          copied = report.copied;
+          linked = report.linked;
+        } catch (error) {
+          const said = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+          this.deps.log?.(`[project-chat] task ${place.branch}: seat preparation failed: ${said.slice(0, 300)}`);
+          const partial = error && typeof error === "object" && "seat" in error ? fields((error as { seat: unknown }).seat) : undefined;
+          if (Array.isArray(partial?.copied)) copied = partial.copied.filter((item): item is string => typeof item === "string");
+          if (Array.isArray(partial?.linked)) linked = partial.linked.filter((item): item is string => typeof item === "string");
+        }
+      }
+      row.seeded = recordSeeded(place.folder, copied);
+      row.linked = linked;
+      delete row.draft;
+      delete row.draftPrompt;
+      delete row.creating;
+      row.commits = 0;
+      row.updatedAt = new Date().toISOString();
+      this.saveStoreOrThrow();
+      this.creating.delete(key);
+    } catch (error) {
+      this.creating.delete(key);
+      await undoSessionWorktree(this.taskHome, place, this.deps.git).catch(() => {});
+      delete row.root;
+      delete row.folder;
+      delete row.branch;
+      delete row.base;
+      delete row.seeded;
+      delete row.linked;
+      delete row.creating;
+      Object.assign(row, before);
+      this.trySave();
+      throw error;
+    }
+
+    if (finalPrompt.trim()) {
+      this.send({ key: project.key, folder: place.folder, session }, finalPrompt.trim(), []);
+    }
+    return this.summary(key, row, session, model);
+  }
+
+  renameSession(project: { key: string }, session: string, title: string): void {
+    const key = storeKey(project.key, session);
+    const row = this.projectChatRow(project.key, session) ?? this.draftRow(project.key, session) ?? this.taskRow(project.key, session);
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled };
+    row.title = title.trim().slice(0, 120) || row.title || "Task";
+    row.autoTitled = true;
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      if (before.title === undefined) delete row.title; else row.title = before.title;
+      if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      if (before.autoTitled === undefined) delete row.autoTitled; else row.autoTitled = before.autoTitled;
+      throw error;
+    }
+  }
+
+  setSessionDone(project: { key: string }, session: string, done: boolean): void {
+    const key = storeKey(project.key, session);
+    if (this.draftRow(project.key, session)) {
+      throw new ProjectChatError(409, "Start or delete this draft task instead of marking it done.");
+    }
+    const row = this.taskRow(project.key, session);
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    const currentlyDone = row.done === true || (Boolean(row.landed) && row.done !== false);
+    if (currentlyDone === done) return;
+    const before = { done: row.done, updatedAt: row.updatedAt };
+    if (done) row.done = true;
+    else if (row.landed) row.done = false;
+    else delete row.done;
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      if (before.done === undefined) delete row.done; else row.done = before.done;
+      if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      throw error;
+    }
+  }
+
+  /** Closes a task: its folder and its branch are deleted. The order is the safety:
+   *  1. fence the task, so no stream, send or reopen can start;
+   *  2. stop every CLI child this chat ever started and wait for each to exit;
+   *  3. read what closing would lose, and refuse unless it is nothing or was agreed to by name: tracked edits
+   *     and untracked files always refuse; an ignored entry that is not exactly what Meridian put there needs
+   *     `discardIgnored` to hold it with the stamp that was shown; commits no other branch or remote has need
+   *     `discardCommits` to be the stamp of the set that was shown (anything added since changes either);
+   *  4. mark the row `closing` on disk (the save must succeed), so a restart from here on settles it;
+   *  5. remove the worktree, re-reading everything before every retry, then ask git what is there now: still
+   *     the worktree, the task stays as it was; cannot be told, the mark stays and the next read asks again;
+   *  6. let go by git: have it drop its record and the branch, then drop the row. Until git is seen to hold
+   *     neither, the row stays, marked and hidden, and the next read finishes it. */
+  async closeSession(
+    project: { key: string; folder: string },
+    session: string,
+    opts: {
+      discardIgnored?: readonly IgnoredEntry[]; discardCommits?: string | undefined;
+      /** True when closing the worktree right after its pull request merged: keeps the row read-only. */
+      landing?: boolean | undefined;
+      /** When set alongside `landing: true` (used by delayed/external sweep landings), verify zero unpushed
+       *  task-only commits so commits made after merge are never deleted unattended. */
+      checkUnpushedCommits?: boolean | undefined;
+      /** Head commit SHA of the merged PR as reported by GitHub; if the local branch tip and HEAD match it
+       *  exactly, the copy has no post-merge local commits even if its remote-tracking ref was pruned. */
+      mergedHeadSha?: string | undefined;
+      /** Manual-close-only confirmed override to proceed past a running-process or process-probe block.
+       *  Ignored when `landing` is true (automatic landing and sweep remain strictly fail-closed). */
+      ignoreProcesses?: boolean | undefined;
+      /** Additional folder-protection predicate (e.g. folders skipped as in-use during a reconciliation sweep). */
+      extraHeld?: ((folder: string) => boolean) | undefined;
+    } = {},
+  ): Promise<void> {
+    const key = storeKey(project.key, session);
+    const projectChat = session !== MAIN_SESSION ? this.projectChatRow(project.key, session) : undefined;
+    if (projectChat) {
+      if (this.closing.has(key)) throw new ProjectChatError(409, "This chat is already closing.");
+      this.closing.add(key);
+      try {
+        if (!this.chatStore.deleteSession(key)) {
+          throw new ProjectChatError(507, "Chat history is too large to save, so the chat was not closed. Clear old conversations first.");
+        }
+        const live = this.projects.get(key);
+        this.cancelIdleDriverTimer(key);
+        this.evictedTranscripts.delete(key);
+        if (live) {
+          const driver = live.conversation?.driver ?? live.turn?.driver;
+          if (live.turn) live.turn.interrupting = true;
+          live.conversation = undefined;
+          driver?.close();
+          for (const stream of live.streams) stream.end();
+          live.streams.clear();
+          this.clearSaveTimer(key);
+          this.projects.delete(key);
+          if (driver) await driver.exited.catch(() => {});
+        }
+      } finally {
+        this.closing.delete(key);
+      }
+      return;
+    }
+    const draft = session !== MAIN_SESSION ? this.draftRow(project.key, session) : undefined;
+    if (draft) {
+      if (this.closing.has(key)) throw new ProjectChatError(409, "This draft is already closing.");
+      this.closing.add(key);
+      try {
+        if (!this.chatStore.deleteSession(key)) {
+          throw new ProjectChatError(507, "Chat history is too large to save, so the draft was not deleted. Clear old conversations first.");
+        }
+        const live = this.projects.get(key);
+        if (live) {
+          for (const stream of live.streams) stream.end();
+          live.streams.clear();
+          this.clearSaveTimer(key);
+          this.projects.delete(key);
+        }
+      } finally {
+        this.closing.delete(key);
+      }
+      return;
+    }
+    const row = this.taskRow(project.key, session);
+    const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is already closing.");
+    if (row.landed) {
+      // Its copy and branch went when its pull request was merged: what is closed is the conversation.
+      if (!this.chatStore.deleteSession(key)) {
+        throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
+      }
+      this.onTaskClosedCleanup?.(project.key, session);
+      const shown = this.projects.get(key);
+      this.cancelIdleDriverTimer(key);
+      this.evictedTranscripts.delete(key);
+      if (shown) {
+        const driver = shown.conversation?.driver;
+        shown.conversation = undefined;
+        driver?.close();
+        for (const stream of shown.streams) stream.end();
+        shown.streams.clear();
+        this.clearSaveTimer(key);
+        this.projects.delete(key);
+        if (driver) await driver.exited.catch(() => {});
+      }
+      return;
+    }
+    const busy = (state: ProjectState | undefined) => Boolean(state?.turn || state?.editing || state?.opening);
+    if (busy(this.projects.get(key))) throw new ProjectChatError(409, "Stop the task's reply before closing it.");
+    this.closing.add(key);
+    try {
+      // A refused close leaves the task as it was: its next message resumes the saved conversation.
+      this.cancelIdleDriverTimer(key);
+      const live = this.projects.get(key);
+      const driver = live?.conversation?.driver;
+      if (live) live.conversation = undefined;
+      driver?.close();
+      const exited = Promise.all([...(this.exits.get(key) ?? [])]).then(() => true);
+      const timedOut = new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), CLI_EXIT_WAIT_MS).unref(); });
+      if (!await Promise.race([exited, timedOut])) {
+        throw new ProjectChatError(409, "The task's CLI has not exited yet. Try closing it again in a moment.");
+      }
+
+      const confirmed = new Map((opts.discardIgnored ?? []).map(({ path, stamp }) => [path, stamp]));
+      const check = async () => {
+        if (opts.landing) {
+          const landingError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
+            checkUnpushedCommits: opts.checkUnpushedCommits,
+            mergedHeadSha: opts.mergedHeadSha,
+          });
+          if (landingError) throw new ProjectChatError(409, landingError);
+          return;
+        }
+        // A folder that is missing because the task home's drive is away is not a task with nothing in it.
+        if (taskFolderUnreachable(place.folder)) {
+          throw new ProjectChatError(409, "The task's folder cannot be reached right now, so it was not closed.");
+        }
+        const checkProcesses = this.deps.findProcessesInFolder ?? findProcessesInFolder;
+        const allowProcessOverride = opts.ignoreProcesses === true;
+        if (existsSync(place.folder) && !allowProcessOverride) {
+          const procCheck = await checkProcesses(place.folder);
+          if (procCheck.status !== "ok") {
+            throw new ProjectChatError(
+              409,
+              `Could not verify whether processes are running in this task's copy (${procCheck.reason}). Try closing it again in a moment.`,
+              { processCheckBlocked: true },
+            );
+          }
+          if (procCheck.processes.length > 0) {
+            const detail = formatProcessesInFolder(procCheck.processes);
+            throw new ProjectChatError(
+              409,
+              `This task's copy is still in use (${detail}). Stop those processes before closing it.`,
+              { processCheckBlocked: true },
+            );
+          }
+        }
+        const found = await checkSessionClose(
+          place.folder,
+          row.seeded ?? [],
+          row.linked ?? [],
+          this.deps.git,
+        ).catch(() => {
+          throw new ProjectChatError(409, "Could not read the task's changes.");
+        });
+        if (found.dirty.length) {
+          const listed = `${found.dirty.slice(0, 5).join(", ")}${found.dirty.length > 5 ? ", …" : ""}`;
+          throw new ProjectChatError(
+            409,
+            isTaskMerged(row)
+              ? `This merged task has uncommitted changes in ${place.folder} (${listed}). Clear or move them in that folder before closing.`
+              : `This task has uncommitted changes (${listed}). Commit or discard them first.`,
+          );
+        }
+        if (found.extraIgnored.some(({ path, stamp }) => !stamp || confirmed.get(path) !== stamp)) {
+          const names = found.extraIgnored.map(({ path }) => path);
+          const listable = found.extraIgnored.length <= MAX_LISTED_IGNORED && found.extraIgnored.every(({ stamp }) => stamp);
+          throw new ProjectChatError(
+            409,
+            `${IGNORED_FILES_NOTICE}${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`,
+            listable ? { ignored: found.extraIgnored } : { ignoredCount: found.extraIgnored.length },
+          );
+        }
+        const only = await taskOnlyCommits(place, this.deps.git).catch(() => {
+          throw new ProjectChatError(409, "Could not read the task's commits.");
+        });
+        if (only.count && opts.discardCommits !== only.stamp) {
+          throw new ProjectChatError(
+            409,
+            `Closing deletes ${only.count} commit${only.count === 1 ? "" : "s"} that no other branch has and that were never pushed.`,
+            { commits: only.subjects, commitCount: only.count, commitStamp: only.stamp },
+          );
+        }
+      };
+      this.cancelIdlePruneTimer(key);
+      await this.waitForPendingPrune(key);
+      await check();
+
+      row.closing = true;
+      if (!this.trySave()) {
+        delete row.closing;
+        throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
+      }
+      let refusal: unknown;
+      try {
+        for (let attempt = 1; ; attempt++) {
+          const removed = await removeSessionWorktree(
+            place.root,
+            place.folder,
+            row.linked ?? [],
+            this.deps.git,
+            opts.landing ? { removeCacheDirs: true } : undefined,
+          );
+          if (removed.removed) break;
+          if (!removed.locked || attempt >= CLOSE_ATTEMPTS) {
+            throw new ProjectChatError(409, removed.reason ?? "Could not remove the task's folder.");
+          }
+          const retryDelayMs = (this.deps.closeRetryDelayMs ?? 500) * attempt;
+          if (retryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+          await check();
+        }
+      } catch (error) {
+        refusal = error;
+      }
+      // Whatever the removal reported, git says what is there now. A removal that failed partway (a locked
+      // file) can have taken the `.git` entry first, and one that "succeeded" on a missing folder may only
+      // have lost sight of a drive.
+      let left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true } : undefined);
+      if (left === "worktree") {
+        delete row.closing;
+        this.trySave(); // a failed save is settled at the next read
+      }
+      // Git has let it go, but the emptied folder is still there: a CLI's helper processes can hold it open
+      // for a moment after the CLI exits. Given a few seconds, it goes. A folder with something left in it
+      // (what a close keeps) is not waited for.
+      const emptied = () => { try { return readdirSync(place.folder).length === 0; } catch { return false; } };
+      for (let wait = 0; left === "gone" && emptied() && wait < 5; wait++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true } : undefined);
+      }
+      // Still the task, or it cannot be told (the mark stays, the row is hidden, the next read asks again).
+      if (left !== "gone") throw refusal ?? new ProjectChatError(409, "The task's folder cannot be reached right now. It is closed once it can be.");
+      if (existsSync(place.folder)) this.deps.log?.(`[project-chat] closed ${place.branch}, but part of its folder could not be deleted: ${place.folder}`);
+      const heldCheck = opts.extraHeld
+        ? (candidate: string) => this.heldByTask(candidate) || opts.extraHeld!(candidate)
+        : this.heldByTask;
+      if (!await forgetTask(place, this.deps.git, heldCheck)) {
+        this.deps.log?.(`[project-chat] closed ${place.branch}; git has not been seen to let go of the branch, so its row stays marked closing and the next read tries again`);
+      } else if (opts.landing) {
+        // The conversation stays, to read; whoever has it open keeps their stream.
+        delete row.closing;
+        delete row.cleanupError;
+        if (!this.trySave()) this.deps.log?.(`[project-chat] ${place.branch} was merged and its copy deleted; the task list could not be saved`);
+      } else {
+        // Closing an unmerged task also removes its remote branch (best-effort) so nothing is left behind on GitHub.
+        await deleteRemoteBranch(place, this.deps.git);
+        if (!this.chatStore.deleteSession(key)) {
+          this.deps.log?.(`[project-chat] closed ${place.branch}; the task list could not be saved, so its row is still marked closing on disk and is dropped at the next read`);
+        } else {
+          this.onTaskClosedCleanup?.(project.key, session);
+        }
+      }
+      if (live && !opts.landing) {
+        for (const stream of live.streams) stream.end();
+        live.streams.clear();
+        this.clearSaveTimer(key);
+        this.projects.delete(key);
+      }
+      this.evictedTranscripts.delete(key);
+    } finally {
+      this.closing.delete(key);
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    for (const key of [...this.saveTimers.keys()]) this.clearSaveTimer(key);
+    for (const key of [...this.idlePruneTimers.keys()]) this.cancelIdlePruneTimer(key);
+    for (const key of [...this.idleDriverTimers.keys()]) this.cancelIdleDriverTimer(key);
+    for (const [key, state] of this.projects) {
+      if (state.turn && state.conversation) {
+        for (const msg of state.conversation.messages) {
+          if (msg.role === "tool" && (msg.status === "running" || msg.status === "pending" || !msg.status)) {
+            msg.status = "interrupted";
+          }
+        }
+        appendRestartNoticeIfMissing(state.conversation.messages);
+        trimHistory(state.conversation);
+        this.persistConversation(key, state.conversation);
+      }
+    }
+    const openingResults: Promise<unknown>[] = [];
+    for (const state of this.projects.values()) {
+      for (const stream of state.streams) stream.end();
+      state.streams.clear();
+      if (state.opening) openingResults.push(state.opening.result);
+      const convDriver = state.conversation?.driver;
+      const turnDriver = state.turn?.driver;
+      state.conversation = undefined;
+      convDriver?.close();
+      if (turnDriver && turnDriver !== convDriver) turnDriver.close();
+    }
+    const trackedExits: Promise<void>[] = [];
+    for (const set of this.exits.values()) {
+      for (const p of set) trackedExits.push(p);
+    }
+    await Promise.allSettled([
+      ...this.operations,
+      ...openingResults,
+      ...this.children,
+      ...trackedExits,
+      ...this.pruneOperations.values(),
+    ]);
+    // Any driver that finished opening right as dispose() ran was closed by open() itself;
+    // wait on any remaining child exits it registered before clearing state.
+    const remainingExits: Promise<void>[] = [...this.children];
+    for (const set of this.exits.values()) {
+      for (const p of set) remainingExits.push(p);
+    }
+    if (remainingExits.length) await Promise.allSettled(remainingExits);
+    this.evictedTranscripts.clear();
+    this.projects.clear();
+  }
+}

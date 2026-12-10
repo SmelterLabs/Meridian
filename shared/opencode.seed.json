@@ -1,0 +1,1242 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": "allow",
+  "provider": {
+    "llama.cpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama-server (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8001/v1"
+      },
+      "models": {
+        "qwen3.8-27b": {
+          "name": "Qwen3.8 27B (local)"
+        }
+      }
+    },
+    "nous": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Nous Portal",
+      "options": {
+        "baseURL": "https://inference-api.nousresearch.com/v1"
+      },
+      "models": {
+        "~anthropic/claude-fable-latest": {
+          "name": "Anthropic: Claude Fable Latest"
+        },
+        "~anthropic/claude-haiku-latest": {
+          "name": "Anthropic: Claude Haiku Latest"
+        },
+        "~anthropic/claude-opus-latest": {
+          "name": "Anthropic: Claude Opus Latest"
+        },
+        "~anthropic/claude-sonnet-latest": {
+          "name": "Anthropic: Claude Sonnet Latest"
+        },
+        "~deepseek/deepseek-flash-latest": {
+          "name": "DeepSeek: DeepSeek Flash Latest"
+        },
+        "~deepseek/deepseek-pro-latest": {
+          "name": "DeepSeek: DeepSeek Pro Latest"
+        },
+        "~deepseek/deepseek-v4-flash-latest": {
+          "name": "DeepSeek: DeepSeek V4 Flash Latest"
+        },
+        "~google/gemini-flash-latest": {
+          "name": "Google: Gemini Flash Latest"
+        },
+        "~google/gemini-pro-latest": {
+          "name": "Google: Gemini Pro Latest"
+        },
+        "~moonshotai/kimi-latest": {
+          "name": "MoonshotAI: Kimi Latest"
+        },
+        "~openai/gpt-astra-latest": {
+          "name": "OpenAI: GPT Astra Latest"
+        },
+        "~openai/gpt-luna-latest": {
+          "name": "OpenAI: GPT Luna Latest"
+        },
+        "~openai/gpt-mini-latest": {
+          "name": "OpenAI: GPT Mini Latest"
+        },
+        "~openai/gpt-sol-latest": {
+          "name": "OpenAI: GPT Sol Latest"
+        },
+        "~openai/gpt-terra-latest": {
+          "name": "OpenAI: GPT Terra Latest"
+        },
+        "~x-ai/grok-latest": {
+          "name": "xAI: Grok Latest"
+        },
+        "~z-ai/glm-flash-latest": {
+          "name": "Z.ai: GLM Flash Latest"
+        },
+        "~z-ai/glm-latest": {
+          "name": "Z.ai: GLM Latest"
+        },
+        "aion-labs/aion-2.0": {
+          "name": "AionLabs: Aion-2.0"
+        },
+        "aion-labs/aion-3.0": {
+          "name": "AionLabs: Aion-3.0"
+        },
+        "aion-labs/aion-3.0-mini": {
+          "name": "AionLabs: Aion-3.0-Mini"
+        },
+        "amazon/nova-2-lite-v1": {
+          "name": "Amazon: Nova 2 Lite"
+        },
+        "amazon/nova-lite-v1": {
+          "name": "Amazon: Nova Lite 1.0"
+        },
+        "amazon/nova-micro-v1": {
+          "name": "Amazon: Nova Micro 1.0"
+        },
+        "amazon/nova-premier-v1": {
+          "name": "Amazon: Nova Premier 1.0"
+        },
+        "amazon/nova-pro-v1": {
+          "name": "Amazon: Nova Pro 1.0"
+        },
+        "anthropic/claude-3-haiku": {
+          "name": "Anthropic: Claude 3 Haiku"
+        },
+        "anthropic/claude-fable-5": {
+          "name": "Claude Fable 5"
+        },
+        "anthropic/claude-fable-5:batch": {
+          "name": "Anthropic: Claude Fable 5 (batch)"
+        },
+        "anthropic/claude-fable-5.1": {
+          "name": "Anthropic: Claude Fable 5.1"
+        },
+        "anthropic/claude-fable-5.1:batch": {
+          "name": "Anthropic: Claude Fable 5.1 (batch)"
+        },
+        "anthropic/claude-haiku-4.5": {
+          "name": "Claude Haiku 4.5"
+        },
+        "anthropic/claude-haiku-4.5:batch": {
+          "name": "Anthropic: Claude Haiku 4.5 (batch)"
+        },
+        "anthropic/claude-opus-4": {
+          "name": "Anthropic: Claude Opus 4"
+        },
+        "anthropic/claude-opus-4.1": {
+          "name": "Anthropic: Claude Opus 4.1"
+        },
+        "anthropic/claude-opus-4.1:batch": {
+          "name": "Anthropic: Claude Opus 4.1 (batch)"
+        },
+        "anthropic/claude-opus-4.5": {
+          "name": "Anthropic: Claude Opus 4.5"
+        },
+        "anthropic/claude-opus-4.5:batch": {
+          "name": "Anthropic: Claude Opus 4.5 (batch)"
+        },
+        "anthropic/claude-opus-4.6": {
+          "name": "Claude Opus 4.6"
+        },
+        "anthropic/claude-opus-4.6:batch": {
+          "name": "Anthropic: Claude Opus 4.6 (batch)"
+        },
+        "anthropic/claude-opus-4.7": {
+          "name": "Claude Opus 4.7"
+        },
+        "anthropic/claude-opus-4.7:batch": {
+          "name": "Anthropic: Claude Opus 4.7 (batch)"
+        },
+        "anthropic/claude-opus-4.8": {
+          "name": "Claude Opus 4.8"
+        },
+        "anthropic/claude-opus-4.8:batch": {
+          "name": "Anthropic: Claude Opus 4.8 (batch)"
+        },
+        "anthropic/claude-opus-5": {
+          "name": "Claude Opus 5"
+        },
+        "anthropic/claude-opus-5:batch": {
+          "name": "Anthropic: Claude Opus 5 (batch)"
+        },
+        "anthropic/claude-sonnet-4": {
+          "name": "Anthropic: Claude Sonnet 4"
+        },
+        "anthropic/claude-sonnet-4.5": {
+          "name": "Anthropic: Claude Sonnet 4.5"
+        },
+        "anthropic/claude-sonnet-4.5:batch": {
+          "name": "Anthropic: Claude Sonnet 4.5 (batch)"
+        },
+        "anthropic/claude-sonnet-4.6": {
+          "name": "Claude Sonnet 4.6"
+        },
+        "anthropic/claude-sonnet-4.6:batch": {
+          "name": "Anthropic: Claude Sonnet 4.6 (batch)"
+        },
+        "anthropic/claude-sonnet-5": {
+          "name": "Claude Sonnet 5"
+        },
+        "anthropic/claude-sonnet-5:batch": {
+          "name": "Anthropic: Claude Sonnet 5 (batch)"
+        },
+        "arcee-ai/trinity-large-thinking": {
+          "name": "Arcee AI: Trinity Large Thinking"
+        },
+        "baai/bge-base-en-v1.5": {
+          "name": "BAAI: bge-base-en-v1.5"
+        },
+        "baai/bge-large-en-v1.5": {
+          "name": "BAAI: bge-large-en-v1.5"
+        },
+        "baai/bge-m3": {
+          "name": "BAAI: bge-m3"
+        },
+        "bytedance-seed/seed-1.6": {
+          "name": "ByteDance Seed: Seed 1.6"
+        },
+        "bytedance-seed/seed-1.6-flash": {
+          "name": "ByteDance Seed: Seed 1.6 Flash"
+        },
+        "bytedance-seed/seed-2-1-turbo": {
+          "name": "ByteDance Seed: Seed 2.1 Turbo"
+        },
+        "bytedance-seed/seed-2.0-code": {
+          "name": "ByteDance Seed: Seed-2.0-Code"
+        },
+        "bytedance-seed/seed-2.0-lite": {
+          "name": "ByteDance Seed: Seed-2.0-Lite"
+        },
+        "bytedance-seed/seed-2.0-mini": {
+          "name": "ByteDance Seed: Seed-2.0-Mini"
+        },
+        "cohere/command-r-08-2024": {
+          "name": "Cohere: Command R (08-2024)"
+        },
+        "cohere/command-r-plus-08-2024": {
+          "name": "Cohere: Command R+ (08-2024)"
+        },
+        "deepseek/deepseek-chat": {
+          "name": "DeepSeek: DeepSeek V3"
+        },
+        "deepseek/deepseek-chat-v3-0324": {
+          "name": "DeepSeek: DeepSeek V3 0324"
+        },
+        "deepseek/deepseek-chat-v3.1": {
+          "name": "DeepSeek: DeepSeek V3.1"
+        },
+        "deepseek/deepseek-r1": {
+          "name": "DeepSeek: R1"
+        },
+        "deepseek/deepseek-r1-0528": {
+          "name": "DeepSeek: R1 0528"
+        },
+        "deepseek/deepseek-v3.1-terminus": {
+          "name": "DeepSeek: DeepSeek V3.1 Terminus"
+        },
+        "deepseek/deepseek-v3.2": {
+          "name": "DeepSeek: DeepSeek V3.2"
+        },
+        "deepseek/deepseek-v3.2-exp": {
+          "name": "DeepSeek: DeepSeek V3.2 Exp"
+        },
+        "deepseek/deepseek-v4-flash": {
+          "name": "DeepSeek: DeepSeek V4 Flash 0423"
+        },
+        "deepseek/deepseek-v4-flash-0731": {
+          "name": "DeepSeek: DeepSeek V4 Flash 0731"
+        },
+        "deepseek/deepseek-v4-flash-0731:batch": {
+          "name": "DeepSeek: DeepSeek V4 Flash 0731 (batch)"
+        },
+        "deepseek/deepseek-v4-flash-0731:US": {
+          "name": "DeepSeek: DeepSeek V4 Flash"
+        },
+        "deepseek/deepseek-v4-flash-vision-exp": {
+          "name": "DeepSeek: DeepSeek V4 Flash Vision Exp"
+        },
+        "deepseek/deepseek-v4-flash-vision-exp:batch": {
+          "name": "DeepSeek: DeepSeek V4 Flash Vision Exp (batch)"
+        },
+        "deepseek/deepseek-v4-pro": {
+          "name": "DeepSeek: DeepSeek V4 Pro 0423"
+        },
+        "deepseek/deepseek-v4-pro-0813": {
+          "name": "DeepSeek: DeepSeek V4 Pro 0813"
+        },
+        "deepseek/deepseek-v4-pro-0813:batch": {
+          "name": "DeepSeek: DeepSeek V4 Pro 0813 (batch)"
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          "name": "DeepSeek: DeepSeek V4.1 Flash"
+        },
+        "google/gemini-2.5-flash": {
+          "name": "Google: Gemini 2.5 Flash"
+        },
+        "google/gemini-2.5-flash-lite": {
+          "name": "Google: Gemini 2.5 Flash Lite"
+        },
+        "google/gemini-2.5-flash-lite:batch": {
+          "name": "Google: Gemini 2.5 Flash Lite (batch)"
+        },
+        "google/gemini-2.5-flash:batch": {
+          "name": "Google: Gemini 2.5 Flash (batch)"
+        },
+        "google/gemini-2.5-pro": {
+          "name": "Google: Gemini 2.5 Pro"
+        },
+        "google/gemini-2.5-pro-preview": {
+          "name": "Google: Gemini 2.5 Pro Preview 06-05"
+        },
+        "google/gemini-2.5-pro:batch": {
+          "name": "Google: Gemini 2.5 Pro (batch)"
+        },
+        "google/gemini-3-flash-preview": {
+          "name": "Google: Gemini 3 Flash Preview"
+        },
+        "google/gemini-3-flash-preview:batch": {
+          "name": "Google: Gemini 3 Flash Preview (batch)"
+        },
+        "google/gemini-3-pro-image": {
+          "name": "Google: Nano Banana Pro (Gemini 3 Pro Image)"
+        },
+        "google/gemini-3.1-flash-lite": {
+          "name": "Google: Gemini 3.1 Flash Lite"
+        },
+        "google/gemini-3.1-flash-lite-preview": {
+          "name": "Google: Gemini 3.1 Flash Lite Preview"
+        },
+        "google/gemini-3.1-flash-lite:batch": {
+          "name": "Google: Gemini 3.1 Flash Lite (batch)"
+        },
+        "google/gemini-3.1-pro-preview": {
+          "name": "Google: Gemini 3.1 Pro Preview"
+        },
+        "google/gemini-3.1-pro-preview-customtools": {
+          "name": "Google: Gemini 3.1 Pro Preview Custom Tools"
+        },
+        "google/gemini-3.1-pro-preview:batch": {
+          "name": "Google: Gemini 3.1 Pro Preview (batch)"
+        },
+        "google/gemini-3.5-flash": {
+          "name": "Google: Gemini 3.5 Flash"
+        },
+        "google/gemini-3.5-flash-lite": {
+          "name": "Google: Gemini 3.5 Flash Lite"
+        },
+        "google/gemini-3.5-flash-lite:batch": {
+          "name": "Google: Gemini 3.5 Flash Lite (batch)"
+        },
+        "google/gemini-3.5-flash:batch": {
+          "name": "Google: Gemini 3.5 Flash (batch)"
+        },
+        "google/gemini-3.6-flash": {
+          "name": "Google: Gemini 3.6 Flash"
+        },
+        "google/gemini-3.6-flash:batch": {
+          "name": "Google: Gemini 3.6 Flash (batch)"
+        },
+        "google/gemini-3.7-flash": {
+          "name": "Google: Gemini 3.7 Flash"
+        },
+        "google/gemini-3.7-flash:batch": {
+          "name": "Google: Gemini 3.7 Flash (batch)"
+        },
+        "google/gemini-3.8-flash": {
+          "name": "Google: Gemini 3.8 Flash"
+        },
+        "google/gemini-3.8-flash:batch": {
+          "name": "Google: Gemini 3.8 Flash (batch)"
+        },
+        "google/gemini-embedding-001": {
+          "name": "Google: Gemini Embedding 001"
+        },
+        "google/gemini-embedding-2": {
+          "name": "Google: Gemini Embedding 2"
+        },
+        "google/gemini-embedding-2-preview": {
+          "name": "Google: Gemini Embedding 2 Preview"
+        },
+        "google/gemini-embedding-2:batch": {
+          "name": "Google: Gemini Embedding 2 (batch)"
+        },
+        "google/gemma-3-12b-it": {
+          "name": "Google: Gemma 3 12B"
+        },
+        "google/gemma-3-27b-it": {
+          "name": "Google: Gemma 3 27B"
+        },
+        "google/gemma-4-26b-a4b-it": {
+          "name": "Google: Gemma 4 26B A4B "
+        },
+        "google/gemma-4-31b-it": {
+          "name": "Google: Gemma 4 31B"
+        },
+        "ibm-granite/granite-4.2-8b": {
+          "name": "IBM: Granite 4.2 8B"
+        },
+        "inception/mercury-2": {
+          "name": "Inception: Mercury 2"
+        },
+        "inception/mercury-2.5": {
+          "name": "Inception: Mercury 2.5"
+        },
+        "inclusionai/ling-3.0-flash": {
+          "name": "inclusionAI: Ling 3.0 Flash"
+        },
+        "inclusionai/ling-3.0-flash-fin": {
+          "name": "inclusionAI: Ling 3.0 Flash Fin"
+        },
+        "inclusionai/ling-3.0-flash-fin:free": {
+          "name": "inclusionAI: Ling 3.0 Flash Fin"
+        },
+        "inclusionai/ling-3.0-flash-sante:free": {
+          "name": "inclusionAI: Ling 3.0 Flash Sante (free)"
+        },
+        "inclusionai/ling-3.0-flash-vl": {
+          "name": "inclusionAI: Ling 3.0 Flash VL"
+        },
+        "intfloat/e5-base-v2": {
+          "name": "Intfloat: E5-Base-v2"
+        },
+        "intfloat/e5-large-v2": {
+          "name": "Intfloat: E5-Large-v2"
+        },
+        "intfloat/multilingual-e5-large": {
+          "name": "Intfloat: Multilingual-E5-Large"
+        },
+        "kwaipilot/kat-coder-pro-v2": {
+          "name": "Kwaipilot: KAT-Coder-Pro V2"
+        },
+        "kwaipilot/kat-coder-pro-v2.5": {
+          "name": "Kwaipilot: KAT-Coder-Pro V2.5"
+        },
+        "meituan/longcat-2.0": {
+          "name": "Meituan: LongCat 2.0"
+        },
+        "meituan/longcat-2.0:free": {
+          "name": "Meituan: LongCat 2.0"
+        },
+        "meta-llama/llama-3.1-70b-instruct": {
+          "name": "Meta: Llama 3.1 70B Instruct"
+        },
+        "meta-llama/llama-3.1-8b-instruct": {
+          "name": "Meta: Llama 3.1 8B Instruct"
+        },
+        "meta-llama/llama-3.3-70b-instruct": {
+          "name": "Meta: Llama 3.3 70B Instruct"
+        },
+        "meta-llama/llama-4-maverick": {
+          "name": "Meta: Llama 4 Maverick"
+        },
+        "meta-llama/llama-4-scout": {
+          "name": "Meta: Llama 4 Scout"
+        },
+        "meta/muse-glimmer-30b": {
+          "name": "Meta: Muse Glimmer 30B"
+        },
+        "meta/muse-glimmer-30b:batch": {
+          "name": "Meta: Muse Glimmer 30B (batch)"
+        },
+        "meta/muse-spark-1.1": {
+          "name": "meta/muse-spark-1.1"
+        },
+        "meta/muse-spark-1.2": {
+          "name": "Meta: Muse Spark 1.2"
+        },
+        "meta/muse-spark-1.3": {
+          "name": "Meta: Muse Spark 1.3"
+        },
+        "minimax/minimax-m1": {
+          "name": "MiniMax: MiniMax M1"
+        },
+        "minimax/minimax-m2": {
+          "name": "MiniMax: MiniMax M2"
+        },
+        "minimax/minimax-m2.1": {
+          "name": "MiniMax: MiniMax M2.1"
+        },
+        "minimax/minimax-m2.5": {
+          "name": "MiniMax: MiniMax M2.5"
+        },
+        "minimax/minimax-m2.7": {
+          "name": "MiniMax: MiniMax M2.7"
+        },
+        "minimax/minimax-m3": {
+          "name": "MiniMax: MiniMax M3"
+        },
+        "minimax/minimax-m3:batch": {
+          "name": "MiniMax: MiniMax M3 (batch)"
+        },
+        "mistralai/codestral-2508": {
+          "name": "Mistral: Codestral 2508"
+        },
+        "mistralai/codestral-2508:batch": {
+          "name": "Mistral: Codestral 2508 (batch)"
+        },
+        "mistralai/codestral-embed-2505": {
+          "name": "Mistral: Codestral Embed 2505"
+        },
+        "mistralai/devstral-2512": {
+          "name": "Mistral: Devstral 2 2512"
+        },
+        "mistralai/ministral-14b-2512": {
+          "name": "Mistral: Ministral 3 14B 2512"
+        },
+        "mistralai/ministral-3b-2512": {
+          "name": "Mistral: Ministral 3 3B 2512"
+        },
+        "mistralai/ministral-8b-2512": {
+          "name": "Mistral: Ministral 3 8B 2512"
+        },
+        "mistralai/ministral-8b-2512:batch": {
+          "name": "Mistral: Ministral 3 8B 2512 (batch)"
+        },
+        "mistralai/mistral-embed-2312": {
+          "name": "Mistral: Mistral Embed 2312"
+        },
+        "mistralai/mistral-large": {
+          "name": "Mistral Large"
+        },
+        "mistralai/mistral-large-2407": {
+          "name": "Mistral Large 2407"
+        },
+        "mistralai/mistral-large-2512": {
+          "name": "Mistral: Mistral Large 3 2512"
+        },
+        "mistralai/mistral-large-2512:batch": {
+          "name": "Mistral: Mistral Large 3 2512 (batch)"
+        },
+        "mistralai/mistral-medium-3": {
+          "name": "Mistral: Mistral Medium 3"
+        },
+        "mistralai/mistral-medium-3-5": {
+          "name": "Mistral: Mistral Medium 3.5"
+        },
+        "mistralai/mistral-medium-3-5:batch": {
+          "name": "Mistral: Mistral Medium 3.5 (batch)"
+        },
+        "mistralai/mistral-medium-3.1": {
+          "name": "Mistral: Mistral Medium 3.1"
+        },
+        "mistralai/mistral-medium-3.1:batch": {
+          "name": "Mistral: Mistral Medium 3.1 (batch)"
+        },
+        "mistralai/mistral-nemo": {
+          "name": "Mistral: Mistral Nemo"
+        },
+        "mistralai/mistral-saba": {
+          "name": "Mistral: Saba"
+        },
+        "mistralai/mistral-small-2603": {
+          "name": "Mistral: Mistral Small 4"
+        },
+        "mistralai/mistral-small-2603:batch": {
+          "name": "Mistral: Mistral Small 4 (batch)"
+        },
+        "mistralai/mistral-small-3.2-24b-instruct": {
+          "name": "Mistral: Mistral Small 3.2 24B"
+        },
+        "mistralai/mixtral-8x22b-instruct": {
+          "name": "Mistral: Mixtral 8x22B Instruct"
+        },
+        "mistralai/voxtral-small-24b-2507": {
+          "name": "Mistral: Voxtral Small 24B 2507"
+        },
+        "moonshotai/kimi-k2": {
+          "name": "MoonshotAI: Kimi K2 0711"
+        },
+        "moonshotai/kimi-k2-0905": {
+          "name": "MoonshotAI: Kimi K2 0905"
+        },
+        "moonshotai/kimi-k2-thinking": {
+          "name": "MoonshotAI: Kimi K2 Thinking"
+        },
+        "moonshotai/kimi-k2.5": {
+          "name": "MoonshotAI: Kimi K2.5"
+        },
+        "moonshotai/kimi-k2.6": {
+          "name": "MoonshotAI: Kimi K2.6"
+        },
+        "moonshotai/kimi-k2.7-code": {
+          "name": "MoonshotAI: Kimi K2.7 Code"
+        },
+        "moonshotai/kimi-k3": {
+          "name": "MoonshotAI: Kimi K3"
+        },
+        "moonshotai/kimi-k3:batch": {
+          "name": "MoonshotAI: Kimi K3 (batch)"
+        },
+        "moonshotai/kimi-k3:US": {
+          "name": "MoonshotAI: Kimi K3"
+        },
+        "nvidia/nemotron-3-nano-30b-a3b": {
+          "name": "NVIDIA: Nemotron 3 Nano 30B A3B"
+        },
+        "nvidia/nemotron-3-super-120b-a12b": {
+          "name": "NVIDIA: Nemotron 3 Super"
+        },
+        "nvidia/nemotron-3-ultra-550b-a55b": {
+          "name": "NVIDIA: Nemotron 3 Ultra"
+        },
+        "nvidia/nemotron-3.5-lightning": {
+          "name": "NVIDIA: Nemotron 3.5 Lightning"
+        },
+        "openai/gpt-3.5-turbo": {
+          "name": "OpenAI: GPT-3.5 Turbo"
+        },
+        "openai/gpt-3.5-turbo-0613": {
+          "name": "OpenAI: GPT-3.5 Turbo (older v0613)"
+        },
+        "openai/gpt-3.5-turbo-16k": {
+          "name": "OpenAI: GPT-3.5 Turbo 16k"
+        },
+        "openai/gpt-3.5-turbo:batch": {
+          "name": "OpenAI: GPT-3.5 Turbo (batch)"
+        },
+        "openai/gpt-4": {
+          "name": "OpenAI: GPT-4"
+        },
+        "openai/gpt-4-turbo": {
+          "name": "OpenAI: GPT-4 Turbo"
+        },
+        "openai/gpt-4-turbo:batch": {
+          "name": "OpenAI: GPT-4 Turbo (batch)"
+        },
+        "openai/gpt-4.1": {
+          "name": "OpenAI: GPT-4.1"
+        },
+        "openai/gpt-4.1-mini": {
+          "name": "OpenAI: GPT-4.1 Mini"
+        },
+        "openai/gpt-4.1-mini:batch": {
+          "name": "OpenAI: GPT-4.1 Mini (batch)"
+        },
+        "openai/gpt-4.1-nano": {
+          "name": "OpenAI: GPT-4.1 Nano"
+        },
+        "openai/gpt-4.1-nano:batch": {
+          "name": "OpenAI: GPT-4.1 Nano (batch)"
+        },
+        "openai/gpt-4.1:batch": {
+          "name": "OpenAI: GPT-4.1 (batch)"
+        },
+        "openai/gpt-4o": {
+          "name": "OpenAI: GPT-4o"
+        },
+        "openai/gpt-4o-2024-05-13": {
+          "name": "OpenAI: GPT-4o (2024-05-13)"
+        },
+        "openai/gpt-4o-2024-08-06": {
+          "name": "OpenAI: GPT-4o (2024-08-06)"
+        },
+        "openai/gpt-4o-2024-11-20": {
+          "name": "OpenAI: GPT-4o (2024-11-20)"
+        },
+        "openai/gpt-4o-mini": {
+          "name": "OpenAI: GPT-4o-mini"
+        },
+        "openai/gpt-4o-mini-2024-07-18": {
+          "name": "OpenAI: GPT-4o-mini (2024-07-18)"
+        },
+        "openai/gpt-4o-mini:batch": {
+          "name": "OpenAI: GPT-4o-mini (batch)"
+        },
+        "openai/gpt-4o:batch": {
+          "name": "OpenAI: GPT-4o (batch)"
+        },
+        "openai/gpt-5": {
+          "name": "OpenAI: GPT-5"
+        },
+        "openai/gpt-5-mini": {
+          "name": "OpenAI: GPT-5 Mini"
+        },
+        "openai/gpt-5-mini:batch": {
+          "name": "OpenAI: GPT-5 Mini (batch)"
+        },
+        "openai/gpt-5-nano": {
+          "name": "OpenAI: GPT-5 Nano"
+        },
+        "openai/gpt-5-nano:batch": {
+          "name": "OpenAI: GPT-5 Nano (batch)"
+        },
+        "openai/gpt-5-pro": {
+          "name": "OpenAI: GPT-5 Pro"
+        },
+        "openai/gpt-5-pro:batch": {
+          "name": "OpenAI: GPT-5 Pro (batch)"
+        },
+        "openai/gpt-5:batch": {
+          "name": "OpenAI: GPT-5 (batch)"
+        },
+        "openai/gpt-5.1": {
+          "name": "OpenAI: GPT-5.1"
+        },
+        "openai/gpt-5.1-codex": {
+          "name": "OpenAI: GPT-5.1-Codex"
+        },
+        "openai/gpt-5.1-codex-max": {
+          "name": "OpenAI: GPT-5.1-Codex-Max"
+        },
+        "openai/gpt-5.1-codex-mini": {
+          "name": "OpenAI: GPT-5.1-Codex-Mini"
+        },
+        "openai/gpt-5.1:batch": {
+          "name": "OpenAI: GPT-5.1 (batch)"
+        },
+        "openai/gpt-5.2": {
+          "name": "OpenAI: GPT-5.2"
+        },
+        "openai/gpt-5.2-chat": {
+          "name": "OpenAI: GPT-5.2 Chat"
+        },
+        "openai/gpt-5.2-codex": {
+          "name": "OpenAI: GPT-5.2-Codex"
+        },
+        "openai/gpt-5.2-pro": {
+          "name": "OpenAI: GPT-5.2 Pro"
+        },
+        "openai/gpt-5.2-pro:batch": {
+          "name": "OpenAI: GPT-5.2 Pro (batch)"
+        },
+        "openai/gpt-5.2:batch": {
+          "name": "OpenAI: GPT-5.2 (batch)"
+        },
+        "openai/gpt-5.3-codex": {
+          "name": "OpenAI: GPT-5.3-Codex"
+        },
+        "openai/gpt-5.4": {
+          "name": "OpenAI: GPT-5.4"
+        },
+        "openai/gpt-5.4-mini": {
+          "name": "OpenAI: GPT-5.4 Mini"
+        },
+        "openai/gpt-5.4-mini:batch": {
+          "name": "OpenAI: GPT-5.4 Mini (batch)"
+        },
+        "openai/gpt-5.4-nano": {
+          "name": "OpenAI: GPT-5.4 Nano"
+        },
+        "openai/gpt-5.4-nano:batch": {
+          "name": "OpenAI: GPT-5.4 Nano (batch)"
+        },
+        "openai/gpt-5.4-pro": {
+          "name": "OpenAI: GPT-5.4 Pro"
+        },
+        "openai/gpt-5.4-pro:batch": {
+          "name": "OpenAI: GPT-5.4 Pro (batch)"
+        },
+        "openai/gpt-5.4:batch": {
+          "name": "OpenAI: GPT-5.4 (batch)"
+        },
+        "openai/gpt-5.5": {
+          "name": "OpenAI: GPT-5.5"
+        },
+        "openai/gpt-5.5-pro": {
+          "name": "OpenAI: GPT-5.5 Pro"
+        },
+        "openai/gpt-5.5-pro:batch": {
+          "name": "OpenAI: GPT-5.5 Pro (batch)"
+        },
+        "openai/gpt-5.5:batch": {
+          "name": "OpenAI: GPT-5.5 (batch)"
+        },
+        "openai/gpt-5.6-luna": {
+          "name": "OpenAI: GPT-5.6 Luna"
+        },
+        "openai/gpt-5.6-luna-pro": {
+          "name": "OpenAI: GPT-5.6 Luna Pro"
+        },
+        "openai/gpt-5.6-luna-pro:batch": {
+          "name": "OpenAI: GPT-5.6 Luna Pro (batch)"
+        },
+        "openai/gpt-5.6-luna:batch": {
+          "name": "OpenAI: GPT-5.6 Luna (batch)"
+        },
+        "openai/gpt-5.6-sol": {
+          "name": "OpenAI: GPT-5.6 Sol"
+        },
+        "openai/gpt-5.6-sol-pro": {
+          "name": "OpenAI: GPT-5.6 Sol Pro"
+        },
+        "openai/gpt-5.6-sol-pro:batch": {
+          "name": "OpenAI: GPT-5.6 Sol Pro (batch)"
+        },
+        "openai/gpt-5.6-sol:batch": {
+          "name": "OpenAI: GPT-5.6 Sol (batch)"
+        },
+        "openai/gpt-5.6-terra": {
+          "name": "OpenAI: GPT-5.6 Terra"
+        },
+        "openai/gpt-5.6-terra-pro": {
+          "name": "OpenAI: GPT-5.6 Terra Pro"
+        },
+        "openai/gpt-5.6-terra-pro:batch": {
+          "name": "OpenAI: GPT-5.6 Terra Pro (batch)"
+        },
+        "openai/gpt-5.6-terra:batch": {
+          "name": "OpenAI: GPT-5.6 Terra (batch)"
+        },
+        "openai/gpt-6-astra": {
+          "name": "OpenAI: GPT-6 Astra"
+        },
+        "openai/gpt-6-astra-fast": {
+          "name": "OpenAI: GPT-6 Astra Fast"
+        },
+        "openai/gpt-6-astra-flex": {
+          "name": "OpenAI: GPT-6 Astra Flex"
+        },
+        "openai/gpt-6-astra-pro": {
+          "name": "OpenAI: GPT-6 Astra Pro"
+        },
+        "openai/gpt-6-astra-pro-fast": {
+          "name": "OpenAI: GPT-6 Astra Pro Fast"
+        },
+        "openai/gpt-6-astra-pro-flex": {
+          "name": "OpenAI: GPT-6 Astra Pro Flex"
+        },
+        "openai/gpt-6-astra-pro:batch": {
+          "name": "OpenAI: GPT-6 Astra Pro (batch)"
+        },
+        "openai/gpt-6-astra:batch": {
+          "name": "OpenAI: GPT-6 Astra (batch)"
+        },
+        "openai/gpt-audio": {
+          "name": "OpenAI: GPT Audio"
+        },
+        "openai/gpt-audio-mini": {
+          "name": "OpenAI: GPT Audio Mini"
+        },
+        "openai/gpt-chat-latest": {
+          "name": "OpenAI: GPT Chat Latest"
+        },
+        "openai/gpt-oss-120b": {
+          "name": "OpenAI: gpt-oss-120b"
+        },
+        "openai/gpt-oss-120b:batch": {
+          "name": "OpenAI: gpt-oss-120b (batch)"
+        },
+        "openai/gpt-oss-20b": {
+          "name": "OpenAI: gpt-oss-20b"
+        },
+        "openai/gpt-oss-safeguard-20b": {
+          "name": "OpenAI: gpt-oss-safeguard-20b"
+        },
+        "openai/o1": {
+          "name": "OpenAI: o1"
+        },
+        "openai/o3": {
+          "name": "OpenAI: o3"
+        },
+        "openai/o3-mini": {
+          "name": "OpenAI: o3 Mini"
+        },
+        "openai/o3-mini-high": {
+          "name": "OpenAI: o3 Mini High"
+        },
+        "openai/o3-mini:batch": {
+          "name": "OpenAI: o3 Mini (batch)"
+        },
+        "openai/o3-pro": {
+          "name": "OpenAI: o3 Pro"
+        },
+        "openai/o3:batch": {
+          "name": "OpenAI: o3 (batch)"
+        },
+        "openai/o4-mini": {
+          "name": "OpenAI: o4 Mini"
+        },
+        "openai/o4-mini-high": {
+          "name": "OpenAI: o4 Mini High"
+        },
+        "openai/o4-mini:batch": {
+          "name": "OpenAI: o4 Mini (batch)"
+        },
+        "openai/text-embedding-3-large": {
+          "name": "OpenAI: Text Embedding 3 Large"
+        },
+        "openai/text-embedding-3-large:batch": {
+          "name": "OpenAI: Text Embedding 3 Large (batch)"
+        },
+        "openai/text-embedding-3-small": {
+          "name": "OpenAI: Text Embedding 3 Small"
+        },
+        "openai/text-embedding-3-small:batch": {
+          "name": "OpenAI: Text Embedding 3 Small (batch)"
+        },
+        "openai/text-embedding-ada-002": {
+          "name": "OpenAI: Text Embedding Ada 002"
+        },
+        "openai/text-embedding-ada-002:batch": {
+          "name": "OpenAI: Text Embedding Ada 002 (batch)"
+        },
+        "perplexity/pplx-embed-v1-0.6b": {
+          "name": "Perplexity: Embed V1 0.6B"
+        },
+        "perplexity/pplx-embed-v1-4b": {
+          "name": "Perplexity: Embed V1 4B"
+        },
+        "poolside/laguna-s-2.1": {
+          "name": "Poolside: Laguna S 2.1"
+        },
+        "poolside/laguna-s-2.1:free": {
+          "name": "Poolside: Laguna S 2.1"
+        },
+        "poolside/laguna-xs-2.1": {
+          "name": "Poolside: Laguna XS 2.1"
+        },
+        "poolside/laguna-xs-2.1:free": {
+          "name": "Poolside: Laguna XS 2.1"
+        },
+        "qwen/qwen-2.5-72b-instruct": {
+          "name": "Qwen2.5 72B Instruct"
+        },
+        "qwen/qwen-2.5-7b-instruct": {
+          "name": "Qwen: Qwen2.5 7B Instruct"
+        },
+        "qwen/qwen-plus": {
+          "name": "Qwen: Qwen-Plus"
+        },
+        "qwen/qwen-plus-2025-07-28": {
+          "name": "Qwen: Qwen Plus 0728"
+        },
+        "qwen/qwen3-14b": {
+          "name": "Qwen: Qwen3 14B"
+        },
+        "qwen/qwen3-235b-a22b": {
+          "name": "Qwen: Qwen3 235B A22B"
+        },
+        "qwen/qwen3-235b-a22b-2507": {
+          "name": "Qwen: Qwen3 235B A22B Instruct 2507"
+        },
+        "qwen/qwen3-235b-a22b-thinking-2507": {
+          "name": "Qwen: Qwen3 235B A22B Thinking 2507"
+        },
+        "qwen/qwen3-30b-a3b": {
+          "name": "Qwen: Qwen3 30B A3B"
+        },
+        "qwen/qwen3-30b-a3b-instruct-2507": {
+          "name": "Qwen: Qwen3 30B A3B Instruct 2507"
+        },
+        "qwen/qwen3-30b-a3b-thinking-2507": {
+          "name": "Qwen: Qwen3 30B A3B Thinking 2507"
+        },
+        "qwen/qwen3-32b": {
+          "name": "Qwen: Qwen3 32B"
+        },
+        "qwen/qwen3-8b": {
+          "name": "Qwen: Qwen3 8B"
+        },
+        "qwen/qwen3-coder": {
+          "name": "Qwen: Qwen3 Coder 480B A35B"
+        },
+        "qwen/qwen3-coder-30b-a3b-instruct": {
+          "name": "Qwen: Qwen3 Coder 30B A3B Instruct"
+        },
+        "qwen/qwen3-coder-flash": {
+          "name": "Qwen: Qwen3 Coder Flash"
+        },
+        "qwen/qwen3-coder-next": {
+          "name": "Qwen: Qwen3 Coder Next"
+        },
+        "qwen/qwen3-coder-plus": {
+          "name": "Qwen: Qwen3 Coder Plus"
+        },
+        "qwen/qwen3-embedding-4b": {
+          "name": "Qwen: Qwen3 Embedding 4B"
+        },
+        "qwen/qwen3-embedding-8b": {
+          "name": "Qwen: Qwen3 Embedding 8B"
+        },
+        "qwen/qwen3-max": {
+          "name": "Qwen: Qwen3 Max"
+        },
+        "qwen/qwen3-max-thinking": {
+          "name": "Qwen: Qwen3 Max Thinking"
+        },
+        "qwen/qwen3-next-80b-a3b-instruct": {
+          "name": "Qwen: Qwen3 Next 80B A3B Instruct"
+        },
+        "qwen/qwen3-next-80b-a3b-thinking": {
+          "name": "Qwen: Qwen3 Next 80B A3B Thinking"
+        },
+        "qwen/qwen3-vl-235b-a22b-instruct": {
+          "name": "Qwen: Qwen3 VL 235B A22B Instruct"
+        },
+        "qwen/qwen3-vl-235b-a22b-thinking": {
+          "name": "Qwen: Qwen3 VL 235B A22B Thinking"
+        },
+        "qwen/qwen3-vl-30b-a3b-instruct": {
+          "name": "Qwen: Qwen3 VL 30B A3B Instruct"
+        },
+        "qwen/qwen3-vl-30b-a3b-thinking": {
+          "name": "Qwen: Qwen3 VL 30B A3B Thinking"
+        },
+        "qwen/qwen3-vl-32b-instruct": {
+          "name": "Qwen: Qwen3 VL 32B Instruct"
+        },
+        "qwen/qwen3-vl-8b-instruct": {
+          "name": "Qwen: Qwen3 VL 8B Instruct"
+        },
+        "qwen/qwen3-vl-8b-thinking": {
+          "name": "Qwen: Qwen3 VL 8B Thinking"
+        },
+        "qwen/qwen3.5-122b-a10b": {
+          "name": "Qwen: Qwen3.5-122B-A10B"
+        },
+        "qwen/qwen3.5-27b": {
+          "name": "Qwen: Qwen3.5-27B"
+        },
+        "qwen/qwen3.5-35b-a3b": {
+          "name": "Qwen: Qwen3.5-35B-A3B"
+        },
+        "qwen/qwen3.5-397b-a17b": {
+          "name": "Qwen: Qwen3.5 397B A17B"
+        },
+        "qwen/qwen3.5-9b": {
+          "name": "Qwen: Qwen3.5-9B"
+        },
+        "qwen/qwen3.5-9b:batch": {
+          "name": "Qwen: Qwen3.5-9B (batch)"
+        },
+        "qwen/qwen3.5-flash-02-23": {
+          "name": "Qwen: Qwen3.5-Flash"
+        },
+        "qwen/qwen3.5-plus-02-15": {
+          "name": "Qwen: Qwen3.5 Plus 2026-02-15"
+        },
+        "qwen/qwen3.5-plus-20260420": {
+          "name": "Qwen: Qwen3.5 Plus 2026-04-20"
+        },
+        "qwen/qwen3.6-27b": {
+          "name": "Qwen: Qwen3.6 27B"
+        },
+        "qwen/qwen3.6-35b-a3b": {
+          "name": "Qwen: Qwen3.6 35B A3B"
+        },
+        "qwen/qwen3.6-flash": {
+          "name": "Qwen: Qwen3.6 Flash"
+        },
+        "qwen/qwen3.6-max-preview": {
+          "name": "Qwen: Qwen3.6 Max Preview"
+        },
+        "qwen/qwen3.6-plus": {
+          "name": "Qwen: Qwen3.6 Plus"
+        },
+        "qwen/qwen3.7-flash": {
+          "name": "Qwen: Qwen3.7 Flash"
+        },
+        "qwen/qwen3.7-max": {
+          "name": "Qwen: Qwen3.7 Max"
+        },
+        "qwen/qwen3.7-plus": {
+          "name": "Qwen: Qwen3.7 Plus"
+        },
+        "qwen/qwen3.8-2.4t-a95b": {
+          "name": "Qwen: Qwen3.8 2.4T A95B"
+        },
+        "qwen/qwen3.8-2.4t-a95b:batch": {
+          "name": "Qwen: Qwen3.8 2.4T A95B (batch)"
+        },
+        "qwen/qwen3.8-27b": {
+          "name": "Qwen: Qwen3.8 27B"
+        },
+        "qwen/qwen3.8-flash": {
+          "name": "Qwen: Qwen3.8 Flash"
+        },
+        "qwen/qwen3.8-max-0902": {
+          "name": "Qwen: Qwen3.8 Max (0902)"
+        },
+        "rekaai/reka-edge": {
+          "name": "Reka Edge"
+        },
+        "relace/relace-search": {
+          "name": "Relace: Relace Search"
+        },
+        "sakana/fugu-max": {
+          "name": "Sakana: Fugu Max"
+        },
+        "sakana/fugu-ultra": {
+          "name": "Sakana: Fugu Ultra"
+        },
+        "sakana/fugu-ultra-v2": {
+          "name": "Sakana: Fugu Ultra v2"
+        },
+        "sao10k/l3.1-euryale-70b": {
+          "name": "Sao10K: Llama 3.1 Euryale 70B v2.2"
+        },
+        "sentence-transformers/all-minilm-l12-v2": {
+          "name": "Sentence Transformers: all-MiniLM-L12-v2"
+        },
+        "sentence-transformers/all-minilm-l6-v2": {
+          "name": "Sentence Transformers: all-MiniLM-L6-v2"
+        },
+        "sentence-transformers/all-mpnet-base-v2": {
+          "name": "Sentence Transformers: all-mpnet-base-v2"
+        },
+        "sentence-transformers/multi-qa-mpnet-base-dot-v1": {
+          "name": "Sentence Transformers: multi-qa-mpnet-base-dot-v1"
+        },
+        "sentence-transformers/paraphrase-minilm-l6-v2": {
+          "name": "Sentence Transformers: paraphrase-MiniLM-L6-v2"
+        },
+        "stealth/union-alpha": {
+          "name": "Union Alpha"
+        },
+        "stepfun/step-3.5-flash": {
+          "name": "StepFun: Step 3.5 Flash"
+        },
+        "stepfun/step-3.7-flash": {
+          "name": "StepFun: Step 3.7 Flash"
+        },
+        "stepfun/step-3.7-flash:free": {
+          "name": "StepFun: Step 3.7 Flash"
+        },
+        "tencent/hy3": {
+          "name": "Tencent: Hy3"
+        },
+        "tencent/hy3-preview": {
+          "name": "Tencent: Hy3 preview"
+        },
+        "tencent/hy4-preview": {
+          "name": "Tencent: Hy4 preview"
+        },
+        "thenlper/gte-base": {
+          "name": "Thenlper: GTE-Base"
+        },
+        "thenlper/gte-large": {
+          "name": "Thenlper: GTE-Large"
+        },
+        "thinkingmachines/inkling": {
+          "name": "Thinking Machines: Inkling"
+        },
+        "thinkingmachines/inkling-small": {
+          "name": "Thinking Machines: Inkling Small"
+        },
+        "thinkingmachines/inkling:batch": {
+          "name": "Thinking Machines: Inkling (batch)"
+        },
+        "upstage/solar-pro-3": {
+          "name": "Upstage: Solar Pro 3"
+        },
+        "upstage/solar-pro4": {
+          "name": "Upstage: Solar Pro 4"
+        },
+        "upstage/solar-pro4:free": {
+          "name": "Upstage: Solar Pro 4"
+        },
+        "voyageai/voyage-4": {
+          "name": "VoyageAI by MongoDB: voyage-4"
+        },
+        "voyageai/voyage-4-large": {
+          "name": "VoyageAI by MongoDB: voyage-4-large"
+        },
+        "voyageai/voyage-4-lite": {
+          "name": "VoyageAI by MongoDB: voyage-4-lite"
+        },
+        "voyageai/voyage-code-4": {
+          "name": "VoyageAI by MongoDB: voyage-code-4"
+        },
+        "voyageai/voyage-multimodal-3.5": {
+          "name": "VoyageAI by MongoDB: voyage-multimodal-3.5"
+        },
+        "x-ai/grok-4.20": {
+          "name": "SpaceXAI: Grok 4.20"
+        },
+        "x-ai/grok-4.3": {
+          "name": "SpaceXAI: Grok 4.3"
+        },
+        "x-ai/grok-4.3:batch": {
+          "name": "SpaceXAI: Grok 4.3 (batch)"
+        },
+        "x-ai/grok-4.5": {
+          "name": "xAI: Grok 4.5"
+        },
+        "x-ai/grok-4.6": {
+          "name": "xAI: Grok 4.6"
+        },
+        "x-ai/grok-build-0.1": {
+          "name": "SpaceXAI: Grok Build 0.1"
+        },
+        "xiaomi/mimo-v2.5": {
+          "name": "Xiaomi: MiMo-V2.5"
+        },
+        "xiaomi/mimo-v2.5-pro": {
+          "name": "Xiaomi: MiMo-V2.5-Pro"
+        },
+        "z-ai/glm-4.5": {
+          "name": "Z.ai: GLM 4.5"
+        },
+        "z-ai/glm-4.5-air": {
+          "name": "Z.ai: GLM 4.5 Air"
+        },
+        "z-ai/glm-4.5v": {
+          "name": "Z.ai: GLM 4.5V"
+        },
+        "z-ai/glm-4.6": {
+          "name": "Z.ai: GLM 4.6"
+        },
+        "z-ai/glm-4.6v": {
+          "name": "Z.ai: GLM 4.6V"
+        },
+        "z-ai/glm-4.7": {
+          "name": "Z.ai: GLM 4.7"
+        },
+        "z-ai/glm-4.7-flash": {
+          "name": "Z.ai: GLM 4.7 Flash"
+        },
+        "z-ai/glm-5": {
+          "name": "Z.ai: GLM 5"
+        },
+        "z-ai/glm-5-turbo": {
+          "name": "Z.ai: GLM 5 Turbo"
+        },
+        "z-ai/glm-5.1": {
+          "name": "Z.ai: GLM 5.1"
+        },
+        "z-ai/glm-5.2": {
+          "name": "Z.ai: GLM 5.2"
+        },
+        "z-ai/glm-5.2:batch": {
+          "name": "Z.ai: GLM 5.2 (batch)"
+        },
+        "z-ai/glm-5.3": {
+          "name": "Z.ai: GLM 5.3"
+        },
+        "z-ai/glm-5.3-flash": {
+          "name": "Z.ai: GLM 5.3 Flash"
+        },
+        "z-ai/glm-5.3-flash:batch": {
+          "name": "Z.ai: GLM 5.3 Flash (batch)"
+        },
+        "z-ai/glm-5.3-flash:US": {
+          "name": "Z.ai: GLM 5.3 Flash"
+        },
+        "z-ai/glm-5.3:batch": {
+          "name": "Z.ai: GLM 5.3 (batch)"
+        },
+        "z-ai/glm-5.3:US": {
+          "name": "Z.ai: GLM 5.3"
+        },
+        "z-ai/glm-5v-turbo": {
+          "name": "Z.ai: GLM 5V Turbo"
+        }
+      }
+    },
+    "zai": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Z.AI (GLM Coding Plan)",
+      "options": {
+        "baseURL": "https://api.z.ai/api/coding/paas/v4"
+      },
+      "models": {
+        "glm-5.3": {
+          "name": "GLM 5.3"
+        },
+        "glm-5.3-flash": {
+          "name": "GLM 5.3 Flash"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,267 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_REVIEW_SETTINGS,
+  pickNextFallbackReviewerModel,
+  pickReviewerModel,
+  ReviewSettingsStore,
+  validateReviewSettingsInput,
+} from "./review-settings.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "meridian-review-settings-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("pickReviewerModel", () => {
+  const fleet = [
+    "claude:claude-opus-4-6",
+    "claude:claude-sonnet-4-6",
+    "codex:gpt-5.4",
+    "antigravity:gemini-2.5-pro",
+  ];
+
+  it("picks the highest-ranked model from a different provider when excludeAuthorProvider is true", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["claude:claude-opus-4-6", "codex:gpt-5.4", "antigravity:gemini-2.5-pro"],
+      availableModels: fleet,
+      authorModel: "claude:claude-sonnet-4-6",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("codex:gpt-5.4");
+  });
+
+  it("falls back to exact model exclusion when all ranked models share the author's provider", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["claude:claude-opus-4-6", "claude:claude-sonnet-4-6"],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("claude:claude-sonnet-4-6");
+  });
+
+  it("skips only the exact author model when excludeAuthorProvider is false", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["claude:claude-opus-4-6", "claude:claude-sonnet-4-6", "codex:gpt-5.4"],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: false,
+    });
+    expect(picked).toBe("claude:claude-sonnet-4-6");
+  });
+
+  it("filters out ranked models that are not currently available in the fleet", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["grok:grok-4", "codex:retired-model", "antigravity:gemini-2.5-pro"],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("antigravity:gemini-2.5-pro");
+  });
+
+  it("falls back to available fleet models in order when rankedModels is empty", () => {
+    const picked = pickReviewerModel({
+      rankedModels: [],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("codex:gpt-5.4");
+  });
+
+  it("falls back to available fleet models when no ranked models are available", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["grok:missing-1", "muse:missing-2"],
+      availableModels: fleet,
+      authorModel: "codex:gpt-5.4",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("claude:claude-opus-4-6");
+  });
+
+  it("returns the top available model if all candidates are eliminated", () => {
+    const picked = pickReviewerModel({
+      rankedModels: ["claude:claude-opus-4-6"],
+      availableModels: ["claude:claude-opus-4-6"],
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+    });
+    expect(picked).toBe("claude:claude-opus-4-6");
+  });
+
+  it("returns null when no models are available", () => {
+    expect(
+      pickReviewerModel({
+        rankedModels: ["claude:claude-opus-4-6"],
+        availableModels: [],
+        authorModel: "codex:gpt-5.4",
+        excludeAuthorProvider: true,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("pickNextFallbackReviewerModel", () => {
+  const fleet = [
+    "claude:claude-opus-4-6",
+    "claude:claude-sonnet-4-6",
+    "codex:gpt-5.4",
+    "antigravity:gemini-2.5-pro",
+  ];
+
+  it("skips already-tried models and picks the next ranked model from a non-author provider", () => {
+    const next = pickNextFallbackReviewerModel({
+      rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6", "antigravity:gemini-2.5-pro"],
+      availableModels: fleet,
+      authorModel: "claude:claude-sonnet-4-6",
+      excludeAuthorProvider: true,
+      triedModels: ["codex:gpt-5.4"],
+    });
+    expect(next).toBe("antigravity:gemini-2.5-pro");
+  });
+
+  it("falls back to a different model on the author's provider when no other provider remains untried", () => {
+    const next = pickNextFallbackReviewerModel({
+      rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6", "antigravity:gemini-2.5-pro"],
+      availableModels: fleet,
+      authorModel: "claude:claude-sonnet-4-6",
+      excludeAuthorProvider: true,
+      triedModels: ["codex:gpt-5.4", "antigravity:gemini-2.5-pro"],
+    });
+    expect(next).toBe("claude:claude-opus-4-6");
+  });
+
+  it("returns null once all ranked models have been tried", () => {
+    const next = pickNextFallbackReviewerModel({
+      rankedModels: ["codex:gpt-5.4", "antigravity:gemini-2.5-pro"],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+      triedModels: ["codex:gpt-5.4", "antigravity:gemini-2.5-pro"],
+    });
+    expect(next).toBeNull();
+  });
+
+  it("falls back to untried available models when rankedModels is empty", () => {
+    const next = pickNextFallbackReviewerModel({
+      rankedModels: [],
+      availableModels: fleet,
+      authorModel: "claude:claude-opus-4-6",
+      excludeAuthorProvider: true,
+      triedModels: ["codex:gpt-5.4"],
+    });
+    expect(next).toBe("antigravity:gemini-2.5-pro");
+  });
+});
+
+describe("ReviewSettingsStore & validation", () => {
+  it("returns defaults when no settings file exists", () => {
+    const dir = makeTempDir();
+    const store = new ReviewSettingsStore(dir);
+    expect(store.load()).toEqual(DEFAULT_REVIEW_SETTINGS);
+  });
+
+  it("persists and reloads settings across store instances", () => {
+    const dir = makeTempDir();
+    const store1 = new ReviewSettingsStore(dir);
+    const saved = store1.save({
+      rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6", "codex:gpt-5.4"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      uiVerifyMode: "headless",
+      instructions: "Check accessibility and error handling.",
+    });
+    expect(saved).toEqual({
+      rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      uiVerifyMode: "headless",
+      instructions: "Check accessibility and error handling.",
+    });
+
+    const store2 = new ReviewSettingsStore(dir);
+    expect(store2.load()).toEqual(saved);
+  });
+
+  it("defaults uiVerifyMode to visible when absent in legacy review-settings.json", () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, "review-settings.json"),
+      JSON.stringify({
+        rankedModels: ["codex:gpt-5.4"],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: true,
+        instructions: "",
+      }),
+      "utf8",
+    );
+    const store = new ReviewSettingsStore(dir);
+    expect(store.load().uiVerifyMode).toBe("visible");
+  });
+
+  it("recovers cleanly from a corrupted settings file", () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, "review-settings.json"), "{not-valid-json", "utf8");
+    const store = new ReviewSettingsStore(dir);
+    expect(store.load()).toEqual(DEFAULT_REVIEW_SETTINGS);
+  });
+
+  it("validates settings payloads strictly", () => {
+    expect(validateReviewSettingsInput(null).ok).toBe(false);
+    expect(validateReviewSettingsInput({ rankedModels: "not-an-array" }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ excludeAuthorProvider: "yes" }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ verifyUiByDefault: 1 }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ uiVerifyMode: "headed" }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ uiVerifyMode: 123 }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ uiVerifyMode: "" }).ok).toBe(false);
+    expect(validateReviewSettingsInput({ instructions: 42 }).ok).toBe(false);
+
+    const validDefault = validateReviewSettingsInput({
+      rankedModels: ["codex:gpt-5.4"],
+      excludeAuthorProvider: true,
+      verifyUiByDefault: false,
+      instructions: "Focus on security.",
+    });
+    expect(validDefault).toEqual({
+      ok: true,
+      settings: {
+        rankedModels: ["codex:gpt-5.4"],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: false,
+        uiVerifyMode: "visible",
+        instructions: "Focus on security.",
+      },
+    });
+
+    const validHeadless = validateReviewSettingsInput({
+      rankedModels: ["codex:gpt-5.4"],
+      excludeAuthorProvider: true,
+      verifyUiByDefault: true,
+      uiVerifyMode: "headless",
+      instructions: "",
+    });
+    expect(validHeadless).toEqual({
+      ok: true,
+      settings: {
+        rankedModels: ["codex:gpt-5.4"],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: true,
+        uiVerifyMode: "headless",
+        instructions: "",
+      },
+    });
+  });
+});

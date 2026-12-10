@@ -1,0 +1,208 @@
+import { isAbsolute } from "node:path";
+import { readBodyBuffer, sendJson } from "../http-util.js";
+import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
+import { MAIN_SESSION, ProjectChatError, type ProjectChat } from "../project-chat.js";
+import { fields, limitedString } from "../project-chat/acp.js";
+import { isValidReviewEffort, TaskReviewRunner } from "../project-chat/review.js";
+import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
+import { allowedMethodsFor } from "../routes-table.js";
+import type { FeatureContext, FeatureHandler } from "./context.js";
+
+const MAX_REVIEW_BODY_BYTES = 64 * 1024;
+const MAX_REVIEW_REPLY_BODY_BYTES = 140 * 1024;
+
+export function createReviewFeature(
+  { config, options, requireAuth, isClosing, log }: FeatureContext,
+  chat: ProjectChat,
+  onIdle?: () => void,
+) {
+  const settingsStore = new ReviewSettingsStore(config.appDataDir);
+  const runner = new TaskReviewRunner(config.appDataDir, settingsStore, {
+    getTask: (projectKey, sessionId) => chat.getTaskForReview(projectKey, sessionId),
+    getAvailableModels: () => chat.getAvailableModels(),
+    resolveAccountEnv: (provider, cwd) => chat.resolveProviderEnv(provider, cwd),
+    spawnCli: options.projectChatSpawn,
+    log,
+    onIdle,
+    beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
+    onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
+  });
+  chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
+    runner.latestSummary(projectKey, sessionId, headSha),
+  );
+  chat.setTaskClosedReviewCleanup((projectKey, sessionId) =>
+    runner.deleteTaskReviews(projectKey, sessionId),
+  );
+  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
+
+  async function assertValidProjectKey(key: unknown): Promise<string> {
+    if (!limitedString(key, 256)) {
+      throw new ProjectChatError(400, "A project registry key is required.");
+    }
+    const rows = await readProjectRegistryRows(registryPath).catch(() => {
+      throw new ProjectChatError(503, "Project registry is unavailable.");
+    });
+    const matches = rows.filter((row) => row.key === key);
+    const folder = matches[0]?.folder;
+    if (matches.length !== 1 || typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) {
+      throw new ProjectChatError(400, "Unknown project registry key.");
+    }
+    return key;
+  }
+
+  function assertValidSessionId(raw: unknown): string {
+    if (!limitedString(raw, 64) || raw === MAIN_SESSION) {
+      throw new ProjectChatError(400, "A valid task session id is required.");
+    }
+    return raw;
+  }
+
+  const handle: FeatureHandler = async (req, res, { path, method, url }) => {
+    if (!requireAuth(req, res)) return true;
+    const allowed = allowedMethodsFor(path);
+    const allowedList = allowed.split(",").map((part) => part.trim());
+    if (!allowedList.includes(method)) {
+      res.setHeader("Allow", allowed);
+      sendJson(res, 405, { error: "Method not allowed." });
+      return true;
+    }
+
+    try {
+      if (isClosing() || res.destroyed) {
+        throw new ProjectChatError(503, "Review service is unavailable.");
+      }
+
+      if (path === "/review/settings") {
+        if (method === "GET") {
+          sendJson(res, 200, { ...settingsStore.load() });
+          return true;
+        }
+        const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, MAX_REVIEW_BODY_BYTES));
+        if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw.toString("utf8"));
+        } catch {
+          throw new ProjectChatError(400, "Invalid JSON body.");
+        }
+        const validated = validateReviewSettingsInput(parsed);
+        if (!validated.ok) {
+          throw new ProjectChatError(400, validated.error);
+        }
+        const saved = settingsStore.save(validated.settings);
+        sendJson(res, 200, { ...saved });
+        return true;
+      }
+
+      if (method === "GET") {
+        const key = await assertValidProjectKey(url.searchParams.get("project"));
+        const session = assertValidSessionId(url.searchParams.get("session"));
+        if (path === "/project-chat/review") {
+          const snapshot = await runner.snapshot(key, session);
+          sendJson(res, 200, { ...snapshot });
+          return true;
+        }
+        if (path === "/project-chat/review/stream") {
+          await runner.stream(key, session, res);
+          return true;
+        }
+        throw new ProjectChatError(404, "Not found.");
+      }
+
+      const bodyLimit = path === "/project-chat/review/reply"
+        ? Math.min(config.maxBodyBytes, MAX_REVIEW_REPLY_BODY_BYTES)
+        : Math.min(config.maxBodyBytes, 8192);
+      const raw = await readBodyBuffer(req, bodyLimit);
+      if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
+      let body: Record<string, unknown> | undefined;
+      try {
+        body = fields(JSON.parse(raw.toString("utf8")));
+      } catch {
+        throw new ProjectChatError(400, "Invalid JSON body.");
+      }
+      if (!body) throw new ProjectChatError(400, "Expected a JSON object.");
+
+      const key = await assertValidProjectKey(body.project);
+      const session = assertValidSessionId(body.session);
+
+      if (path === "/project-chat/review/start") {
+        if (body.model !== undefined && !limitedString(body.model, 512)) {
+          throw new ProjectChatError(400, "Invalid model id.");
+        }
+        if (body.verifyUi !== undefined && typeof body.verifyUi !== "boolean") {
+          throw new ProjectChatError(400, "verifyUi must be a boolean.");
+        }
+        if (body.uiVerifyMode !== undefined && !isValidUiVerifyMode(body.uiVerifyMode)) {
+          throw new ProjectChatError(400, 'uiVerifyMode must be "headless" or "visible".');
+        }
+        if (body.effort !== undefined && !isValidReviewEffort(body.effort)) {
+          throw new ProjectChatError(400, 'effort must be "standard" or "deep".');
+        }
+        const started = await runner.start(key, session, {
+          model: body.model as string | undefined,
+          verifyUi: body.verifyUi as boolean | undefined,
+          uiVerifyMode: body.uiVerifyMode,
+          effort: body.effort,
+        });
+        sendJson(res, 200, started);
+        return true;
+      }
+
+      if (path === "/project-chat/review/cancel") {
+        runner.cancel(key, session);
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
+
+      if (path === "/project-chat/review/reply") {
+        if (!limitedString(body.reviewId, 128)) {
+          throw new ProjectChatError(400, "A review id is required.");
+        }
+        if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 32_768) {
+          throw new ProjectChatError(400, "A non-empty reply text (up to 32768 characters) is required.");
+        }
+        const replied = await runner.reply(key, session, {
+          reviewId: body.reviewId,
+          text: body.text,
+        });
+        sendJson(res, 200, replied);
+        return true;
+      }
+
+      if (path === "/project-chat/review/post-pr") {
+        if (!limitedString(body.reviewId, 128)) {
+          throw new ProjectChatError(400, "A review id is required.");
+        }
+        const posted = await runner.postToPr(key, session, body.reviewId);
+        sendJson(res, 200, posted);
+        return true;
+      }
+
+      if (path === "/project-chat/review/send-back") {
+        if (body.reviewId !== undefined && !limitedString(body.reviewId, 128)) {
+          throw new ProjectChatError(400, "Invalid review id.");
+        }
+        const run = await runner.markSentBack(key, session, body.reviewId as string | undefined);
+        sendJson(res, 200, { ok: true, run });
+        return true;
+      }
+
+      throw new ProjectChatError(404, "Not found.");
+    } catch (error) {
+      if (error instanceof ProjectChatError) {
+        sendJson(res, error.status, { ...error.detail, error: error.message });
+      } else {
+        sendJson(res, 500, { error: "Review request failed." });
+      }
+    }
+    return true;
+  };
+
+  return {
+    handle,
+    settingsStore,
+    runner,
+    get activeRuns() { return runner.activeRuns; },
+    stop: () => runner.dispose(),
+  };
+}

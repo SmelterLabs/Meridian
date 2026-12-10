@@ -1,0 +1,6 @@
+# Preserve archival source bytes, including original CRLF/whitespace.
+docs/history/** -text -whitespace
+# Captured test output remains verbatim evidence.
+docs/reviews/evidence/**/*.log -whitespace
+# Snapshots are byte-exact: no line-ending conversion in either direction.
+*.snap -text

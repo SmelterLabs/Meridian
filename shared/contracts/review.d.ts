@@ -1,0 +1,197 @@
+import type { ProjectChatMessage } from "./project-chat.js";
+
+export type TaskReviewBrowserMode = "headless" | "visible";
+
+export type TaskReviewEffort = "standard" | "deep";
+
+/** Persisted reviewer preferences (appData `review-settings.json`, served at `/review/settings`). */
+export interface ReviewSettings {
+  /** Ordered list of `<provider>:<modelId>` reviewer candidates, highest priority first. */
+  rankedModels: string[];
+  /** When true, prefer a reviewer from a different provider than the task's author model. */
+  excludeAuthorProvider: boolean;
+  /** When true, run isolated Playwright live UI verification on diffs that touch frontend files. */
+  verifyUiByDefault: boolean;
+  /** Default Playwright browser mode for live UI verification (defaults to `"visible"`). */
+  uiVerifyMode?: TaskReviewBrowserMode;
+  /** Optional custom instructions appended to every automated review prompt. */
+  instructions: string;
+}
+
+export type TaskReviewVerdict = "approve" | "changes_requested" | "comment";
+
+export type TaskReviewRiskLevel = "low" | "medium" | "high";
+
+export interface TaskReviewChangeGroup {
+  title: string;
+  summary: string;
+  files?: string[];
+}
+
+export interface TaskReviewFinding {
+  severity: "blocker" | "warning" | "nit";
+  file?: string;
+  line?: number;
+  title: string;
+  detail: string;
+}
+
+export interface TaskReviewScreenshot {
+  name: string;
+  caption?: string;
+  mediaType: string;
+  base64: string;
+}
+
+export interface TaskReviewRun {
+  id: string;
+  /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap). */
+  round?: number;
+  commitSha: string;
+  /** SHA-256 fingerprint of the PR's effective feature diff (`<diffBase>...HEAD`) when reviewed. */
+  diffHash?: string | null;
+  /** Most recent HEAD SHA verified to have the same effective `diffHash` as `commitSha` (survives Bridge restart). */
+  verifiedHeadSha?: string | null;
+  model: string;
+  authorModel: string | null;
+  status: "running" | "completed" | "failed" | "canceled";
+  verdict: TaskReviewVerdict | null;
+  summary: string;
+  findings: TaskReviewFinding[];
+  /** Plain-English risk assessment (`low` | `medium` | `high`) reported by the reviewer. */
+  riskLevel?: TaskReviewRiskLevel;
+  /** Plain-English logical groupings of changes for non-developer review. */
+  changeGroups?: TaskReviewChangeGroup[];
+  /** Deterministic pre-review integrity warnings (deleted tests, modified CI/hooks/gates, newly skipped tests). */
+  tamperWarnings?: string[];
+  uiVerified?: boolean;
+  uiChecks?: string[];
+  /** Requested Playwright browser mode when live UI verification is enabled (defaults to `"visible"`). */
+  uiVerifyMode?: TaskReviewBrowserMode;
+  /** Review effort level used for this run (`"standard"` or `"deep"`). */
+  effort?: TaskReviewEffort;
+  screenshots: TaskReviewScreenshot[];
+  messages: ProjectChatMessage[];
+  startedAt: string;
+  finishedAt: string | null;
+  error?: string | null;
+  dirtyWarning?: string | null;
+  /** Set when this round re-checked a prior review instead of reviewing the whole task again: the
+   *  commit that prior review covered. The reviewer saw the prior findings and the changes since. */
+  incrementalFrom?: string | null;
+  /** CLI session/thread id captured during the review for follow-up continuation. */
+  cliSessionId?: string | null;
+  /** Next eligible model from the ranked ladder when a review fails due to quota/startup refusal. */
+  nextFallbackModel?: string | null;
+  /** ISO timestamp when this review was posted as a GitHub PR comment. */
+  postedAt?: string | null;
+  /** URL of the posted GitHub PR comment (or PR URL fallback). */
+  postedUrl?: string | null;
+  /** ISO timestamp when findings from this review round were sent back to the task. */
+  sentBackAt?: string | null;
+  /** HEAD commit SHA at the moment findings were sent back to the task. */
+  sentBackCommit?: string | null;
+}
+
+/** Compact advisory summary embedded in `ProjectChatSessionSummary.latestReview`. */
+export interface TaskReviewSummary {
+  id: string;
+  commitSha: string;
+  model: string;
+  status: TaskReviewRun["status"];
+  verdict: TaskReviewVerdict | null;
+  /** Count of actionable findings (blockers + warnings; nits excluded). */
+  findingCount: number;
+  blockerCount?: number;
+  warningCount?: number;
+  /** 1-indexed review round number (total review runs for this task). */
+  round?: number;
+  stale: boolean;
+  /** True when HEAD advanced past `commitSha` only via a clean base-branch merge that preserved `diffHash`. */
+  syncedWithBase?: boolean;
+  finishedAt: string | null;
+  sentBackAt?: string | null;
+  sentBackCommit?: string | null;
+}
+
+/** Returned by `GET /project-chat/review?project=KEY&session=ID`. */
+export interface TaskReviewSnapshot {
+  latest: TaskReviewRun | null;
+  history: TaskReviewRun[];
+  suggestedModel: string | null;
+  authorModel: string | null;
+  headSha: string | null;
+  uiFilesTouched: boolean;
+  stale: boolean;
+  /** True when HEAD advanced past `latest.commitSha` only via a clean base-branch merge that preserved `diffHash`. */
+  syncedWithBase?: boolean;
+  /** Next eligible fallback model when the latest review failed due to quota/rate-limit/startup refusal. */
+  nextFallbackModel?: string | null;
+  /** Recommended review effort level based on changed paths and diff size. */
+  suggestedEffort?: TaskReviewEffort;
+  /** Short plain-English explanation when `suggestedEffort` is `"deep"`. */
+  suggestedEffortReason?: string | null;
+}
+
+/** `GET /project-chat/review/stream?project=KEY&session=ID`: UTF-8 NDJSON events. */
+export type TaskReviewStreamEvent =
+  | { type: "snapshot"; snapshot: TaskReviewSnapshot }
+  | { type: "message"; reviewId: string; message: ProjectChatMessage; mode: "append" | "replace" }
+  | { type: "status"; reviewId: string; status: TaskReviewRun["status"]; run?: TaskReviewRun }
+  | { type: "error"; reviewId?: string; message: string };
+
+export interface TaskReviewStartRequest {
+  project: string;
+  session: string;
+  model?: string;
+  verifyUi?: boolean;
+  uiVerifyMode?: TaskReviewBrowserMode;
+  effort?: TaskReviewEffort;
+}
+
+export interface TaskReviewStartResponse {
+  ok: true;
+  reviewId: string;
+  model: string;
+}
+
+export interface TaskReviewCancelRequest {
+  project: string;
+  session: string;
+}
+
+export interface TaskReviewReplyRequest {
+  project: string;
+  session: string;
+  reviewId: string;
+  text: string;
+}
+
+export interface TaskReviewReplyResponse {
+  ok: true;
+  reviewId: string;
+}
+
+export interface TaskReviewPostPrRequest {
+  project: string;
+  session: string;
+  reviewId: string;
+}
+
+export interface TaskReviewPostPrResponse {
+  ok: true;
+  reviewId: string;
+  postedAt: string;
+  postedUrl: string | null;
+}
+
+export interface TaskReviewSendBackRequest {
+  project: string;
+  session: string;
+  reviewId?: string;
+}
+
+export interface TaskReviewSendBackResponse {
+  ok: true;
+  run: TaskReviewRun;
+}

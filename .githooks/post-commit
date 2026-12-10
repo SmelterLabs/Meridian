@@ -1,0 +1,70 @@
+#!/bin/sh
+# Push the branch that just moved. A rejected push is only logged here; the
+# next commit prints one line from that log's flag file. Seat branches are
+# reset after every squash merge, so they are not fast-forwards. A merge does
+# not run post-commit; .githooks/post-merge runs this same script, including
+# a fast-forward that creates no commit.
+gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+failflag="$gitdir/autopush.failed"
+log="$gitdir/autopush.log"
+if [ -f "$failflag" ]; then
+  line=$(sed -n '1p' "$failflag" 2>/dev/null || true)
+  if [ -n "$line" ]; then
+    printf '%s\n' "$line" >&2
+  else
+    printf '%s\n' "previous auto-push was rejected; see $log" >&2
+  fi
+  rm -f "$failflag"
+fi
+
+branch=$(git branch --show-current 2>/dev/null || true)
+# A finished merge still has MERGE_HEAD until this hook returns. Conflicts are
+# the unmerged index entries. A rebase has its directory and often no branch name.
+unresolved=""
+if [ -f "$gitdir/MERGE_HEAD" ] && [ -n "$(git ls-files -u 2>/dev/null)" ]; then
+  unresolved=1
+fi
+if [ -n "$unresolved" ] || [ -d "$gitdir/rebase-merge" ] || [ -d "$gitdir/rebase-apply" ]; then
+  if [ -n "$branch" ]; then
+    printf '%s\n' "auto-push skipped for $branch; a merge or rebase is still in progress" >> "$log"
+  else
+    printf '%s\n' "auto-push skipped; a merge or rebase is still in progress" >> "$log"
+  fi
+  exit 0
+fi
+if [ -z "$branch" ]; then
+  exit 0
+fi
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+
+lease=""
+case "$branch" in
+  slot/w*) lease="--force-with-lease" ;;
+esac
+
+export MERIDIAN_PUSH_ROOT="$root"
+export MERIDIAN_PUSH_BRANCH="$branch"
+export MERIDIAN_PUSH_LOG="$log"
+export MERIDIAN_PUSH_FAIL="$failflag"
+export MERIDIAN_PUSH_LEASE="$lease"
+
+script="$root/.githooks/autopush.sh"
+if [ ! -f "$script" ]; then
+  printf '%s\n' "auto-push skipped for $branch; .githooks/autopush.sh is missing" > "$failflag"
+  exit 0
+fi
+
+if command -v cygpath >/dev/null 2>&1 && command -v powershell.exe >/dev/null 2>&1; then
+  MERIDIAN_PUSH_SCRIPT_WINDOWS=$(cygpath -w "$script")
+  MERIDIAN_PUSH_SHELL_WINDOWS=$(cygpath -w "$(command -v bash || command -v sh)")
+  export MERIDIAN_PUSH_SCRIPT_WINDOWS MERIDIAN_PUSH_SHELL_WINDOWS
+  # Start-Process joins ArgumentList into a Windows command line. Keep the
+  # quotes around the script path through that join, including for spaced paths.
+  MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -Command '
+    $scriptArg = [char]34 + $env:MERIDIAN_PUSH_SCRIPT_WINDOWS + [char]34
+    Start-Process -WindowStyle Hidden -FilePath $env:MERIDIAN_PUSH_SHELL_WINDOWS -ArgumentList $scriptArg -ErrorAction Stop
+  ' || printf '%s\n' "auto-push could not be started for $branch" > "$failflag"
+else
+  nohup sh "$script" >/dev/null 2>&1 &
+fi
+exit 0

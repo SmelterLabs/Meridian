@@ -1,0 +1,1991 @@
+import {
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type TouchEvent, type UIEvent, type WheelEvent,
+} from "react";
+import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import { meridianPath } from "../appPath";
+import { useConfirmDialog } from "../components/ConfirmDialog";
+import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
+import { normPath } from "../mc/projectModel";
+import {
+  ACTIVE_WORKSPACE_EVENT, ACTIVE_WORKSPACE_KEY, PROJECTS_CHANGED_EVENT, notifyProjectsChanged,
+  readStoredActiveWorkspace, type ProjectsChangedDetail,
+} from "../mc/workspaceStorage";
+import { getTransport } from "../transport";
+import { requestBridge } from "../transport/http";
+import { markTaskReviewSentBack } from "../transport/review";
+import {
+  ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
+  isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone, taskStatus,
+  type ChatSessionSummary,
+} from "./chatClient";
+import { providerName } from "./ChatModelPicker";
+import {
+  getProjectChatTabAttention, markProjectChatTabRead, markTaskRead, projectChatTabKey, pruneTaskReadMap,
+  readTaskReadMap, reconcileProjectChatAttention, summarizeProjectChatAttention, syncActiveProjectChatActivity,
+  taskReadStamp, writeTaskReadMap,
+  type ProjectChatAttentionMap, type TaskReadMap,
+} from "./projectChatAttention";
+import { extractSubagents, type LiveSubagent } from "./subagents";
+import { AddProjectDialog } from "./AddProjectDialog";
+import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews } from "./ChatComposer";
+import { TaskDetailsDrawer } from "./DetailsRail";
+import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
+import { REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
+import {
+  ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
+  type ShownImage, type TranscriptItem,
+} from "./TranscriptView";
+import {
+  Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
+  MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
+  SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
+  closeTaskAsking, draftFiles, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
+  subscribeSelection,
+  type RegisteredProject,
+} from "./chatShared";
+import "./projectChat.css";
+
+export {
+  ImageLightbox, MessageRow, TaskDetailsDrawer, ToolGroupRow, groupTranscript,
+  prefersReducedMotion, shortModel, subscribeReducedMotion,
+  type ShownImage, type TranscriptItem,
+};
+
+const lastReviewInsertByDraft = new Map<string, string>();
+
+export function mergeComposerInsert(
+  prev: string,
+  incoming: string,
+  isReviewSendBack = false,
+  previousInsertedText?: string | null,
+): string {
+  if (!prev.trim()) return incoming;
+  if (isReviewSendBack || incoming.trimStart().startsWith(REVIEW_SEND_BACK_PREFIX)) {
+    if (previousInsertedText) {
+      const exactIdx = prev.indexOf(previousInsertedText);
+      if (exactIdx >= 0) {
+        return prev.slice(0, exactIdx) + incoming + prev.slice(exactIdx + previousInsertedText.length);
+      }
+    }
+    const trimmedStart = prev.trimStart();
+    if (trimmedStart.startsWith(REVIEW_SEND_BACK_PREFIX)) {
+      return incoming;
+    }
+    const markerIdx = prev.indexOf(`\n${REVIEW_SEND_BACK_PREFIX}`);
+    if (markerIdx >= 0) {
+      const prefix = prev.slice(0, markerIdx).trimEnd();
+      return prefix ? `${prefix}\n\n${incoming}` : incoming;
+    }
+  }
+  return `${prev.trimEnd()}\n\n${incoming}`;
+}
+
+export function ProjectChat({ onClose, mode = "docked" }: { onClose: () => void; mode?: "main" | "docked" }) {
+  if (mode === "main") {
+    return (
+      <main className="project-chat" data-main="true" data-wide="true" aria-label="Tasks">
+        <AllProjectsWorkspace onOpenTerminals={onClose} />
+      </main>
+    );
+  }
+  const folder = useSyncExternalStore(subscribeSelection, selectedFolder, () => "");
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || 460);
+  // Expanded, the chat covers the cockpit like T3 Code's main view; the tiles keep their layout underneath.
+  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === "1");
+  const toggleWide = useCallback(() => setWide((value) => {
+    localStorage.setItem(WIDE_KEY, value ? "0" : "1");
+    return !value;
+  }), []);
+  // Tiles are floating and only re-arrange when told the stage width changed (the rail's resize
+  // handle does the same). Without this they keep their old places and cover the panel.
+  useEffect(() => {
+    const timer = setTimeout(retileStage);
+    return () => {
+      clearTimeout(timer);
+      setTimeout(retileStage);
+    };
+  }, []);
+  return (
+    <aside
+      className="project-chat"
+      data-wide={wide ? "true" : undefined}
+      aria-label="Project chat"
+      style={wide ? undefined : { width }}
+    >
+      {!wide && <div
+        className="project-chat-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize chat"
+        onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+        onPointerMove={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          setWidth(Math.round(Math.min(Math.max(window.innerWidth - event.clientX, 340), window.innerWidth * 0.65)));
+        }}
+        onPointerUp={() => {
+          localStorage.setItem(WIDTH_KEY, String(width));
+          retileStage();
+        }}
+      />}
+      {folder ? <SelectedProjectChat key={folder} folder={folder} onClose={onClose} wide={wide} onToggleWide={toggleWide} /> : (
+        <>
+          <Header title="Chat" onClose={onClose} />
+          <div className="project-chat-empty">
+            <p className="project-chat-notice" role="status">Select a project in the list to start a PM chat.</p>
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void }) {
+  const [projects, setProjects] = useState<RegisteredProject[] | null>(null);
+  const [projectsError, setProjectsError] = useState(false);
+  const [sessionsByProject, setSessionsByProject] = useState<Record<string, ChatSessionSummary[]>>({});
+  const [selected, setSelected] = useState<{ projectKey: string; sessionId: string } | null>(() => readSavedTask());
+  const [models, setModels] = useState<ProjectChatModel[]>([]);
+  const [currentModel, setCurrentModel] = useState("");
+  const [draftProjectKey, setDraftProjectKey] = useState<string | null>(null);
+  const [model, setModel] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const { confirm, dialog: confirmDialog } = useConfirmDialog();
+  const [error, setError] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const stored = Number(localStorage.getItem(TASK_SIDEBAR_WIDTH_KEY));
+    return stored >= 210 && stored <= 460 ? stored : 272;
+  });
+  const [addProjectOpen, setAddProjectOpen] = useState(false);
+  const [attempt, retry] = useState(0);
+  const [chatAttention, setChatAttention] = useState<ProjectChatAttentionMap>(() => new Map());
+  const [taskReadMap, setTaskReadMap] = useState<TaskReadMap>(() => readTaskReadMap());
+  const [liveSubagents, setLiveSubagents] = useState<{ key: string; items: LiveSubagent[] }>({ key: "", items: [] });
+  const [composerInsert, setComposerInsert] = useState<{ key: string; text: string; seq: number; reviewId?: string } | null>(null);
+  const composerInsertSeqRef = useRef(0);
+  const pendingSelectFolderRef = useRef<string | null>(null);
+  const bulkDoneInFlightRef = useRef(false);
+
+  const updateTaskReadMap = useCallback((updater: (prev: TaskReadMap) => TaskReadMap) => {
+    setTaskReadMap((prev) => {
+      const next = updater(prev);
+      if (next !== prev) writeTaskReadMap(next);
+      return next;
+    });
+  }, []);
+
+  const selectTask = useCallback((projectKey: string, sessionId: string, projectFolder?: string) => {
+    setDraftProjectKey(null);
+    setComposerInsert(null);
+    setSelected({ projectKey, sessionId });
+    setChatAttention((prev) => markProjectChatTabRead(prev, projectChatTabKey(projectKey, sessionId)));
+    try {
+      localStorage.setItem(SELECTED_TASK_KEY, JSON.stringify({ projectKey, sessionId }));
+      if (projectFolder) {
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, projectFolder);
+        window.dispatchEvent(new Event(ACTIVE_WORKSPACE_EVENT));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onProjectsChanged = (event: Event) => {
+      const selectFolder = (event as CustomEvent<ProjectsChangedDetail>).detail?.selectFolder;
+      if (typeof selectFolder === "string" && selectFolder.trim()) {
+        pendingSelectFolderRef.current = selectFolder;
+      }
+      retry((n) => n + 1);
+    };
+    window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+  }, []);
+
+  const toggleDetails = () => setDetailsOpen((open) => {
+    const next = !open;
+    try { localStorage.setItem(TASK_DETAILS_OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+    return next;
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const result = await requestBridge(meridianPath("/projects"), { signal: controller.signal });
+        const rows: unknown = await result.json();
+        if (!Array.isArray(rows)) throw new Error("Missing project registry");
+        const valid: RegisteredProject[] = [];
+        const seen = new Set<string>();
+        for (const row of rows) {
+          if (row && typeof row.key === "string" && row.key && typeof row.name === "string" && typeof row.folder === "string" && !seen.has(row.key)) {
+            seen.add(row.key);
+            valid.push({
+              key: row.key, name: row.name, folder: row.folder,
+              pinned: Boolean(row.pinned),
+              order: typeof row.order === "number" ? row.order : undefined,
+              protected: Boolean(row.protected),
+            });
+          }
+        }
+        if (controller.signal.aborted) return;
+        const sorted = sortRegisteredProjects(valid);
+        setProjects(sorted);
+        setProjectsError(false);
+        const pendingFolder = pendingSelectFolderRef.current;
+        if (pendingFolder) {
+          const match = sorted.find((p) => normPath(p.folder) === normPath(pendingFolder));
+          if (match) {
+            pendingSelectFolderRef.current = null;
+            selectTask(match.key, MAIN_SESSION, match.folder);
+          }
+        }
+      } catch {
+        if (!controller.signal.aborted) setProjectsError(true);
+      }
+    })();
+    return () => controller.abort();
+  }, [attempt, selectTask]);
+
+  const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
+    const entries = await Promise.all(list.map(async (proj) => {
+      try {
+        const rows = await listChatSessions(proj.key, signal);
+        return [proj.key, rows] as const;
+      } catch {
+        return null;
+      }
+    }));
+    if (signal?.aborted) return;
+    setSessionsByProject((prev) => {
+      const next = { ...prev };
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!projects?.length) return;
+    const controller = new AbortController();
+    void refreshAll(projects, controller.signal);
+    const timer = setInterval(() => void refreshAll(projects, controller.signal), SESSION_POLL_MS);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [projects, refreshAll]);
+
+  // Pick an initial project/task once the registry loads if nothing valid is selected.
+  useEffect(() => {
+    if (!projects?.length) return;
+    if (selected && projects.some((p) => p.key === selected.projectKey)) return;
+    const activeFolder = normPath(readStoredActiveWorkspace() ?? "");
+    const match = projects.find((p) => normPath(p.folder) === activeFolder) ?? projects[0]!;
+    selectTask(match.key, MAIN_SESSION, match.folder);
+  }, [projects, selected, selectTask]);
+
+  const activeProject = projects?.find((p) => p.key === selected?.projectKey) ?? projects?.[0] ?? null;
+  const activeSessions = activeProject ? sessionsByProject[activeProject.key] : undefined;
+  const activeSessionId = selected && activeProject && selected.projectKey === activeProject.key
+    ? selected.sessionId : MAIN_SESSION;
+  const currentTask = activeSessions?.find((row) => row.id === activeSessionId);
+  const isViewingProjectChat = activeSessionId === MAIN_SESSION || Boolean(currentTask && isProjectChatSession(currentTask));
+  const activeProjectChatKey = draftProjectKey === null && activeProject && isViewingProjectChat
+    ? projectChatTabKey(activeProject.key, activeSessionId)
+    : null;
+  const activeConversationKey = draftProjectKey === null && activeProject
+    ? `${activeProject.key}\u0000${activeSessionId}`
+    : "";
+  useEffect(() => {
+    setChatAttention((prev) => reconcileProjectChatAttention(prev, sessionsByProject, activeProjectChatKey));
+  }, [sessionsByProject, activeProjectChatKey]);
+  useEffect(() => {
+    if (draftProjectKey !== null || !activeProject || !currentTask || isProjectChatSession(currentTask)) return;
+    updateTaskReadMap((prev) => markTaskRead(prev, activeProject.key, currentTask.id, taskReadStamp(currentTask)));
+  }, [draftProjectKey, activeProject, currentTask, updateTaskReadMap]);
+  useEffect(() => {
+    updateTaskReadMap((prev) => pruneTaskReadMap(prev, sessionsByProject));
+  }, [sessionsByProject, updateTaskReadMap]);
+  const activeActivityRef = useRef<{ sessionId: string; messageCount: number; running: boolean }>({
+    sessionId: "", messageCount: 0, running: false,
+  });
+  const onConversationActivity = useCallback((
+    sessionId: string,
+    messageCount: number,
+    running: boolean,
+    live?: { connected: boolean; lastAssistantMessageId: string | null; needsAttention: boolean },
+  ) => {
+    activeActivityRef.current = { sessionId, messageCount, running };
+    if (live?.connected && activeProjectChatKey && sessionId === activeSessionId) {
+      setChatAttention((prev) => syncActiveProjectChatActivity(prev, activeProjectChatKey, {
+        running,
+        messageCount,
+        lastAssistantMessageId: live.lastAssistantMessageId,
+        needsAttention: live.needsAttention,
+      }));
+    } else if (live?.connected && activeProject && !isViewingProjectChat && sessionId === activeSessionId && !running) {
+      updateTaskReadMap((prev) => markTaskRead(prev, activeProject.key, sessionId, {
+        updatedAt: currentTask?.updatedAt ?? null,
+        messageCount,
+        lastAssistantMessageId: live.lastAssistantMessageId,
+      }));
+    }
+  }, [activeProjectChatKey, activeProject, isViewingProjectChat, activeSessionId, currentTask?.updatedAt, updateTaskReadMap]);
+  const onConversationSubagents = useCallback((sessionId: string, items: LiveSubagent[]) => {
+    if (!activeProject) return;
+    const key = `${activeProject.key}\u0000${sessionId}`;
+    setLiveSubagents((prev) => prev.key === key && prev.items === items ? prev : { key, items });
+  }, [activeProject]);
+  const handleInsertComposerText = useCallback((text: string, reviewId?: string) => {
+    if (!activeConversationKey) return;
+    setComposerInsert({
+      key: activeConversationKey,
+      text,
+      seq: ++composerInsertSeqRef.current,
+      ...(reviewId ? { reviewId } : {}),
+    });
+  }, [activeConversationKey]);
+  const handleComposerInsertConsumed = useCallback((seq: number) => {
+    setComposerInsert((prev) => (prev && prev.seq === seq ? null : prev));
+  }, []);
+
+  const projectChatTabs = useMemo<ChatSessionSummary[]>(() => {
+    if (!activeProject || !isViewingProjectChat) return [];
+    const list = (activeSessions ?? []).filter(isProjectChatSession);
+    if (list.length > 0) return list;
+    return [{
+      id: MAIN_SESSION, title: "Project chat", model: currentModel, provider: "", kind: "project-chat",
+      branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
+    }];
+  }, [activeProject, activeSessions, isViewingProjectChat, currentModel]);
+
+  // Fall back to the project's main conversation if the selected task was closed.
+  useEffect(() => {
+    if (activeProject && activeSessions && !activeSessions.some((row) => row.id === activeSessionId)) {
+      selectTask(activeProject.key, MAIN_SESSION, activeProject.folder);
+    }
+  }, [activeProject, activeSessions, activeSessionId, selectTask]);
+
+  const onModels = useCallback((list: ProjectChatModel[], chosenModel: string) => {
+    setModels(list);
+    setCurrentModel(chosenModel);
+  }, []);
+
+  const onTitle = useCallback((nextTitle: string) => {
+    if (!activeProject || activeSessionId === MAIN_SESSION) return;
+    const projectKey = activeProject.key;
+    const sessionId = activeSessionId;
+    setSessionsByProject((prev) => {
+      const rows = prev[projectKey];
+      if (!rows) return prev;
+      let changed = false;
+      const nextRows = rows.map((row) => {
+        if (row.id !== sessionId || row.title === nextTitle) return row;
+        changed = true;
+        return { ...row, title: nextTitle };
+      });
+      return changed ? { ...prev, [projectKey]: nextRows } : prev;
+    });
+  }, [activeProject, activeSessionId]);
+
+  // Keep this callback stable so TaskReviewPanel only syncs on actual snapshot changes and never
+  // re-pushes a stale snapshot over a newer 4 s session poll.
+  const handleTaskReviewSummaryChange = useCallback((
+    projectKey: string,
+    sessionId: string,
+    summary: TaskReviewSummary | null,
+  ) => {
+    setSessionsByProject((prev) => {
+      const rows = prev[projectKey];
+      if (!rows) return prev;
+      const idx = rows.findIndex((r) => r.id === sessionId);
+      if (idx < 0) return prev;
+      const existing = rows[idx]!.latestReview ?? null;
+      if (existing !== null && summary === null) {
+        return prev;
+      }
+      if (
+        existing?.id === summary?.id &&
+        existing?.status === summary?.status &&
+        existing?.verdict === summary?.verdict &&
+        existing?.findingCount === summary?.findingCount &&
+        existing?.blockerCount === summary?.blockerCount &&
+        existing?.warningCount === summary?.warningCount &&
+        existing?.round === summary?.round &&
+        existing?.stale === summary?.stale &&
+        existing?.syncedWithBase === summary?.syncedWithBase &&
+        existing?.sentBackAt === summary?.sentBackAt &&
+        existing?.sentBackCommit === summary?.sentBackCommit
+      ) {
+        return prev;
+      }
+      const nextRows = rows.slice();
+      nextRows[idx] = { ...rows[idx]!, latestReview: summary };
+      return { ...prev, [projectKey]: nextRows };
+    });
+  }, []);
+
+  const targetProjectKey = draftProjectKey || activeProject?.key || projects?.[0]?.key || "";
+  const chosenModel = model || currentModel;
+
+  /** The message a task was just started with: its conversation shows it until the chat itself has loaded. */
+  const [firstMessage, setFirstMessage] = useState<{ key: string; text: string; attachments: ProjectChatAttachment[] } | null>(null);
+
+  function openNewTask(projectKey: string) {
+    setError(null);
+    setDraftProjectKey(projectKey);
+  }
+
+  async function submitDraftTask(promptText: string, attachments: ProjectChatAttachment[]) {
+    const trimmed = promptText.trim();
+    if ((!trimmed && !attachments.length) || !chosenModel || !targetProjectKey || busy) return;
+    setBusy("create");
+    setError(null);
+    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
+      ?? attachments[0]?.name
+      ?? "New task";
+    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
+    try {
+      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel);
+      const proj = projects?.find((p) => p.key === targetProjectKey);
+      setSessionsByProject((prev) => {
+        const rows = prev[targetProjectKey];
+        if (!rows || rows.some((r) => r.id === created.id)) return prev;
+        return { ...prev, [targetProjectKey]: [rows[0]!, created, ...rows.slice(1)] };
+      });
+      await sendChatMessage(targetProjectKey, created.id, trimmed, attachments);
+      setFirstMessage({ key: `${targetProjectKey}\u0000${created.id}`, text: trimmed, attachments });
+      setDraftProjectKey(null);
+      setModel("");
+      selectTask(targetProjectKey, created.id, proj?.folder);
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveNewDraftTask(promptText: string) {
+    const trimmed = promptText.trim();
+    if (!trimmed || !chosenModel || !targetProjectKey || busy) return;
+    setBusy("create");
+    setError(null);
+    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "Draft task";
+    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
+    try {
+      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel, {
+        draft: true,
+        prompt: trimmed,
+      });
+      const proj = projects?.find((p) => p.key === targetProjectKey);
+      setSessionsByProject((prev) => {
+        const rows = prev[targetProjectKey];
+        if (!rows || rows.some((r) => r.id === created.id)) return prev;
+        return { ...prev, [targetProjectKey]: [rows[0]!, created, ...rows.slice(1)] };
+      });
+      setDraftProjectKey(null);
+      setModel("");
+      selectTask(targetProjectKey, created.id, proj?.folder);
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t save the draft task.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function handleDraftUpdated(proj: RegisteredProject, updated: ChatSessionSummary) {
+    setSessionsByProject((prev) => {
+      const rows = prev[proj.key];
+      if (!rows) return prev;
+      return { ...prev, [proj.key]: rows.map((row) => row.id === updated.id ? updated : row) };
+    });
+  }
+
+  function handleDraftStarted(proj: RegisteredProject, started: ChatSessionSummary, sentPrompt: string) {
+    setSessionsByProject((prev) => {
+      const rows = prev[proj.key];
+      if (!rows) return prev;
+      return { ...prev, [proj.key]: rows.map((row) => row.id === started.id ? started : row) };
+    });
+    if (sentPrompt.trim()) {
+      setFirstMessage({ key: `${proj.key}\u0000${started.id}`, text: sentPrompt.trim(), attachments: [] });
+    }
+    selectTask(proj.key, started.id, proj.folder);
+    if (projects) void refreshAll(projects);
+  }
+
+  function handleDraftDeleted(proj: RegisteredProject, sessionId: string) {
+    setSessionsByProject((prev) => {
+      const rows = prev[proj.key];
+      if (!rows) return prev;
+      return { ...prev, [proj.key]: rows.filter((row) => row.id !== sessionId) };
+    });
+    if (activeProject?.key === proj.key && activeSessionId === sessionId) {
+      selectTask(proj.key, MAIN_SESSION, proj.folder);
+    }
+    if (projects) void refreshAll(projects);
+  }
+
+  async function openNewProjectChatTab(proj: RegisteredProject) {
+    if (busy) return;
+    setBusy("create-tab");
+    setError(null);
+    try {
+      const title = nextProjectChatTitle(projectChatTabs);
+      const created = await createChatSession(proj.key, title, currentModel, { projectChat: true });
+      setSessionsByProject((prev) => {
+        const rows = prev[proj.key];
+        if (!rows || rows.some((r) => r.id === created.id)) return prev;
+        const insertAt = rows.reduce((idx, row, i) => isProjectChatSession(row) ? i + 1 : idx, 1);
+        return { ...prev, [proj.key]: [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)] };
+      });
+      selectTask(proj.key, created.id, proj.folder);
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t open a new project chat tab.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function closeProjectChatTab(proj: RegisteredProject, tab: ChatSessionSummary) {
+    if (busy || tab.id === MAIN_SESSION) return;
+    const live = activeActivityRef.current.sessionId === tab.id ? activeActivityRef.current : null;
+    const hasMessages = (live ? live.messageCount > 0 : false) || (tab.messageCount ?? 0) > 0;
+    const isRunning = (live ? live.running : false) || tab.running;
+    if (hasMessages || isRunning) {
+      const ok = await confirm({
+        title: `Close “${tab.title}”?`,
+        detail: isRunning
+          ? "This chat is still running. Closing it stops the reply and deletes its conversation."
+          : "Its conversation will be deleted.",
+        confirmLabel: "Close tab",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    setBusy(`${proj.key}:${tab.id}`);
+    setError(null);
+    try {
+      await closeChatSession(proj.key, tab.id);
+      setSessionsByProject((prev) => {
+        const rows = prev[proj.key];
+        if (!rows) return prev;
+        return { ...prev, [proj.key]: rows.filter((r) => r.id !== tab.id) };
+      });
+      if (activeProject?.key === proj.key && activeSessionId === tab.id) {
+        selectTask(proj.key, MAIN_SESSION, proj.folder);
+      }
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t close the chat tab.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function closeTask(proj: RegisteredProject, row: ChatSessionSummary) {
+    if (busy) return;
+    try {
+      const closed = await closeTaskAsking(confirm, proj.key, row, () => {
+        setBusy(`${proj.key}:${row.id}`);
+        setError(null);
+      });
+      if (closed && projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t close the task.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function renameTask(proj: RegisteredProject, row: ChatSessionSummary) {
+    const next = window.prompt("Rename task", row.title);
+    if (!next || !next.trim() || next.trim() === row.title) return;
+    try {
+      await renameChatSession(proj.key, row.id, next.trim());
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t rename the task.");
+    }
+  }
+
+  async function toggleTaskDone(proj: RegisteredProject, row: ChatSessionSummary) {
+    if (busy || row.running || row.merging) return;
+    const nextDone = !isTaskDone(row);
+    setBusy(`${proj.key}:${row.id}:done`);
+    setError(null);
+    setSessionsByProject((prev) => {
+      const list = prev[proj.key];
+      if (!list) return prev;
+      return { ...prev, [proj.key]: list.map((item) => item.id === row.id ? { ...item, done: nextDone } : item) };
+    });
+    try {
+      await setChatSessionDone(proj.key, row.id, nextDone);
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setSessionsByProject((prev) => {
+        const list = prev[proj.key];
+        if (!list) return prev;
+        return { ...prev, [proj.key]: list.map((item) => item.id === row.id ? { ...item, done: row.done } : item) };
+      });
+      setError(failure instanceof Error ? failure.message : (nextDone ? "Couldn’t mark the task done." : "Couldn’t reopen the task."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function markTasksDone(items: ReadonlyArray<{ proj: RegisteredProject; row: ChatSessionSummary }>) {
+    if (busy || bulkDoneInFlightRef.current) return;
+    const targets = items.filter(({ row }) => !row.running && !row.merging && !row.draft && !isTaskDone(row));
+    if (targets.length === 0) return;
+    bulkDoneInFlightRef.current = true;
+    setBusy("bulk:done");
+    setError(null);
+    const targetIdsByProject = new Map<string, Set<string>>();
+    for (const { proj, row } of targets) {
+      let ids = targetIdsByProject.get(proj.key);
+      if (!ids) {
+        ids = new Set();
+        targetIdsByProject.set(proj.key, ids);
+      }
+      ids.add(row.id);
+    }
+    setSessionsByProject((prev) => {
+      const next = { ...prev };
+      for (const [projKey, ids] of targetIdsByProject) {
+        const list = next[projKey];
+        if (!list) continue;
+        next[projKey] = list.map((item) => ids.has(item.id) ? { ...item, done: true } : item);
+      }
+      return next;
+    });
+    try {
+      const results = await Promise.allSettled(
+        targets.map(({ proj, row }) => setChatSessionDone(proj.key, row.id, true)),
+      );
+      const failed: Array<{ proj: RegisteredProject; row: ChatSessionSummary; reason: unknown }> = [];
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          failed.push({ ...targets[index]!, reason: result.reason });
+        }
+      });
+      if (failed.length > 0) {
+        const revertByProject = new Map<string, Map<string, boolean | undefined>>();
+        for (const item of failed) {
+          let map = revertByProject.get(item.proj.key);
+          if (!map) {
+            map = new Map();
+            revertByProject.set(item.proj.key, map);
+          }
+          map.set(item.row.id, item.row.done);
+        }
+        setSessionsByProject((prev) => {
+          const next = { ...prev };
+          for (const [projKey, revertMap] of revertByProject) {
+            const list = next[projKey];
+            if (!list) continue;
+            next[projKey] = list.map((item) =>
+              revertMap.has(item.id) ? { ...item, done: revertMap.get(item.id) } : item,
+            );
+          }
+          return next;
+        });
+        const firstReason = failed[0]!.reason;
+        const detail = firstReason instanceof Error && firstReason.message ? firstReason.message : "";
+        setError(
+          failed.length === 1
+            ? (detail || "Couldn’t mark the task done.")
+            : detail
+              ? `Couldn’t mark ${failed.length} of ${targets.length} merged tasks done: ${detail}`
+              : `Couldn’t mark ${failed.length} of ${targets.length} merged tasks done.`,
+        );
+      }
+      if (projects) void refreshAll(projects);
+    } finally {
+      bulkDoneInFlightRef.current = false;
+      setBusy(null);
+    }
+  }
+
+  async function toggleProjectPin(proj: RegisteredProject) {
+    if (proj.protected) return;
+    setError(null);
+    const nextPinned = !proj.pinned;
+    setProjects((prev) => prev
+      ? sortRegisteredProjects(prev.map((item) => item.key === proj.key ? { ...item, pinned: nextPinned } : item))
+      : prev);
+    try {
+      await getTransport().call("projects_set_pinned", { folder: proj.folder, pinned: nextPinned });
+      notifyProjectsChanged();
+    } catch (failure) {
+      setProjects((prev) => prev
+        ? sortRegisteredProjects(prev.map((item) => item.key === proj.key ? { ...item, pinned: Boolean(proj.pinned) } : item))
+        : prev);
+      setError(failure instanceof Error ? failure.message : `Couldn’t ${proj.pinned ? "unpin" : "pin"} ${proj.name}.`);
+    }
+  }
+
+  async function moveProjectBy(proj: RegisteredProject, delta: -1 | 1) {
+    if (!projects) return;
+    setError(null);
+    const list = [...projects];
+    const idx = list.findIndex((p) => p.key === proj.key);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(target, 0, moved!);
+    const ordered = list.map((item, index) => ({ ...item, order: index }));
+    setProjects(ordered);
+    try {
+      await persistProjectOrder(ordered.map((p) => p.folder));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t reorder projects.");
+      retry((n) => n + 1);
+    }
+  }
+
+  async function reorderPinnedProject(sourceKey: string, targetKey: string, placement: DropPlacement) {
+    if (!projects) return;
+    const next = reorderPinnedProjects(projects, sourceKey, targetKey, placement);
+    if (!next) return;
+    setError(null);
+    setProjects(next);
+    try {
+      await persistProjectOrder(next.map((p) => p.folder));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn’t reorder projects.");
+      retry((n) => n + 1);
+    }
+  }
+
+  async function removeProject(proj: RegisteredProject) {
+    if (!await confirm({
+      title: `Remove “${proj.name}” from Meridian?`,
+      detail: "Its files on disk are not deleted.",
+      path: proj.folder,
+      confirmLabel: "Remove project",
+      tone: "danger",
+    })) return;
+    setError(null);
+    try {
+      await getTransport().call("projects_delete", { folder: proj.folder, deleteFiles: false });
+      notifyProjectsChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : `Couldn’t remove ${proj.name}.`);
+    }
+  }
+
+  function openProjectTerminals(proj: RegisteredProject) {
+    try {
+      localStorage.setItem(ACTIVE_WORKSPACE_KEY, proj.folder);
+      window.dispatchEvent(new Event(ACTIVE_WORKSPACE_EVENT));
+    } catch { /* ignore */ }
+    onOpenTerminals();
+  }
+
+  function copyProjectPath(proj: RegisteredProject) {
+    void navigator.clipboard?.writeText(proj.folder).catch(() => {});
+  }
+
+  const addProjectDialog = addProjectOpen ? (
+    <AddProjectDialog
+      open
+      onClose={() => setAddProjectOpen(false)}
+      onCreated={(warning) => {
+        if (warning) setError(warning);
+        else setError(null);
+      }}
+    />
+  ) : null;
+
+  if (projects === null) {
+    return (
+      <div className="project-chat-empty">
+        {projectsError ? (
+          <div className="project-chat-notice" role="alert">
+            <p>Couldn’t load projects.</p>
+            <button type="button" className="project-chat-pill-btn" onClick={() => retry((n) => n + 1)}>Retry</button>
+          </div>
+        ) : <p className="project-chat-notice" role="status">Loading tasks…</p>}
+      </div>
+    );
+  }
+
+  if (!projects.length) {
+    return (
+      <div className="project-chat-empty">
+        <p className="project-chat-notice" role="status">No projects registered yet.</p>
+        <button type="button" className="project-chat-pill-btn" onClick={() => setAddProjectOpen(true)}>
+          <IconPlus />
+          <span>Project</span>
+        </button>
+        {addProjectDialog}
+      </div>
+    );
+  }
+
+  return (
+    <div className="project-chat-workspace">
+      <ProjectSidebar
+        projects={projects}
+        sessionsByProject={sessionsByProject}
+        activeProject={activeProject}
+        activeSessionId={activeSessionId}
+        isViewingProjectChat={isViewingProjectChat}
+        activeProjectChatKey={activeProjectChatKey}
+        draftProjectKey={draftProjectKey}
+        busy={busy}
+        error={error}
+        sidebarWidth={sidebarWidth}
+        chatAttention={chatAttention}
+        taskReadMap={taskReadMap}
+        onResizeWidth={setSidebarWidth}
+        onSelectTask={selectTask}
+        onOpenNewTask={openNewTask}
+        onRenameTask={(proj, row) => void renameTask(proj, row)}
+        onToggleTaskDone={(proj, row) => void toggleTaskDone(proj, row)}
+        onMarkTasksDone={(items) => void markTasksDone(items)}
+        onCloseTask={(proj, row) => void closeTask(proj, row)}
+        onToggleProjectPin={(proj) => void toggleProjectPin(proj)}
+        onMoveProjectBy={(proj, delta) => void moveProjectBy(proj, delta)}
+        onReorderPinnedProject={(sourceKey, targetKey, placement) => void reorderPinnedProject(sourceKey, targetKey, placement)}
+        onRemoveProject={(proj) => void removeProject(proj)}
+        onOpenProjectTerminals={openProjectTerminals}
+        onCopyProjectPath={copyProjectPath}
+        onAddProject={() => setAddProjectOpen(true)}
+      />
+      {draftProjectKey !== null ? (
+        <DraftTaskComposer
+          projects={projects}
+          projectKey={targetProjectKey}
+          models={models}
+          model={chosenModel}
+          busy={busy === "create"}
+          error={error}
+          onChangeProject={(key) => setDraftProjectKey(key)}
+          onSelectModel={setModel}
+          onCancel={() => { setDraftProjectKey(null); setError(null); }}
+          onSubmit={(text, attachments) => void submitDraftTask(text, attachments)}
+          onSaveDraft={(text) => void saveNewDraftTask(text)}
+        />
+      ) : activeProject && currentTask?.draft ? (
+        <DraftTaskEditor
+          key={`${activeProject.key}\u0000${currentTask.id}`}
+          project={activeProject}
+          task={currentTask}
+          models={models}
+          onUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
+          onStarted={(started, sentPrompt) => handleDraftStarted(activeProject, started, sentPrompt)}
+          onDeleted={() => handleDraftDeleted(activeProject, currentTask.id)}
+          headerActions={(
+            <button
+              type="button"
+              className="project-chat-icon-btn"
+              aria-pressed={detailsOpen}
+              aria-label={detailsOpen ? "Hide task details" : "Show task details"}
+              title={detailsOpen ? "Hide task details" : "Show task details & project status"}
+              onClick={toggleDetails}
+            >
+              <IconPanelRight />
+            </button>
+          )}
+        />
+      ) : activeProject && (
+        <Conversation
+          key={`${activeProject.key}\u0000${activeSessionId}`}
+          project={activeProject}
+          session={activeSessionId}
+          taskTitle={isViewingProjectChat ? undefined : currentTask?.title}
+          task={isViewingProjectChat ? undefined : currentTask}
+          branch={isViewingProjectChat ? null : currentTask?.branch ?? null}
+          firstMessage={firstMessage?.key === `${activeProject.key}\u0000${activeSessionId}`
+            ? { text: firstMessage.text, attachments: firstMessage.attachments }
+            : undefined}
+          onModels={onModels}
+          pinned={Boolean(activeProject.pinned)}
+          onTogglePin={activeProject.protected ? undefined : () => void toggleProjectPin(activeProject)}
+          onActivity={onConversationActivity}
+          onSubagents={onConversationSubagents}
+          onTitle={onTitle}
+          composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
+          onComposerInsertConsumed={handleComposerInsertConsumed}
+          headerTabs={isViewingProjectChat ? (
+            <ProjectChatTabs
+              tabs={projectChatTabs}
+              activeId={activeSessionId}
+              busy={busy !== null}
+              tabAttention={(tabId) => getProjectChatTabAttention(chatAttention, activeProject.key, tabId, tabId === activeSessionId)}
+              onSelect={(id) => selectTask(activeProject.key, id, activeProject.folder)}
+              onAdd={() => void openNewProjectChatTab(activeProject)}
+              onCloseTab={(tab) => void closeProjectChatTab(activeProject, tab)}
+            />
+          ) : undefined}
+          headerActions={(
+            <button
+              type="button"
+              className="project-chat-icon-btn"
+              aria-pressed={detailsOpen}
+              aria-label={detailsOpen ? "Hide task details" : "Show task details"}
+              title={detailsOpen ? "Hide task details" : "Show task details & project status"}
+              onClick={toggleDetails}
+            >
+              <IconPanelRight />
+            </button>
+          )}
+        />
+      )}
+      {draftProjectKey === null && detailsOpen && activeProject && (
+        <TaskDetailsDrawer
+          project={activeProject}
+          sessionId={activeSessionId}
+          task={isViewingProjectChat || currentTask?.draft ? undefined : currentTask}
+          models={models}
+          subagents={liveSubagents.key === activeConversationKey ? liveSubagents.items : []}
+          otherProjectTaskMerging={Boolean(activeSessions?.some((row) => row.id !== activeSessionId && row.merging))}
+          signalKey={`${currentTask?.commits ?? 0}:${currentTask?.pr?.state ?? ""}:${currentTask?.pr?.conflicted ? 1 : 0}:${currentTask?.running ? 1 : 0}:${currentTask?.merging ? 1 : 0}:${currentTask?.landed ? 1 : 0}`}
+          sidebarWidth={sidebarWidth}
+          onInsertComposerText={handleInsertComposerText}
+          onReviewSummaryChange={handleTaskReviewSummaryChange}
+          onClose={toggleDetails}
+        />
+      )}
+      {confirmDialog}
+      {addProjectDialog}
+    </div>
+  );
+}
+
+function SelectedProjectChat({ folder, onClose, wide, onToggleWide }: {
+  folder: string; onClose: () => void; wide: boolean; onToggleWide: () => void;
+}) {
+  const [attempt, retry] = useState(0);
+  const [project, setProject] = useState<RegisteredProject | "unavailable" | "error" | null>(null);
+  useEffect(() => {
+    const onProjectsChanged = () => retry((value) => value + 1);
+    window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const result = await requestBridge(meridianPath("/projects"), { signal: controller.signal });
+        const rows: unknown = await result.json();
+        if (!Array.isArray(rows)) throw new Error("Missing project registry");
+        const matches = rows.filter((row) => typeof row?.folder === "string" && normPath(row.folder) === folder);
+        const [row] = matches;
+        const key = row?.key;
+        if (controller.signal.aborted) return;
+        if (matches.length !== 1 || typeof key !== "string" || !key ||
+            rows.filter((candidate) => candidate?.key === key).length !== 1 || typeof row.name !== "string") {
+          setProject("unavailable");
+        } else {
+          setProject({
+            key,
+            name: row.name,
+            folder: row.folder,
+            pinned: Boolean(row.pinned),
+            protected: Boolean(row.protected),
+          });
+        }
+      } catch {
+        if (!controller.signal.aborted) setProject("error");
+      }
+    })();
+    return () => controller.abort();
+  }, [folder, attempt]);
+
+  const togglePin = useCallback(async () => {
+    if (!project || typeof project === "string" || project.protected) return;
+    const nextPinned = !project.pinned;
+    setProject((prev) => prev && typeof prev !== "string" ? { ...prev, pinned: nextPinned } : prev);
+    try {
+      await getTransport().call("projects_set_pinned", { folder: project.folder, pinned: nextPinned });
+      notifyProjectsChanged();
+    } catch {
+      setProject((prev) => prev && typeof prev !== "string" ? { ...prev, pinned: Boolean(project.pinned) } : prev);
+    }
+  }, [project]);
+
+  if (project === null || project === "unavailable" || project === "error") {
+    return (
+      <>
+        <Header title="Chat" onClose={onClose} />
+        <div className="project-chat-empty">
+          {project === null ? <p className="project-chat-notice" role="status">Looking up the selected project…</p> : (
+            <div className="project-chat-notice" role="alert">
+              <p>{project === "error" ? "Couldn’t load the project registry." : "Chat is unavailable for this project."}</p>
+              <button type="button" className="project-chat-pill-btn" onClick={() => { setProject(null); retry((value) => value + 1); }}>Retry</button>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+  return (
+    <SessionWorkspace
+      project={project}
+      onClose={onClose}
+      wide={wide}
+      onToggleWide={onToggleWide}
+      onTogglePin={project.protected ? undefined : () => void togglePin()}
+    />
+  );
+}
+
+function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }: {
+  project: { key: string; name: string; pinned?: boolean }; onClose: () => void; wide: boolean; onToggleWide: () => void;
+  onTogglePin?: (() => void) | undefined;
+}) {
+  const storageKey = SESSION_KEY_PREFIX + project.key;
+  const [selected, setSelected] = useState(() => localStorage.getItem(storageKey) || MAIN_SESSION);
+  const [sessions, setSessions] = useState<ChatSessionSummary[] | null>(null);
+  const [listFailed, setListFailed] = useState(false);
+  const [models, setModels] = useState<ProjectChatModel[]>([]);
+  const [currentModel, setCurrentModel] = useState("");
+  const [listOpen, setListOpen] = useState(() => localStorage.getItem(SESSIONS_OPEN_KEY) !== "0");
+  const [chatAttention, setChatAttention] = useState<ProjectChatAttentionMap>(() => new Map());
+  const showList = wide || listOpen;
+
+  // Only the newest request may set the list: an older answer could predate a task just created here
+  // and bounce the selection back to the project chat.
+  const listRequest = useRef(0);
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    const mine = ++listRequest.current;
+    try {
+      const rows = await listChatSessions(project.key, signal);
+      if (!signal?.aborted && mine === listRequest.current) {
+        setSessions(rows);
+        setListFailed(false);
+      }
+    } catch {
+      // The list keeps its last rows; with none yet, it says so instead of loading forever.
+      if (!signal?.aborted && mine === listRequest.current) setListFailed(true);
+    }
+  }, [project.key]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    const timer = setInterval(() => void refresh(controller.signal), SESSION_POLL_MS);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [refresh]);
+
+  const select = useCallback((id: string) => {
+    setSelected(id);
+    setChatAttention((prev) => markProjectChatTabRead(prev, projectChatTabKey(project.key, id)));
+    localStorage.setItem(storageKey, id);
+  }, [project.key, storageKey]);
+
+  // A task closed elsewhere (or a stale saved choice) falls back to the project chat.
+  useEffect(() => {
+    if (sessions && !sessions.some(({ id }) => id === selected)) select(MAIN_SESSION);
+  }, [sessions, selected, select]);
+
+  const current = sessions?.find(({ id }) => id === selected);
+  const isViewingProjectChat = selected === MAIN_SESSION || Boolean(current && isProjectChatSession(current));
+  const activeProjectChatKey = isViewingProjectChat ? projectChatTabKey(project.key, selected) : null;
+  useEffect(() => {
+    if (!sessions) return;
+    setChatAttention((prev) => reconcileProjectChatAttention(prev, { [project.key]: sessions }, activeProjectChatKey));
+  }, [sessions, project.key, activeProjectChatKey]);
+  const [tabBusy, setTabBusy] = useState(false);
+  const { confirm: confirmTab, dialog: tabConfirmDialog } = useConfirmDialog();
+  const activeActivityRef = useRef<{ sessionId: string; messageCount: number; running: boolean }>({
+    sessionId: "", messageCount: 0, running: false,
+  });
+  const onConversationActivity = useCallback((
+    sessionId: string,
+    messageCount: number,
+    running: boolean,
+    live?: { connected: boolean; lastAssistantMessageId: string | null; needsAttention: boolean },
+  ) => {
+    activeActivityRef.current = { sessionId, messageCount, running };
+    if (live?.connected && activeProjectChatKey && sessionId === selected) {
+      setChatAttention((prev) => syncActiveProjectChatActivity(prev, activeProjectChatKey, {
+        running,
+        messageCount,
+        lastAssistantMessageId: live.lastAssistantMessageId,
+        needsAttention: live.needsAttention,
+      }));
+    }
+  }, [activeProjectChatKey, selected]);
+  const projectChatTabs = useMemo<ChatSessionSummary[]>(() => {
+    if (!isViewingProjectChat) return [];
+    const list = (sessions ?? []).filter(isProjectChatSession);
+    if (list.length > 0) return list;
+    return [{
+      id: MAIN_SESSION, title: "Project chat", model: currentModel, provider: "", kind: "project-chat",
+      branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
+    }];
+  }, [isViewingProjectChat, sessions, currentModel]);
+  const onModels = useCallback((list: ProjectChatModel[], model: string) => {
+    setModels(list);
+    setCurrentModel(model);
+  }, []);
+
+  async function openNewProjectChatTab() {
+    if (tabBusy) return;
+    setTabBusy(true);
+    try {
+      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), currentModel, { projectChat: true });
+      listRequest.current++;
+      setSessions((rows) => {
+        if (!rows || rows.some(({ id }) => id === created.id)) return rows;
+        const insertAt = rows.reduce((idx, row, i) => isProjectChatSession(row) ? i + 1 : idx, 1);
+        return [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)];
+      });
+      select(created.id);
+      void refresh();
+    } catch {
+      // ignore; user can retry
+    } finally {
+      setTabBusy(false);
+    }
+  }
+
+  async function closeProjectChatTab(tab: ChatSessionSummary) {
+    if (tabBusy || tab.id === MAIN_SESSION) return;
+    const live = activeActivityRef.current.sessionId === tab.id ? activeActivityRef.current : null;
+    const hasMessages = (live ? live.messageCount > 0 : false) || (tab.messageCount ?? 0) > 0;
+    const isRunning = (live ? live.running : false) || tab.running;
+    if (hasMessages || isRunning) {
+      const ok = await confirmTab({
+        title: `Close “${tab.title}”?`,
+        detail: isRunning
+          ? "This chat is still running. Closing it stops the reply and deletes its conversation."
+          : "Its conversation will be deleted.",
+        confirmLabel: "Close tab",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    setTabBusy(true);
+    try {
+      await closeChatSession(project.key, tab.id);
+      listRequest.current++;
+      setSessions((rows) => rows ? rows.filter((r) => r.id !== tab.id) : rows);
+      if (selected === tab.id) select(MAIN_SESSION);
+      void refresh();
+    } catch {
+      // ignore; user can retry
+    } finally {
+      setTabBusy(false);
+    }
+  }
+
+  const onTitle = useCallback((nextTitle: string) => {
+    if (selected === MAIN_SESSION) return;
+    setSessions((rows) => {
+      if (!rows) return rows;
+      let changed = false;
+      const nextRows = rows.map((row) => {
+        if (row.id !== selected || row.title === nextTitle) return row;
+        changed = true;
+        return { ...row, title: nextTitle };
+      });
+      return changed ? nextRows : rows;
+    });
+  }, [selected]);
+
+  return (
+    <div className="project-chat-workspace">
+      {showList && (
+        <SessionList
+          project={project}
+          sessions={sessions}
+          selected={isViewingProjectChat ? MAIN_SESSION : selected}
+          projectChatAttention={summarizeProjectChatAttention(chatAttention, project.key, sessions ?? [], activeProjectChatKey)}
+          models={models}
+          defaultModel={currentModel}
+          onSelect={select}
+          listFailed={listFailed}
+          onCreated={(row) => {
+            // Drop any answer still in flight, then add the task before selecting it, so the
+            // stale-selection check cannot bounce back.
+            listRequest.current++;
+            setSessions((rows) => rows && !rows.some(({ id }) => id === row.id) ? [rows[0]!, row, ...rows.slice(1)] : rows);
+            select(row.id);
+            void refresh();
+          }}
+          onChanged={() => void refresh()}
+        />
+      )}
+      {current?.draft ? (
+        <DraftTaskEditor
+          key={current.id}
+          project={project}
+          task={current}
+          models={models}
+          onClose={onClose}
+          onUpdated={(updated) => {
+            setSessions((rows) => rows ? rows.map((row) => row.id === updated.id ? updated : row) : rows);
+          }}
+          onStarted={(started) => {
+            setSessions((rows) => rows ? rows.map((row) => row.id === started.id ? started : row) : rows);
+            void refresh();
+          }}
+          onDeleted={() => {
+            setSessions((rows) => rows ? rows.filter((row) => row.id !== current.id) : rows);
+            select(MAIN_SESSION);
+            void refresh();
+          }}
+        />
+      ) : (
+        <Conversation
+          key={selected}
+          project={project}
+          session={selected}
+          taskTitle={isViewingProjectChat ? undefined : current?.title}
+          task={isViewingProjectChat ? undefined : current}
+          branch={isViewingProjectChat ? null : current?.branch ?? null}
+          onClose={onClose}
+          onModels={onModels}
+          pinned={Boolean(project.pinned)}
+          onTogglePin={onTogglePin}
+          onActivity={onConversationActivity}
+          onTitle={onTitle}
+          headerTabs={isViewingProjectChat ? (
+            <ProjectChatTabs
+              tabs={projectChatTabs}
+              activeId={selected}
+              busy={tabBusy}
+              tabAttention={(tabId) => getProjectChatTabAttention(chatAttention, project.key, tabId, tabId === selected)}
+              onSelect={select}
+              onAdd={() => void openNewProjectChatTab()}
+              onCloseTab={(tab) => void closeProjectChatTab(tab)}
+            />
+          ) : undefined}
+          headerActions={(
+            <>
+              {!wide && (
+                <button
+                  type="button"
+                  className="project-chat-icon-btn"
+                  aria-pressed={listOpen}
+                  aria-label={listOpen ? "Hide tasks" : "Show tasks"}
+                  title={listOpen ? "Hide tasks" : "Show tasks"}
+                  onClick={() => setListOpen((open) => {
+                    localStorage.setItem(SESSIONS_OPEN_KEY, open ? "0" : "1");
+                    return !open;
+                  })}
+                >
+                  <IconList />
+                </button>
+              )}
+              <button
+                type="button"
+                className="project-chat-icon-btn"
+                aria-pressed={wide}
+                aria-label={wide ? "Dock chat beside the tiles" : "Expand chat"}
+                title={wide ? "Dock chat beside the tiles" : "Expand chat"}
+                onClick={onToggleWide}
+              >
+                {wide ? <IconCollapse /> : <IconExpand />}
+              </button>
+            </>
+          )}
+        />
+      )}
+      {tabConfirmDialog}
+    </div>
+  );
+}
+
+const NEAR_BOTTOM_PX = 48;
+const SCROLL_UP_EPSILON_PX = 1;
+const USER_SCROLL_INTENT_MS = 400;
+const CONTENT_CLICK_SUPPRESS_MS = 300;
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  if (el.isContentEditable) return true;
+  const tag = el.tagName?.toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function isDisclosureTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    closest?: (selector: string) => Element | null;
+    getAttribute?: (name: string) => string | null;
+    attributes?: Map<string, string>;
+  };
+  if (typeof el.closest === "function") return el.closest("[aria-expanded]") !== null;
+  if (typeof el.getAttribute === "function") return el.getAttribute("aria-expanded") !== null;
+  return Boolean(el.attributes?.has("aria-expanded"));
+}
+
+function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDivElement>): boolean {
+  if (event.target !== area) return false;
+  if (typeof area.getBoundingClientRect !== "function") return true;
+  const rect = area.getBoundingClientRect();
+  if (rect.width - area.clientWidth <= 0) return false;
+  return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
+}
+
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, composerInsert, onComposerInsertConsumed, headerTabs, headerActions }: {
+  project: { key: string; name: string };
+  session?: string;
+  taskTitle?: string | undefined;
+  /** The task's row from the list, which says where its work stands; none for the project chat. */
+  task?: ChatSessionSummary | undefined;
+  branch?: string | null;
+  /** The message this task was just started with, shown while its chat loads. */
+  firstMessage?: { text: string; attachments?: ProjectChatAttachment[] } | undefined;
+  onClose?: (() => void) | undefined;
+  onModels?: (models: ProjectChatModel[], model: string) => void;
+  pinned?: boolean;
+  onTogglePin?: (() => void) | undefined;
+  onActivity?: (
+    sessionId: string,
+    messageCount: number,
+    running: boolean,
+    live?: { connected: boolean; lastAssistantMessageId: string | null; needsAttention: boolean },
+  ) => void;
+  onSubagents?: (sessionId: string, subagents: LiveSubagent[]) => void;
+  onTitle?: (title: string) => void;
+  composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
+  onComposerInsertConsumed?: ((seq: number) => void) | undefined;
+  headerTabs?: ReactNode;
+  headerActions?: ReactNode;
+}) {
+  const [session] = useState(() => new ChatSession(project.key, () => true, sessionId));
+  const { confirm, dialog: confirmDialog } = useConfirmDialog();
+  const draftKey = `${project.key}\u0000${sessionId}`;
+  const state = useSyncExternalStore(session.subscribe, session.getState);
+  const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
+  const [draft, setDraftState] = useState(() => drafts.get(`${project.key}\u0000${sessionId}`) ?? "");
+  const setDraft = useCallback((next: string | ((value: string) => string)) => {
+    if (typeof next === "string") {
+      if (next) drafts.set(draftKey, next);
+      else drafts.delete(draftKey);
+    }
+    setDraftState((value) => {
+      const text = typeof next === "function" ? next(value) : next;
+      if (text) drafts.set(draftKey, text);
+      else drafts.delete(draftKey);
+      return text;
+    });
+  }, [draftKey]);
+  const [files, setFilesState] = useState<File[]>(() => draftFiles.get(`${project.key}\u0000${sessionId}`) ?? []);
+  const setFiles = useCallback((next: File[] | ((value: File[]) => File[])) => {
+    if (Array.isArray(next)) {
+      if (next.length) draftFiles.set(draftKey, next);
+      else draftFiles.delete(draftKey);
+    }
+    setFilesState((value) => {
+      const list = typeof next === "function" ? next(value) : next;
+      if (list.length) draftFiles.set(draftKey, list);
+      else draftFiles.delete(draftKey);
+      return list;
+    });
+  }, [draftKey]);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<ShownImage | null>(null);
+  const [atBottom, setAtBottom] = useState(true);
+  const previews = useImagePreviews(files);
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const transcriptContent = useRef<HTMLDivElement>(null);
+  const pinnedToBottom = useRef(true);
+  const lastScrollTop = useRef(0);
+  const lastScrollHeight = useRef(0);
+  const lastClientHeight = useRef(0);
+  const userScrollIntentUntil = useRef(0);
+  const suppressContentSnapUntil = useRef(0);
+  const pointerScrolling = useRef(false);
+  const touchStartY = useRef<number | null>(null);
+  const scrollFrame = useRef<number | null>(null);
+  const focusFrame = useRef<number | null>(null);
+  const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(false);
+  const lastComposerInsertSeq = useRef(0);
+  const pendingReviewSendBackRef = useRef<string | null>(null);
+
+  const clearReconcileTimer = useCallback(() => {
+    if (reconcileTimer.current !== null) {
+      clearTimeout(reconcileTimer.current);
+      reconcileTimer.current = null;
+    }
+  }, []);
+
+  const recordScrollMetrics = useCallback((area: HTMLDivElement) => {
+    lastScrollTop.current = area.scrollTop;
+    lastScrollHeight.current = area.scrollHeight;
+    lastClientHeight.current = area.clientHeight;
+  }, []);
+
+  const hasActiveUserScrollIntent = useCallback(
+    () => pointerScrolling.current || Date.now() <= userScrollIntentUntil.current,
+    [],
+  );
+
+  const applyScrollToBottomRef = useRef<() => void>(() => {});
+
+  const scheduleReconcile = useCallback((untilMs: number) => {
+    clearReconcileTimer();
+    const delay = Math.max(0, untilMs - Date.now()) + 1;
+    reconcileTimer.current = setTimeout(() => {
+      reconcileTimer.current = null;
+      const area = transcript.current;
+      if (!area) return;
+      if (pinnedToBottom.current) {
+        applyScrollToBottomRef.current();
+      } else {
+        const distanceFromBottom = area.scrollHeight - area.scrollTop - area.clientHeight;
+        if (distanceFromBottom <= SCROLL_UP_EPSILON_PX) {
+          pinnedToBottom.current = true;
+          userScrollIntentUntil.current = 0;
+          pointerScrolling.current = false;
+          suppressContentSnapUntil.current = 0;
+          setAtBottom(true);
+          recordScrollMetrics(area);
+        } else if (distanceFromBottom >= NEAR_BOTTOM_PX) {
+          setAtBottom(false);
+        }
+      }
+    }, delay);
+  }, [clearReconcileTimer, recordScrollMetrics]);
+
+  const applyScrollToBottom = useCallback(() => {
+    const area = transcript.current;
+    if (!area || !pinnedToBottom.current) return;
+    const now = Date.now();
+    const intentActive = pointerScrolling.current || now <= userScrollIntentUntil.current;
+    const suppressActive = now <= suppressContentSnapUntil.current;
+    if (intentActive || suppressActive) {
+      if (!pointerScrolling.current) {
+        const deadline = Math.max(
+          now <= userScrollIntentUntil.current ? userScrollIntentUntil.current : 0,
+          suppressActive ? suppressContentSnapUntil.current : 0,
+        );
+        if (deadline > 0) scheduleReconcile(deadline);
+      }
+      return;
+    }
+    clearReconcileTimer();
+    area.scrollTop = area.scrollHeight;
+    recordScrollMetrics(area);
+  }, [clearReconcileTimer, recordScrollMetrics, scheduleReconcile]);
+
+  applyScrollToBottomRef.current = applyScrollToBottom;
+
+  const scrollToTail = useCallback(() => {
+    if (!pinnedToBottom.current || scrollFrame.current !== null) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      applyScrollToBottom();
+    });
+  }, [applyScrollToBottom]);
+
+  const snapToBottom = useCallback(() => {
+    pinnedToBottom.current = true;
+    userScrollIntentUntil.current = 0;
+    pointerScrolling.current = false;
+    suppressContentSnapUntil.current = 0;
+    clearReconcileTimer();
+    setAtBottom(true);
+    if (scrollFrame.current !== null) {
+      cancelAnimationFrame(scrollFrame.current);
+      scrollFrame.current = null;
+    }
+    applyScrollToBottom();
+  }, [applyScrollToBottom, clearReconcileTimer]);
+
+  const markUserScrollIntent = useCallback(() => {
+    const area = transcript.current;
+    if (!area || !pinnedToBottom.current) return;
+    if (area.scrollHeight <= area.clientHeight || area.scrollTop <= 0) return;
+    userScrollIntentUntil.current = Date.now() + USER_SCROLL_INTENT_MS;
+    if (scrollFrame.current !== null) {
+      cancelAnimationFrame(scrollFrame.current);
+      scrollFrame.current = null;
+    }
+  }, []);
+
+  const handleTranscriptScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    const area = event.currentTarget;
+    const distanceFromBottom = area.scrollHeight - area.scrollTop - area.clientHeight;
+    const nearBottom = distanceFromBottom < NEAR_BOTTOM_PX;
+    const scrolledUp = area.scrollTop < lastScrollTop.current - SCROLL_UP_EPSILON_PX;
+    const scrolledDown = area.scrollTop > lastScrollTop.current + SCROLL_UP_EPSILON_PX;
+    const layoutChanged =
+      area.scrollHeight !== lastScrollHeight.current ||
+      area.clientHeight !== lastClientHeight.current;
+    recordScrollMetrics(area);
+
+    if (pinnedToBottom.current) {
+      const hasUserIntent = hasActiveUserScrollIntent();
+      // Only re-snap when layout dimensions changed (e.g. a same-frame shrink-then-grow clamp or
+      // streaming growth) with no user scroll intent. Pure upward scrolls with unchanged layout
+      // (focus traversal, scrollIntoView, find-in-page, drag-select, keys) unlock normally.
+      if (layoutChanged && !hasUserIntent) {
+        if (!nearBottom) {
+          applyScrollToBottom();
+        }
+        return;
+      }
+      if (scrolledUp && !nearBottom) {
+        pinnedToBottom.current = false;
+        userScrollIntentUntil.current = 0;
+        if (scrollFrame.current !== null) {
+          cancelAnimationFrame(scrollFrame.current);
+          scrollFrame.current = null;
+        }
+        setAtBottom(false);
+      }
+      return;
+    }
+
+    if (nearBottom && (scrolledDown || distanceFromBottom <= SCROLL_UP_EPSILON_PX)) {
+      pinnedToBottom.current = true;
+      userScrollIntentUntil.current = 0;
+      pointerScrolling.current = false;
+      setAtBottom(true);
+    } else if (!nearBottom) {
+      setAtBottom(false);
+    }
+  }, [applyScrollToBottom, hasActiveUserScrollIntent, recordScrollMetrics]);
+
+  const handleTranscriptWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey) return;
+    if (event.deltaY < 0) markUserScrollIntent();
+  }, [markUserScrollIntent]);
+
+  const handleTranscriptKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.altKey) return;
+    if (isEditableTarget(event.target)) return;
+    const isScrollUpKey =
+      event.key === "Home" ||
+      (!event.ctrlKey && (
+        event.key === "ArrowUp" ||
+        event.key === "PageUp" ||
+        (event.key === " " && event.shiftKey)
+      ));
+    if (isScrollUpKey) {
+      markUserScrollIntent();
+    }
+  }, [markUserScrollIntent]);
+
+  const handleTranscriptPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    const area = event.currentTarget;
+    const isScrollbarClick = isScrollbarPointerDown(area, event);
+    const isMiddleClick = event.button === 1;
+    if (!isScrollbarClick && !isMiddleClick) return;
+    if (area.scrollHeight <= area.clientHeight || area.scrollTop <= 0) return;
+    pointerScrolling.current = true;
+    markUserScrollIntent();
+  }, [markUserScrollIntent]);
+
+  const handleTranscriptContentClickCapture = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    if (!isDisclosureTarget(event.target)) return;
+    suppressContentSnapUntil.current = Date.now() + CONTENT_CLICK_SUPPRESS_MS;
+  }, []);
+
+  const handleTranscriptTouchStart = useCallback((event: TouchEvent<HTMLDivElement>) => {
+    touchStartY.current = event.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTranscriptTouchMove = useCallback((event: TouchEvent<HTMLDivElement>) => {
+    const startY = touchStartY.current;
+    const currentY = event.touches[0]?.clientY;
+    if (startY !== null && typeof currentY === "number" && currentY > startY + 4) {
+      markUserScrollIntent();
+    }
+  }, [markUserScrollIntent]);
+
+  useEffect(() => {
+    const clearPointer = () => {
+      if (!pointerScrolling.current) return;
+      pointerScrolling.current = false;
+      if (pinnedToBottom.current) applyScrollToBottomRef.current();
+    };
+    window.addEventListener("pointerup", clearPointer);
+    window.addEventListener("pointercancel", clearPointer);
+    window.addEventListener("blur", clearPointer);
+    return () => {
+      window.removeEventListener("pointerup", clearPointer);
+      window.removeEventListener("pointercancel", clearPointer);
+      window.removeEventListener("blur", clearPointer);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    session.connect();
+    return () => {
+      mounted.current = false;
+      session.close();
+      clearReconcileTimer();
+      if (scrollFrame.current !== null) {
+        cancelAnimationFrame(scrollFrame.current);
+        scrollFrame.current = null;
+      }
+      if (focusFrame.current !== null) {
+        cancelAnimationFrame(focusFrame.current);
+        focusFrame.current = null;
+      }
+    };
+  }, [clearReconcileTimer, session]);
+
+  useLayoutEffect(() => {
+    const area = transcript.current;
+    const content = transcriptContent.current;
+    if (!area || !content || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => {
+      const distanceFromBottom = area.scrollHeight - area.scrollTop - area.clientHeight;
+      if (pinnedToBottom.current) {
+        if (Date.now() <= suppressContentSnapUntil.current) {
+          if (distanceFromBottom >= NEAR_BOTTOM_PX) {
+            pinnedToBottom.current = false;
+            setAtBottom(false);
+          }
+          recordScrollMetrics(area);
+          return;
+        }
+        applyScrollToBottom();
+      } else if (distanceFromBottom <= SCROLL_UP_EPSILON_PX) {
+        pinnedToBottom.current = true;
+        userScrollIntentUntil.current = 0;
+        pointerScrolling.current = false;
+        suppressContentSnapUntil.current = 0;
+        setAtBottom(true);
+        recordScrollMetrics(area);
+      } else if (distanceFromBottom >= NEAR_BOTTOM_PX) {
+        setAtBottom(false);
+      }
+    });
+    observer.observe(content);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [applyScrollToBottom, recordScrollMetrics]);
+
+  useLayoutEffect(() => {
+    scrollToTail();
+  }, [scrollToTail, state.messages, state.turnId]);
+
+  // Auto-grow composer textarea smoothly up to 200px.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof el.scrollHeight !== "number") return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 200)}px`;
+  }, [draft]);
+
+  const connected = state.connection === "connected";
+  const { permission, turnId } = state;
+  // A merged task is finished (even if its local copy still exists on disk with ignored files):
+  // its conversation is there to read, and nothing new can be asked of it.
+  const readOnly = isTaskMerged(task);
+  const canSend = connected && !state.pending && !state.interrupting && !reading && !readOnly;
+  const idle = canSend && turnId === null && !permission;
+  const isMerging = Boolean(task?.merging);
+  const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
+  const items = useMemo(() => groupTranscript(state.messages), [state.messages]);
+  const lastMessage = state.messages.at(-1);
+  const resumableNoticeId = idle && !isMerging && lastMessage && isInterruptedNotice(lastMessage)
+    ? lastMessage.id
+    : null;
+  const resumeInterrupted = useCallback(() => {
+    if (!idle || isMerging) return;
+    snapToBottom();
+    void session.act({ route: "send", body: { text: RESUME_INTERRUPTED_PROMPT, attachments: [] } });
+  }, [idle, isMerging, session, snapToBottom]);
+  const activeProvider = providerName(state.model);
+  const lastAssistantMessageId = useMemo(() => {
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      if (state.messages[i]!.role === "assistant") return state.messages[i]!.id;
+    }
+    return null;
+  }, [state.messages]);
+  const liveSubagents = useMemo(
+    () => extractSubagents(state.messages, turnId !== null),
+    [state.messages, turnId],
+  );
+  useEffect(() => {
+    if (state.models.length) onModels?.(state.models, state.model);
+  }, [onModels, state.models, state.model]);
+  useEffect(() => {
+    onActivity?.(sessionId, state.messages.length, turnId !== null, {
+      connected,
+      lastAssistantMessageId,
+      needsAttention: Boolean(permission),
+    });
+  }, [onActivity, sessionId, state.messages.length, turnId, connected, lastAssistantMessageId, permission]);
+  useEffect(() => {
+    onSubagents?.(sessionId, liveSubagents);
+  }, [onSubagents, sessionId, liveSubagents]);
+
+  useEffect(() => {
+    if (state.title) onTitle?.(state.title);
+  }, [onTitle, state.title]);
+
+  useEffect(() => {
+    if (!composerInsert || composerInsert.seq === lastComposerInsertSeq.current) return;
+    lastComposerInsertSeq.current = composerInsert.seq;
+    onComposerInsertConsumed?.(composerInsert.seq);
+    if (readOnly) return;
+    if (composerInsert.reviewId) {
+      pendingReviewSendBackRef.current = composerInsert.reviewId;
+    }
+    const isReviewSendBack = Boolean(composerInsert.reviewId) || composerInsert.text.trimStart().startsWith(REVIEW_SEND_BACK_PREFIX);
+    const prevInserted = isReviewSendBack ? (lastReviewInsertByDraft.get(draftKey) ?? null) : null;
+    setDraft((prev) => mergeComposerInsert(prev, composerInsert.text, isReviewSendBack, prevInserted));
+    if (isReviewSendBack) {
+      lastReviewInsertByDraft.set(draftKey, composerInsert.text);
+    }
+    const focusComposer = () => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus?.();
+      if (typeof el.setSelectionRange === "function") {
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      }
+    };
+    focusComposer();
+    if (typeof requestAnimationFrame === "function") {
+      if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
+      focusFrame.current = requestAnimationFrame(() => {
+        focusFrame.current = null;
+        focusComposer();
+      });
+    }
+  }, [composerInsert, draftKey, onComposerInsertConsumed, readOnly, setDraft]);
+
+  useEffect(() => {
+    if (!draft.trim()) {
+      pendingReviewSendBackRef.current = null;
+      lastReviewInsertByDraft.delete(draftKey);
+    }
+  }, [draft, draftKey]);
+
+  function addFiles(incoming: File[]) {
+    if (readOnly || !incoming.length) return;
+    const all = [...files, ...incoming];
+    if (all.length > MAX_FILES || all.reduce((bytes, file) => bytes + file.size, 0) > MAX_BYTES) {
+      setFileError(`Attach up to ${MAX_FILES} files, 4 MB total.`);
+      return;
+    }
+    setFiles(all);
+    setFileError(null);
+  }
+
+  const { dragging, dragHandlers } = useFileDrop(addFiles);
+
+  async function send() {
+    if (!canSend || (!draft.trim() && !files.length)) return;
+    if (turnId !== null && (files.length || !draft.trim())) {
+      setFileError("Attachments can be sent once this turn ends. Remove them to steer with text now.");
+      return;
+    }
+    snapToBottom();
+    setReading(true);
+    setFileError(null);
+    const text = draft;
+    const selectedFiles = files;
+    let attachments: ProjectChatAttachment[];
+    try {
+      attachments = await readAttachments(selectedFiles);
+    } catch {
+      if (mounted.current) {
+        setReading(false);
+        setFileError("Couldn’t read an attachment. Remove it or try again.");
+      }
+      return;
+    }
+    if (!mounted.current) return;
+    snapToBottom();
+    const pendingReviewId = pendingReviewSendBackRef.current;
+    const prevLastReviewInsert = lastReviewInsertByDraft.get(draftKey);
+    pendingReviewSendBackRef.current = null;
+    drafts.delete(draftKey);
+    draftFiles.delete(draftKey);
+    lastReviewInsertByDraft.delete(draftKey);
+    setDraft("");
+    setFiles([]);
+    setReading(false);
+    if (!(await session.act({ route: "send", body: { text, attachments } }))) {
+      // A rejected send restores its draft — even if the user switched tasks while the POST was in flight.
+      if (prevLastReviewInsert) lastReviewInsertByDraft.set(draftKey, prevLastReviewInsert);
+      if (mounted.current) {
+        if (pendingReviewId) pendingReviewSendBackRef.current = pendingReviewId;
+        setDraft((current) => current || text);
+        setFiles((current) => current.length ? current : selectedFiles);
+      } else {
+        if (!drafts.get(draftKey) && text) drafts.set(draftKey, text);
+        if (!draftFiles.get(draftKey)?.length && selectedFiles.length) draftFiles.set(draftKey, selectedFiles);
+      }
+    } else if (pendingReviewId && sessionId !== MAIN_SESSION) {
+      void markTaskReviewSentBack({ project: project.key, session: sessionId, reviewId: pendingReviewId }).catch(() => {});
+    }
+  }
+
+  const hasDraft = Boolean(draft.trim() || files.length);
+
+  return (
+    <div
+      className="project-chat-shell"
+      data-dragging={dragging ? "true" : undefined}
+      {...dragHandlers}
+    >
+      <Header
+        title={taskTitle ?? project.name}
+        subtitle={taskTitle ? `${project.name}${branch ? ` · ${branch}` : ""}` : undefined}
+        tabs={headerTabs}
+        connection={state.connection}
+        working={turnId !== null}
+        merging={isMerging}
+        mergingLabel={isMerging ? mergingLabel : undefined}
+        onClose={onClose}
+      >
+        {(sessionId === MAIN_SESSION || Boolean(headerTabs)) && onTogglePin && (
+          <button
+            type="button"
+            className="project-chat-icon-btn project-chat-pin-btn"
+            aria-pressed={Boolean(pinned)}
+            aria-label={pinned ? "Unpin Project Chat" : "Pin Project Chat"}
+            title={pinned ? "Unpin Project Chat" : "Pin Project Chat"}
+            onClick={onTogglePin}
+          >
+            <IconStar filled={Boolean(pinned)} />
+          </button>
+        )}
+        {headerActions}
+        {!readOnly && (
+          <button
+            type="button"
+            className="project-chat-new-btn"
+            disabled={!idle}
+            title="Start a new conversation for this project"
+            onClick={async () => {
+              if (state.messages.length === 0 || await confirm({
+                title: `Start a new conversation for ${project.name}?`,
+                confirmLabel: "Start new conversation",
+              })) {
+                snapToBottom();
+                void session.act({ route: "new" });
+              }
+            }}
+          >
+            <IconPlus />
+            <span>New</span>
+          </button>
+        )}
+      </Header>
+
+      <TranscriptView
+        projectName={project.name}
+        connection={state.connection}
+        messages={state.messages}
+        items={items}
+        firstMessage={firstMessage}
+        activeProvider={activeProvider}
+        streaming={state.streaming}
+        reducedMotion={reducedMotion}
+        resumableNoticeId={resumableNoticeId}
+        turnId={turnId}
+        isMerging={isMerging}
+        interrupting={state.interrupting}
+        mergingLabel={mergingLabel}
+        transcriptRef={transcript}
+        contentRef={transcriptContent}
+        onScroll={handleTranscriptScroll}
+        onWheel={handleTranscriptWheel}
+        onKeyDown={handleTranscriptKeyDown}
+        onPointerDown={handleTranscriptPointerDown}
+        onTouchStart={handleTranscriptTouchStart}
+        onTouchMove={handleTranscriptTouchMove}
+        onContentClickCapture={handleTranscriptContentClickCapture}
+        scrollToTail={scrollToTail}
+        openImage={setLightbox}
+        onResume={resumeInterrupted}
+      />
+
+      <div className="project-chat-bottom">
+        {/* Inside the dock, so it sits just above it however tall the dock is (a banner, the pull request bar). */}
+        {!atBottom && state.messages.length > 0 && (
+          <button
+            type="button"
+            className="project-chat-scroll-bottom"
+            aria-label="Jump to latest message"
+            title="Jump to latest message"
+            onClick={snapToBottom}
+          >
+            <IconArrowDown />
+          </button>
+        )}
+        {state.turnNotice && <div className="project-chat-status" role="status">{state.turnNotice}</div>}
+        {(state.connection === "disconnected" || state.error) && (
+          <div className="project-chat-status project-chat-status-error" role="alert">
+            <span>{state.connection === "disconnected" ? "Chat disconnected. Reconnect to check the conversation." : state.error}</span>
+            <button type="button" className="project-chat-pill-btn" onClick={session.connect}>Reconnect</button>
+          </div>
+        )}
+        {permission && (
+          <section className="project-chat-approval" aria-label="Approval requested">
+            <p>{permission.title}</p>
+            <div className="project-chat-approval-actions">
+              {permission.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  className="project-chat-pill-btn"
+                  disabled={!connected || !!state.pendingPermission}
+                  onClick={() => void session.act({ route: "permission", body: { id: permission.id, optionId: option.id } })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <ChatComposer
+          projectName={project.name}
+          activeProvider={activeProvider}
+          readOnly={readOnly}
+          draft={draft}
+          files={files}
+          previews={previews}
+          reading={reading}
+          pendingSend={state.pending?.route === "send"}
+          connected={connected}
+          interrupting={state.interrupting}
+          canSend={canSend}
+          idle={idle}
+          hasDraft={hasDraft}
+          turnId={turnId}
+          models={state.models}
+          model={state.model}
+          lightboxOpen={Boolean(lightbox)}
+          fileError={fileError}
+          textareaRef={textareaRef}
+          fileInputRef={fileInput}
+          onChangeDraft={setDraft}
+          onRemoveFile={(index) => { setFiles(files.filter((_, i) => i !== index)); setFileError(null); }}
+          onAddFiles={addFiles}
+          onOpenImage={setLightbox}
+          onSelectModel={(model) => void session.act({ route: "model", body: { model } })}
+          onSend={() => void send()}
+          onCancelTurn={(id) => void session.act({ route: "cancel", body: { turnId: id } })}
+        />
+        {readOnly && <LandedFooter task={task} />}
+      </div>
+
+      {confirmDialog}
+      {dragging && <DropOverlay />}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
+    </div>
+  );
+}

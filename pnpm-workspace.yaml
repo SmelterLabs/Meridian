@@ -1,0 +1,19 @@
+packages:
+  - 'apps/*'
+  - 'shared'
+allowBuilds:
+  esbuild: true
+# Seats install their own node_modules from the pnpm store; never auto-install from a seat.
+verifyDepsBeforeRun: false
+workspaceConcurrency: 1
+# pnpm 11 ignores package.json "pnpm.overrides". These pins are the same setting.
+overrides:
+  # vitest 3.2.7 is the last 3.x and depends on tinypool ^1.1.1, which cannot
+  # resolve 2.1.2. Clearing it with vitest 4 would be a major bump.
+  tinypool: 2.1.2
+  # vite 7.3.7 still depends on postcss ^8.5.6, and postcss 8.5.28 allows
+  # source-map-js 1.2.1. 1.2.2 is inside that range.
+  source-map-js: 1.2.2
+  # The UI bump to vite ^7.3.7 resolved the UI copy to 7.3.8. vitest 3.2.7
+  # kept a second copy at 7.3.6, which still satisfies its vite range.
+  vite: 7.3.8

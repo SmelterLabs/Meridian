@@ -1,0 +1,351 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  ARCHIVE_TRIM_SUFFIX,
+  compactLandedMessages,
+  MAX_ARCHIVED_TOOL_TEXT,
+  ProjectChatStore,
+  transcriptFileName,
+  type PersistedMessage,
+} from "./store.js";
+
+const dirs: string[] = [];
+function tempDir(prefix = "meridian-chat-store-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (dirs.length) {
+    rmSync(dirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("ProjectChatStore", () => {
+  it("generates collision-free, filesystem-safe transcript filenames", () => {
+    const keys = [
+      "meridian",
+      "Meridian",
+      "meridian\u0000task-1",
+      "meridian__task-1",
+      "proj/with:bad*chars?<>|",
+      "...leading-dots",
+      "a".repeat(200) + "\u0000one",
+      "a".repeat(200) + "\u0000two",
+    ];
+    const names = keys.map(transcriptFileName);
+    expect(new Set(names).size).toBe(keys.length);
+    for (const name of names) {
+      expect(name).toMatch(/^[a-zA-Z0-9._-]+-[0-9a-f]{16}\.json$/);
+      expect(name.length).toBeLessThanOrEqual(90);
+    }
+  });
+
+  it("migrates legacy monolithic project-chat.json into per-session files and a lightweight index", () => {
+    const dataDir = tempDir();
+    const legacy = {
+      alpha: {
+        provider: "claude",
+        model: "claude:claude-opus-5-5",
+        sessionId: "sid-main",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+        messages: [
+          { id: "u1", role: "user", text: "Hello main" },
+          { id: "a1", role: "assistant", text: "Hi from main" },
+        ],
+      },
+      "alpha\u0000task-1": {
+        provider: "codex",
+        model: "codex:gpt-6.2-sol",
+        sessionId: "sid-task1",
+        project: "alpha",
+        session: "task-1",
+        kind: "task",
+        title: "Fix storage",
+        createdAt: "2026-12-08T00:01:00.000Z",
+        updatedAt: "2026-12-08T00:02:00.000Z",
+        messages: [
+          { id: "u2", role: "user", text: "Split the store" },
+          { id: "t1", role: "tool", title: "Read: store.ts", status: "completed", text: "file contents" },
+          { id: "a2", role: "assistant", text: "Done splitting." },
+        ],
+      },
+      "alpha\u0000empty-1": {
+        provider: "claude",
+        model: "claude:claude-opus-5-5",
+        sessionId: "",
+        project: "alpha",
+        session: "empty-1",
+        kind: "task",
+        title: "Empty task",
+        messages: [],
+      },
+    };
+    writeFileSync(join(dataDir, "project-chat.json"), JSON.stringify(legacy), "utf8");
+
+    const store = new ProjectChatStore(dataDir);
+    const index = store.load();
+
+    // Index metadata is populated with messageCount & lastAssistantMessageId.
+    expect(index.get("alpha")?.messageCount).toBe(2);
+    expect(index.get("alpha")?.lastAssistantMessageId).toBe("a1");
+    expect(index.get("alpha\u0000task-1")?.messageCount).toBe(3);
+    expect(index.get("alpha\u0000task-1")?.lastAssistantMessageId).toBe("a2");
+    expect(index.get("alpha\u0000empty-1")?.messageCount).toBe(0);
+    expect(index.get("alpha\u0000empty-1")?.lastAssistantMessageId).toBeNull();
+
+    // On-disk project-chat.json no longer contains inline `messages` arrays.
+    const rewrittenIndex = JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, Record<string, unknown>>;
+    expect(rewrittenIndex.alpha?.messages).toBeUndefined();
+    expect(rewrittenIndex["alpha\u0000task-1"]?.messages).toBeUndefined();
+    expect(rewrittenIndex["alpha\u0000empty-1"]?.messages).toBeUndefined();
+    expect(rewrittenIndex.alpha?.messageCount).toBe(2);
+    expect(rewrittenIndex["alpha\u0000task-1"]?.lastAssistantMessageId).toBe("a2");
+
+    // Per-session transcript files were created for non-empty sessions only.
+    expect(existsSync(store.transcriptPath("alpha"))).toBe(true);
+    expect(existsSync(store.transcriptPath("alpha\u0000task-1"))).toBe(true);
+    expect(existsSync(store.transcriptPath("alpha\u0000empty-1"))).toBe(false);
+
+    // A fresh store instance reads back all metadata and per-session transcripts cleanly.
+    const reloaded = new ProjectChatStore(dataDir);
+    reloaded.load();
+    expect(reloaded.getMessages("alpha").map((m) => m.text)).toEqual(["Hello main", "Hi from main"]);
+    expect(reloaded.getMessages("alpha\u0000task-1").map((m) => m.id)).toEqual(["u2", "t1", "a2"]);
+    expect(reloaded.getMessages("alpha\u0000empty-1")).toEqual([]);
+  });
+
+  it("falls back gracefully to [] when a per-session transcript file is missing or corrupt", () => {
+    const dataDir = tempDir();
+    const store = new ProjectChatStore(dataDir);
+    const index = store.load();
+    index.set("alpha", {
+      provider: "claude",
+      model: "claude:claude-opus-5-5",
+      sessionId: "sid-1",
+      messageCount: 5,
+      lastAssistantMessageId: "a5",
+    });
+    expect(store.saveIndex()).toBe(true);
+
+    // Missing transcript file returns [] without throwing.
+    const fresh1 = new ProjectChatStore(dataDir);
+    expect(fresh1.getMessages("alpha")).toEqual([]);
+
+    // Corrupt transcript file returns [] without throwing.
+    mkdirSync(fresh1.transcriptsDir, { recursive: true });
+    writeFileSync(fresh1.transcriptPath("alpha"), "{not valid json", "utf8");
+    const fresh2 = new ProjectChatStore(dataDir);
+    expect(fresh2.getMessages("alpha")).toEqual([]);
+  });
+
+  it("keeps inline messages intact in project-chat.json if migration cannot write per-session files", () => {
+    const dataDir = tempDir();
+    // Block creation of project-chat-messages/ by placing a regular file at that path.
+    writeFileSync(join(dataDir, "project-chat-messages"), "blocker", "utf8");
+    const legacy = {
+      alpha: {
+        provider: "claude",
+        model: "claude:claude-opus-5-5",
+        sessionId: "sid-1",
+        messages: [{ id: "u1", role: "user", text: "Do not lose me" }],
+      },
+    };
+    writeFileSync(join(dataDir, "project-chat.json"), JSON.stringify(legacy), "utf8");
+
+    const logs: string[] = [];
+    const store = new ProjectChatStore(dataDir, { log: (m) => logs.push(m) });
+    store.load();
+
+    // Still readable in memory and untouched on disk (inline messages preserved).
+    expect(store.getMessages("alpha").map((m) => m.text)).toEqual(["Do not lose me"]);
+    const onDisk = JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, { messages?: unknown[] }>;
+    expect(onDisk.alpha?.messages).toHaveLength(1);
+    expect(logs.some((line) => line.includes("partial transcript migration"))).toBe(true);
+  });
+
+  it("isolates per-session writes and deletes transcript files on close", () => {
+    const dataDir = tempDir();
+    const store = new ProjectChatStore(dataDir);
+    const index = store.load();
+    index.set("alpha\u0000s1", {
+      provider: "claude",
+      model: "claude:claude-opus-5-5",
+      sessionId: "sid-1",
+      project: "alpha",
+      session: "s1",
+      messageCount: 0,
+      lastAssistantMessageId: null,
+    });
+    index.set("alpha\u0000s2", {
+      provider: "claude",
+      model: "claude:claude-opus-5-5",
+      sessionId: "sid-2",
+      project: "alpha",
+      session: "s2",
+      messageCount: 0,
+      lastAssistantMessageId: null,
+    });
+
+    expect(store.saveMessages("alpha\u0000s1", [{ id: "m1", role: "user", text: "Session 1" }])).toBe(true);
+    expect(store.saveMessages("alpha\u0000s2", [{ id: "m2", role: "user", text: "Session 2" }])).toBe(true);
+    expect(store.saveIndex()).toBe(true);
+
+    const s1Path = store.transcriptPath("alpha\u0000s1");
+    const s2Path = store.transcriptPath("alpha\u0000s2");
+    expect(existsSync(s1Path)).toBe(true);
+    expect(existsSync(s2Path)).toBe(true);
+    const s2Before = statSync(s2Path).mtimeMs;
+
+    // Updating s1 only writes s1's file, leaving s2 untouched.
+    expect(store.saveMessages("alpha\u0000s1", [
+      { id: "m1", role: "user", text: "Session 1" },
+      { id: "a1", role: "assistant", text: "Reply 1" },
+    ])).toBe(true);
+    expect(store.saveIndex()).toBe(true);
+    expect(statSync(s2Path).mtimeMs).toBe(s2Before);
+    expect(JSON.parse(readFileSync(s1Path, "utf8"))).toHaveLength(2);
+
+    // Deleting s1 removes its index row AND its transcript file, leaving s2 intact.
+    expect(store.deleteSession("alpha\u0000s1")).toBe(true);
+    expect(existsSync(s1Path)).toBe(false);
+    expect(existsSync(s2Path)).toBe(true);
+    expect(readdirSync(store.transcriptsDir)).toHaveLength(1);
+
+    // Deleting a session with no transcript file ignores ENOENT cleanly.
+    index.set("alpha\u0000s3", {
+      provider: "claude",
+      model: "claude:claude-opus-5-5",
+      sessionId: "",
+      project: "alpha",
+      session: "s3",
+      messageCount: 0,
+      lastAssistantMessageId: null,
+    });
+    expect(store.deleteSession("alpha\u0000s3")).toBe(true);
+  });
+
+  it("scales past the old 32 MiB global cap across multiple sessions without failing", () => {
+    const dataDir = tempDir();
+    const store = new ProjectChatStore(dataDir);
+    const index = store.load();
+
+    // 7 sessions x ~6 MiB each = ~42 MiB total (> old 32 MiB global ceiling).
+    const chunk = "a".repeat(60 * 1024); // 60 KiB per message
+    const sessionCount = 7;
+    let totalBytes = 0;
+    for (let s = 0; s < sessionCount; s++) {
+      const key = `proj\u0000task-${s}`;
+      index.set(key, {
+        provider: "claude",
+        model: "claude:claude-opus-5-5",
+        sessionId: `sid-${s}`,
+        project: "proj",
+        session: `task-${s}`,
+        title: `Task ${s}`,
+        messageCount: 0,
+        lastAssistantMessageId: null,
+      });
+      const messages: PersistedMessage[] = Array.from({ length: 100 }, (_, i) => ({
+        id: `m-${s}-${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: chunk,
+      }));
+      expect(store.saveMessages(key, messages)).toBe(true);
+      totalBytes += statSync(store.transcriptPath(key)).size;
+    }
+    expect(store.saveIndex()).toBe(true);
+
+    // Combined transcripts exceed 32 MiB, while project-chat.json index stays tiny.
+    expect(totalBytes).toBeGreaterThan(36 * 1024 * 1024);
+    expect(statSync(store.indexPath).size).toBeLessThan(16 * 1024);
+
+    // Reload from disk and verify every session's metadata and transcript are intact.
+    const reloaded = new ProjectChatStore(dataDir);
+    const reloadedIndex = reloaded.load();
+    expect(reloadedIndex.size).toBe(sessionCount);
+    expect(reloadedIndex.get("proj\u0000task-6")?.messageCount).toBe(100);
+    expect(reloadedIndex.get("proj\u0000task-6")?.lastAssistantMessageId).toBe("m-6-99");
+    expect(reloaded.getMessages("proj\u0000task-6")).toHaveLength(100);
+    expect(reloaded.getMessages("proj\u0000task-0")[0]?.text.length).toBe(60 * 1024);
+  });
+
+  it("evicts oldest persisted images within a session when exceeding per-session image budget", () => {
+    const dataDir = tempDir();
+    const store = new ProjectChatStore(dataDir, {
+      maxSessionImageBytes: 20_000,
+      maxSessionTranscriptBytes: 40_000,
+    });
+    const index = store.load();
+    index.set("alpha", {
+      provider: "claude",
+      model: "claude:claude-opus-5-5",
+      sessionId: "sid-a",
+      messageCount: 0,
+      lastAssistantMessageId: null,
+    });
+    const bigBase64 = "A".repeat(12_000);
+    const messages: PersistedMessage[] = [
+      {
+        id: "u1",
+        role: "user",
+        text: "older image caption",
+        imageOrder: store.nextImageOrder(),
+        images: [{ name: "old.png", mediaType: "image/png", base64: bigBase64 }],
+      },
+      {
+        id: "u2",
+        role: "user",
+        text: "newer image caption",
+        imageOrder: store.nextImageOrder(),
+        images: [{ name: "new.png", mediaType: "image/png", base64: bigBase64 }],
+      },
+    ];
+    expect(store.saveMessages("alpha", messages)).toBe(true);
+    const reloaded = new ProjectChatStore(dataDir);
+    const loaded = reloaded.getMessages("alpha");
+    expect(loaded[0]?.text).toBe("older image caption");
+    expect(loaded[0]?.images).toBeUndefined();
+    expect(loaded[1]?.text).toBe("newer image caption");
+    expect(loaded[1]?.images?.[0]?.name).toBe("new.png");
+  });
+});
+
+describe("compactLandedMessages", () => {
+  it("trims oversized tool outputs while preserving user/assistant messages, notices, and tool metadata", () => {
+    const hugeToolOutput = "line-of-output\n".repeat(1000); // ~15 KB
+    const longAssistantReply = "Detailed explanation. ".repeat(300); // ~6.6 KB
+    const shortToolOutput = "ok (12ms)";
+    const messages: PersistedMessage[] = [
+      { id: "u1", role: "user", text: "Run the full test suite and summarize." },
+      { id: "t1", role: "tool", title: "Bash: pnpm gate", status: "completed", text: hugeToolOutput },
+      { id: "t2", role: "tool", title: "Read: config.ts", status: "completed", text: shortToolOutput },
+      { id: "a1", role: "assistant", text: longAssistantReply, model: "claude:claude-opus-5-5" },
+      { id: "n1", role: "notice", text: "Committed 3 files." },
+    ];
+
+    const compacted = compactLandedMessages(messages);
+
+    // User, assistant, and notice messages are 100% untouched (even multi-KB assistant replies).
+    expect(compacted[0]).toEqual(messages[0]);
+    expect(compacted[3]).toEqual(messages[3]);
+    expect(compacted[4]).toEqual(messages[4]);
+
+    // Short tool output is untouched.
+    expect(compacted[2]).toEqual(messages[2]);
+
+    // Oversized tool output is capped to <= MAX_ARCHIVED_TOOL_TEXT with archive suffix, keeping title/status intact.
+    expect(compacted[1]?.id).toBe("t1");
+    expect(compacted[1]?.role).toBe("tool");
+    expect(compacted[1]?.title).toBe("Bash: pnpm gate");
+    expect(compacted[1]?.status).toBe("completed");
+    expect(compacted[1]!.text.length).toBeLessThanOrEqual(MAX_ARCHIVED_TOOL_TEXT);
+    expect(compacted[1]!.text.endsWith(ARCHIVE_TRIM_SUFFIX)).toBe(true);
+
+    // Idempotent when applied a second time.
+    expect(compactLandedMessages(compacted)).toEqual(compacted);
+  });
+});

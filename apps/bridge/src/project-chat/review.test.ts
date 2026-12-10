@@ -1,0 +1,3869 @@
+import { spawn, execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
+import type { TaskReviewStreamEvent } from "../../../../shared/contracts/review.js";
+import { createAccountBindingRegistry } from "../account-auth.js";
+import { AccountStore, DurableAccountManager } from "../account-store.js";
+import { ModelsCatalog } from "../models-catalog.js";
+import { ProfilesStore } from "../profiles.js";
+import { PostMergeDeploy } from "../post-merge-deploy.js";
+import { ReviewSettingsStore } from "../review-settings.js";
+import { createBridgeServer } from "../server.js";
+import { UsageRosterService } from "../usage/roster.js";
+import type { GitRunner } from "../sessions/worktree.js";
+import type { ChatSpawnFn, ChatSpawnRequest } from "./cli-drivers.js";
+import {
+  assessSuggestedEffort,
+  buildReviewPrompt,
+  DEEP_REVIEW_LINE_THRESHOLD,
+  detectTestTampering,
+  detectUiHarnessCommand,
+  extractReviewVerdictBlock,
+  formatReviewPrComment,
+  gatherReviewDiffContext,
+  hasUiFilesTouched,
+  isFallbackEligibleReviewError,
+  isMutatingPermissionRequest,
+  isUiFilePath,
+  isValidReviewEffort,
+  MAX_LATEST_ASSISTANT_REPLY_CHARS,
+  MAX_REPO_REVIEW_RULES_BYTES,
+  MAX_REVIEW_NITS,
+  MAX_TAMPER_DIFF_CHARS,
+  normalizeDiffForFingerprint,
+  parseNumstatChangedLines,
+  parseReviewVerdictBlock,
+  readFullDiffForTamperCheck,
+  readRepoReviewRules,
+  REVIEWS_DIR_NAME,
+  reviewFileName,
+  TaskReviewRunner,
+  type TaskReviewInfo,
+} from "./review.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "meridian-review-test-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("UI-file diff detection", () => {
+  it("detects frontend paths and extensions", () => {
+    expect(isUiFilePath("apps/ui/src/settings/ReviewSettings.tsx")).toBe(true);
+    expect(isUiFilePath("src/components/Button.ts")).toBe(true);
+    expect(isUiFilePath("web/index.js")).toBe(true);
+    expect(isUiFilePath("packages/app/styles.scss")).toBe(true);
+    expect(isUiFilePath("pages/Home.vue")).toBe(true);
+    expect(isUiFilePath("src/Widget.svelte")).toBe(true);
+    expect(isUiFilePath("public/index.html")).toBe(true);
+  });
+
+  it("ignores backend-only paths", () => {
+    expect(isUiFilePath("apps/bridge/src/server.ts")).toBe(false);
+    expect(isUiFilePath("apps/runtime/src/main.rs")).toBe(false);
+    expect(isUiFilePath("shared/contracts/review.d.ts")).toBe(false);
+    expect(isUiFilePath("README.md")).toBe(false);
+  });
+
+  it("checks whether any file in a diff touches UI", () => {
+    expect(hasUiFilesTouched(["apps/bridge/src/server.ts", "README.md"])).toBe(false);
+    expect(hasUiFilesTouched(["apps/bridge/src/server.ts", "apps/ui/src/App.tsx"])).toBe(true);
+  });
+});
+
+describe("gatherReviewDiffContext", () => {
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" }).trim();
+
+  it("reviews only the changes since an earlier review, and the whole task after a merge or rebase", async () => {
+    const dir = makeTempDir();
+    git(dir, "init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "base");
+    git(dir, "checkout", "-q", "-b", "task/x");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    git(dir, "commit", "-q", "-am", "first");
+    const reviewed = git(dir, "rev-parse", "HEAD");
+    const earlier = { commitSha: reviewed, verdict: "changes_requested" as const, findings: [] };
+
+    const first = await gatherReviewDiffContext(dir, "main", undefined);
+    expect(first.previous).toBeUndefined();
+    expect(first.diff).toContain("+two");
+
+    // Nothing new since the earlier review: a second look at the same commit is a whole review.
+    expect((await gatherReviewDiffContext(dir, "main", earlier)).previous).toBeUndefined();
+
+    writeFileSync(join(dir, "b.txt"), "fix\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "fix");
+    const second = await gatherReviewDiffContext(dir, "main", earlier);
+    expect(second.previous?.commitSha).toBe(reviewed);
+    expect(second.previous?.diff).toContain("+fix");
+    expect(second.previous?.diff).not.toContain("+two");
+    expect(second.diff).toBeUndefined();
+
+    // A merge from the base brings in work that is not this task's: review the whole task again.
+    git(dir, "checkout", "-q", "main");
+    writeFileSync(join(dir, "c.txt"), "other\n");
+    git(dir, "add", "."); git(dir, "commit", "-q", "-m", "other work");
+    git(dir, "checkout", "-q", "task/x");
+    git(dir, "merge", "-q", "--no-ff", "-m", "sync", "main");
+    const merged = await gatherReviewDiffContext(dir, "main", earlier);
+    expect(merged.previous).toBeUndefined();
+    expect(merged.diff).toContain("+fix");
+    expect(merged.diff).not.toContain("+other");
+
+    // A commit that is no longer in the branch's history (rebased away) also means a whole review.
+    const gone = { ...earlier, commitSha: "0123456789abcdef0123456789abcdef01234567" };
+    expect((await gatherReviewDiffContext(dir, "main", gone)).previous).toBeUndefined();
+  });
+
+  it("finds a project's review:ui script", () => {
+    const dir = makeTempDir();
+    expect(detectUiHarnessCommand(dir)).toBeUndefined();
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "review:ui": "node tools/review-ui.mjs" } }));
+    expect(detectUiHarnessCommand(dir)).toBe("npm run review:ui");
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "");
+    expect(detectUiHarnessCommand(dir)).toBe("pnpm run review:ui");
+  });
+
+  it("excludes lockfiles and minified assets from the 120k preloaded diff budget while keeping them in --stat and noting them in the prompt", async () => {
+    const dir = makeTempDir();
+    git(dir, "init", "-q", "-b", "main");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "apps", "ui"), { recursive: true });
+    mkdirSync(join(dir, "dist"), { recursive: true });
+    writeFileSync(join(dir, "src", "app.ts"), "export const v = 1;\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "base");
+
+    git(dir, "checkout", "-q", "-b", "task/lockfile-noise");
+    writeFileSync(join(dir, "src", "app.ts"), "export const v = 2;\n");
+    // Oversized lockfile (>130k) plus nested lockfiles and minified assets
+    writeFileSync(join(dir, "pnpm-lock.yaml"), `${"pkg-entry: 1.0.0\n".repeat(8500)}`);
+    writeFileSync(join(dir, "apps", "ui", "package-lock.json"), `{"lockfileVersion": 3}\n`);
+    writeFileSync(join(dir, "yarn.lock"), `# yarn lockfile v1\n`);
+    writeFileSync(join(dir, "Cargo.lock"), `# cargo lock\n`);
+    writeFileSync(join(dir, "dist", "bundle.min.js"), `var a=1;\n`);
+    writeFileSync(join(dir, "dist", "styles.min.css"), `.a{color:red}\n`);
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "code plus lockfiles");
+
+    const ctx = await gatherReviewDiffContext(dir, "main", undefined);
+    expect(ctx.diffStat).toContain("pnpm-lock.yaml");
+    expect(ctx.diffStat).toContain("src/app.ts");
+    expect(ctx.excludedDiffFiles).toEqual(expect.arrayContaining([
+      "pnpm-lock.yaml",
+      "apps/ui/package-lock.json",
+      "yarn.lock",
+      "Cargo.lock",
+      "dist/bundle.min.js",
+      "dist/styles.min.css",
+    ]));
+    expect(ctx.diff).toBeDefined();
+    expect(ctx.diff).toContain("export const v = 2;");
+    expect(ctx.diff).not.toContain("pkg-entry: 1.0.0");
+    expect(ctx.diff).not.toContain("lockfileVersion");
+    expect(ctx.diff).not.toContain("var a=1;");
+    expect(ctx.diff).not.toContain(".a{color:red}");
+
+    const prompt = buildReviewPrompt({
+      ...ctx,
+      baseRef: "main",
+      branch: "task/lockfile-noise",
+      title: "Update deps and code",
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(prompt).toContain("Lockfiles and minified assets were excluded from the preloaded diff");
+    expect(prompt).toContain("`pnpm-lock.yaml`");
+    expect(prompt).toContain("### Diff");
+    expect(prompt).toContain("export const v = 2;");
+
+    // Incremental re-review also excludes lockfile noise from the 120k budget
+    const reviewed = git(dir, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "src", "app.ts"), "export const v = 3;\n");
+    writeFileSync(join(dir, "Cargo.lock"), `${"crate = \"1.0.0\"\n".repeat(9000)}`);
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "incremental fix plus cargo lock");
+
+    const inc = await gatherReviewDiffContext(dir, "main", {
+      commitSha: reviewed,
+      verdict: "changes_requested",
+      findings: [],
+    });
+    expect(inc.previous?.diffStat).toContain("Cargo.lock");
+    expect(inc.previous?.excludedDiffFiles).toEqual(["Cargo.lock"]);
+    expect(inc.previous?.diff).toContain("export const v = 3;");
+    expect(inc.previous?.diff).not.toContain("crate = \"1.0.0\"");
+
+    const incPrompt = buildReviewPrompt({
+      ...inc,
+      baseRef: "main",
+      branch: "task/lockfile-noise",
+      title: "Update deps and code",
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(incPrompt).toContain("Lockfiles and minified assets were excluded from the preloaded diff (`Cargo.lock`)");
+    expect(incPrompt).toContain("export const v = 3;");
+  });
+});
+
+describe("buildReviewPrompt", () => {
+  it("instructs strict headless Playwright mode when uiVerifyMode is headless", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/ui-fix",
+      title: "Fix review modal",
+      verifyUi: true,
+      uiVerifyMode: "headless",
+      screenshotDir: "/tmp/meridian-review-1",
+      instructions: "",
+    });
+    expect(prompt).toContain("chromium.launch({ headless: true })");
+    expect(prompt).toContain("--headed");
+    expect(prompt).not.toContain("chromium.launch({ headless: false })");
+    expect(prompt).toContain("try/finally");
+  });
+
+  it("instructs headed/visible Playwright mode when uiVerifyMode is visible or omitted", () => {
+    const visiblePrompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/ui-fix",
+      title: "Fix review modal",
+      verifyUi: true,
+      uiVerifyMode: "visible",
+      screenshotDir: "/tmp/meridian-review-2",
+      instructions: "",
+    });
+    expect(visiblePrompt).toContain("chromium.launch({ headless: false })");
+    expect(visiblePrompt).not.toContain("chromium.launch({ headless: true })");
+    expect(visiblePrompt).toContain("try/finally");
+
+    const defaultPrompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/ui-fix",
+      title: "Fix review modal",
+      verifyUi: true,
+      screenshotDir: "/tmp/meridian-review-3",
+      instructions: "",
+    });
+    expect(defaultPrompt).toContain("chromium.launch({ headless: false })");
+  });
+
+  it("puts the task diff in the prompt and scopes test runs", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      instructions: "",
+      diffStat: " src/a.ts | 2 +-",
+      diff: "diff --git a/src/a.ts b/src/a.ts\n-old\n+new with ``` fence",
+    });
+    expect(prompt).toContain("is included below: do not fetch it again");
+    expect(prompt).toContain("+new with ``` fence\n````");
+    expect(prompt).toContain("do not run whole-repository test suites");
+    expect(prompt).not.toContain("Re-review scope");
+  });
+
+  it("falls back to reading the diff by command when it is too large to include", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/big",
+      title: "Big change",
+      verifyUi: false,
+      instructions: "",
+      diffStat: " 400 files changed",
+    });
+    expect(prompt).toContain("Inspect `git diff origin/main...HEAD` file by file");
+    expect(prompt).not.toContain("### Diff");
+  });
+
+  it("gives a re-review the earlier findings and only the changes since", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      instructions: "",
+      previous: {
+        commitSha: "abcdef1234567890",
+        verdict: "changes_requested",
+        findings: [{ severity: "blocker", title: "Drops the token", detail: "The header is lost on retry.", file: "src/a.ts", line: 7 }],
+        diffStat: " src/a.ts | 4 ++--",
+        diff: "diff --git a/src/a.ts b/src/a.ts\n+keeps the token",
+      },
+    });
+    expect(prompt).toContain("### Re-review scope");
+    expect(prompt).toContain("up to commit `abcdef1` (verdict: changes_requested)");
+    expect(prompt).toContain("1. [blocker] (src/a.ts:7) Drops the token: The header is lost on retry.");
+    expect(prompt).toContain("+keeps the token");
+    expect(prompt).toContain("approve only when no blocker or warning is left open");
+    expect(prompt).not.toContain("### Changed files");
+  });
+
+  it("gives the reviewer the task's requests as requirements to verify, and rules for what to report", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      requests: ["Keep the token on a retry.\nDo not change the timeout.", "  ", "Also log\nthe retry count. " + "x".repeat(900)],
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(prompt).toContain("### What the task was asked to do");
+    expect(prompt).toContain("Keep the token on a retry.\nDo not change the timeout.");
+    expect(prompt).toContain("is not evidence that the code does it");
+    expect(prompt).toContain("1. Also log the retry count. x");
+    expect(prompt).toContain("[cut]");
+    expect(prompt).toContain("### What to report");
+    expect(prompt).toContain("Prefer no finding to a doubtful one");
+    expect(prompt).toContain("the input or sequence of steps that triggers it");
+    expect(prompt).toContain("Report at most 3");
+    expect(prompt.indexOf("### What the task was asked to do")).toBeLessThan(prompt.indexOf("### What to report"));
+
+    const bare = buildReviewPrompt({ baseRef: "origin/main", branch: "b", title: "t", requests: [" "], verifyUi: false, instructions: "" });
+    expect(bare).not.toContain("### What the task was asked to do");
+    expect(bare).toContain("### What to report");
+  });
+
+  it("includes the task's latest assistant reply (head and tail when truncated) and instructs not to loop on superseded or deferred items", () => {
+    const longReply =
+      "Opening context: main intentionally deleted legacyAuth in commit abc1234. " +
+      "y".repeat(MAX_LATEST_ASSISTANT_REPLY_CHARS + 300) +
+      " Final conclusion: waiting on user decision about fallback behavior.";
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/auth-fix",
+      title: "Fix auth",
+      requests: ["Keep legacyAuth fallback."],
+      latestAssistantReply: longReply,
+      previous: {
+        commitSha: "abcdef1234567890",
+        verdict: "changes_requested",
+        findings: [{ severity: "blocker", title: "Missing legacyAuth", detail: "Original prompt asked for legacyAuth.", file: "src/auth.ts", line: 12 }],
+        diffStat: " src/auth.ts | 2 +-",
+        diff: "diff --git a/src/auth.ts b/src/auth.ts\n+const ok = true;",
+      },
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(prompt).toContain("### Latest coder reply");
+    expect(prompt).toContain("Opening context: main intentionally deleted legacyAuth in commit abc1234.");
+    expect(prompt).toContain("Final conclusion: waiting on user decision about fallback behavior.");
+    expect(prompt).toContain("[cut]");
+    expect(prompt).toContain("superseded by newer commits already merged into the base branch");
+    expect(prompt).toContain("explicitly deferred to the user");
+    expect(prompt).toContain("superseded by newer commits already merged on `origin/main`, or explicitly deferred to the user in the coder's latest reply");
+    expect(prompt.indexOf("### Latest coder reply")).toBeGreaterThan(prompt.indexOf("### What the task was asked to do"));
+    expect(prompt.indexOf("### Latest coder reply")).toBeLessThan(prompt.indexOf("### What to report"));
+
+    const withoutReply = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/auth-fix",
+      title: "Fix auth",
+      latestAssistantReply: "   ",
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(withoutReply).not.toContain("### Latest coder reply");
+  });
+
+  it("runs the project's own UI harness when it ships one, and caps improvised scripts when it does not", () => {
+    const withHarness = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/ui-fix",
+      title: "Fix review modal",
+      verifyUi: true,
+      uiVerifyMode: "headless",
+      screenshotDir: "/tmp/meridian-review-5",
+      instructions: "",
+      uiHarnessCommand: "pnpm run review:ui",
+    });
+    expect(withHarness).toContain("Run `pnpm run review:ui`");
+    expect(withHarness).toContain("MERIDIAN_REVIEW_SCREENSHOT_DIR=/tmp/meridian-review-5");
+    expect(withHarness).toContain("MERIDIAN_REVIEW_HEADLESS=1");
+    expect(withHarness).not.toContain("chromium.launch");
+
+    const improvised = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/ui-fix",
+      title: "Fix review modal",
+      verifyUi: true,
+      screenshotDir: "/tmp/meridian-review-6",
+      instructions: "",
+    });
+    expect(improvised).toContain("at most 2 more times");
+    expect(improvised).toContain("report `uiVerified: false`");
+  });
+
+  it("omits Playwright instructions when verifyUi is false", () => {
+    const prompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      uiVerifyMode: "headless",
+      screenshotDir: "/tmp/meridian-review-4",
+      instructions: "",
+    });
+    expect(prompt).not.toContain("Live UI Verification (Playwright)");
+    expect(prompt).not.toContain("chromium.launch");
+  });
+
+  it("appends Repository Review Rules alongside Custom Review Instructions only when non-empty", () => {
+    const withoutRepoRules = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      instructions: "Always check error handling.",
+    });
+    expect(withoutRepoRules).toContain("### Custom Review Instructions\nAlways check error handling.");
+    expect(withoutRepoRules).not.toContain("### Repository Review Rules");
+
+    const blankRepoRules = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      instructions: "Always check error handling.",
+      repoReviewRules: "   \n\t  ",
+    });
+    expect(blankRepoRules).not.toContain("### Repository Review Rules");
+
+    const withBoth = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/api-fix",
+      title: "Fix bridge route",
+      verifyUi: false,
+      instructions: "Global check: verify edge cases.",
+      repoReviewRules: "  - Never mutate shared state.\n- Use strict types.  ",
+    });
+    expect(withBoth).toContain("### Custom Review Instructions\nGlobal check: verify edge cases.");
+    expect(withBoth).toContain("### Repository Review Rules\n- Never mutate shared state.\n- Use strict types.");
+    expect(withBoth.indexOf("### Custom Review Instructions")).toBeLessThan(withBoth.indexOf("### Repository Review Rules"));
+    expect(withBoth.indexOf("### Repository Review Rules")).toBeLessThan(withBoth.indexOf("### Required Final Output"));
+  });
+});
+
+describe("readRepoReviewRules", () => {
+  it("returns undefined when .meridian/review-rules.md is missing, empty, or not a regular file", () => {
+    const dir = makeTempDir();
+    expect(readRepoReviewRules(dir)).toBeUndefined();
+
+    mkdirSync(join(dir, ".meridian"), { recursive: true });
+    writeFileSync(join(dir, ".meridian", "review-rules.md"), "   \n\t\r\n", "utf8");
+    expect(readRepoReviewRules(dir)).toBeUndefined();
+
+    rmSync(join(dir, ".meridian", "review-rules.md"));
+    mkdirSync(join(dir, ".meridian", "review-rules.md"));
+    expect(readRepoReviewRules(dir)).toBeUndefined();
+  });
+
+  it("reads and trims .meridian/review-rules.md when present", () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, ".meridian"), { recursive: true });
+    writeFileSync(
+      join(dir, ".meridian", "review-rules.md"),
+      "\uFEFF\n- Flag any unauthenticated route.\n- Check Windows path handling.\n",
+      "utf8",
+    );
+    expect(readRepoReviewRules(dir)).toBe("- Flag any unauthenticated route.\n- Check Windows path handling.");
+  });
+
+  it("safely bounds oversized files at 16 KiB without corrupting trailing UTF-8 sequences", () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, ".meridian"), { recursive: true });
+    // Put a 4-byte emoji right across the 16 KiB boundary (16382 ASCII bytes + 4-byte emoji + tail)
+    const content = "a".repeat(MAX_REPO_REVIEW_RULES_BYTES - 2) + "🚀" + "tail-beyond-limit";
+    writeFileSync(join(dir, ".meridian", "review-rules.md"), content, "utf8");
+
+    const loaded = readRepoReviewRules(dir);
+    expect(loaded).toBeDefined();
+    expect(Buffer.byteLength(loaded!, "utf8")).toBeLessThanOrEqual(MAX_REPO_REVIEW_RULES_BYTES);
+    expect(loaded).toBe("a".repeat(MAX_REPO_REVIEW_RULES_BYTES - 2));
+    expect(loaded).not.toContain("\uFFFD");
+    expect(loaded).not.toContain("tail-beyond-limit");
+  });
+
+  it("injects .meridian/review-rules.md into the live review prompt alongside global instructions", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-repo-rules-");
+    const captureScript = join(dataDir, "capture-prompt-cli.mjs");
+    const capturedPromptPath = join(dataDir, "captured-prompt.txt");
+    writeFileSync(
+      captureScript,
+      `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const content = msg.message?.content;
+  const text = typeof content === "string" ? content : (content.find((b) => b.type === "text")?.text ?? "");
+  writeFileSync(process.env.CAPTURE_PATH, text, "utf8");
+  writeLine({ type: "system", subtype: "init", session_id: "rules-sess", cwd: process.cwd() });
+  const reply = "Done.\\n\`\`\`meridian-review\\n" + JSON.stringify({ verdict: "approve", summary: "OK", findings: [] }) + "\\n\`\`\`";
+  writeLine({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: reply }] } });
+  writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rules-sess" });
+});
+`,
+      "utf8",
+    );
+
+    mkdirSync(join(taskDir, ".meridian"), { recursive: true });
+    writeFileSync(
+      join(taskDir, ".meridian", "review-rules.md"),
+      "Always verify SQL parameterization.",
+      "utf8",
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "Global rule: check error paths.",
+    });
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/repo-rules",
+      base: "base123",
+      title: "Repo rules task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/db.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () =>
+        spawn(process.execPath, [captureScript], {
+          cwd: taskDir,
+          env: { ...process.env, CAPTURE_PATH: capturedPromptPath },
+          stdio: ["pipe", "pipe", "pipe"],
+        }),
+      git,
+    });
+
+    await runner.start("proj", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-1");
+      if (snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const prompt = readFileSync(capturedPromptPath, "utf8");
+    expect(prompt).toContain("### Custom Review Instructions\nGlobal rule: check error paths.");
+    expect(prompt).toContain("### Repository Review Rules\nAlways verify SQL parameterization.");
+
+    // Removing the file omits the section on the next run without failing.
+    rmSync(join(taskDir, ".meridian", "review-rules.md"));
+    await runner.start("proj", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-1");
+      if (snap.history.length >= 2 && snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const secondPrompt = readFileSync(capturedPromptPath, "utf8");
+    expect(secondPrompt).toContain("### Custom Review Instructions\nGlobal rule: check error paths.");
+    expect(secondPrompt).not.toContain("### Repository Review Rules");
+
+    await runner.dispose();
+  });
+});
+
+describe("parseReviewVerdictBlock", () => {
+  it("parses a valid meridian-review fenced JSON block", () => {
+    const text = [
+      "I checked the diff and ran Playwright.",
+      "",
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "changes_requested",
+        summary: "Found one blocking bug in route validation.",
+        findings: [
+          {
+            severity: "blocker",
+            file: "apps/bridge/src/features/review.ts",
+            line: 48,
+            title: "Missing session check",
+            detail: "Reject MAIN_SESSION before calling start().",
+          },
+        ],
+        uiVerified: true,
+        uiChecks: ["Loaded Settings -> Review with zero console errors"],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = parseReviewVerdictBlock(text);
+    expect(parsed).toEqual({
+      verdict: "changes_requested",
+      summary: "Found one blocking bug in route validation.",
+      findings: [
+        {
+          severity: "blocker",
+          file: "apps/bridge/src/features/review.ts",
+          line: 48,
+          title: "Missing session check",
+          detail: "Reject MAIN_SESSION before calling start().",
+        },
+      ],
+      uiVerified: true,
+      uiChecks: ["Loaded Settings -> Review with zero console errors"],
+    });
+  });
+
+  it("falls back to verdict=comment when the block is omitted", () => {
+    const parsed = parseReviewVerdictBlock("Looks good overall, no issues found.");
+    expect(parsed).toEqual({
+      verdict: "comment",
+      summary: "Looks good overall, no issues found.",
+      findings: [],
+    });
+  });
+
+  it("falls back to verdict=comment when the fenced JSON is malformed", () => {
+    const raw = "Notes:\n```meridian-review\n{broken json\n```";
+    const parsed = parseReviewVerdictBlock(raw);
+    expect(parsed).toEqual({
+      verdict: "comment",
+      summary: raw,
+      findings: [],
+    });
+  });
+
+  it("caps nit findings at MAX_REVIEW_NITS and enforces verdict consistency in extractReviewVerdictBlock", () => {
+    // 1. Caps nits at MAX_REVIEW_NITS (3) while keeping blockers and warnings, and downgrades approve -> changes_requested
+    const withActionableAndManyNits = [
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "approve",
+        summary: "Looks good with minor issues.",
+        findings: [
+          { severity: "nit", title: "Nit 1", detail: "Detail 1" },
+          { severity: "blocker", title: "Real bug", detail: "Crashes on null." },
+          { severity: "nit", title: "Nit 2", detail: "Detail 2" },
+          { severity: "warning", title: "Edge case", detail: "Unchecked empty array." },
+          { severity: "nit", title: "Nit 3", detail: "Detail 3" },
+          { severity: "nit", title: "Nit 4", detail: "Detail 4" },
+          { severity: "nit", title: "Nit 5", detail: "Detail 5" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const parsed1 = extractReviewVerdictBlock(withActionableAndManyNits);
+    expect(parsed1?.verdict).toBe("changes_requested");
+    expect(parsed1?.findings.filter((f) => f.severity === "nit")).toHaveLength(MAX_REVIEW_NITS);
+    expect(parsed1?.findings.map((f) => f.title)).toEqual([
+      "Nit 1",
+      "Real bug",
+      "Nit 2",
+      "Edge case",
+      "Nit 3",
+    ]);
+
+    // 2. Downgrades approve -> changes_requested when only a warning is present
+    const approveWithWarning = [
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "approve",
+        summary: "Mostly good.",
+        findings: [{ severity: "warning", title: "Missing guard", detail: "Check bounds." }],
+      }),
+      "```",
+    ].join("\n");
+    expect(extractReviewVerdictBlock(approveWithWarning)?.verdict).toBe("changes_requested");
+
+    // 3. Preserves approve when only nits are present (still capping nits at 3)
+    const approveWithOnlyNits = [
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "approve",
+        summary: "Clean change.",
+        findings: [
+          { severity: "nit", title: "N1", detail: "d1" },
+          { severity: "nit", title: "N2", detail: "d2" },
+          { severity: "nit", title: "N3", detail: "d3" },
+          { severity: "nit", title: "N4", detail: "d4" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const parsed3 = extractReviewVerdictBlock(approveWithOnlyNits);
+    expect(parsed3?.verdict).toBe("approve");
+    expect(parsed3?.findings).toHaveLength(MAX_REVIEW_NITS);
+
+    // 4. Leaves comment verdict alone even when blockers/warnings are present (incomplete review)
+    const commentWithBlocker = [
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "comment",
+        summary: "Could not finish reviewing all files.",
+        findings: [{ severity: "blocker", title: "Broken auth", detail: "Token ignored." }],
+      }),
+      "```",
+    ].join("\n");
+    expect(extractReviewVerdictBlock(commentWithBlocker)?.verdict).toBe("comment");
+  });
+});
+
+function createFakeReviewCliScript(dir: string): string {
+  const scriptPath = join(dir, "fake-review-cli.mjs");
+  const script = `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const mode = process.env.FAKE_REVIEW_MODE || "approve";
+let timer = null;
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+    writeLine({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+    if (timer) clearTimeout(timer);
+    writeLine({ type: "result", subtype: "success", stop_reason: "interrupted", session_id: "rev-sess" });
+    return;
+  }
+  if (msg.type !== "user") return;
+  const content = msg.message?.content;
+  const text = typeof content === "string" ? content : (content.find((b) => b.type === "text")?.text ?? "");
+  writeLine({ type: "system", subtype: "init", session_id: "rev-sess", cwd: process.cwd() });
+
+  if (mode === "wait") {
+    writeLine({ type: "stream_event", api_message_id: "r1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Reviewing..." } } });
+    timer = setTimeout(() => {
+      writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
+    }, 30_000);
+    return;
+  }
+
+  if (mode === "fail") {
+    writeLine({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Synthetic review failure"], session_id: "rev-sess" });
+    return;
+  }
+
+  // Extract screenshot directory from prompt if present and write a tiny valid PNG.
+  const dirMatch = text.match(/into \`([^\`]+)\`/);
+  if (dirMatch) {
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    writeFileSync(join(dirMatch[1], "01-settings.png"), pngBytes);
+  }
+
+  const reply = [
+    "Reviewed the diff.",
+    "",
+    "\`\`\`meridian-review",
+    JSON.stringify({
+      verdict: "approve",
+      summary: "Clean implementation with passing UI checks.",
+      findings: [],
+      uiVerified: Boolean(dirMatch),
+      uiChecks: dirMatch ? ["Checked rendered Settings -> Review"] : [],
+    }),
+    "\`\`\`",
+  ].join("\\n");
+  writeLine({ type: "assistant", message: { id: "rev-msg-1", content: [{ type: "text", text: reply }] } });
+  writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
+});
+`;
+  writeFileSync(scriptPath, script, "utf8");
+  return scriptPath;
+}
+
+describe("TaskReviewRunner lifecycle", () => {
+  it("runs a review, captures screenshots, detects dirty worktree, streams NDJSON, and enforces 409 guards", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-copy-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6", "codex:gpt-5.4"],
+      excludeAuthorProvider: true,
+      verifyUiByDefault: true,
+      instructions: "Verify layout.",
+    });
+
+    let taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/demo-1234",
+      base: "base123",
+      title: "Demo UI task",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    let commitCount = 0;
+    let dirtyOutput = "";
+
+    const git: GitRunner = async (args) => {
+      const cmd = args[0];
+      if (cmd === "rev-parse") return { code: 0, stdout: "head999\n", stderr: "" };
+      if (cmd === "rev-list") return { code: 0, stdout: `${commitCount}\n`, stderr: "" };
+      if (cmd === "diff") return { code: 0, stdout: "apps/ui/src/settings/ReviewSettings.tsx\n", stderr: "" };
+      if (cmd === "status") return { code: 0, stdout: dirtyOutput, stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    let fakeMode = "approve";
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_REVIEW_MODE: fakeMode },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (projectKey, sessionId) => (projectKey === "proj" && sessionId === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [
+        { id: "claude:claude-opus-4-6", label: "Claude · Opus" },
+        { id: "codex:gpt-5.4", label: "Codex · GPT-5.4" },
+      ],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    // Guard: no commits -> 409
+    await expect(runner.start("proj", "sess-1")).rejects.toMatchObject({ status: 409 });
+
+    // Guard: task actively running -> 409
+    commitCount = 2;
+    taskState = { ...taskState, running: true };
+    await expect(runner.start("proj", "sess-1")).rejects.toMatchObject({ status: 409 });
+
+    // Guard: cancel when idle -> 409
+    taskState = { ...taskState, running: false };
+    expect(() => runner.cancel("proj", "sess-1")).toThrow(/No review is currently running/);
+
+    // Attach a fake NDJSON stream before starting
+    const streamOut = new PassThrough();
+    const chunks: string[] = [];
+    streamOut.on("data", (buf) => chunks.push(buf.toString("utf8")));
+    const fakeRes = Object.assign(streamOut, {
+      headersSent: false,
+      writeHead: () => fakeRes,
+      flushHeaders: () => {},
+      socket: { setNoDelay: () => {} },
+    });
+    await runner.stream("proj", "sess-1", fakeRes as never);
+
+    dirtyOutput = " M apps/ui/src/settings/ReviewSettings.tsx\n";
+    const started = await runner.start("proj", "sess-1");
+    expect(started.ok).toBe(true);
+    expect(started.model).toBe("claude:claude-opus-4-6");
+
+    // Wait for completion (including finally block collecting screenshots & dirtyWarning)
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-1");
+      if (snap.latest?.status === "completed" && snap.latest.finishedAt) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const snap = await runner.snapshot("proj", "sess-1");
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.verdict).toBe("approve");
+    expect(snap.latest?.uiVerified).toBe(true);
+    expect(snap.latest?.uiVerifyMode).toBe("visible");
+    expect(snap.latest?.screenshots).toHaveLength(1);
+    expect(snap.latest?.screenshots[0]?.name).toBe("01-settings.png");
+    expect(snap.latest?.dirtyWarning).toContain("uncommitted changes");
+    expect(snap.uiFilesTouched).toBe(true);
+    expect(snap.stale).toBe(false);
+    expect(existsSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000sess-1")))).toBe(true);
+
+    const events = chunks
+      .join("")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as TaskReviewStreamEvent);
+    expect(events[0]?.type).toBe("snapshot");
+    expect(events.some((e) => e.type === "status" && e.status === "completed")).toBe(true);
+
+    // Test cancellation while running + 409 on duplicate start + live latestSummary transitions
+    fakeMode = "wait";
+    dirtyOutput = "";
+    const second = await runner.start("proj", "sess-1");
+    expect(second.ok).toBe(true);
+    expect(runner.latestSummary("proj", "sess-1", "head999")).toMatchObject({
+      id: second.reviewId,
+      status: "running",
+      verdict: null,
+      finishedAt: null,
+    });
+    await expect(runner.start("proj", "sess-1")).rejects.toMatchObject({ status: 409 });
+
+    runner.cancel("proj", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const s = await runner.snapshot("proj", "sess-1");
+      if (s.latest?.id === second.reviewId && s.latest.status === "canceled") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const afterCancel = await runner.snapshot("proj", "sess-1");
+    expect(afterCancel.latest?.status).toBe("canceled");
+    expect(afterCancel.history).toHaveLength(2);
+    expect(runner.latestSummary("proj", "sess-1", "head999")).toMatchObject({
+      id: second.reviewId,
+      status: "canceled",
+    });
+
+    // Test failure transition in latestSummary
+    fakeMode = "fail";
+    const third = await runner.start("proj", "sess-1");
+    expect(third.ok).toBe(true);
+    for (let i = 0; i < 60; i++) {
+      const s = await runner.snapshot("proj", "sess-1");
+      if (s.latest?.id === third.reviewId && s.latest.status === "failed") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(runner.latestSummary("proj", "sess-1", "head999")).toMatchObject({
+      id: third.reviewId,
+      status: "failed",
+    });
+
+    await runner.dispose();
+  });
+
+  it("supports interactive follow-up steering with session resume, verdict revision, dirty check, and fresh-context fallback", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-followup-");
+    const scriptPath = join(dataDir, "fake-followup-cli.mjs");
+    writeFileSync(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const mode = process.env.FAKE_FOLLOWUP_MODE || "initial";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const content = msg.message?.content;
+  const text = typeof content === "string" ? content : (content.find((b) => b.type === "text")?.text ?? "");
+  if (mode === "fail_resume" && process.env.FAKE_RESUME_ID) {
+    writeLine({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Unknown session id"] });
+    return;
+  }
+  writeLine({ type: "system", subtype: "init", session_id: "rev-sess-42", cwd: process.cwd() });
+  if (mode === "initial") {
+    const reply = [
+      "Found one warning.",
+      "",
+      "\`\`\`meridian-review",
+      JSON.stringify({
+        verdict: "changes_requested",
+        summary: "Initial summary with one blocker.",
+        findings: [{ severity: "blocker", file: "src/app.ts", line: 10, title: "Null deref", detail: "Check null." }],
+      }),
+      "\`\`\`",
+    ].join("\\n");
+    writeLine({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: reply }] } });
+  } else if (mode === "qa_only") {
+    writeLine({ type: "assistant", message: { id: "m2", content: [{ type: "text", text: "Because user can be undefined when logged out." }] } });
+  } else if (mode === "revise") {
+    const reply = [
+      "Good catch, the caller already validates it.",
+      "",
+      "\`\`\`meridian-review",
+      JSON.stringify({
+        verdict: "approve",
+        summary: "Revised to approved after clarification.",
+        findings: [],
+      }),
+      "\`\`\`",
+    ].join("\\n");
+    writeLine({ type: "assistant", message: { id: "m3", content: [{ type: "text", text: reply }] } });
+  } else if (mode === "fail_resume") {
+    // Fresh retry without resumeId should carry prior review context in the prompt.
+    const hasContext = text.includes("Prior summary:") && text.includes("Initial summary");
+    writeLine({ type: "assistant", message: { id: "m4", content: [{ type: "text", text: hasContext ? "Answered with prior context." : "Missing context." }] } });
+  }
+  writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess-42" });
+});
+`,
+      "utf8",
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/followup-1",
+      base: "base123",
+      title: "Follow-up task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    let dirtyOutput = "";
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head111\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: dirtyOutput, stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    let mode = "initial";
+    const seenResumeIds: Array<string | undefined> = [];
+    const spawnCli: ChatSpawnFn = (req) => {
+      seenResumeIds.push(req.resumeId);
+      return spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: {
+          ...process.env,
+          FAKE_FOLLOWUP_MODE: mode,
+          ...(req.resumeId ? { FAKE_RESUME_ID: req.resumeId } : {}),
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    const waitCompleted = async (minMessages: number) => {
+      for (let i = 0; i < 60; i++) {
+        const snap = await runner.snapshot("proj", "sess-1");
+        if (snap.latest?.status === "completed" && snap.latest.messages.length >= minMessages) return snap;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return runner.snapshot("proj", "sess-1");
+    };
+
+    const started = await runner.start("proj", "sess-1");
+    const afterInitial = await waitCompleted(1);
+    expect(afterInitial.latest?.verdict).toBe("changes_requested");
+    expect(afterInitial.latest?.cliSessionId).toBe("rev-sess-42");
+
+    // 1. Q&A follow-up resumes CLI session and keeps original verdict intact
+    mode = "qa_only";
+    await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "Why is that a bug?" });
+    const afterQa = await waitCompleted(3);
+    expect(seenResumeIds[1]).toBe("rev-sess-42");
+    expect(afterQa.latest?.verdict).toBe("changes_requested");
+    expect(afterQa.latest?.findings).toHaveLength(1);
+    expect(afterQa.latest?.messages.some((m) => m.role === "user" && m.text === "Why is that a bug?")).toBe(true);
+    expect(afterQa.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("undefined when logged out"))).toBe(true);
+
+    // 2. Resume failure falls back cleanly to a fresh session carrying prior review context
+    mode = "fail_resume";
+    await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "Check again please." });
+    const afterFallback = await waitCompleted(5);
+    expect(afterFallback.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("Answered with prior context."))).toBe(true);
+
+    // 3. Follow-up with revised meridian-review block updates verdict/findings and flags dirty worktree
+    mode = "revise";
+    dirtyOutput = "?? stray.tmp\n";
+    await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "The caller already checks null." });
+    const afterRevise = await waitCompleted(7);
+    expect(afterRevise.latest?.verdict).toBe("approve");
+    expect(afterRevise.latest?.summary).toBe("Revised to approved after clarification.");
+    expect(afterRevise.latest?.findings).toEqual([]);
+    expect(afterRevise.latest?.dirtyWarning).toContain("stray.tmp");
+
+    await runner.dispose();
+  });
+
+  it("computes nextFallbackModel on quota/startup failure and skips already-tried models", async () => {
+    expect(isFallbackEligibleReviewError("429 Too Many Requests: rate limit reached")).toBe(true);
+    expect(isFallbackEligibleReviewError("Insufficient balance or no resource package")).toBe(true);
+    expect(isFallbackEligibleReviewError("spawn claude ENOENT")).toBe(true);
+    expect(isFallbackEligibleReviewError("Unexpected JSON parse failure in reviewer output")).toBe(false);
+    expect(isFallbackEligibleReviewError("")).toBe(false);
+
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-fallback-");
+    const scriptPath = join(dataDir, "fake-quota-cli.mjs");
+    writeFileSync(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const provider = process.env.FAKE_PROVIDER || "claude";
+if (provider !== "claude") {
+  process.stderr.write("Usage limit reached (429)\\n");
+  process.exit(1);
+}
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  writeLine({ type: "result", subtype: "error_during_execution", is_error: true, result: "Usage limit reached (429)" });
+});
+`,
+      "utf8",
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6", "codex:gpt-5.4", "antigravity:gemini-2.5-pro"],
+      excludeAuthorProvider: true,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/fallback-1",
+      base: "base123",
+      title: "Fallback test",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head222\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/index.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const spawnCli: ChatSpawnFn = (req) =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_PROVIDER: req.provider },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [
+        { id: "claude:claude-opus-4-6", label: "Claude · Opus" },
+        { id: "codex:gpt-5.4", label: "Codex · GPT-5.4" },
+        { id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" },
+      ],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    const waitFailed = async (reviewId: string) => {
+      for (let i = 0; i < 60; i++) {
+        const snap = await runner.snapshot("proj", "sess-1");
+        if (snap.latest?.id === reviewId && snap.latest.status === "failed") return snap;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return runner.snapshot("proj", "sess-1");
+    };
+
+    // First attempt auto-picks claude:claude-opus-4-6 and fails with 429 -> skips author provider (codex) -> suggests antigravity
+    const first = await runner.start("proj", "sess-1");
+    expect(first.model).toBe("claude:claude-opus-4-6");
+    const snap1 = await waitFailed(first.reviewId);
+    expect(snap1.latest?.nextFallbackModel).toBe("antigravity:gemini-2.5-pro");
+    expect(snap1.nextFallbackModel).toBe("antigravity:gemini-2.5-pro");
+
+    // Second attempt retries with antigravity (fails with 429) -> only codex remains
+    const second = await runner.start("proj", "sess-1", { model: "antigravity:gemini-2.5-pro" });
+    const snap2 = await waitFailed(second.reviewId);
+    expect(snap2.nextFallbackModel).toBe("codex:gpt-5.4");
+
+    // Third attempt retries with codex (fails) -> ladder exhausted -> null
+    const third = await runner.start("proj", "sess-1", { model: "codex:gpt-5.4" });
+    const snap3 = await waitFailed(third.reviewId);
+    expect(snap3.nextFallbackModel).toBeNull();
+
+    await runner.dispose();
+  });
+
+  it("formats and posts a completed review to an open GitHub PR and prevents duplicates", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-pr-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    let taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/pr-1",
+      base: "base123",
+      title: "PR comment task",
+      model: "codex:gpt-5.4",
+      pr: { number: 42, url: "https://github.com/example/meridian/pull/42", state: "open" },
+      landed: false,
+      running: false,
+    };
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "abcdef123456\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/index.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "remote" && args[1] === "get-url") {
+        return { code: 0, stdout: "https://github.com/example/meridian.git\n", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const ghCalls: string[][] = [];
+    const capturedBodies: string[] = [];
+    let capturedBodyFile = "";
+    const gh: GitRunner = async (args) => {
+      ghCalls.push(args);
+      const fileIdx = args.indexOf("--body-file");
+      if (fileIdx >= 0 && args[fileIdx + 1]) {
+        capturedBodyFile = args[fileIdx + 1]!;
+        capturedBodies.push(readFileSync(capturedBodyFile, "utf8"));
+      }
+      return { code: 0, stdout: "https://github.com/example/meridian/pull/42#issuecomment-999\n", stderr: "" };
+    };
+
+    const spawnCli: ChatSpawnFn = (req) =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_PROVIDER: req.provider },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+      gh,
+    });
+
+    const started = await runner.start("proj", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-1");
+      if (snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const beforePost = await runner.snapshot("proj", "sess-1");
+    const formatted = formatReviewPrComment(beforePost.latest!);
+    expect(formatted).toContain("## Automated PR Review — Approved");
+    expect(formatted).toContain("`claude:claude-opus-4-6`");
+    expect(formatted).toContain("`abcdef1`");
+    expect(formatted).toContain("Clean implementation with passing UI checks.");
+
+    // Verify @mention neutralization (including Markdown punctuation, skipping code spans and emails)
+    // and multi-line detail indentation in formatReviewPrComment
+    const formattedWithMentions = formatReviewPrComment({
+      ...beforePost.latest!,
+      summary: "Checked **@octocat**, _@alice_, cc:@bob, see,@carol, /@dave, `@types/node`, and user@example.com.",
+      findings: [
+        {
+          severity: "warning",
+          file: "src/index.ts",
+          line: 12,
+          title: "Avoid pinging @eve",
+          detail: "Line one referencing @frank.\nLine two with fix.",
+        },
+      ],
+    });
+    expect(formattedWithMentions).toContain("**@\u200Boctocat**");
+    expect(formattedWithMentions).toContain("_@\u200Balice_");
+    expect(formattedWithMentions).toContain("cc:@\u200Bbob");
+    expect(formattedWithMentions).toContain("see,@\u200Bcarol");
+    expect(formattedWithMentions).toContain("/@\u200Bdave");
+    expect(formattedWithMentions).toContain("`@types/node`");
+    expect(formattedWithMentions).toContain("user@example.com");
+    expect(formattedWithMentions).toContain("@\u200Beve");
+    expect(formattedWithMentions).toContain("   Line one referencing @\u200Bfrank.\n   Line two with fix.");
+
+    const posted = await runner.postToPr("proj", "sess-1", started.reviewId);
+    expect(posted.ok).toBe(true);
+    expect(posted.postedUrl).toBe("https://github.com/example/meridian/pull/42#issuecomment-999");
+    expect(ghCalls).toHaveLength(1);
+    expect(ghCalls[0]?.slice(0, 6)).toEqual(["pr", "comment", "42", "--repo", "example/meridian", "--body-file"]);
+    expect(capturedBodies[0]).toContain("## Automated PR Review — Approved");
+    expect(capturedBodyFile).toBeTruthy();
+    expect(existsSync(capturedBodyFile)).toBe(false);
+
+    const afterPost = await runner.snapshot("proj", "sess-1");
+    expect(afterPost.latest?.postedAt).toBe(posted.postedAt);
+    expect(afterPost.latest?.postedUrl).toBe(posted.postedUrl);
+
+    // Duplicate post is refused with 409
+    await expect(runner.postToPr("proj", "sess-1", started.reviewId)).rejects.toMatchObject({ status: 409 });
+
+    // No open PR is refused with 409
+    taskState = { ...taskState, pr: null };
+    await expect(runner.postToPr("proj", "sess-1", started.reviewId)).rejects.toMatchObject({ status: 409 });
+
+    await runner.dispose();
+  });
+
+  it("preserves completed reviews across a Bridge restart during follow-up", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-crash-");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    const key = "proj\u0000sess-1";
+    writeFileSync(
+      join(dataDir, "task-reviews.json"),
+      JSON.stringify({
+        [key]: [
+          {
+            id: "rev-followup-interrupted",
+            commitSha: "head111",
+            model: "claude:claude-opus-4-6",
+            authorModel: "codex:gpt-5.4",
+            status: "running",
+            verdict: "approve",
+            summary: "Already approved before follow-up.",
+            findings: [],
+            screenshots: [],
+            messages: [],
+            startedAt: "2026-12-08T10:00:00Z",
+            finishedAt: "2026-12-08T10:01:00Z",
+          },
+          {
+            id: "rev-initial-interrupted",
+            commitSha: "head000",
+            model: "claude:claude-opus-4-6",
+            authorModel: "codex:gpt-5.4",
+            status: "running",
+            verdict: null,
+            summary: "",
+            findings: [],
+            screenshots: [],
+            messages: [],
+            startedAt: "2026-12-08T09:00:00Z",
+            finishedAt: null,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head111\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/index.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? {
+        root: taskDir,
+        folder: taskDir,
+        branch: "task/crash-1",
+        base: "base123",
+        title: "Crash recovery test",
+        model: "codex:gpt-5.4",
+        landed: false,
+        running: false,
+      } : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      git,
+    });
+
+    const snap = await runner.snapshot("proj", "sess-1");
+    expect(snap.history[0]?.id).toBe("rev-followup-interrupted");
+    expect(snap.history[0]?.status).toBe("completed");
+    expect(snap.history[0]?.verdict).toBe("approve");
+    expect(snap.history[0]?.error).toContain("Follow-up interrupted");
+    expect(snap.history[1]?.id).toBe("rev-initial-interrupted");
+    expect(snap.history[1]?.status).toBe("failed");
+
+    await runner.dispose();
+  });
+
+  it("includes prior review context on follow-up when ACP silently starts a fresh session after refused resume, and guards postToPr while running", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-acp-followup-");
+    const scriptPath = join(dataDir, "fake-acp-followup.mjs");
+    writeFileSync(
+      scriptPath,
+      `
+import { createInterface } from "node:readline";
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const newSessionId = process.env.FAKE_ACP_SESSION || "acp-sess-1";
+const delayMs = Number(process.env.FAKE_ACP_DELAY || "0");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    return;
+  }
+  if (msg.method === "session/load") {
+    // Refuse resume so AcpDriver silently falls back to session/new without throwing.
+    writeLine({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Session expired" } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: { sessionId: newSessionId } });
+    return;
+  }
+  if (msg.method === "session/set_mode" || msg.method === "session/set_model") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    const respond = () => {
+      let reply;
+      if (newSessionId === "acp-sess-1") {
+        reply = "Initial ACP review.\\n\\n\`\`\`meridian-review\\n" + JSON.stringify({
+          verdict: "changes_requested",
+          summary: "ACP initial summary.",
+          findings: [{ severity: "warning", file: "src/x.ts", line: 5, title: "Check edge case", detail: "Handle empty input." }],
+        }) + "\\n\`\`\`";
+      } else {
+        const hasContext = text.includes("Prior summary: ACP initial summary.") && text.includes("Prior verdict: changes_requested");
+        reply = (hasContext ? "Got full context on fresh ACP session." : "Missing context!") +
+          "\\n\\n\`\`\`meridian-review\\n" + JSON.stringify({
+            verdict: "approve",
+            summary: "Revised ACP verdict.",
+            findings: [],
+          }) + "\\n\`\`\`";
+      }
+      writeLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: newSessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
+        },
+      });
+      writeLine({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    };
+    if (delayMs > 0) setTimeout(respond, delayMs);
+    else respond();
+  }
+});
+`,
+      "utf8",
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["antigravity:gemini-2.5-pro"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/acp-1",
+      base: "base123",
+      title: "ACP follow-up task",
+      model: "codex:gpt-5.4",
+      pr: { number: 88, url: "https://github.com/example/meridian/pull/88", state: "open" },
+      landed: false,
+      running: false,
+    };
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head333\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/x.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "remote" && args[1] === "get-url") {
+        return { code: 0, stdout: "https://github.com/example/meridian.git\n", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const gh: GitRunner = async () => ({
+      code: 0,
+      stdout: "https://github.com/example/meridian/pull/88#issuecomment-555\n",
+      stderr: "",
+    });
+
+    let acpSession = "acp-sess-1";
+    let acpDelay = 0;
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_ACP_SESSION: acpSession, FAKE_ACP_DELAY: String(acpDelay) },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+      gh,
+    });
+
+    try {
+      const started = await runner.start("proj", "sess-1");
+      for (let i = 0; i < 60; i++) {
+        const snap = await runner.snapshot("proj", "sess-1");
+        if (snap.latest?.status === "completed") break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const initial = await runner.snapshot("proj", "sess-1");
+      expect(initial.latest?.cliSessionId).toBe("acp-sess-1");
+
+      // Post initial review to PR
+      const posted1 = await runner.postToPr("proj", "sess-1", started.reviewId);
+      expect(posted1.ok).toBe(true);
+
+      // Start follow-up where ACP refuses session/load and silently starts acp-sess-2
+      acpSession = "acp-sess-2";
+      acpDelay = 120;
+      await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "Please re-check." });
+
+      // While follow-up is active, postToPr must be refused with 409
+      await expect(runner.postToPr("proj", "sess-1", started.reviewId)).rejects.toMatchObject({ status: 409 });
+
+      for (let i = 0; i < 60; i++) {
+        const snap = await runner.snapshot("proj", "sess-1");
+        if (snap.latest?.status === "completed" && snap.latest.verdict === "approve") break;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+
+      const afterFollowUp = await runner.snapshot("proj", "sess-1");
+      expect(afterFollowUp.latest?.cliSessionId).toBe("acp-sess-2");
+      expect(afterFollowUp.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("Got full context on fresh ACP session."))).toBe(true);
+      expect(afterFollowUp.latest?.verdict).toBe("approve");
+      // Revising the verdict clears postedAt so the updated review can be posted to the PR
+      expect(afterFollowUp.latest?.postedAt).toBeNull();
+
+      // Verify reply() is refused with 409 while postToPr() is in flight
+      let releaseGh!: () => void;
+      const ghGate = new Promise<void>((resolve) => { releaseGh = resolve; });
+      const slowGhRunner = new TaskReviewRunner(dataDir, settingsStore, {
+        getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+        getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }],
+        resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+        spawnCli,
+        git,
+        gh: async () => {
+          await ghGate;
+          return { code: 0, stdout: "https://github.com/example/meridian/pull/88#issuecomment-556\n", stderr: "" };
+        },
+      });
+      const postPromise = slowGhRunner.postToPr("proj", "sess-1", started.reviewId);
+      await new Promise((r) => setTimeout(r, 20));
+      await expect(
+        slowGhRunner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "Mid-post question" }),
+      ).rejects.toMatchObject({ status: 409 });
+      releaseGh();
+      const posted2 = await postPromise;
+      expect(posted2.ok).toBe(true);
+      await slowGhRunner.dispose();
+    } finally {
+      await runner.dispose();
+    }
+  });
+});
+
+describe("Bridge /review/settings HTTP routes", () => {
+  it("serves GET and PUT /review/settings with bearer auth and persistence", async () => {
+    const appDataDir = makeTempDir("meridian-bridge-review-");
+    const token = "test-review-token";
+    const accountBindings = createAccountBindingRegistry([], { allowlistedRoots: [appDataDir] });
+    const bridge = createBridgeServer({
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        appDataDir,
+        tokenFile: join(appDataDir, "daemon-token"),
+        maxBodyBytes: 1024 * 1024,
+        taskHome: join(appDataDir, "tasks"),
+      },
+      token,
+      accountManager: new DurableAccountManager(new AccountStore(appDataDir)),
+      accountBindings,
+      profilesStore: new ProfilesStore(appDataDir, { log: () => {} }),
+      usageRoster: new UsageRosterService({
+        bindings: accountBindings,
+        fetch: async () => new Response("{}", { status: 500 }),
+      }),
+      modelsCatalog: new ModelsCatalog(appDataDir, {
+        listOpencodeModels: async () => [],
+        fetchJson: async () => ({ data: [] }),
+        readNousKey: async () => undefined,
+      }),
+      log: () => {},
+    });
+    await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));
+    const port = (bridge.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    try {
+      const unauth = await fetch(`${base}/review/settings`);
+      expect(unauth.status).toBe(401);
+
+      const initial = await fetch(`${base}/review/settings`, { headers });
+      expect(initial.status).toBe(200);
+      expect(await initial.json()).toEqual({
+        rankedModels: [],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: false,
+        uiVerifyMode: "visible",
+        instructions: "",
+      });
+
+      const badPut = await fetch(`${base}/review/settings`, {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ excludeAuthorProvider: "nope" }),
+      });
+      expect(badPut.status).toBe(400);
+
+      const badModePut = await fetch(`${base}/review/settings`, {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ uiVerifyMode: "headed" }),
+      });
+      expect(badModePut.status).toBe(400);
+
+      const updated = await fetch(`${base}/review/settings`, {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6"],
+          excludeAuthorProvider: true,
+          verifyUiByDefault: false,
+          uiVerifyMode: "headless",
+          instructions: "Always check edge cases.",
+        }),
+      });
+      expect(updated.status).toBe(200);
+      expect(await updated.json()).toEqual({
+        rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6"],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: false,
+        uiVerifyMode: "headless",
+        instructions: "Always check edge cases.",
+      });
+
+      const reloaded = await fetch(`${base}/review/settings`, { headers });
+      expect(reloaded.status).toBe(200);
+      expect(await reloaded.json()).toEqual({
+        rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6"],
+        excludeAuthorProvider: true,
+        verifyUiByDefault: false,
+        uiVerifyMode: "headless",
+        instructions: "Always check edge cases.",
+      });
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("counts active review runs in /health and /deploy/status and defers Bridge restart until review finishes", async () => {
+    const appDataDir = makeTempDir("meridian-bridge-review-deploy-");
+    const repoDir = makeTempDir("meridian-bridge-review-repo-");
+    const meridianRepoDir = makeTempDir("meridian-bridge-served-repo-");
+    for (const pkg of ["ui", "bridge"]) {
+      mkdirSync(join(meridianRepoDir, "apps", pkg), { recursive: true });
+      writeFileSync(join(meridianRepoDir, "apps", pkg, "package.json"), "{}");
+    }
+    mkdirSync(join(meridianRepoDir, "scripts"), { recursive: true });
+    writeFileSync(join(meridianRepoDir, "scripts", "restart-service.ps1"), "");
+
+    // Initialize a minimal git repo with one base commit and one feature commit so TaskReviewRunner can diff it.
+    const gitExec = (args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, stdio: "pipe", encoding: "utf8" }).trim();
+    gitExec(["init", "-b", "main"]);
+    gitExec(["config", "user.email", "test@example.com"]);
+    gitExec(["config", "user.name", "Test"]);
+    writeFileSync(join(repoDir, "README.md"), "base\n");
+    gitExec(["add", "."]);
+    gitExec(["commit", "-m", "initial"]);
+    const baseSha = gitExec(["rev-parse", "HEAD"]);
+    gitExec(["checkout", "-b", "task/review-active"]);
+    writeFileSync(join(repoDir, "README.md"), "updated\n");
+    gitExec(["add", "."]);
+    gitExec(["commit", "-m", "update"]);
+
+    const registryPath = join(appDataDir, "projects.json");
+    writeFileSync(registryPath, JSON.stringify([{ key: "demo", folder: repoDir, seats: [] }]));
+
+    // Seed a persisted task session in project-chat.json pointing at repoDir.
+    const sessionId = "sess-rev-1";
+    writeFileSync(
+      join(appDataDir, "project-chat.json"),
+      JSON.stringify({
+        [`demo\u0000${sessionId}`]: {
+          provider: "codex",
+          model: "codex:gpt-6.2-sol",
+          sessionId: "cli-sess-1",
+          project: "demo",
+          session: sessionId,
+          kind: "task",
+          title: "Review active test",
+          root: repoDir,
+          folder: repoDir,
+          branch: "task/review-active",
+          base: baseSha,
+          commits: 1,
+          landed: false,
+          messages: [],
+        },
+      }),
+    );
+
+    const scriptPath = createFakeReviewCliScript(appDataDir);
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: repoDir,
+        env: { ...process.env, FAKE_REVIEW_MODE: "wait" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    let activeCountRef = () => 0;
+    const launched: Array<{ command: string; args: readonly string[] }> = [];
+    const postMergeDeploy = new PostMergeDeploy({
+      servedRepo: meridianRepoDir,
+      chatTurns: () => activeCountRef(),
+      launchDetached: (command, args) => launched.push({ command, args }),
+    });
+
+    const token = "test-review-deploy-token";
+    const accountBindings = createAccountBindingRegistry([], { allowlistedRoots: [appDataDir] });
+    const bridge = createBridgeServer({
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        appDataDir,
+        tokenFile: join(appDataDir, "daemon-token"),
+        maxBodyBytes: 1024 * 1024,
+        taskHome: join(appDataDir, "tasks"),
+      },
+      token,
+      registryPath,
+      projectChatSpawn: spawnCli,
+      postMergeDeploy,
+      accountManager: new DurableAccountManager(new AccountStore(appDataDir)),
+      accountBindings,
+      profilesStore: new ProfilesStore(appDataDir, { log: () => {} }),
+      usageRoster: new UsageRosterService({
+        bindings: accountBindings,
+        fetch: async () => new Response("{}", { status: 500 }),
+      }),
+      modelsCatalog: new ModelsCatalog(appDataDir, {
+        listOpencodeModels: async () => [],
+        fetchJson: async () => ({ data: [] }),
+        readNousKey: async () => undefined,
+      }),
+      log: () => {},
+    });
+    await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));
+    const port = (bridge.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { Authorization: `Bearer ${token}`, "content-type": "application/json" };
+
+    // Wire activeCountRef to live /health's perspective via server's own deploy status count.
+    // Better: let the server construct its own PostMergeDeploy? Here we mirror the server's activeWork check by reading health or testing both:
+    // Let's verify /health and /deploy/status directly, and test restart deferral via a second bridge without injected postMergeDeploy?
+    // Even simpler: activeCountRef tracks whether the review is running via a live flag updated right before/after,
+    // OR we test the real server-wired activeWork by checking /health and /deploy/status AND triggering restart-bridge!
+    try {
+      // Idle initially
+      const healthIdle = await (await fetch(`${base}/health`)).json();
+      expect(healthIdle.chatTurns).toBe(0);
+
+      // Invalid uiVerifyMode on /project-chat/review/start -> 400
+      const badStart = await fetch(`${base}/project-chat/review/start`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "demo", session: sessionId, uiVerifyMode: "headed" }),
+      });
+      expect(badStart.status).toBe(400);
+
+      // Invalid effort on /project-chat/review/start -> 400
+      const badEffort = await fetch(`${base}/project-chat/review/start`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "demo", session: sessionId, effort: "turbo" }),
+      });
+      expect(badEffort.status).toBe(400);
+
+      // Start review (runs in "wait" mode)
+      const startRes = await fetch(`${base}/project-chat/review/start`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "demo", session: sessionId, model: "claude:claude-opus-5-5" }),
+      });
+      expect(startRes.status).toBe(200);
+
+      // Both /health and /deploy/status must report chatTurns === 1 while the review is active.
+      const healthBusy = await (await fetch(`${base}/health`)).json();
+      expect(healthBusy.chatTurns).toBe(1);
+      const deployBusy = await (await fetch(`${base}/deploy/status`, { headers })).json();
+      expect(deployBusy.chatTurns).toBe(1);
+
+      // Wire activeCountRef to reflect the running review so postMergeDeploy sees 1 -> 0 transition via server's review.onIdle -> deploy.onChatIdle!
+      activeCountRef = () => 1;
+      const restartRes = await fetch(`${base}/deploy/restart-bridge`, { method: "POST", headers });
+      expect(restartRes.status).toBe(200);
+      expect(launched).toHaveLength(0);
+      expect(postMergeDeploy.status().bridgeRestartPending).toBe(true);
+
+      // Cancel review -> server's review.onIdle fires deploy.onChatIdle() once review finishes.
+      activeCountRef = () => 0;
+      const cancelRes = await fetch(`${base}/project-chat/review/cancel`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "demo", session: sessionId }),
+      });
+      expect(cancelRes.status).toBe(200);
+
+      // Wait for review teardown and idle callback to trigger the queued Bridge restart.
+      for (let i = 0; i < 60 && launched.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(launched).toHaveLength(1);
+      const healthAfter = await (await fetch(`${base}/health`)).json();
+      expect(healthAfter.chatTurns).toBe(0);
+    } finally {
+      await bridge.close();
+    }
+  });
+});
+
+describe("TaskReviewRunner send-back persistence and actionable finding counts", () => {
+  it("persists sentBackAt and sentBackCommit across reloads, publishes stream updates, and excludes nits from findingCount", async () => {
+    const dataDir = makeTempDir("meridian-review-sendback-");
+    const taskDir = makeTempDir("meridian-task-copy-");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+
+    // Seed a persisted completed review containing 1 blocker, 1 warning, and 2 nits.
+    const seededRun = {
+      id: "rev-round-1",
+      commitSha: "aaa111122223333",
+      model: "codex:gpt-5.4",
+      authorModel: "claude:claude-opus-4-6",
+      status: "completed",
+      verdict: "changes_requested",
+      summary: "Needs fixes before merge.",
+      findings: [
+        { severity: "blocker", title: "Crash on empty input", detail: "Guard null." },
+        { severity: "warning", title: "Missing retry", detail: "Retry once." },
+        { severity: "nit", title: "Rename var", detail: "Use clearer name." },
+        { severity: "nit", title: "Trailing space", detail: "Trim." },
+      ],
+      screenshots: [],
+      messages: [],
+      startedAt: "2026-12-08T10:00:00Z",
+      finishedAt: "2026-12-08T10:01:00Z",
+    };
+    writeFileSync(
+      join(dataDir, "task-reviews.json"),
+      JSON.stringify({ "proj-1\u0000sess-1": [seededRun] }),
+      "utf8",
+    );
+
+    let currentHead = "aaa111122223333";
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: `${currentHead}\n`, stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "2\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "apps/bridge/src/server.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const task: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/test-sendback",
+      base: "main",
+      title: "Test send-back",
+      model: "claude:claude-opus-4-6",
+      lastCommitModel: "claude:claude-opus-4-6",
+      landed: false,
+      running: false,
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "codex:gpt-5.4", label: "Codex · GPT-5.4" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      git,
+    });
+
+    // Nits must be excluded from findingCount; blockerCount and warningCount are exposed.
+    const initialSummary = runner.latestSummary("proj-1", "sess-1", currentHead);
+    expect(initialSummary).toMatchObject({
+      id: "rev-round-1",
+      findingCount: 2,
+      blockerCount: 1,
+      warningCount: 1,
+      round: 1,
+      stale: false,
+    });
+    expect(initialSummary?.sentBackAt).toBeUndefined();
+
+    // Open an NDJSON stream to verify live broadcast on markSentBack.
+    const stream = new PassThrough();
+    const res = Object.assign(stream, {
+      writeHead: () => res,
+      flushHeaders: () => {},
+      socket: { setNoDelay: () => {} },
+    });
+    const events: TaskReviewStreamEvent[] = [];
+    stream.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+        events.push(JSON.parse(line) as TaskReviewStreamEvent);
+      }
+    });
+    await runner.stream("proj-1", "sess-1", res as unknown as import("node:http").ServerResponse);
+
+    const updated = await runner.markSentBack("proj-1", "sess-1", "rev-round-1");
+    expect(updated.sentBackAt).toEqual(expect.any(String));
+    expect(updated.sentBackCommit).toBe("aaa111122223333");
+
+    // Live stream received the status update carrying sentBackAt / sentBackCommit.
+    const statusEvent = events.find((e) => e.type === "status");
+    expect(statusEvent).toMatchObject({
+      type: "status",
+      reviewId: "rev-round-1",
+      status: "completed",
+      run: {
+        id: "rev-round-1",
+        sentBackAt: updated.sentBackAt,
+        sentBackCommit: "aaa111122223333",
+      },
+    });
+
+    // Fresh runner instance reading from disk preserves sentBackAt and sentBackCommit.
+    const reloaded = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "codex:gpt-5.4", label: "Codex · GPT-5.4" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      git,
+    });
+    const snap = await reloaded.snapshot("proj-1", "sess-1");
+    expect(snap.latest?.sentBackAt).toBe(updated.sentBackAt);
+    expect(snap.latest?.sentBackCommit).toBe("aaa111122223333");
+    expect(snap.stale).toBe(false);
+
+    const reloadedSummary = reloaded.latestSummary("proj-1", "sess-1", currentHead);
+    expect(reloadedSummary?.sentBackAt).toBe(updated.sentBackAt);
+    expect(reloadedSummary?.sentBackCommit).toBe("aaa111122223333");
+
+    // Moving HEAD forward marks the snapshot stale while preserving sentBackAt.
+    currentHead = "bbb444455556666";
+    const staleSnap = await reloaded.snapshot("proj-1", "sess-1");
+    expect(staleSnap.stale).toBe(true);
+    expect(staleSnap.headSha).toBe("bbb444455556666");
+    expect(staleSnap.latest?.sentBackAt).toBe(updated.sentBackAt);
+
+    await runner.dispose();
+    await reloaded.dispose();
+  });
+
+  it("persists monotonically increasing round numbers past the 5-run history cap", async () => {
+    const dataDir = makeTempDir("meridian-review-rounds-");
+    const taskDir = makeTempDir("meridian-task-copy-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    // Seed 5 persisted completed runs (rounds 1..5, newest first)
+    const seededRuns = [5, 4, 3, 2, 1].map((round) => ({
+      id: `rev-${round}`,
+      round,
+      commitSha: `sha000000000000${round}`,
+      model: "claude:claude-opus-4-6",
+      authorModel: "codex:gpt-5.4",
+      status: "completed",
+      verdict: "changes_requested",
+      summary: `Round ${round}`,
+      findings: [],
+      screenshots: [],
+      messages: [],
+      startedAt: `2026-12-08T10:0${round}:00Z`,
+      finishedAt: `2026-12-08T10:0${round}:30Z`,
+    }));
+    writeFileSync(
+      join(dataDir, "task-reviews.json"),
+      JSON.stringify({ "proj-1\u0000sess-1": seededRuns }),
+      "utf8",
+    );
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "sha0000000000006\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "6\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "apps/bridge/src/server.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const task: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/rounds",
+      base: "main",
+      title: "Round cap test",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], { cwd: taskDir, env: { ...process.env }, stdio: ["pipe", "pipe", "pipe"] });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    await runner.start("proj-1", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj-1", "sess-1");
+      if (snap.latest?.round === 6 && snap.latest.finishedAt) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const snap = await runner.snapshot("proj-1", "sess-1");
+    expect(snap.history).toHaveLength(5);
+    expect(snap.latest?.round).toBe(6);
+    expect(snap.history.map((r) => r.round)).toEqual([6, 5, 4, 3, 2]);
+    expect(runner.latestSummary("proj-1", "sess-1", "sha0000000000006")?.round).toBe(6);
+    await runner.dispose();
+  });
+
+  it("re-reviews only the changes since when the same model reviewed before, and the whole task for another model", async () => {
+    const reviewWith = async (model: string): Promise<string | null | undefined> => {
+      const dataDir = makeTempDir("meridian-review-rereview-");
+      const taskDir = makeTempDir("meridian-task-copy-");
+      const scriptPath = createFakeReviewCliScript(dataDir);
+      const settingsStore = new ReviewSettingsStore(dataDir);
+      settingsStore.save({ rankedModels: [], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+      writeFileSync(
+        join(dataDir, "task-reviews.json"),
+        JSON.stringify({
+          "proj-1\u0000sess-1": [{
+            id: "rev-1",
+            round: 1,
+            commitSha: "sha0000000000001",
+            model: "claude:claude-opus-4-6",
+            authorModel: "codex:gpt-5.4",
+            status: "completed",
+            verdict: "approve",
+            summary: "Round 1",
+            findings: [],
+            screenshots: [],
+            messages: [],
+            startedAt: "2026-12-08T10:01:00Z",
+            finishedAt: "2026-12-08T10:01:30Z",
+          }],
+        }),
+        "utf8",
+      );
+      const git: GitRunner = async (args) => {
+        if (args[0] === "rev-parse") return { code: 0, stdout: "sha0000000000002\n", stderr: "" };
+        if (args[0] === "rev-list") return { code: 0, stdout: args.includes("--merges") ? "0\n" : "2\n", stderr: "" };
+        if (args[0] === "diff") return { code: 0, stdout: " src/a.ts | 2 +-\n", stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      };
+      const task: TaskReviewInfo = {
+        root: taskDir,
+        folder: taskDir,
+        branch: "task/rereview",
+        base: "main",
+        title: "Re-review scope",
+        model: "codex:gpt-5.4",
+        lastCommitModel: "codex:gpt-5.4",
+        landed: false,
+        running: false,
+      };
+      const runner = new TaskReviewRunner(dataDir, settingsStore, {
+        getTask: () => task,
+        getAvailableModels: async () => [
+          { id: "claude:claude-opus-4-6", label: "Claude · Opus" },
+          { id: "claude:claude-sonnet-4-6", label: "Claude · Sonnet" },
+        ],
+        resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+        spawnCli: () =>
+          spawn(process.execPath, [scriptPath], { cwd: taskDir, env: { ...process.env }, stdio: ["pipe", "pipe", "pipe"] }),
+        git,
+      });
+      await runner.start("proj-1", "sess-1", { model });
+      let latest = (await runner.snapshot("proj-1", "sess-1")).latest;
+      for (let i = 0; i < 60 && !(latest?.round === 2 && latest.finishedAt); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        latest = (await runner.snapshot("proj-1", "sess-1")).latest;
+      }
+      expect(latest?.status).toBe("completed");
+      await runner.dispose();
+      return latest?.incrementalFrom;
+    };
+
+    expect(await reviewWith("claude:claude-opus-4-6")).toBe("sha0000000000001");
+    expect(await reviewWith("claude:claude-sonnet-4-6")).toBeUndefined();
+  });
+
+  it("keeps an approved review non-stale after a clean origin/main merge that preserves the feature diff, and marks stale on real code edits", async () => {
+    const dataDir = makeTempDir();
+    const repoDir = makeTempDir("meridian-review-diffhash-repo-");
+    const originDir = makeTempDir("meridian-review-diffhash-origin-");
+    const taskDir = join(repoDir, ".meridian-sessions", "t-diffhash");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    const runGitSync = (args: string[], cwd = repoDir) =>
+      execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+
+    runGitSync(["init", "-q", "-b", "main"], repoDir);
+    runGitSync(["config", "user.name", "t"], repoDir);
+    runGitSync(["config", "user.email", "t@t"], repoDir);
+    const initialFeature = [
+      "// header line 1",
+      "// header line 2",
+      "export const a = 1;",
+      "export const b = 2;",
+      "export const c = 3;",
+      "export const d = 4;",
+      "export const e = 5;",
+      "export const answer = 0;",
+      "",
+    ].join("\n");
+    writeFileSync(join(repoDir, "feature.ts"), initialFeature);
+    runGitSync(["add", "-A"], repoDir);
+    runGitSync(["commit", "-q", "-m", "init"], repoDir);
+    const baseSha = runGitSync(["rev-parse", "HEAD"], repoDir);
+
+    runGitSync(["init", "-q", "--bare", "-b", "main", originDir], originDir);
+    runGitSync(["remote", "add", "origin", originDir], repoDir);
+    runGitSync(["push", "-q", "origin", "main"], repoDir);
+    runGitSync(["remote", "set-head", "origin", "main"], repoDir);
+
+    runGitSync(["worktree", "add", "-q", "-b", "task/diffhash", taskDir, "HEAD"], repoDir);
+    writeFileSync(join(taskDir, "feature.ts"), initialFeature.replace("answer = 0", "answer = 42"));
+    runGitSync(["add", "-A"], taskDir);
+    runGitSync(["commit", "-q", "-m", "add feature"], taskDir);
+    const reviewedSha = runGitSync(["rev-parse", "HEAD"], taskDir);
+
+    const task: TaskReviewInfo = {
+      root: repoDir,
+      folder: taskDir,
+      branch: "task/diffhash",
+      base: baseSha,
+      title: "Diff hash test",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], { cwd: taskDir, env: { ...process.env }, stdio: ["pipe", "pipe", "pipe"] });
+
+    let fullDiffCalls = 0;
+    const countingGit: GitRunner = async (args, cwd, timeoutMs) => {
+      if (args[0] === "diff" && args.includes("--full-index")) fullDiffCalls += 1;
+      const { runGit } = await import("../sessions/worktree.js");
+      return runGit(args, cwd, timeoutMs);
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git: countingGit,
+    });
+
+    await runner.start("proj-1", "sess-diff");
+    for (let i = 0; i < 60; i++) {
+      const s = await runner.snapshot("proj-1", "sess-diff");
+      if (s.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const afterReview = await runner.snapshot("proj-1", "sess-diff");
+    expect(afterReview.latest?.verdict).toBe("approve");
+    expect(afterReview.latest?.uiVerifyMode).toBeUndefined();
+    expect(afterReview.latest?.commitSha).toBe(reviewedSha);
+    expect(afterReview.latest?.diffHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(afterReview.stale).toBe(false);
+    expect(afterReview.syncedWithBase).toBeUndefined();
+
+    // Another PR lands on origin/main touching BOTH an unrelated UI file AND the top of feature.ts
+    // (non-overlapping region that shifts hunk line numbers and changes blob ids).
+    mkdirSync(join(repoDir, "apps", "ui"), { recursive: true });
+    writeFileSync(join(repoDir, "apps", "ui", "unrelated.tsx"), "export const Unrelated = () => null;\n");
+    writeFileSync(
+      join(repoDir, "feature.ts"),
+      "// inserted line 0\n// inserted line 0b\n" + initialFeature,
+    );
+    runGitSync(["add", "-A"], repoDir);
+    runGitSync(["commit", "-q", "-m", "main non-overlapping change"], repoDir);
+    runGitSync(["push", "-q", "origin", "main"], repoDir);
+
+    runGitSync(["fetch", "-q", "origin", "main"], taskDir);
+    runGitSync(["merge", "-q", "--no-edit", "origin/main"], taskDir);
+    const mergedSha = runGitSync(["rev-parse", "HEAD"], taskDir);
+    expect(mergedSha).not.toBe(reviewedSha);
+
+    const diffCallsBeforeFirstSnap = fullDiffCalls;
+    const afterSync = await runner.snapshot("proj-1", "sess-diff");
+    expect(afterSync.headSha).toBe(mergedSha);
+    expect(afterSync.stale).toBe(false);
+    expect(afterSync.syncedWithBase).toBe(true);
+    // Unrelated UI file from origin/main must not make the task's diff look UI-touching.
+    expect(afterSync.uiFilesTouched).toBe(false);
+    expect(afterSync.latest?.verdict).toBe("approve");
+    expect(fullDiffCalls).toBe(diffCallsBeforeFirstSnap + 1);
+
+    // A second snapshot at the same HEAD must hit freshnessCache without recomputing git diff.
+    const afterSyncCached = await runner.snapshot("proj-1", "sess-diff");
+    expect(afterSyncCached.stale).toBe(false);
+    expect(afterSyncCached.syncedWithBase).toBe(true);
+    expect(fullDiffCalls).toBe(diffCallsBeforeFirstSnap + 1);
+
+    expect(runner.latestSummary("proj-1", "sess-diff", mergedSha)).toMatchObject({
+      verdict: "approve",
+      stale: false,
+      syncedWithBase: true,
+    });
+
+    // Across a Bridge restart (fresh TaskReviewRunner), persisted verifiedHeadSha keeps sidebar summary non-stale!
+    const restarted = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+    });
+    expect(restarted.latestSummary("proj-1", "sess-diff", mergedSha)).toMatchObject({
+      verdict: "approve",
+      stale: false,
+      syncedWithBase: true,
+    });
+    await restarted.dispose();
+
+    // CRLF vs LF line-ending changes on a changed line must produce distinct normalized diffs.
+    const lfPatch = "diff --git a/f.ts b/f.ts\nindex 111..222 100644\n--- a/f.ts\n+++ b/f.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n";
+    const crlfPatch = "diff --git a/f.ts b/f.ts\nindex 111..222 100644\n--- a/f.ts\n+++ b/f.ts\n@@ -1,1 +1,1 @@\n-old\r\n+new\r\n";
+    expect(normalizeDiffForFingerprint(lfPatch)).not.toBe(normalizeDiffForFingerprint(crlfPatch));
+
+    // Now a real code commit modifies feature.ts -> review becomes stale!
+    const currentContent = readFileSync(join(taskDir, "feature.ts"), "utf8");
+    writeFileSync(join(taskDir, "feature.ts"), currentContent.replace("answer = 42", "answer = 43"));
+    runGitSync(["add", "feature.ts"], taskDir);
+    runGitSync(["commit", "-q", "-m", "change feature"], taskDir);
+    const editedSha = runGitSync(["rev-parse", "HEAD"], taskDir);
+
+    const afterEdit = await runner.snapshot("proj-1", "sess-diff");
+    expect(afterEdit.headSha).toBe(editedSha);
+    expect(afterEdit.stale).toBe(true);
+    expect(afterEdit.syncedWithBase).toBeUndefined();
+    expect(runner.latestSummary("proj-1", "sess-diff", editedSha)).toMatchObject({
+      stale: true,
+    });
+
+    await runner.dispose();
+  });
+
+  it("refuses start() and reply() with 409 on merged-but-unlanded tasks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "meridian-review-merged-"));
+    tempDirs.push(dir);
+    const dataDir = join(dir, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    const mergedTask: TaskReviewInfo = {
+      root: dir,
+      folder: dir,
+      branch: "task/merged-unlanded",
+      base: "main",
+      title: "Merged task with local copy",
+      model: "claude:claude-opus-4-6",
+      pr: { number: 42, url: "https://github.com/example/repo/pull/42", state: "merged", base: "main" },
+      landed: false,
+      running: false,
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => mergedTask,
+      getAvailableModels: async () => [{ id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+    });
+
+    await expect(runner.start("proj-1", "sess-merged")).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/already merged/i),
+    });
+    await expect(
+      runner.reply("proj-1", "sess-merged", { reviewId: "rev-1", text: "Follow-up?" }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/already merged/i),
+    });
+
+    await runner.dispose();
+  });
+
+  it("propagates uiVerifyMode from ReviewSettings and explicit start override into the prompt, run record, and PR comment", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-mode-");
+    const promptLogPath = join(dataDir, "seen-prompts.json");
+    const scriptPath = join(dataDir, "fake-mode-cli.mjs");
+    writeFileSync(
+      scriptPath,
+      `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const logPath = process.env.PROMPT_LOG_PATH;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const content = msg.message?.content;
+  const text = typeof content === "string" ? content : (content.find((b) => b.type === "text")?.text ?? "");
+  const existing = existsSync(logPath) ? JSON.parse(readFileSync(logPath, "utf8")) : [];
+  existing.push(text);
+  writeFileSync(logPath, JSON.stringify(existing), "utf8");
+  writeLine({ type: "system", subtype: "init", session_id: "mode-sess", cwd: process.cwd() });
+  const reply = "Checked UI.\\n\\n\`\`\`meridian-review\\n" + JSON.stringify({
+    verdict: "approve",
+    summary: "UI verified cleanly.",
+    findings: [],
+    uiVerified: true,
+    uiChecks: ["Zero console errors"],
+  }) + "\\n\`\`\`";
+  writeLine({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: reply }] } });
+  writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "mode-sess" });
+});
+`,
+      "utf8",
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: true,
+      uiVerifyMode: "headless",
+      instructions: "",
+    });
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/ui-mode",
+      base: "base123",
+      title: "UI mode task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head777\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "apps/ui/src/chat/TaskReviewPanel.tsx\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const spawnCli: ChatSpawnFn = () =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, PROMPT_LOG_PATH: promptLogPath },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    const waitLatestCompleted = async (reviewId: string) => {
+      for (let i = 0; i < 60; i++) {
+        const snap = await runner.snapshot("proj", "sess-1");
+        if (snap.latest?.id === reviewId && snap.latest.status === "completed") return snap.latest;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return (await runner.snapshot("proj", "sess-1")).latest!;
+    };
+
+    // 1. Omitted uiVerifyMode inherits "headless" from ReviewSettings
+    const run1Start = await runner.start("proj", "sess-1");
+    const run1 = await waitLatestCompleted(run1Start.reviewId);
+    expect(run1.uiVerifyMode).toBe("headless");
+    expect(formatReviewPrComment(run1)).toContain("- Browser mode: Headless");
+
+    // 2. Explicit uiVerifyMode: "visible" overrides the "headless" setting
+    const run2Start = await runner.start("proj", "sess-1", { uiVerifyMode: "visible" });
+    const run2 = await waitLatestCompleted(run2Start.reviewId);
+    expect(run2.uiVerifyMode).toBe("visible");
+    expect(formatReviewPrComment(run2)).toContain("- Browser mode: Visible");
+
+    const prompts = JSON.parse(readFileSync(promptLogPath, "utf8")) as string[];
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("chromium.launch({ headless: true })");
+    expect(prompts[1]).toContain("chromium.launch({ headless: false })");
+
+    await runner.dispose();
+  });
+
+  it("detects deleted tests, modified CI/hooks/gates, and newly added skip/suppression directives", () => {
+    expect(detectTestTampering("M\tsrc/app.ts\nA\tsrc/app.test.ts\n", "+++ b/src/app.test.ts\n+it('works', () => {});\n")).toEqual([]);
+
+    const warnings = detectTestTampering(
+      "D\tsrc/auth.test.ts\nM\t.github/workflows/ci.yml\nM\tscripts/gate.mjs\n",
+      [
+        "+++ b/src/billing.test.ts",
+        "+it.skip('handles refunds', () => {});",
+        "+++ b/src/types.ts",
+        "+// @ts-ignore",
+      ].join("\n"),
+    );
+    expect(warnings.some((w) => w.includes("Deleted test file: src/auth.test.ts"))).toBe(true);
+    expect(warnings.some((w) => w.includes(".github/workflows/ci.yml") && w.includes("scripts/gate.mjs"))).toBe(true);
+    expect(warnings.some((w) => w.includes("it.skip") && w.includes("src/billing.test.ts"))).toBe(true);
+    expect(warnings.some((w) => w.includes("@ts-ignore") && w.includes("src/types.ts"))).toBe(true);
+
+    const prompt = buildReviewPrompt({
+      baseRef: "main",
+      branch: "task/demo",
+      title: "Demo",
+      tamperWarnings: warnings,
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(prompt).toContain("### Test & Gate Integrity Check");
+    expect(prompt).toContain("Deleted test file: src/auth.test.ts");
+  });
+
+  it("parses riskLevel and plain-English changeGroups from meridian-review JSON", () => {
+    const parsed = parseReviewVerdictBlock([
+      "Looks clean.",
+      "```meridian-review",
+      JSON.stringify({
+        verdict: "approve",
+        riskLevel: "low",
+        summary: "Adds a timeout guard to reviews.",
+        changeGroups: [
+          {
+            title: "Review timeout protection",
+            summary: "Stops hung review runs after 12 minutes so restarts never block.",
+            files: ["apps/bridge/src/project-chat/review.ts"],
+          },
+        ],
+        findings: [],
+      }),
+      "```",
+    ].join("\n"));
+    expect(parsed.verdict).toBe("approve");
+    expect(parsed.riskLevel).toBe("low");
+    expect(parsed.changeGroups).toEqual([
+      {
+        title: "Review timeout protection",
+        summary: "Stops hung review runs after 12 minutes so restarts never block.",
+        files: ["apps/bridge/src/project-chat/review.ts"],
+      },
+    ]);
+  });
+
+  it("includes riskLevel, changeGroups, and tamperWarnings in formatReviewPrComment", () => {
+    const comment = formatReviewPrComment({
+      id: "rev-pr-tour",
+      commitSha: "abcdef1234567890",
+      model: "claude:claude-opus-4-6",
+      authorModel: "codex:gpt-5.4",
+      status: "completed",
+      verdict: "changes_requested",
+      riskLevel: "high",
+      summary: "Needs fixes before merge.",
+      changeGroups: [
+        {
+          title: "Diff budget filtering",
+          summary: "Excludes lockfiles from preloaded diffs while keeping stats intact for @reviewer.",
+          files: ["apps/bridge/src/project-chat/review.ts"],
+        },
+        {
+          title: "PR comment enrichment",
+          summary: "PR comment enrichment",
+        },
+      ],
+      tamperWarnings: [
+        "Added test skip (`it.skip` / `test.skip` / `describe.skip`) in src/app.test.ts",
+        "Changed CI/hook/gate file: modified scripts/gate.mjs (flagged by @bot)",
+      ],
+      findings: [
+        {
+          severity: "blocker",
+          file: "src/app.ts",
+          line: 10,
+          title: "Null dereference",
+          detail: "Guard input before reading length.",
+        },
+      ],
+      screenshots: [],
+      messages: [],
+      startedAt: "2026-12-09T10:00:00Z",
+      finishedAt: "2026-12-09T10:01:00Z",
+    });
+
+    expect(comment).toContain("**Reviewer:** `claude:claude-opus-4-6` · **Commit:** `abcdef1` · **Risk:** High");
+    expect(comment).toContain("### Test & Gate Integrity Warnings");
+    expect(comment).toContain("- Added test skip (`it.skip` / `test.skip` / `describe.skip`) in src/app.test.ts");
+    expect(comment).toContain("@\u200Bbot");
+    expect(comment).toContain("### What changed");
+    expect(comment).toContain("- **Diff budget filtering:** Excludes lockfiles from preloaded diffs while keeping stats intact for @\u200Breviewer. (`apps/bridge/src/project-chat/review.ts`)");
+    expect(comment).toContain("- **PR comment enrichment**");
+
+    // Clean run without riskLevel/changeGroups/tamperWarnings omits those sections
+    const cleanComment = formatReviewPrComment({
+      id: "rev-pr-clean",
+      commitSha: "abcdef1234567890",
+      model: "claude:claude-opus-4-6",
+      authorModel: null,
+      status: "completed",
+      verdict: "approve",
+      summary: "All good.",
+      findings: [],
+      screenshots: [],
+      messages: [],
+      startedAt: "2026-12-09T10:00:00Z",
+      finishedAt: "2026-12-09T10:01:00Z",
+    });
+    expect(cleanComment).not.toContain("**Risk:**");
+    expect(cleanComment).not.toContain("### What changed");
+    expect(cleanComment).not.toContain("### Test & Gate Integrity Warnings");
+  });
+
+  it("runs tamper detection against the full PR diff even on large (>120k) and incremental re-reviews", async () => {
+    const dataDir = makeTempDir("meridian-review-tamper-full-data-");
+    const repoDir = makeTempDir("meridian-review-tamper-full-repo-");
+    const promptLogPath = join(dataDir, "prompts.json");
+    const scriptPath = join(dataDir, "capture-claude.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        `const logPath = ${JSON.stringify(promptLogPath)};`,
+        "const rl = createInterface({ input: process.stdin });",
+        "rl.on('line', (line) => {",
+        "  const msg = JSON.parse(line);",
+        "  const prompt = typeof msg?.message?.content === 'string' ? msg.message.content : JSON.stringify(msg);",
+        "  const prev = existsSync(logPath) ? JSON.parse(readFileSync(logPath, 'utf8')) : [];",
+        "  prev.push(prompt);",
+        "  writeFileSync(logPath, JSON.stringify(prev), 'utf8');",
+        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Checked.\",\"findings\":[]}\\n```';",
+        "  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: block }] } }));",
+        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "  process.exit(0);",
+        "});",
+      ].join("\n"),
+    );
+
+    const runGitSync = (...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        { cwd: repoDir, encoding: "utf8" },
+      ).trim();
+
+    runGitSync("init", "-q", "-b", "main");
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(join(repoDir, "src", "app.ts"), "export const ok = true;\n");
+    runGitSync("add", ".");
+    runGitSync("commit", "-q", "-m", "base");
+
+    runGitSync("checkout", "-q", "-b", "task/large-tamper");
+    // Commit 1: >130k code diff (exceeds 120k prompt limit) PLUS it.skip and @ts-nocheck
+    writeFileSync(join(repoDir, "src", "big-data.ts"), `export const rows = [\n${"  'row-payload-value-1234567890',\n".repeat(4200)}];\n`);
+    writeFileSync(join(repoDir, "src", "feature.test.ts"), "it.skip('broken test', () => {});\n");
+    writeFileSync(join(repoDir, "src", "legacy.ts"), "// @ts-nocheck\nexport const x = 1;\n");
+    runGitSync("add", ".");
+    runGitSync("commit", "-q", "-m", "large commit with skip and ts-nocheck");
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const taskState: TaskReviewInfo = {
+      root: repoDir,
+      folder: repoDir,
+      branch: "task/large-tamper",
+      base: "main",
+      title: "Large PR tamper test",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-tamper" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: repoDir, stdio: ["pipe", "pipe", "pipe"] }),
+    });
+
+    // Round 1: diff exceeds 120k so prompt omits inline diff, yet tamperWarnings MUST still catch it.skip and @ts-nocheck
+    await runner.start("proj", "sess-tamper", { model: "claude:claude-opus-4-6" });
+    let r1 = (await runner.snapshot("proj", "sess-tamper")).latest;
+    for (let i = 0; i < 80 && r1?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      r1 = (await runner.snapshot("proj", "sess-tamper")).latest;
+    }
+    expect(r1?.status).toBe("completed");
+    expect(r1?.tamperWarnings?.some((w) => w.includes("it.skip") && w.includes("src/feature.test.ts"))).toBe(true);
+    expect(r1?.tamperWarnings?.some((w) => w.includes("@ts-nocheck") && w.includes("src/legacy.ts"))).toBe(true);
+
+    // Commit 2: clean follow-up commit -> Round 2 is incremental, yet tamperWarnings MUST still scan main...HEAD
+    writeFileSync(join(repoDir, "src", "app.ts"), "export const ok = false;\n");
+    runGitSync("add", ".");
+    runGitSync("commit", "-q", "-m", "clean follow-up");
+
+    await runner.start("proj", "sess-tamper", { model: "claude:claude-opus-4-6" });
+    let r2 = (await runner.snapshot("proj", "sess-tamper")).latest;
+    for (let i = 0; i < 80 && !(r2?.round === 2 && r2.status === "completed"); i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      r2 = (await runner.snapshot("proj", "sess-tamper")).latest;
+    }
+    expect(r2?.status).toBe("completed");
+    expect(r2?.incrementalFrom).toBe(r1?.commitSha);
+    expect(r2?.tamperWarnings?.some((w) => w.includes("it.skip") && w.includes("src/feature.test.ts"))).toBe(true);
+    expect(r2?.tamperWarnings?.some((w) => w.includes("@ts-nocheck") && w.includes("src/legacy.ts"))).toBe(true);
+
+    const prompts = JSON.parse(readFileSync(promptLogPath, "utf8")) as string[];
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("### Test & Gate Integrity Check");
+    expect(prompts[0]).toContain("src/feature.test.ts");
+    expect(prompts[1]).toContain("### Test & Gate Integrity Check");
+    expect(prompts[1]).toContain("src/feature.test.ts");
+    expect(prompts[1]).toContain("src/legacy.ts");
+
+    await runner.dispose();
+  });
+
+  it("reports an incomplete integrity warning when the full-diff tamper scan is truncated or unreadable", async () => {
+    // 1. Direct helper checks: > maxChars, non-zero exit with partial diff (maxBuffer), and hard failure
+    const oversized = `diff --git a/a.json b/a.json\n+++ b/a.json\n+${"x".repeat(500)}\n`;
+    const truncByLimit = await readFullDiffForTamperCheck(
+      "/repo",
+      "main",
+      async () => ({ code: 0, stdout: oversized, stderr: "" }),
+      100,
+    );
+    expect(truncByLimit).toEqual({ diff: oversized.slice(0, 100), truncated: true, failed: false });
+
+    const truncByMaxBuffer = await readFullDiffForTamperCheck(
+      "/repo",
+      "main",
+      async () => ({ code: 1, stdout: oversized, stderr: "stdout maxBuffer length exceeded" }),
+    );
+    expect(truncByMaxBuffer).toEqual({ diff: oversized, truncated: true, failed: false });
+
+    const hardFail = await readFullDiffForTamperCheck(
+      "/repo",
+      "main",
+      async () => ({ code: 128, stdout: "", stderr: "fatal: bad revision" }),
+    );
+    expect(hardFail).toEqual({ diff: "", truncated: false, failed: true });
+
+    // 2. End-to-end executeReview: truncated tamper diff (> MAX_TAMPER_DIFF_CHARS) and failed git read both surface tamperWarnings
+    const runScenario = async (mode: "truncated" | "failed") => {
+      const dataDir = makeTempDir(`meridian-review-tamper-${mode}-data-`);
+      const taskDir = makeTempDir(`meridian-review-tamper-${mode}-task-`);
+      const promptLogPath = join(dataDir, "prompt.txt");
+      const scriptPath = join(dataDir, "fake-claude.mjs");
+      writeFileSync(
+        scriptPath,
+        [
+          "import { createInterface } from 'node:readline';",
+          "import { writeFileSync } from 'node:fs';",
+          `const logPath = ${JSON.stringify(promptLogPath)};`,
+          "const rl = createInterface({ input: process.stdin });",
+          "rl.on('line', (line) => {",
+          "  const msg = JSON.parse(line);",
+          "  const prompt = typeof msg?.message?.content === 'string' ? msg.message.content : JSON.stringify(msg);",
+          "  writeFileSync(logPath, prompt, 'utf8');",
+          "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Done.\",\"findings\":[]}\\n```';",
+          "  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: block }] } }));",
+          "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+          "  process.exit(0);",
+          "});",
+        ].join("\n"),
+      );
+      const settingsStore = new ReviewSettingsStore(dataDir);
+      settingsStore.save({
+        rankedModels: ["claude:claude-opus-4-6"],
+        excludeAuthorProvider: false,
+        verifyUiByDefault: false,
+        instructions: "",
+      });
+      const hugeDiff = `diff --git a/a/big.json b/a/big.json\n+++ b/a/big.json\n+${"a".repeat(MAX_TAMPER_DIFF_CHARS + 50)}\n+++ b/src/late.test.ts\n+it.skip('hidden', () => {});\n`;
+      const git: GitRunner = async (args) => {
+        if (args[0] === "rev-parse") return { code: 0, stdout: "head1234\n", stderr: "" };
+        if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+        if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+        if (args[0] === "diff") {
+          if (args.includes("--name-only")) return { code: 0, stdout: "a/big.json\nsrc/late.test.ts\n", stderr: "" };
+          if (args.includes("--stat")) return { code: 0, stdout: " a/big.json | 1 +\n", stderr: "" };
+          if (args.includes("--name-status")) return { code: 0, stdout: "M\ta/big.json\nM\tsrc/late.test.ts\n", stderr: "" };
+          if (args.includes("--unified=0")) {
+            return mode === "truncated"
+              ? { code: 0, stdout: hugeDiff, stderr: "" }
+              : { code: 1, stdout: "", stderr: "git did not answer in time." };
+          }
+          // Prompt diff (> 120k) so gatherReviewDiffContext omits inline diff and executeReview calls readFullDiffForTamperCheck
+          return { code: 0, stdout: "x".repeat(130_000), stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      };
+      const taskInfo: TaskReviewInfo = {
+        root: taskDir,
+        folder: taskDir,
+        branch: `task/tamper-${mode}`,
+        base: "main",
+        title: `Tamper ${mode}`,
+        model: "codex:gpt-5.4",
+        landed: false,
+        running: false,
+      };
+      const runner = new TaskReviewRunner(dataDir, settingsStore, {
+        getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo : null),
+        getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+        resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+        spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+        git,
+      });
+      await runner.start("proj", "sess-1", { model: "claude:claude-opus-4-6" });
+      let latest = (await runner.snapshot("proj", "sess-1")).latest;
+      for (let i = 0; i < 60 && latest?.status === "running"; i++) {
+        await new Promise((r) => setTimeout(r, 40));
+        latest = (await runner.snapshot("proj", "sess-1")).latest;
+      }
+      const prompt = readFileSync(promptLogPath, "utf8");
+      await runner.dispose();
+      return { latest, prompt };
+    };
+
+    const truncatedRun = await runScenario("truncated");
+    expect(truncatedRun.latest?.tamperWarnings).toContain(
+      "Integrity scan covered only part of the diff (diff too large); check skipped tests and suppressions by hand.",
+    );
+    expect(truncatedRun.prompt).toContain("Integrity scan covered only part of the diff");
+
+    const failedRun = await runScenario("failed");
+    expect(failedRun.latest?.tamperWarnings).toContain(
+      "Integrity scan could not read the full diff; check deleted tests, gates, skipped tests, and suppressions by hand.",
+    );
+    expect(failedRun.prompt).toContain("Integrity scan could not read the full diff");
+  });
+
+  it("fails closed when a reviewer violates read-only and modifies worktree files", async () => {
+    const dataDir = makeTempDir("meridian-review-ro-data-");
+    const taskDir = makeTempDir("meridian-review-ro-task-");
+    const scriptPath = join(taskDir, "fake-claude.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "const rl = createInterface({ input: process.stdin });",
+        "rl.on('line', () => {",
+        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"All good.\",\"findings\":[]}\\n```';",
+        "  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: block }] } }));",
+        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "  process.exit(0);",
+        "});",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    let statusCalls = 0;
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/ro-guard",
+      base: "base123",
+      title: "Read-only guard task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") {
+        statusCalls += 1;
+        // Clean before the review starts; dirty after the reviewer ran.
+        return { code: 0, stdout: statusCalls === 1 ? "" : " M src/app.ts\n", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git,
+    });
+
+    const started = await runner.start("proj", "sess-1");
+    let latest = (await runner.snapshot("proj", "sess-1")).latest;
+    for (let i = 0; i < 60 && latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      latest = (await runner.snapshot("proj", "sess-1")).latest;
+    }
+    expect(latest?.id).toBe(started.reviewId);
+    expect(latest?.status).toBe("failed");
+    expect(latest?.verdict).toBeNull();
+    expect(latest?.dirtyWarning).toContain("violated read-only rule");
+    expect(latest?.error).toContain("src/app.ts");
+    await runner.dispose();
+  });
+
+  it("stops a hung reviewer after reviewTimeoutMs and triggers onIdle", async () => {
+    const dataDir = makeTempDir("meridian-review-to-data-");
+    const taskDir = makeTempDir("meridian-review-to-task-");
+    const scriptPath = join(taskDir, "hang-claude.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "createInterface({ input: process.stdin }).on('line', () => {});",
+        "setInterval(() => {}, 60_000);",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/timeout",
+      base: "base123",
+      title: "Timeout task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head999\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    let idleCount = 0;
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git,
+      reviewTimeoutMs: 250,
+      onIdle: () => { idleCount += 1; },
+    });
+
+    const started = await runner.start("proj", "sess-1");
+    let latest = (await runner.snapshot("proj", "sess-1")).latest;
+    for (let i = 0; i < 80 && latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      latest = (await runner.snapshot("proj", "sess-1")).latest;
+    }
+    expect(latest?.id).toBe(started.reviewId);
+    expect(latest?.status).toBe("failed");
+    expect(latest?.error).toContain("timed out");
+    expect(runner.activeRuns).toBe(0);
+    expect(idleCount).toBe(1);
+    await runner.dispose();
+  });
+
+  it("preserves review history across send-back, fix/conflict commits, and Bridge restart in per-task files", async () => {
+    const dataDir = makeTempDir("meridian-review-sendback-restart-");
+    const taskDir = makeTempDir("meridian-task-sendback-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    let currentHead = "aaa111122223333";
+    let taskRunning = false;
+    const taskInfo = (): TaskReviewInfo => ({
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/fix-sendback",
+      base: "main",
+      title: "Fix send-back persistence",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: taskRunning,
+    });
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: `${currentHead}\n`, stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "2\n", stderr: "" };
+      if (args[0] === "diff") {
+        return {
+          code: 0,
+          stdout: args.includes("--name-only") ? "apps/bridge/src/server.ts\n" : `diff --git a/x b/x\n+${currentHead}\n`,
+          stderr: "",
+        };
+      }
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const spawnCli: ChatSpawnFn = (req) =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_PROVIDER: req.provider, FAKE_REVIEW_MODE: "changes" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner1 = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo() : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    // 1. Run Round 1 review
+    const started = await runner1.start("proj", "sess-1");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner1.snapshot("proj", "sess-1");
+      if (snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const afterR1 = await runner1.snapshot("proj", "sess-1");
+    expect(afterR1.latest?.id).toBe(started.reviewId);
+    expect(afterR1.latest?.status).toBe("completed");
+    expect(existsSync(join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000sess-1")))).toBe(true);
+    expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
+
+    // 2. Mark sent back
+    const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
+    expect(sent.sentBackAt).toBeTruthy();
+    expect(sent.sentBackCommit).toBe("aaa111122223333");
+
+    // 3. Simulate task running fix + conflict-resolution turns and advancing HEAD
+    taskRunning = true;
+    const whileRunning = await runner1.snapshot("proj", "sess-1");
+    expect(whileRunning.latest?.id).toBe(started.reviewId);
+    expect(whileRunning.latest?.sentBackAt).toBe(sent.sentBackAt);
+
+    currentHead = "bbb444455556666";
+    taskRunning = false;
+
+    // 4. Simulate Bridge restart: dispose runner1 and boot a fresh TaskReviewRunner
+    await runner1.dispose();
+
+    const runner2 = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo() : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      git,
+    });
+
+    const afterRestart = await runner2.snapshot("proj", "sess-1");
+    expect(afterRestart.latest?.id).toBe(started.reviewId);
+    expect(afterRestart.history).toHaveLength(1);
+    expect(afterRestart.latest?.sentBackAt).toBe(sent.sentBackAt);
+    expect(afterRestart.latest?.sentBackCommit).toBe("aaa111122223333");
+    expect(afterRestart.headSha).toBe("bbb444455556666");
+    expect(afterRestart.stale).toBe(true);
+
+    const summary = runner2.latestSummary("proj", "sess-1", currentHead);
+    expect(summary).toMatchObject({
+      id: started.reviewId,
+      stale: true,
+      sentBackAt: sent.sentBackAt,
+      sentBackCommit: "aaa111122223333",
+    });
+
+    await runner2.dispose();
+  });
+
+  it("migrates legacy task-reviews.json into per-task files and isolates corruption and oversized screenshots", async () => {
+    const dataDir = makeTempDir("meridian-review-split-store-");
+    const taskDir = makeTempDir("meridian-task-split-");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    const logs: string[] = [];
+
+    const makeSeededRun = (id: string, commitSha: string, extra?: Record<string, unknown>) => ({
+      id,
+      round: 1,
+      commitSha,
+      model: "claude:claude-opus-4-6",
+      authorModel: "codex:gpt-5.4",
+      status: "completed",
+      verdict: "changes_requested",
+      summary: `Summary for ${id}`,
+      findings: [{ severity: "blocker", title: `Issue in ${id}`, detail: "Fix it." }],
+      screenshots: [],
+      messages: [],
+      startedAt: "2026-12-08T10:00:00Z",
+      finishedAt: "2026-12-08T10:01:00Z",
+      ...extra,
+    });
+
+    // Seed legacy monolithic task-reviews.json with two tasks (one with a huge screenshot)
+    const legacyPath = join(dataDir, "task-reviews.json");
+    writeFileSync(
+      legacyPath,
+      JSON.stringify({
+        "proj\u0000task-a": [makeSeededRun("rev-a", "aaa1111")],
+        "proj\u0000task-b": [makeSeededRun("rev-b", "bbb2222", {
+          screenshots: [{ name: "huge.png", mediaType: "image/png", base64: "A".repeat(18 * 1024 * 1024) }],
+        })],
+      }),
+      "utf8",
+    );
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "aaa1111\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/index.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const makeTaskInfo = (id: string): TaskReviewInfo => ({
+      root: taskDir,
+      folder: taskDir,
+      branch: `task/${id}`,
+      base: "main",
+      title: id,
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && (s === "task-a" || s === "task-b") ? makeTaskInfo(s) : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      git,
+      log: (msg) => logs.push(msg),
+    });
+
+    const snapA = await runner.snapshot("proj", "task-a");
+    const snapB = await runner.snapshot("proj", "task-b");
+    expect(snapA.latest?.id).toBe("rev-a");
+    expect(snapB.latest?.id).toBe("rev-b");
+    // Oversized screenshot on task-b was trimmed to stay under the per-task cap while keeping findings intact
+    expect(snapB.latest?.findings).toHaveLength(1);
+    expect(snapB.latest?.screenshots).toHaveLength(0);
+
+    // Per-task files exist and legacy monolithic file was cleaned up after zero-loss migration
+    const fileA = join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000task-a"));
+    const fileB = join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj\u0000task-b"));
+    expect(existsSync(fileA)).toBe(true);
+    expect(existsSync(fileB)).toBe(true);
+    expect(existsSync(legacyPath)).toBe(false);
+    await runner.dispose();
+
+    // Corrupt task-b's per-task file on disk; task-a MUST still load cleanly on restart
+    writeFileSync(fileB, "{corrupt json!!!", "utf8");
+    const runnerAfterCorrupt = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && (s === "task-a" || s === "task-b") ? makeTaskInfo(s) : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      git,
+      log: (msg) => logs.push(msg),
+    });
+
+    const snapAAfter = await runnerAfterCorrupt.snapshot("proj", "task-a");
+    const snapBAfter = await runnerAfterCorrupt.snapshot("proj", "task-b");
+    expect(snapAAfter.latest?.id).toBe("rev-a");
+    expect(snapAAfter.latest?.findings).toHaveLength(1);
+    expect(snapBAfter.latest).toBeNull();
+    expect(logs.some((line) => line.includes("failed to read review history"))).toBe(true);
+    await runnerAfterCorrupt.dispose();
+  });
+
+  it("preserves corrupt per-task files as .corrupt-* on subsequent save, negative-caches read failures, and deletes per-task files on deleteTaskReviews", async () => {
+    const dataDir = makeTempDir("meridian-review-corrupt-save-");
+    const taskDir = makeTempDir("meridian-task-corrupt-save-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const logs: string[] = [];
+
+    const reviewsDir = join(dataDir, REVIEWS_DIR_NAME);
+    mkdirSync(reviewsDir, { recursive: true });
+    const corruptName = reviewFileName("proj\u0000sess-corrupt");
+    const corruptPath = join(reviewsDir, corruptName);
+    const corruptBytes = "{truncated-json-prior-history";
+    writeFileSync(corruptPath, corruptBytes, "utf8");
+
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "ccc111122223333\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/index.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const taskInfo: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/corrupt-save",
+      base: "main",
+      title: "Corrupt save test",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const spawnCli: ChatSpawnFn = (req) =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_PROVIDER: req.provider },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-corrupt" ? taskInfo : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git,
+      log: (msg) => logs.push(msg),
+    });
+
+    // Repeated latestSummary polls on an unchanged corrupt file return null and log only once (negative-cached by mtime/size)
+    expect(runner.latestSummary("proj", "sess-corrupt", "ccc111122223333")).toBeNull();
+    expect(runner.latestSummary("proj", "sess-corrupt", "ccc111122223333")).toBeNull();
+    expect(logs.filter((l) => l.includes("failed to read review history"))).toHaveLength(1);
+
+    // Running a new review moves the corrupt file aside (.corrupt-<ts>) instead of silently overwriting it
+    const started = await runner.start("proj", "sess-corrupt");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-corrupt");
+      if (snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const files = readdirSync(reviewsDir);
+    const backup = files.find((name) => name.startsWith(`${corruptName}.corrupt-`));
+    expect(backup).toBeTruthy();
+    expect(readFileSync(join(reviewsDir, backup!), "utf8")).toBe(corruptBytes);
+
+    const afterSave = await runner.snapshot("proj", "sess-corrupt");
+    expect(afterSave.latest?.id).toBe(started.reviewId);
+    expect(afterSave.latest?.status).toBe("completed");
+    expect(runner.latestSummary("proj", "sess-corrupt", "ccc111122223333")?.id).toBe(started.reviewId);
+
+    // Closing/forgetting the task removes its per-task review file and clears in-memory caches
+    runner.deleteTaskReviews("proj", "sess-corrupt");
+    expect(existsSync(corruptPath)).toBe(false);
+    expect(runner.latestSummary("proj", "sess-corrupt", "ccc111122223333")).toBeNull();
+
+    await runner.dispose();
+  });
+
+  it("classifies mutating vs read-only permission requests accurately", () => {
+    expect(isMutatingPermissionRequest({ title: "Write: src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Edit: src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "MultiEdit: src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "NotebookEdit: demo.ipynb" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "delete_file: src/old.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Approve file edit" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Custom prompt", toolKind: "edit" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Custom prompt", toolKind: "delete" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "ExitPlanMode" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "ExitPlanMode", toolKind: "switch_mode" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: rm -rf tmp" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Run: git commit -m 'oops'" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: sed -i 's/a/b/' src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: sed --in-place 's/a/b/' src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: sed --in-place=.bak 's/a/b/' src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "PowerShell: Remove-Item src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "PowerShell: Set-Content src/a.ts x" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "pwsh: Copy-Item a b" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: echo x > src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: echo x >> src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: cat a | tee src/app.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: cp a b" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git checkout ." })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git restore src/a.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git switch main" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git stash" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git stash pop" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: git status", command: "git status\necho oops > src/a.ts" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: 'Bash: powershell -Command "Remove-Item src/app.ts"' })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: 'Bash: pwsh -c "Set-Content src/a.ts x"' })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: 'Bash: bash -lc "rm -rf tmp"' })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: 'Bash: cmd /c "del src/app.ts"' })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: powershell -EncodedCommand SQBFAFgA" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: if true; then rm src/app.ts; fi" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: for f in *.ts; do cp $f $f.bak; done" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: (rm src/app.ts)" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: 'Bash: echo "$(rm src/app.ts)"' })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: echo `git commit -m oops`" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: find . -name '*.ts' | xargs -0 rm -f" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: find . -name '*.tmp' -delete" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: find . -name '*.ts' -exec rm {} +" })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: `Bash: node -e "require('fs').writeFileSync('src/a.ts', 'x')"` })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: `Bash: python3 -c "open('src/a.ts', 'w').write('x')"` })).toBe(true);
+
+    expect(isMutatingPermissionRequest({ title: "Read: src/app.ts" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Grep: edit_file" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Glob: **/*.ts" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Run: git status", toolKind: "execute" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git diff origin/main...HEAD" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git merge-base origin/main HEAD" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git stash list" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git stash show -p" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: 'Bash: grep -rn "git add" scripts' })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: 'Bash: powershell -Command "Get-Content src/a.ts"' })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: 'Bash: echo "$(git rev-parse HEAD)"' })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: find . -name '*.ts' | xargs wc -l" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: find . -name '*.ts' -exec wc -l {} +" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: `Bash: node -e "console.log(require('fs').readFileSync('package.json','utf8').length)"` })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git status 2>&1" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: git diff 2>/dev/null" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "PowerShell: Get-Content src/a.ts 2>$null" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: sed -n '1,20p' src/app.ts" })).toBe(false);
+    expect(isMutatingPermissionRequest({ title: "Bash: pnpm vitest run apps/bridge/src/project-chat/review.test.ts" })).toBe(false);
+  });
+
+  it("propagates readOnly based on live UI verification and denies mutating permissions in read-only reviews", async () => {
+    const dataDir = makeTempDir("meridian-review-ro-perm-data-");
+    const taskDir = makeTempDir("meridian-review-ro-perm-task-");
+    const scriptPath = join(taskDir, "fake-claude-perm-review.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "const rl = createInterface({ input: process.stdin });",
+        "const results = {};",
+        "rl.on('line', (line) => {",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.type === 'user') {",
+        "    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-ro-1' }));",
+        "    console.log(JSON.stringify({ type: 'control_request', request_id: 'r-write', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'src/app.ts' } } }));",
+        "    return;",
+        "  }",
+        "  if (msg.type === 'control_response') {",
+        "    const reqId = msg.response?.request_id;",
+        "    results[reqId] = msg.response?.response?.behavior;",
+        "    if (reqId === 'r-write') {",
+        "      console.log(JSON.stringify({ type: 'control_request', request_id: 'r-exit-plan', request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: {} } }));",
+        "      return;",
+        "    }",
+        "    if (reqId === 'r-exit-plan') {",
+        "      console.log(JSON.stringify({ type: 'control_request', request_id: 'r-ps-multi', request: { subtype: 'can_use_tool', tool_name: 'PowerShell', input: { command: 'Get-Location\\nSet-Content src/app.ts x' } } }));",
+        "      return;",
+        "    }",
+        "    if (reqId === 'r-ps-multi') {",
+        "      console.log(JSON.stringify({ type: 'control_request', request_id: 'r-bash-ro', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'git merge-base origin/main HEAD' } } }));",
+        "      return;",
+        "    }",
+        "    const summary = `write=${results['r-write']},exit=${results['r-exit-plan']},ps=${results['r-ps-multi']},ro=${results['r-bash-ro']}`;",
+        "    const block = '```meridian-review\\n' + JSON.stringify({ verdict: 'approve', summary, findings: [] }) + '\\n```';",
+        "    console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-1', content: [{ type: 'text', text: block }] } }));",
+        "    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "    process.exit(0);",
+        "  }",
+        "});",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/ro-perm",
+      base: "base123",
+      title: "Read-only permission test",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "apps/ui/src/App.tsx\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const spawnRequests: ChatSpawnRequest[] = [];
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: (req) => {
+        spawnRequests.push(req);
+        return spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
+      },
+      git,
+    });
+
+    // 1. Standard review (verifyUi: false) -> readOnly: true, mutating/ExitPlanMode/PowerShell-write permissions denied, read-only allowed.
+    await runner.start("proj", "sess-1", { verifyUi: false });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    expect(spawnRequests[0]?.readOnly).toBe(true);
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.summary).toBe("write=deny,exit=deny,ps=deny,ro=allow");
+
+    // 2. Live UI verification enabled on UI-touching diff -> readOnly: false.
+    await runner.start("proj", "sess-1", { verifyUi: true });
+    snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    expect(spawnRequests[1]?.readOnly).toBe(false);
+    expect(snap.latest?.summary).toBe("write=allow,exit=allow,ps=allow,ro=allow");
+
+    await runner.dispose();
+  });
+
+  it("detects newly dirtied worktree files during executeFollowUp and blocks verdict revision", async () => {
+    const dataDir = makeTempDir("meridian-review-followup-dirty-data-");
+    const taskDir = makeTempDir("meridian-review-followup-dirty-task-");
+    const scriptPath = join(taskDir, "fake-claude-followup.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "const rl = createInterface({ input: process.stdin });",
+        "rl.on('line', () => {",
+        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Revised to approve.\",\"findings\":[]}\\n```';",
+        "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'f-1', content: [{ type: 'text', text: block }] } }));",
+        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "  process.exit(0);",
+        "});",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    const reviewsDir = join(dataDir, REVIEWS_DIR_NAME);
+    mkdirSync(reviewsDir, { recursive: true });
+    const seededRun = {
+      id: "rev-followup-dirty",
+      round: 1,
+      commitSha: "head123",
+      model: "claude:claude-opus-4-6",
+      authorModel: "codex:gpt-5.4",
+      status: "completed",
+      verdict: "changes_requested",
+      summary: "Initial review found an issue.",
+      findings: [{ severity: "blocker", title: "Bug", detail: "Fix bug." }],
+      screenshots: [],
+      messages: [],
+      cliSessionId: "claude-sess-prev",
+      startedAt: "2026-12-09T10:00:00Z",
+      finishedAt: "2026-12-09T10:01:00Z",
+    };
+    writeFileSync(
+      join(reviewsDir, reviewFileName("proj\u0000sess-1")),
+      JSON.stringify([seededRun]),
+      "utf8",
+    );
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/followup-dirty",
+      base: "base123",
+      title: "Follow-up dirty guard",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+
+    let statusCall = 0;
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") {
+        statusCall += 1;
+        // Pre-existing dirty file before follow-up; reviewer adds a new modified file during follow-up.
+        return {
+          code: 0,
+          stdout: statusCall === 1 ? " M pre-existing.ts\n" : " M pre-existing.ts\n M src/mutated.ts\n",
+          stderr: "",
+        };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const spawnRequests: ChatSpawnRequest[] = [];
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: (req) => {
+        spawnRequests.push(req);
+        return spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
+      },
+      git,
+    });
+
+    const stream = new PassThrough();
+    const res = Object.assign(stream, {
+      writeHead: () => res,
+      flushHeaders: () => {},
+      socket: { setNoDelay: () => {} },
+    });
+    const events: TaskReviewStreamEvent[] = [];
+    stream.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+        events.push(JSON.parse(line) as TaskReviewStreamEvent);
+      }
+    });
+    await runner.stream("proj", "sess-1", res as unknown as import("node:http").ServerResponse);
+
+    await runner.reply("proj", "sess-1", { reviewId: "rev-followup-dirty", text: "Double-check this finding." });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+
+    expect(spawnRequests[0]?.readOnly).toBe(true);
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.dirtyWarning).toContain("violated read-only rule");
+    expect(snap.latest?.dirtyWarning).toContain("src/mutated.ts");
+    expect(snap.latest?.dirtyWarning).not.toContain("pre-existing.ts");
+    expect(snap.latest?.error).toContain("src/mutated.ts");
+    // Verdict revision from the dirty follow-up must not overwrite the prior verdict.
+    expect(snap.latest?.verdict).toBe("changes_requested");
+    expect(events.some((ev) => ev.type === "error" && ev.message.includes("src/mutated.ts"))).toBe(true);
+
+    stream.destroy();
+    await runner.dispose();
+  });
+
+  it("fails closed when git refs (HEAD, branches, tags) change during a review even with a clean worktree", async () => {
+    const dataDir = makeTempDir("meridian-review-refs-data-");
+    const taskDir = makeTempDir("meridian-review-refs-task-");
+    const scriptPath = join(taskDir, "fake-claude-refs.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "createInterface({ input: process.stdin }).on('line', () => {",
+        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Looks good.\",\"findings\":[]}\\n```';",
+        "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-ref', content: [{ type: 'text', text: block }] } }));",
+        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "  process.exit(0);",
+        "});",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/ref-guard",
+      base: "base123",
+      title: "Ref guard task",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+
+    let forEachRefCalls = 0;
+    const git: GitRunner = async (args) => {
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/task/ref-guard\n", stderr: "" };
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "for-each-ref") {
+        forEachRefCalls += 1;
+        // Reviewer created a tag / moved a branch while leaving git status clean.
+        return {
+          code: 0,
+          stdout: forEachRefCalls === 1
+            ? "refs/heads/task/ref-guard head123\n"
+            : "refs/heads/task/ref-guard head123\nrefs/tags/v-rogue head123\n",
+          stderr: "",
+        };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git,
+    });
+
+    const started = await runner.start("proj", "sess-1");
+    let latest = (await runner.snapshot("proj", "sess-1")).latest;
+    for (let i = 0; i < 60 && latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      latest = (await runner.snapshot("proj", "sess-1")).latest;
+    }
+
+    expect(latest?.id).toBe(started.reviewId);
+    expect(latest?.status).toBe("failed");
+    expect(latest?.verdict).toBeNull();
+    expect(latest?.dirtyWarning).toContain("modified git refs");
+    expect(latest?.dirtyWarning).toContain("refs/tags/v-rogue");
+    expect(latest?.error).toContain("refs/tags/v-rogue");
+    await runner.dispose();
+  });
+
+  it("discards verdict revision and flags error when git refs change during executeFollowUp", async () => {
+    const dataDir = makeTempDir("meridian-review-followup-refs-data-");
+    const taskDir = makeTempDir("meridian-review-followup-refs-task-");
+    const scriptPath = join(taskDir, "fake-claude-followup-refs.mjs");
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "createInterface({ input: process.stdin }).on('line', () => {",
+        "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Revised to approve.\",\"findings\":[]}\\n```';",
+        "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'f-ref', content: [{ type: 'text', text: block }] } }));",
+        "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
+        "  process.exit(0);",
+        "});",
+      ].join("\n"),
+    );
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    const reviewsDir = join(dataDir, REVIEWS_DIR_NAME);
+    mkdirSync(reviewsDir, { recursive: true });
+    writeFileSync(
+      join(reviewsDir, reviewFileName("proj\u0000sess-1")),
+      JSON.stringify([{
+        id: "rev-followup-refs",
+        round: 1,
+        commitSha: "head123",
+        model: "claude:claude-opus-4-6",
+        authorModel: "codex:gpt-5.4",
+        status: "completed",
+        verdict: "changes_requested",
+        summary: "Initial review found an issue.",
+        findings: [{ severity: "blocker", title: "Bug", detail: "Fix bug." }],
+        screenshots: [],
+        messages: [],
+        cliSessionId: "claude-sess-prev",
+        startedAt: "2026-12-09T10:00:00Z",
+        finishedAt: "2026-12-09T10:01:00Z",
+      }]),
+      "utf8",
+    );
+
+    const taskState: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/followup-refs",
+      base: "base123",
+      title: "Follow-up ref guard",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+
+    let forEachRefCalls = 0;
+    const git: GitRunner = async (args) => {
+      if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/task/followup-refs\n", stderr: "" };
+      if (args[0] === "rev-parse") return { code: 0, stdout: forEachRefCalls >= 2 ? "head999\n" : "head123\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/app.ts\n", stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      if (args[0] === "for-each-ref") {
+        forEachRefCalls += 1;
+        return {
+          code: 0,
+          stdout: forEachRefCalls === 1
+            ? "refs/heads/task/followup-refs head123\n"
+            : "refs/heads/task/followup-refs head999\n",
+          stderr: "",
+        };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git,
+    });
+
+    await runner.reply("proj", "sess-1", { reviewId: "rev-followup-refs", text: "Double-check." });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.verdict).toBe("changes_requested");
+    expect(snap.latest?.dirtyWarning).toContain("modified git refs");
+    expect(snap.latest?.dirtyWarning).toContain("refs/heads/task/followup-refs");
+    expect(snap.latest?.error).toContain("refs/heads/task/followup-refs");
+    await runner.dispose();
+  });
+});
+
+describe("Standard / Deep review effort", () => {
+  it("validates effort values and parses git diff --numstat changed lines", () => {
+    expect(isValidReviewEffort("standard")).toBe(true);
+    expect(isValidReviewEffort("deep")).toBe(true);
+    expect(isValidReviewEffort("high")).toBe(false);
+    expect(isValidReviewEffort(undefined)).toBe(false);
+
+    expect(parseNumstatChangedLines("120\t35\tsrc/foo.ts\n-\t-\tassets/logo.png\n45\t10\tsrc/bar.ts\n")).toBe(210);
+    expect(parseNumstatChangedLines("apps/ui/src/App.tsx\n")).toBe(0);
+  });
+
+  it("suggests deep effort on high-risk paths or diffs exceeding 500 changed lines", () => {
+    expect(assessSuggestedEffort(["apps/ui/src/Button.tsx"], 120)).toEqual({
+      suggestedEffort: "standard",
+      suggestedEffortReason: null,
+    });
+    // Boundary: exactly 500 lines stays standard, 501 suggests deep
+    expect(assessSuggestedEffort(["src/utils.ts"], DEEP_REVIEW_LINE_THRESHOLD)).toEqual({
+      suggestedEffort: "standard",
+      suggestedEffortReason: null,
+    });
+    expect(assessSuggestedEffort(["src/utils.ts"], DEEP_REVIEW_LINE_THRESHOLD + 1)).toEqual({
+      suggestedEffort: "deep",
+      suggestedEffortReason: `Large diff (${DEEP_REVIEW_LINE_THRESHOLD + 1} changed lines)`,
+    });
+
+    const authHit = assessSuggestedEffort(["apps/bridge/src/auth/login.ts"], 25);
+    expect(authHit.suggestedEffort).toBe("deep");
+    expect(authHit.suggestedEffortReason).toContain("auth");
+
+    const billingHit = assessSuggestedEffort(["services/billing/stripe.ts"], 10);
+    expect(billingHit.suggestedEffort).toBe("deep");
+    expect(billingHit.suggestedEffortReason).toContain("billing");
+
+    const securityHit = assessSuggestedEffort(["apps/bridge/src/security/csrf.ts"], 12);
+    expect(securityHit.suggestedEffort).toBe("deep");
+    expect(securityHit.suggestedEffortReason).toContain("security");
+
+    const migrationHit = assessSuggestedEffort(["db/migrations/0042_add_users.sql"], 18);
+    expect(migrationHit.suggestedEffort).toBe("deep");
+    expect(migrationHit.suggestedEffortReason).toContain("migrations");
+
+    const gateHit = assessSuggestedEffort([".github/workflows/ci.yml", "scripts/gate.mjs"], 8);
+    expect(gateHit.suggestedEffort).toBe("deep");
+    expect(gateHit.suggestedEffortReason).toContain("CI/hooks/gates");
+
+    const combined = assessSuggestedEffort(["apps/bridge/src/auth/token.ts"], 640);
+    expect(combined.suggestedEffort).toBe("deep");
+    expect(combined.suggestedEffortReason).toContain("auth");
+    expect(combined.suggestedEffortReason).toContain("640 changed lines");
+  });
+
+  it("adds a deep-review directive in buildReviewPrompt only when effort is deep", () => {
+    const standardPrompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/demo",
+      title: "Standard task",
+      verifyUi: false,
+      effort: "standard",
+      instructions: "",
+    });
+    expect(standardPrompt).not.toContain("### Deep Review Mode");
+
+    const defaultPrompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/demo",
+      title: "Default task",
+      verifyUi: false,
+      instructions: "",
+    });
+    expect(defaultPrompt).not.toContain("### Deep Review Mode");
+
+    const deepPrompt = buildReviewPrompt({
+      baseRef: "origin/main",
+      branch: "task/demo",
+      title: "High-risk task",
+      verifyUi: false,
+      effort: "deep",
+      instructions: "",
+    });
+    expect(deepPrompt).toContain("### Deep Review Mode");
+    expect(deepPrompt).toContain("Callers & consumers");
+    expect(deepPrompt).toContain("Security & trust boundaries");
+    expect(deepPrompt).toContain("Concurrency & race conditions");
+    expect(deepPrompt).toContain("Error handling & edge cases");
+  });
+
+  it("computes suggestedEffort in snapshot() and records effort on started review runs", async () => {
+    const dataDir = makeTempDir("meridian-review-effort-");
+    const taskDir = makeTempDir("meridian-task-effort-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: ["claude:claude-opus-4-6"],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+
+    let diffFiles = "apps/bridge/src/auth/session.ts\n";
+    let numstat = "40\t12\tapps/bridge/src/auth/session.ts\n";
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "eee111122223333\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff" && args[1] === "--name-only") return { code: 0, stdout: diffFiles, stderr: "" };
+      if (args[0] === "diff" && args[1] === "--numstat") return { code: 0, stdout: numstat, stderr: "" };
+      if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const taskInfo: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/effort-test",
+      base: "main",
+      title: "Auth change",
+      model: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    const spawnCli: ChatSpawnFn = (req) =>
+      spawn(process.execPath, [scriptPath], {
+        cwd: taskDir,
+        env: { ...process.env, FAKE_PROVIDER: req.provider },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-effort" ? taskInfo : null),
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git,
+    });
+
+    // High-risk path triggers deep suggestion
+    const highRiskSnap = await runner.snapshot("proj", "sess-effort");
+    expect(highRiskSnap.suggestedEffort).toBe("deep");
+    expect(highRiskSnap.suggestedEffortReason).toContain("auth");
+
+    // >500 changed lines on a normal path also triggers deep suggestion
+    diffFiles = "src/feature.ts\n";
+    numstat = "350\t200\tsrc/feature.ts\n";
+    const largeSnap = await runner.snapshot("proj", "sess-effort");
+    expect(largeSnap.suggestedEffort).toBe("deep");
+    expect(largeSnap.suggestedEffortReason).toContain("550 changed lines");
+
+    // Small normal diff suggests standard
+    numstat = "25\t10\tsrc/feature.ts\n";
+    const smallSnap = await runner.snapshot("proj", "sess-effort");
+    expect(smallSnap.suggestedEffort).toBe("standard");
+    expect(smallSnap.suggestedEffortReason).toBeUndefined();
+
+    // Start deep review and verify effort is recorded on the completed run
+    await runner.start("proj", "sess-effort", { effort: "deep" });
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-effort");
+      if (snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const afterDeep = await runner.snapshot("proj", "sess-effort");
+    expect(afterDeep.latest?.effort).toBe("deep");
+
+    // Omitting effort defaults to "standard"
+    await runner.start("proj", "sess-effort");
+    for (let i = 0; i < 60; i++) {
+      const snap = await runner.snapshot("proj", "sess-effort");
+      if (snap.history.length >= 2 && snap.latest?.status === "completed") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const afterDefault = await runner.snapshot("proj", "sess-effort");
+    expect(afterDefault.latest?.effort).toBe("standard");
+
+    await runner.dispose();
+  });
+});

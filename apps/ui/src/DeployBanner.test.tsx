@@ -1,0 +1,545 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeployBanner, type DeployStatus } from "./DeployBanner";
+import { resetModalFocusState } from "./components/useModalFocus";
+
+class TestNode {
+  readonly namespaceURI = "http://www.w3.org/1999/xhtml";
+  readonly style = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: TestNode[] = [];
+  nodeValue = "";
+  disabled = false;
+  constructor(readonly ownerDocument: object, readonly nodeName: string, readonly nodeType = 1) {}
+  get tagName() { return this.nodeName; }
+  get textContent(): string {
+    return this.children.length ? this.children.map((child) => child.textContent).join("") : this.nodeValue;
+  }
+  set textContent(value: string) {
+    this.children.length = 0;
+    this.nodeValue = value;
+  }
+  appendChild(child: TestNode) { this.children.push(child); }
+  insertBefore(child: TestNode, before: TestNode) {
+    const idx = this.children.indexOf(before);
+    if (idx === -1) this.children.push(child);
+    else this.children.splice(idx, 0, child);
+  }
+  removeChild(child: TestNode) {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) this.children.splice(idx, 1);
+  }
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  removeAttribute(name: string) { this.attributes.delete(name); }
+  addEventListener() {}
+  removeEventListener() {}
+  focus() {}
+  find(predicate: (node: TestNode) => boolean): TestNode | undefined {
+    if (predicate(this)) return this;
+    for (const child of this.children) {
+      const match = child.find(predicate);
+      if (match) return match;
+    }
+    return undefined;
+  }
+}
+
+let root: Root;
+let doc: EventTarget & { body: TestNode; visibilityState: string; hidden: boolean };
+let container: TestNode;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function makeStatus(overrides: Partial<DeployStatus> = {}): DeployStatus {
+  return {
+    building: { ui: false, bridge: false, runtime: false, ...(overrides.building ?? {}) },
+    pending: { ui: 0, bridge: 0, runtime: 0, ...(overrides.pending ?? {}) },
+    bridgeStale: overrides.bridgeStale ?? false,
+    bridgeRestartPending: overrides.bridgeRestartPending ?? false,
+    uiSha: overrides.uiSha ?? null,
+    lastError: overrides.lastError ?? null,
+    chatTurns: overrides.chatTurns ?? 0,
+  };
+}
+
+function byTestId(id: string) {
+  return (node: TestNode) => node.attributes.get("data-testid") === id;
+}
+
+function byClass(name: string) {
+  return (node: TestNode) => node.attributes.get("class") === name;
+}
+
+async function click(node: TestNode) {
+  await act(async () => {
+    const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"))!;
+    (node as unknown as Record<string, { onClick: (event: object) => void }>)[key]!.onClick({
+      target: node,
+      currentTarget: node,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    await Promise.resolve();
+  });
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  doc = Object.assign(new EventTarget(), {
+    nodeType: 9,
+    visibilityState: "visible",
+    hidden: false,
+    body: undefined as unknown as TestNode,
+    createElement: (tag: string) => new TestNode(doc, tag.toUpperCase()),
+    createElementNS: (_ns: string, tag: string) => new TestNode(doc, tag.toUpperCase()),
+    createTextNode: (text: string) => Object.assign(new TestNode(doc, "#text", 3), { nodeValue: text }),
+  });
+  doc.body = new TestNode(doc, "BODY");
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      document: doc,
+      HTMLIFrameElement: class {},
+      location: {
+        pathname: "/",
+        origin: "http://127.0.0.1:8740",
+        href: "http://127.0.0.1:8740/",
+        hostname: "127.0.0.1",
+        port: "8740",
+        reload: vi.fn(),
+      },
+    }),
+  );
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("HTMLElement", TestNode);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = new TestNode(doc, "DIV");
+  root = createRoot(container as unknown as HTMLElement);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  resetModalFocusState();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("DeployBanner", () => {
+  it("stays hidden when nothing is building, pending, or errored", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus());
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(container.find(byTestId("deploy-banner"))).toBeUndefined();
+  });
+
+  it("shows UI updated (2), Bridge restart (3), Runtime restart (1) with count badges and active chatTurns note", async () => {
+    const status = makeStatus({
+      pending: { ui: 2, bridge: 3, runtime: 1 },
+      chatTurns: 2,
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(status);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const banner = container.find(byTestId("deploy-banner"));
+    expect(banner).toBeDefined();
+    expect(banner!.find(byTestId("deploy-ui-pending"))?.textContent).toContain("UI updated (2)");
+    expect(banner!.find(byTestId("deploy-ui-count"))?.textContent).toBe("(2)");
+    expect(banner!.find(byTestId("deploy-bridge-pending"))?.textContent).toContain("Bridge restart (3)");
+    expect(banner!.find(byTestId("deploy-bridge-count"))?.textContent).toBe("(3)");
+    expect(banner!.find(byTestId("deploy-chat-turns"))?.textContent).toBe("2 chats running");
+    expect(banner!.find(byTestId("deploy-runtime-pending"))?.textContent).toContain("Runtime restart (1)");
+    expect(banner!.find(byTestId("deploy-runtime-count"))?.textContent).toBe("(1)");
+  });
+
+  it("calls POST /deploy/ui-loaded on mount with the loaded build SHA", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(makeStatus());
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: true });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="deadbeef"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const uiLoadedCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/ui-loaded"));
+    expect(uiLoadedCalls).toHaveLength(1);
+    const [, init] = uiLoadedCalls[0]!;
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ sha: "deadbeef" });
+  });
+
+  it("calls POST /deploy/restart-bridge when Restart Bridge is clicked", async () => {
+    const status = makeStatus({ pending: { ui: 0, bridge: 2, runtime: 0 } });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(status);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      if (url.endsWith("/deploy/restart-bridge")) return jsonResponse({ ok: true, chatTurns: 0 });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const restartBtn = container.find(byTestId("deploy-bridge-restart"))!;
+    expect(restartBtn).toBeDefined();
+    await click(restartBtn);
+    await flushMicrotasks();
+
+    const restartCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-bridge"));
+    expect(restartCalls).toHaveLength(1);
+    expect(restartCalls[0]?.[1]?.method).toBe("POST");
+  });
+
+  it("opens ConfirmDialog on Restart Runtime and only calls POST /deploy/restart-runtime on confirm", async () => {
+    const status = makeStatus({ pending: { ui: 0, bridge: 0, runtime: 1 } });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(status);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      if (url.endsWith("/deploy/restart-runtime")) return jsonResponse({ ok: true, started: true }, 202);
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const runtimeBtn = container.find(byTestId("deploy-runtime-restart"))!;
+    expect(runtimeBtn).toBeDefined();
+
+    // First click: opens danger ConfirmDialog, does NOT call POST yet.
+    await click(runtimeBtn);
+    const dialog = doc.body.find((node) => node.attributes.get("role") === "alertdialog");
+    expect(dialog).toBeDefined();
+    expect(dialog!.attributes.get("class")).toContain("is-danger");
+    expect(dialog!.textContent).toContain("closes all open terminal tiles");
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-runtime"))).toHaveLength(0);
+
+    // Cancel: closes dialog without calling POST.
+    const cancelBtn = dialog!.find(byClass("meridian-confirm-cancel"))!;
+    await click(cancelBtn);
+    await flushMicrotasks();
+    expect(doc.body.find((node) => node.attributes.get("role") === "alertdialog")).toBeUndefined();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-runtime"))).toHaveLength(0);
+
+    // Re-open and Confirm: calls POST /deploy/restart-runtime.
+    await click(container.find(byTestId("deploy-runtime-restart"))!);
+    const dialog2 = doc.body.find((node) => node.attributes.get("role") === "alertdialog")!;
+    const confirmBtn = dialog2.find(byClass("meridian-confirm-ok"))!;
+    await click(confirmBtn);
+    await flushMicrotasks();
+
+    const runtimeCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/deploy/restart-runtime"));
+    expect(runtimeCalls).toHaveLength(1);
+    expect(runtimeCalls[0]?.[1]?.method).toBe("POST");
+  });
+
+  it("shows building indicators and dismissible lastError", async () => {
+    const status = makeStatus({
+      building: { ui: true, bridge: true, runtime: true },
+      lastError: "UI build failed with exit code 1",
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) return jsonResponse(status);
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    const banner = container.find(byTestId("deploy-banner"))!;
+    expect(banner.find(byTestId("deploy-ui-building"))?.textContent).toContain("Building UI…");
+    expect(banner.find(byTestId("deploy-bridge-building"))?.textContent).toContain("Building Bridge…");
+    expect(banner.find(byTestId("deploy-runtime-building"))?.textContent).toContain("Rebuilding Runtime…");
+    expect(banner.find(byTestId("deploy-error"))?.textContent).toContain("UI build failed with exit code 1");
+
+    await click(banner.find(byTestId("deploy-error-dismiss"))!);
+    expect(container.find(byTestId("deploy-error"))).toBeUndefined();
+  });
+
+  it("shows Bridge restart fallback when bridgeStale is true with pending.bridge === 0 and clears once Bridge restarts", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentStatus = makeStatus({ bridgeStale: true, chatTurns: 1 });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (url.endsWith("/deploy/restart-bridge")) return jsonResponse({ ok: true, chatTurns: 1 });
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={60_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      const staleItem = container.find(byTestId("deploy-bridge-stale"));
+      expect(staleItem).toBeDefined();
+      expect(staleItem!.textContent).toContain("Bridge restart");
+      expect(staleItem!.find(byTestId("deploy-bridge-count"))).toBeUndefined();
+      expect(staleItem!.find(byTestId("deploy-chat-turns"))?.textContent).toBe("1 chat running");
+
+      const restartBtn = staleItem!.find(byTestId("deploy-bridge-restart"))!;
+      expect(restartBtn.textContent).toBe("Restart Bridge");
+
+      // Click Restart Bridge while 1 chat is active: shows Waiting for 1 chat… (not Restarting…) and does not duplicate "1 chat running".
+      await click(restartBtn);
+      await flushMicrotasks();
+      const waitingItem = container.find(byTestId("deploy-bridge-waiting"));
+      expect(waitingItem).toBeDefined();
+      expect(waitingItem!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat…");
+      expect(waitingItem!.attributes.get("title")).toBe(
+        "Bridge restart is queued and will run automatically as soon as active chats finish.",
+      );
+      expect(waitingItem!.textContent).not.toContain("Restarting…");
+      expect(waitingItem!.find(byTestId("deploy-chat-turns"))).toBeUndefined();
+
+      // New Bridge boots and matches disk: bridgeStale returns to false and banner clears.
+      currentStatus = makeStatus({ bridgeStale: false, bridgeRestartPending: false, chatTurns: 0 });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushMicrotasks();
+
+      expect(container.find(byTestId("deploy-banner"))).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears Restarting… and shows the error when lastError arrives after clicking Restart Bridge", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentStatus = makeStatus({ pending: { ui: 0, bridge: 1, runtime: 0 } });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        if (url.endsWith("/deploy/restart-bridge")) return jsonResponse({ ok: true, chatTurns: 0 });
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={60_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      const restartBtn = container.find(byTestId("deploy-bridge-restart"))!;
+      expect(restartBtn.textContent).toBe("Restart Bridge");
+
+      // Click Restart Bridge when chatTurns === 0: shows Restarting Bridge… with pulsing dot.
+      await click(restartBtn);
+      await flushMicrotasks();
+      const restartingItem = container.find(byTestId("deploy-bridge-restarting"));
+      expect(restartingItem).toBeDefined();
+      expect(restartingItem!.textContent).toContain("Restarting Bridge…");
+      expect(restartingItem!.find(byClass("deploy-banner-dot"))).toBeDefined();
+
+      // Next poll reports a restart failure via lastError: restarting state clears and error is shown so user can retry.
+      currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 1, runtime: 0 },
+        bridgeRestartPending: false,
+        lastError: "Bridge restart failed: Win32_Process.Create returned 2.",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushMicrotasks();
+
+      const retryBtn = container.find(byTestId("deploy-bridge-restart"))!;
+      expect(retryBtn.textContent).toBe("Restart Bridge");
+      expect(retryBtn.attributes.has("disabled")).toBe(false);
+      expect(container.find(byTestId("deploy-error"))?.textContent).toContain(
+        "Bridge restart failed: Win32_Process.Create returned 2.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows Waiting for N chats… when server reports bridgeRestartPending on mount/refresh and switches to Restarting Bridge… once idle", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 2, runtime: 0 },
+        bridgeRestartPending: true,
+        chatTurns: 2,
+      });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={60_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      // Immediately after mount/refresh (without clicking): shows Waiting for 2 chats… with no duplicate chat-turns note.
+      const waiting2 = container.find(byTestId("deploy-bridge-waiting"));
+      expect(waiting2).toBeDefined();
+      expect(waiting2!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 2 chats…");
+      expect(waiting2!.find(byTestId("deploy-bridge-count"))?.textContent).toBe("(2)");
+      expect(waiting2!.attributes.get("title")).toBe(
+        "Bridge restart is queued and will run automatically as soon as active chats finish.",
+      );
+      expect(waiting2!.textContent).not.toContain("Restarting…");
+      expect(waiting2!.find(byTestId("deploy-chat-turns"))).toBeUndefined();
+
+      // Active chats drop to 1: singular wording.
+      currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 2, runtime: 0 },
+        bridgeRestartPending: true,
+        chatTurns: 1,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat…");
+
+      // Active chats drop to 0 while restart is still pending: shows Restarting Bridge… with pulsing dot.
+      currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 0, runtime: 0 },
+        bridgeRestartPending: true,
+        chatTurns: 0,
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushMicrotasks();
+      const restarting = container.find(byTestId("deploy-bridge-restarting"));
+      expect(restarting).toBeDefined();
+      expect(restarting!.textContent).toContain("Restarting Bridge…");
+      expect(restarting!.find(byClass("deploy-banner-dot"))).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

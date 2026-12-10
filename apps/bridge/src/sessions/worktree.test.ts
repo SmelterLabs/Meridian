@@ -1,0 +1,791 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import {
+  branchBehindCount, checkSessionClose, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
+  fastForwardFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
+  openPullRequest, originRepo, parseUnmergedPaths, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
+  removeSessionWorktree, runGit, syncBranchWithBase, taskStand, type GitRunner,
+} from "./worktree.js";
+
+let root: string;
+const git = (args: string[], cwd = root) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "meridian-session-worktree-"));
+  git(["init", "-q", "-b", "main"]);
+  writeFileSync(join(root, ".gitignore"), ".env\nconfig/local/\nnode_modules\ndist/\n");
+  git(["add", ".gitignore"]);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+});
+
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+it("exempts only seeded files that still have the hash they were copied with", async () => {
+  writeFileSync(join(root, ".env"), "KEY=1\n");
+  mkdirSync(join(root, "config", "local"), { recursive: true });
+  writeFileSync(join(root, "config", "local", "a.json"), "{}");
+  const seeded = recordSeeded(root, [".env", "config/local"]);
+  expect(seeded.map(({ path }) => path).sort()).toEqual([".env", "config/local/a.json"]);
+  expect(await checkSessionClose(root, seeded, [])).toEqual({ dirty: [], extraIgnored: [] });
+
+  // The task edits the copied .env: that is its work now.
+  writeFileSync(join(root, ".env"), "KEY=2\n");
+  expect((await checkSessionClose(root, seeded, [])).extraIgnored.map(({ path }) => path)).toEqual([".env"]);
+  writeFileSync(join(root, ".env"), "KEY=1\n");
+
+  // A new file beside a seeded one, inside an ignored folder.
+  writeFileSync(join(root, "config", "local", "mine.json"), "{}");
+  expect((await checkSessionClose(root, seeded, [])).extraIgnored.map(({ path }) => path)).toEqual(["config"]);
+  rmSync(join(root, "config", "local", "mine.json"));
+
+  // Build output and untracked work.
+  mkdirSync(join(root, "dist"));
+  writeFileSync(join(root, "dist", "out.js"), "x");
+  writeFileSync(join(root, "notes.txt"), "work");
+  const before = await checkSessionClose(root, seeded, []);
+  expect(before.dirty).toEqual(["notes.txt"]);
+  expect(before.extraIgnored.map(({ path }) => path)).toEqual(["dist"]);
+  // The stamp covers what is inside: a file added to the folder changes it.
+  writeFileSync(join(root, "dist", "more.js"), "y");
+  const after = await checkSessionClose(root, seeded, []);
+  expect(after.extraIgnored[0]!.stamp).not.toBe(before.extraIgnored[0]!.stamp);
+});
+
+it("treats a linked shared folder as safe only while it is still a link, and never deletes through it", async () => {
+  mkdirSync(join(root, "node_modules"));
+  writeFileSync(join(root, "node_modules", "pkg.js"), "x");
+  const task = join(root, ".meridian-sessions", "t1");
+  git(["worktree", "add", "-q", "-b", "task/t1", task, "HEAD"]);
+  const link = join(task, "node_modules");
+  symlinkSync(join(root, "node_modules"), link, process.platform === "win32" ? "junction" : "dir");
+  expect(await checkSessionClose(task, [], ["node_modules"])).toEqual({ dirty: [], extraIgnored: [] });
+
+  // Untracked work makes git refuse the removal: the link is put back and the task is intact.
+  writeFileSync(join(task, "notes.txt"), "work");
+  const refused = await removeSessionWorktree(root, task, ["node_modules"]);
+  expect(refused.removed).toBe(false);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(task, "notes.txt"))).toBe(true);
+
+  // Replaced by a real folder, it is the task's own content.
+  unlinkSync(link);
+  mkdirSync(link);
+  writeFileSync(join(link, "local.js"), "x");
+  expect((await checkSessionClose(task, [], ["node_modules"])).extraIgnored.map(({ path }) => path)).toEqual(["node_modules"]);
+  rmSync(link, { recursive: true });
+  symlinkSync(join(root, "node_modules"), link, process.platform === "win32" ? "junction" : "dir");
+
+  // An interrupted close leaves the link missing; settling puts it back, and leaves a present path alone.
+  unlinkSync(link);
+  relinkShared(root, task, ["node_modules"]);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(link, "pkg.js"))).toBe(true);
+
+  // A name git would quote arrives intact.
+  writeFileSync(join(task, "résumé.txt"), "x");
+  expect((await checkSessionClose(task, [], ["node_modules"])).dirty).toEqual(["notes.txt", "résumé.txt"]);
+  rmSync(join(task, "résumé.txt"));
+
+  rmSync(join(task, "notes.txt"));
+  expect((await removeSessionWorktree(root, task, ["node_modules"])).removed).toBe(true);
+  expect(existsSync(task)).toBe(false);
+  // The project's own folder behind the link is untouched, and the branch is kept.
+  expect(existsSync(join(root, "node_modules", "pkg.js"))).toBe(true);
+  expect(git(["branch", "--list", "task/t1"])).toContain("task/t1");
+});
+
+it("moves an ignored link's stamp when the link is pointed somewhere else", async () => {
+  const [one, two] = ["one", "two"].map((name) => {
+    const dir = join(root, "dist", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "pkg.js"), "x"); // git does not list an empty ignored folder
+    return dir;
+  });
+  const link = join(root, "node_modules");
+  const type = process.platform === "win32" ? "junction" : "dir";
+  const stamp = async () => (await checkSessionClose(root, [], [])).extraIgnored.find(({ path }) => path === "node_modules")!.stamp;
+  symlinkSync(one!, link, type);
+  const shown = await stamp();
+  expect(shown).toMatch(/^[0-9a-f]{64}$/);
+  unlinkSync(link);
+  symlinkSync(two!, link, type);
+  expect(await stamp()).not.toBe(shown);
+});
+
+it("removes the whole folder when git leaves the parts that held links, without following a link", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "meridian-session-outside-"));
+  try {
+    writeFileSync(join(outside, "keep.txt"), "not the task's");
+    const task = join(root, ".meridian-sessions", "t2");
+    git(["worktree", "add", "-q", "-b", "task/t2", task, "HEAD"]);
+    const type = process.platform === "win32" ? "junction" : "dir";
+    // pnpm's layout: a real ignored folder whose entries are links, here one inward and one that leaves the task.
+    mkdirSync(join(task, "node_modules", ".pnpm", "pkg"), { recursive: true });
+    writeFileSync(join(task, "node_modules", ".pnpm", "pkg", "index.js"), "x");
+    symlinkSync(join(task, "node_modules", ".pnpm", "pkg"), join(task, "node_modules", "pkg"), type);
+    symlinkSync(outside, join(task, "node_modules", "elsewhere"), type);
+    expect((await removeSessionWorktree(root, task, [])).removed).toBe(true);
+    expect(existsSync(task)).toBe(false);
+    expect(existsSync(join(outside, "keep.txt"))).toBe(true);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+it("does not call a task forgotten while git still lists its worktree", async () => {
+  const place = { root, folder: join(root, "home", "project", "t3"), branch: "task/t3" };
+  git(["worktree", "add", "-q", "-b", place.branch, place.folder, "HEAD"]);
+  // A record git will not prune (locked), on no branch, so the branch can go while the record stays.
+  git(["checkout", "-q", "--detach"], place.folder);
+  git(["worktree", "lock", place.folder]);
+  rmSync(place.folder, { recursive: true, force: true });
+  expect(await forgetTask(place)).toBe(false);
+  expect(git(["worktree", "list"])).toContain("t3");
+  git(["worktree", "unlock", place.folder]);
+  // An emptied folder of an earlier task that something held open when it was removed: nobody's, so it goes too.
+  mkdirSync(join(root, "home", "project", "emptied-earlier"));
+  // An empty folder that is some task's (one being made, for a moment) is not.
+  const beingMade = join(root, "home", "project", "being-made");
+  mkdirSync(beingMade);
+  expect(await forgetTask(place, undefined, (folder) => folder === beingMade)).toBe(true);
+  expect(git(["worktree", "list"])).not.toContain("t3");
+  expect(existsSync(join(root, "home", "project", "emptied-earlier"))).toBe(false);
+  expect(existsSync(beingMade)).toBe(true);
+  rmdirSync(beingMade);
+  expect(await forgetTask(place)).toBe(true);
+  // The project's folder in the task home went with its last task.
+  expect(existsSync(join(root, "home", "project"))).toBe(false);
+});
+
+it("forgets a closed task without dropping another worktree whose folder is missing just now", async () => {
+  const place = { root, folder: join(root, "home", "project", "t4"), branch: "task/t4" };
+  const bystander = join(root, "home", "project", "bystander");
+  git(["worktree", "add", "-q", "-b", place.branch, place.folder, "HEAD"]);
+  git(["worktree", "add", "-q", "-b", "task/bystander", bystander, "HEAD"]);
+  // The bystander's folder is out of reach (its drive is away); the task is removed the ordinary way.
+  rmSync(bystander, { recursive: true, force: true });
+  expect((await removeSessionWorktree(root, place.folder, [])).removed).toBe(true);
+  expect(await forgetTask(place)).toBe(true);
+  expect(git(["worktree", "list"])).toContain("bystander");
+  expect(git(["branch", "--list", "task/*"]).trim()).toBe("+ task/bystander");
+});
+
+it("counts the commits a turn made, not where a checkout left the copy, and commits only in the task's own worktree", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  const folder = join(root, "home", "project", "t5");
+  git(["worktree", "add", "-q", "-b", "task/t5", folder, "HEAD"]);
+
+  // An edit on the task's branch: one commit, one file.
+  let stand = await taskStand(folder);
+  expect(stand.ref).toBe("refs/heads/task/t5");
+  writeFileSync(join(folder, "a.txt"), "a");
+  expect(await commitTaskWork(folder, stand, "one")).toEqual({ files: 1 });
+  expect(git(["status", "--porcelain"], folder)).toBe("");
+
+  // Checking out an older commit changes files and commits nothing.
+  stand = await taskStand(folder);
+  git(["checkout", "-q", "--detach", "HEAD~1"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 0 });
+  // Nor does going back, or moving to another branch that is ahead.
+  stand = await taskStand(folder);
+  expect(stand.ref).toBe("");
+  git(["checkout", "-q", "task/t5"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 0 });
+  git(["checkout", "-q", "-b", "ahead"], folder);
+  writeFileSync(join(folder, "b.txt"), "b");
+  git(["add", "-A"], folder);
+  // Dated ahead of the turn, so that only the branch it is on tells it from a commit made in the turn.
+  execFileSync("git", ["commit", "-q", "-m", "made earlier, elsewhere"], { cwd: folder, stdio: "pipe", env: { ...process.env, GIT_COMMITTER_DATE: "2099-01-01T00:00:00Z" } });
+  git(["checkout", "-q", "task/t5"], folder);
+  stand = await taskStand(folder);
+  git(["checkout", "-q", "ahead"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 0 });
+  // An edit made after such a move is still committed, where the copy now is, and counted on its own.
+  stand = await taskStand(folder);
+  git(["checkout", "-q", "task/t5"], folder);
+  writeFileSync(join(folder, "c.txt"), "c");
+  expect(await commitTaskWork(folder, stand, "after a move")).toEqual({ files: 1 });
+
+  // The branch moved forward onto commits that were already there: nothing was committed in the turn.
+  git(["checkout", "-q", "-b", "later"], folder);
+  writeFileSync(join(folder, "made-long-ago.txt"), "x");
+  git(["add", "-A"], folder);
+  execFileSync("git", ["commit", "-q", "-m", "made long ago"], { cwd: folder, stdio: "pipe", env: { ...process.env, GIT_COMMITTER_DATE: "2020-01-01T00:00:00Z" } });
+  git(["checkout", "-q", "task/t5"], folder);
+  stand = await taskStand(folder);
+  git(["reset", "-q", "--hard", "later"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 0 });
+  // Nor is a copy that is on no branch, moved forward onto such a commit. A commit made there in the turn is counted.
+  git(["checkout", "-q", "--detach", "HEAD~1"], folder);
+  stand = await taskStand(folder);
+  git(["checkout", "-q", "--detach", "later"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 0 });
+  stand = await taskStand(folder);
+  writeFileSync(join(folder, "on-no-branch.txt"), "x");
+  git(["add", "-A"], folder);
+  git(["commit", "-q", "-m", "the CLI's own, on no branch"], folder);
+  expect(await commitTaskWork(folder, stand, "none")).toEqual({ files: 1 });
+  git(["checkout", "-q", "task/t5"], folder);
+
+  // A new file a hook leaves behind is seen whatever the repository's own status settings hide.
+  git(["config", "status.showUntrackedFiles", "no"]);
+  const hooked: GitRunner = async (args, cwd, timeoutMs) => {
+    const result = await runGit(args, cwd, timeoutMs);
+    if (args[0] === "commit") writeFileSync(join(cwd, "left-by-a-hook.txt"), "x");
+    return result;
+  };
+  stand = await taskStand(folder);
+  writeFileSync(join(folder, "d.txt"), "d");
+  expect(await commitTaskWork(folder, stand, "hooked", hooked)).toEqual({ failed: expect.stringContaining("files are still changed after it") });
+  git(["config", "--unset", "status.showUntrackedFiles"]);
+
+  // A folder that is not the top of its own worktree: git would take the repository around it. Nothing is staged.
+  const inside = join(root, "inside");
+  mkdirSync(inside);
+  writeFileSync(join(root, "the-owners-loose-file.txt"), "x");
+  expect(await commitTaskWork(inside, await taskStand(inside), "never")).toEqual({ failed: expect.stringContaining("no longer the task's own copy") });
+  expect(git(["status", "--porcelain"])).toContain("?? the-owners-loose-file.txt");
+});
+
+it("leaves a conflict as it is, and commits a submodule's new commit whatever the diff settings say", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  const folder = join(root, "home", "project", "t6");
+  git(["worktree", "add", "-q", "-b", "task/t6", folder, "HEAD"]);
+
+  // A cherry-pick the CLI left in conflict: staging would record the marked file as the resolution.
+  git(["checkout", "-q", "-b", "theirs"], folder);
+  writeFileSync(join(folder, "same.txt"), "theirs\n");
+  git(["add", "-A"], folder);
+  git(["commit", "-q", "-m", "theirs"], folder);
+  git(["checkout", "-q", "task/t6"], folder);
+  writeFileSync(join(folder, "same.txt"), "ours\n");
+  git(["add", "-A"], folder);
+  git(["commit", "-q", "-m", "ours"], folder);
+  let stand = await taskStand(folder);
+  expect(() => git(["cherry-pick", "theirs"], folder)).toThrow();
+  expect(git(["ls-files", "--unmerged"], folder)).not.toBe("");
+  expect(await commitTaskWork(folder, stand, "never")).toEqual({ failed: expect.stringContaining("unresolved merge conflicts") });
+  expect(git(["ls-files", "--unmerged"], folder)).not.toBe("");
+  expect(git(["log", "-1", "--format=%s"], folder).trim()).toBe("ours");
+  git(["cherry-pick", "--abort"], folder);
+
+  // A submodule moved to a new commit, in a repository told to leave submodules out of every diff.
+  const library = join(root, "library");
+  mkdirSync(library);
+  git(["init", "-q", "-b", "main"], library);
+  writeFileSync(join(library, "lib.txt"), "1");
+  git(["add", "-A"], library);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "library"], library);
+  git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib"], folder);
+  stand = await taskStand(folder);
+  expect(await commitTaskWork(folder, stand, "adds the library")).toEqual({ files: 2 });
+  git(["config", "diff.ignoreSubmodules", "all"]);
+  writeFileSync(join(folder, "lib", "lib.txt"), "2");
+  git(["add", "-A"], join(folder, "lib"));
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "library moves on"], join(folder, "lib"));
+  stand = await taskStand(folder);
+  expect(await commitTaskWork(folder, stand, "takes the library's new commit")).toEqual({ files: 1 });
+  expect(git(["log", "-1", "--format=%s"], folder).trim()).toBe("takes the library's new commit");
+});
+
+it("pushes a task's branch and opens its pull request with what the task's model wrote", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  const origin = join(root, "origin.git");
+  git(["init", "-q", "--bare", origin]);
+  git(["remote", "add", "origin", origin]);
+  const place = { root, folder: join(root, "home", "project", "t7"), branch: "task/t7" };
+  git(["worktree", "add", "-q", "-b", place.branch, place.folder, "HEAD"]);
+  writeFileSync(join(place.folder, "a.txt"), "a");
+  expect(await commitTaskWork(place.folder, await taskStand(place.folder), "one")).toEqual({ files: 1 });
+  const there = () => git(["ls-remote", "origin", `refs/heads/${place.branch}`]).split(/\s/)[0];
+  const here = () => git(["rev-parse", "HEAD"], place.folder).trim();
+  const asked: string[][] = [];
+  let answers: Array<{ code: number; stdout: string; stderr: string }> = [];
+  const gh: GitRunner = async (args) => { asked.push(args); return answers.shift() ?? { code: 1, stdout: "", stderr: "" }; };
+
+  // The title is the first line, without a heading mark; the rest is the description.
+  answers = [{ code: 0, stdout: "https://example.test/o/r/pull/7\n", stderr: "" }];
+  expect(await openPullRequest(place, "# Add a file\n\nAdds a.txt.\nIt holds an a.\n", "T7", runGit, gh))
+    .toEqual({ number: 7, url: "https://example.test/o/r/pull/7", state: "open" });
+  expect(asked).toEqual([["pr", "create", "--head", "task/t7", "--title", "Add a file", "--body", "Adds a.txt.\nIt holds an a."]]);
+  expect(there()).toBe(here());
+  // A model that wrote nothing: the task's title stands in.
+  asked.length = 0;
+  answers = [{ code: 0, stdout: "https://example.test/o/r/pull/8\n", stderr: "" }];
+  await openPullRequest(place, "  ", "T7", runGit, gh);
+  expect(asked[0]!.slice(4)).toEqual(["--title", "T7", "--body", ""]);
+  // GitHub refuses, and there is no open pull request for the branch: its reason is the answer.
+  answers = [{ code: 1, stdout: "", stderr: "trying\nGraphQL: not allowed\n" }, { code: 1, stdout: "", stderr: "no pull requests found" }];
+  expect(await openPullRequest(place, "Title", "T7", runGit, gh)).toEqual({ failed: "GraphQL: not allowed" });
+  // GitHub refuses because one is open already: that one is the task's. A merged one is not.
+  answers = [{ code: 1, stdout: "", stderr: "already exists" }, { code: 0, stdout: "OPEN 9 https://example.test/o/r/pull/9\n", stderr: "" }];
+  expect(await openPullRequest(place, "Title", "T7", runGit, gh)).toEqual({ number: 9, url: "https://example.test/o/r/pull/9", state: "open" });
+  expect(asked.at(-1)).toEqual(["pr", "view", "task/t7", "--json", "number,url,state", "--jq", '"\\(.state) \\(.number) \\(.url)"']);
+  answers = [{ code: 1, stdout: "", stderr: "nope" }, { code: 0, stdout: "MERGED 9 https://example.test/o/r/pull/9\n", stderr: "" }];
+  expect(await openPullRequest(place, "Title", "T7", runGit, gh)).toEqual({ failed: "nope" });
+
+  // A push that is refused while the remote already has the commit (the project's own hook pushed it at the
+  // same moment) is a push. One that leaves the remote behind is not, and nothing is asked of GitHub.
+  // The reason is what the remote and the hook said, not git's last line, which is the same for every refusal.
+  const said = "remote: error: checks did not pass\nTo origin\n ! [remote rejected] task/t7 -> task/t7 (pre-receive hook declined)\nerror: failed to push some refs to 'origin'\nhint: try again\n";
+  const reason = "error: checks did not pass / [remote rejected] task/t7 -> task/t7 (pre-receive hook declined)";
+  const refusing: GitRunner = async (args, cwd, timeoutMs) => args[0] === "push"
+    ? { code: 1, stdout: "", stderr: said } : runGit(args, cwd, timeoutMs);
+  expect(await pushTaskBranch(place, refusing)).toBeNull();
+  writeFileSync(join(place.folder, "b.txt"), "b");
+  expect(await commitTaskWork(place.folder, await taskStand(place.folder), "two")).toEqual({ files: 1 });
+  expect(await pushTaskBranch(place, refusing)).toBe(reason);
+  asked.length = 0;
+  expect(await openPullRequest(place, "Title", "T7", refusing, gh)).toEqual({ failed: `its branch could not be pushed: ${reason}` });
+  expect(asked).toEqual([]);
+  expect(await pushTaskBranch(place)).toBeNull();
+  expect(there()).toBe(here());
+
+  // GitHub is asked about the repository origin names, not whichever one its command line would pick.
+  expect(originRepo("https://github.com/o/r.git\n")).toBe("o/r");
+  expect(originRepo("git@github.com:o/r.git")).toBe("o/r");
+  expect(originRepo("ssh://git@github.com/o/r")).toBe("o/r");
+  expect(originRepo("https://git.example.test/o/r")).toBe("git.example.test/o/r");
+  expect(originRepo(origin)).toBeNull();
+  // That is the one it pushes to, when the remote pushes somewhere other than it fetches from.
+  const named: GitRunner = async (args, cwd, timeoutMs) => args[0] === "remote"
+    ? { code: 0, stdout: args.includes("--push") ? "git@github.com:o/fork.git\n" : "git@github.com:o/upstream.git\n", stderr: "" } : runGit(args, cwd, timeoutMs);
+  asked.length = 0;
+  answers = [{ code: 1, stdout: "", stderr: "already exists" }, { code: 0, stdout: "OPEN 9 https://example.test/o/r/pull/9\n", stderr: "" }];
+  await openPullRequest(place, "Title", "T7", named, gh);
+  expect(asked[0]!.slice(0, 6)).toEqual(["pr", "create", "--repo", "o/fork", "--head", "task/t7"]);
+  expect(asked[1]!.slice(0, 5)).toEqual(["pr", "view", "task/t7", "--repo", "o/fork"]);
+  // And whether a refused push is there already is asked of the place pushed to.
+  const fork = join(root, "fork.git");
+  git(["init", "-q", "--bare", fork]);
+  git(["config", "remote.origin.pushurl", fork]);
+  writeFileSync(join(place.folder, "c.txt"), "c");
+  expect(await commitTaskWork(place.folder, await taskStand(place.folder), "three")).toEqual({ files: 1 });
+  expect(await pushTaskBranch(place)).toBeNull();
+  expect(git(["ls-remote", fork, `refs/heads/${place.branch}`]).split(/\s/)[0]).toBe(here());
+  expect(there()).not.toBe(here());
+  expect(await pushTaskBranch(place, refusing)).toBeNull();
+});
+
+it("says why a command that never ran gave no answer", async () => {
+  expect((await commandRunner("meridian-no-such-command")([], root)).stderr).toBe("meridian-no-such-command was not found on this computer.");
+  const slow = await commandRunner(process.execPath)(["-e", "setTimeout(() => {}, 20000)"], root, 300);
+  expect(slow.code).not.toBe(0);
+  expect(slow.stderr).toContain("did not answer in time.");
+});
+
+it("updates a project's folder only by a fast-forward to the merge, on the merged branch, with nothing changed in it, and deletes a remote branch only where it was merged", async () => {
+  const base = mkdtempSync(join(tmpdir(), "meridian-landing-"));
+  try {
+    const project = join(base, "project");
+    const origin = join(base, "origin.git");
+    const other = join(base, "other");
+    mkdirSync(project);
+    const at = (cwd: string) => (args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString();
+    const here = at(project);
+    here(["init", "-q", "-b", "main"]);
+    here(["config", "user.name", "t"]);
+    here(["config", "user.email", "t@t"]);
+    writeFileSync(join(project, "a.txt"), "a");
+    writeFileSync(join(project, ".gitignore"), ".env\n");
+    here(["add", "-A"]);
+    here(["commit", "-q", "-m", "first"]);
+    at(base)(["init", "-q", "--bare", "-b", "main", origin]);
+    here(["remote", "add", "origin", origin]);
+    here(["push", "-q", "origin", "main"]);
+    at(base)(["clone", "-q", origin, other]);
+    const there = at(other);
+    there(["config", "user.name", "o"]);
+    there(["config", "user.email", "o@o"]);
+    /** A merge on the remote's main that the project's folder does not have yet: the commit it made. */
+    const land = (name: string) => {
+      writeFileSync(join(other, name), name);
+      there(["add", "-A"]);
+      there(["commit", "-q", "-m", name]);
+      there(["push", "-q", "origin", "HEAD:main"]);
+      return there(["rev-parse", "HEAD"]).trim();
+    };
+    const head = () => here(["rev-parse", "HEAD"]).trim();
+
+    const first = land("b.txt");
+    const stood = head();
+    // On another branch, or with a file of the person's in it, the folder is left as it is.
+    here(["checkout", "-q", "-b", "side"]);
+    expect(await fastForwardFolder(project, "main")).toEqual({ updated: false, said: "The project folder is on side, not main, so it was not updated." });
+    here(["checkout", "-q", "main"]);
+    writeFileSync(join(project, "stray.txt"), "x");
+    expect(await fastForwardFolder(project, "main")).toEqual({ updated: false, said: "The project folder has uncommitted changes, so it was not updated." });
+    expect(head()).toBe(stood);
+    rmSync(join(project, "stray.txt"));
+    // Clean and on the branch: it fast-forwards.
+    expect(await fastForwardFolder(project, "main")).toEqual({ updated: true, said: "The project folder was updated." });
+    expect(head()).toBe(first);
+    // A folder with a commit of its own cannot be fast-forwarded, and is not merged for the person.
+    writeFileSync(join(project, "mine.txt"), "mine");
+    here(["add", "-A"]);
+    here(["commit", "-q", "-m", "mine"]);
+    const mine = head();
+    land("c.txt");
+    const refused = await fastForwardFolder(project, "main");
+    expect(refused.updated).toBe(false);
+    expect(refused.said).toMatch(/^The project folder could not be updated: /);
+    expect(head()).toBe(mine);
+
+    // Best-effort remote branch deletion removes both the remote branch and local tracking ref.
+    const place = { root: project, folder: join(base, "home", "project", "t8"), branch: "task/t8" };
+    here(["worktree", "add", "-q", "-b", place.branch, place.folder, "HEAD"]);
+    writeFileSync(join(place.folder, "t8.txt"), "8");
+    expect(await commitTaskWork(place.folder, await taskStand(place.folder), "t8")).toEqual({ files: 1 });
+    expect(await pushTaskBranch(place)).toBeNull();
+    const remote = () => here(["ls-remote", "origin", "refs/heads/task/t8"]).split(/\s/)[0] ?? "";
+    expect(remote()).not.toBe("");
+    await deleteRemoteBranch(place);
+    expect(remote()).toBe("");
+    expect(here(["branch", "-r", "--list", "origin/task/t8"]).trim()).toBe("");
+    // Already-deleted remote branch is not an error.
+    await deleteRemoteBranch(place);
+
+    // forgetTask prunes the worktree record and deletes the local branch.
+    rmSync(place.folder, { recursive: true, force: true });
+    expect(await forgetTask(place)).toBe(true);
+    expect(here(["branch", "--list", "task/t8"]).trim()).toBe("");
+    expect(here(["worktree", "list"])).not.toContain("t8");
+
+    // pullRequestState parses JSON cleanly from gh pr view.
+    const asked: string[][] = [];
+    const url = "https://example.test/o/r/pull/7";
+    let answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main" }), stderr: "" };
+    const gh: GitRunner = async (args) => { asked.push(args); return answer; };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "merged", base: "main" });
+    expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid"]);
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main" }), stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main" });
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "CONFLICTING" }), stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main", mergeable: "CONFLICTING" });
+    expect(isMergeConflict("Pull request #7 is not mergeable: the merge commit cannot be cleanly created.")).toBe(true);
+    expect(isMergeConflict("GraphQL: Base branch was modified. Review and try the merge again.")).toBe(false);
+    answer = { code: 0, stdout: "not json", stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toBeNull();
+    answer = { code: 1, stdout: "", stderr: "not found" };
+    expect(await pullRequestState(project, url, gh)).toBeNull();
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("exempts only disposable cache directories when allowDisposableCaches is set and cleans leftover caches on landing", async () => {
+  writeFileSync(join(root, ".gitignore"), ".env\n.env.local\nconfig/local/\nnode_modules/\ndist/\n__pycache__/\n.vite/\n.turbo/\ntarget/\n");
+  mkdirSync(join(root, "apps", "ui"), { recursive: true });
+  mkdirSync(join(root, "apps", "runtime"), { recursive: true });
+  mkdirSync(join(root, "scripts", "pm"), { recursive: true });
+  writeFileSync(join(root, "apps", "ui", "index.ts"), "export {};\n");
+  writeFileSync(join(root, "apps", "runtime", "main.rs"), "fn main() {}\n");
+  writeFileSync(join(root, "scripts", "pm", "tool.py"), "x = 1\n");
+  git(["add", "-A"]);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "layout"]);
+
+  const task = join(root, ".meridian-sessions", "t-cache");
+  git(["worktree", "add", "-q", "-b", "task/t-cache", task, "HEAD"]);
+
+  // Populate disposable cache directories at root and nested paths.
+  for (const dir of [
+    "node_modules/pkg",
+    "apps/ui/node_modules/dep",
+    "dist",
+    "apps/ui/dist",
+    "scripts/pm/__pycache__",
+    ".vite",
+    ".turbo",
+    "apps/runtime/target",
+  ]) {
+    mkdirSync(join(task, dir), { recursive: true });
+    writeFileSync(join(task, dir, "artifact.bin"), "cache");
+  }
+
+  // Default (manual close): cache dirs are still reported as extraIgnored.
+  const manual = await checkSessionClose(task, [], []);
+  expect(manual.dirty).toEqual([]);
+  expect(manual.extraIgnored.length).toBeGreaterThanOrEqual(8);
+
+  // Landing mode: all disposable cache dirs are exempt.
+  expect(await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).toEqual({ dirty: [], extraIgnored: [] });
+
+  // Non-cache ignored files, untracked files, and tracked edits still block landing.
+  writeFileSync(join(task, ".env.local"), "SECRET=1\n");
+  expect((await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).extraIgnored.map(({ path }) => path)).toEqual([".env.local"]);
+  rmSync(join(task, ".env.local"));
+
+  writeFileSync(join(task, "scratch.txt"), "untracked");
+  expect((await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).dirty).toEqual(["scratch.txt"]);
+  rmSync(join(task, "scratch.txt"));
+
+  writeFileSync(join(task, "apps", "ui", "index.ts"), "export const x = 1;\n");
+  expect((await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).dirty).toEqual(["apps/ui/index.ts"]);
+  git(["checkout", "--", "apps/ui/index.ts"], task);
+
+  // If git worktree remove returns 0 but leaves disposable cache remnants behind, removeCacheDirs cleans them.
+  const leavingCaches: GitRunner = async (args, cwd, timeoutMs) => {
+    const result = await runGit(args, cwd, timeoutMs);
+    if (args[0] === "worktree" && args[1] === "remove" && result.code === 0) {
+      mkdirSync(join(task, "apps", "ui", "dist"), { recursive: true });
+      writeFileSync(join(task, "apps", "ui", "dist", "bundle.js"), "leftover");
+      mkdirSync(join(task, "node_modules", "pkg"), { recursive: true });
+      writeFileSync(join(task, "node_modules", "pkg", "index.js"), "leftover");
+    }
+    return result;
+  };
+  expect((await removeSessionWorktree(root, task, [], leavingCaches, { removeCacheDirs: true })).removed).toBe(true);
+  expect(existsSync(task)).toBe(false);
+});
+
+it("detects behind count and exact conflicting files read-only via merge-tree and active porcelain status", async () => {
+  expect(parseUnmergedPaths([
+    " M clean-mod.ts",
+    "?? untracked.txt",
+    "UU src/a.ts",
+    "AA src/b.ts",
+    "DU src/c.ts",
+    "UD src/d.ts",
+    'UU "src/with space.ts"',
+  ].join("\n"))).toEqual(["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/with space.ts"]);
+
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  writeFileSync(join(root, "a.txt"), "base-a\n");
+  writeFileSync(join(root, "b.txt"), "base-b\n");
+  git(["add", "-A"]);
+  git(["commit", "-q", "-m", "base files"]);
+
+  const origin = join(root, "origin-conflicts.git");
+  git(["init", "-q", "--bare", "-b", "main", origin]);
+  git(["remote", "add", "origin", origin]);
+  git(["push", "-q", "origin", "main"]);
+
+  const task = join(root, ".meridian-sessions", "t-conflict");
+  git(["worktree", "add", "-q", "-b", "task/t-conflict", task, "HEAD"]);
+  writeFileSync(join(task, "a.txt"), "task-a\n");
+  writeFileSync(join(task, "b.txt"), "task-b\n");
+  git(["add", "-A"], task);
+  git(["commit", "-q", "-m", "task edits"], task);
+
+  // Advance main by two commits touching both files and push to origin/main.
+  writeFileSync(join(root, "a.txt"), "main-a\n");
+  git(["add", "a.txt"]);
+  git(["commit", "-q", "-m", "main edits a"]);
+  writeFileSync(join(root, "b.txt"), "main-b\n");
+  git(["add", "b.txt"]);
+  git(["commit", "-q", "-m", "main edits b"]);
+  git(["push", "-q", "origin", "main"]);
+  git(["fetch", "-q", "origin"], task);
+
+  expect(await branchBehindCount(task, "main")).toBe(2);
+  expect((await detectConflictingFiles(task, "main")).sort()).toEqual(["a.txt", "b.txt"]);
+  // Read-only: the task worktree must remain completely clean.
+  expect(git(["status", "--porcelain"], task)).toBe("");
+
+  // During an active merge conflict, porcelain unmerged paths take precedence and track live resolution.
+  expect(() => git(["merge", "origin/main"], task)).toThrow();
+  const activePorcelain = git(["status", "--porcelain"], task);
+  expect((await detectConflictingFiles(task, "main", runGit, activePorcelain)).sort()).toEqual(["a.txt", "b.txt"]);
+
+  writeFileSync(join(task, "a.txt"), "resolved-a\n");
+  git(["add", "a.txt"], task);
+  const oneLeft = git(["status", "--porcelain"], task);
+  expect(parseUnmergedPaths(oneLeft)).toEqual(["b.txt"]);
+  git(["merge", "--abort"], task);
+});
+
+it("syncBranchWithBase handles up-to-date, dirty, clean origin/main merge, and real conflicts", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  writeFileSync(join(root, "shared.txt"), "base-line\n");
+  git(["add", "-A"]);
+  git(["commit", "-q", "-m", "base"]);
+
+  const origin = join(root, "origin-sync.git");
+  git(["init", "-q", "--bare", "-b", "main", origin]);
+  git(["remote", "add", "origin", origin]);
+  git(["push", "-q", "origin", "main"]);
+
+  const task = join(root, ".meridian-sessions", "t-sync");
+  git(["worktree", "add", "-q", "-b", "task/t-sync", task, "HEAD"]);
+  writeFileSync(join(task, "feature.txt"), "feature-work\n");
+  git(["add", "-A"], task);
+  git(["commit", "-q", "-m", "feature commit"], task);
+
+  // 1. Already up to date with origin/main.
+  expect(await syncBranchWithBase(task, "main")).toEqual({ synced: false, upToDate: true });
+
+  // 2. Dirty worktree refuses without mutating anything.
+  writeFileSync(join(task, "dirty.txt"), "uncommitted\n");
+  expect(await syncBranchWithBase(task, "main")).toEqual({ synced: false, dirty: true });
+  rmSync(join(task, "dirty.txt"));
+
+  // 3. Non-conflicting commit lands on origin/main -> clean merge advances HEAD without firing post-merge hook.
+  const hooksDir = join(root, ".test-hooks");
+  mkdirSync(hooksDir, { recursive: true });
+  const hookMarker = join(root, "post-merge-fired.txt");
+  writeFileSync(
+    join(hooksDir, "post-merge"),
+    `#!/bin/sh\necho fired > "${hookMarker.replace(/\\/g, "/")}"\n`,
+    { mode: 0o755 },
+  );
+  git(["config", "core.hooksPath", hooksDir]);
+
+  writeFileSync(join(root, "other.txt"), "from-main\n");
+  git(["add", "other.txt"]);
+  git(["commit", "-q", "-m", "main adds other.txt"]);
+  git(["push", "-q", "origin", "main"]);
+
+  const headBefore = git(["rev-parse", "HEAD"], task).trim();
+  const cleanResult = await syncBranchWithBase(task, "main");
+  const headAfter = git(["rev-parse", "HEAD"], task).trim();
+  expect(cleanResult).toEqual({ synced: true, conflicted: false, headSha: headAfter });
+  expect(headAfter).not.toBe(headBefore);
+  expect(existsSync(join(task, "other.txt"))).toBe(true);
+  expect(existsSync(join(task, "feature.txt"))).toBe(true);
+  expect(existsSync(hookMarker)).toBe(false);
+  expect(git(["status", "--porcelain"], task)).toBe("");
+  git(["config", "--unset", "core.hooksPath"]);
+
+  // Calling again is now up to date.
+  expect(await syncBranchWithBase(task, "main")).toEqual({ synced: false, upToDate: true });
+
+  // 4. Real merge conflict -> aborts cleanly and reports conflicted: true.
+  writeFileSync(join(task, "shared.txt"), "task-side\n");
+  git(["add", "shared.txt"], task);
+  git(["commit", "-q", "-m", "task edits shared.txt"], task);
+
+  writeFileSync(join(root, "shared.txt"), "main-side\n");
+  git(["add", "shared.txt"]);
+  git(["commit", "-q", "-m", "main edits shared.txt"]);
+  git(["push", "-q", "origin", "main"]);
+
+  const headBeforeConflict = git(["rev-parse", "HEAD"], task).trim();
+  const conflictResult = await syncBranchWithBase(task, "main", runGit, "task/t-sync");
+  expect(conflictResult).toEqual({ synced: false, conflicted: true });
+  // Worktree must be left completely clean (merge aborted) and at the pre-merge HEAD.
+  expect(git(["status", "--porcelain"], task)).toBe("");
+  expect(git(["rev-parse", "HEAD"], task).trim()).toBe(headBeforeConflict);
+
+  // 5. Wrong branch / detached HEAD refuses to merge when expectedBranch is provided.
+  git(["checkout", "-q", "--detach", "HEAD"], task);
+  expect(await syncBranchWithBase(task, "main", runGit, "task/t-sync")).toEqual({ synced: false, wrongBranch: true });
+  git(["checkout", "-q", "-b", "other-local"], task);
+  expect(await syncBranchWithBase(task, "main", runGit, "task/t-sync")).toEqual({ synced: false, wrongBranch: true });
+  git(["checkout", "-q", "task/t-sync"], task);
+
+  // 6. Non-conflict merge failure (e.g. refusing hook, no unmerged paths) reports error, not conflicted.
+  const hookFailGit: GitRunner = async (args) => {
+    if (args[0] === "symbolic-ref") return { code: 0, stdout: "refs/heads/task/t-sync\n", stderr: "" };
+    if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
+    if (args[0] === "fetch") return { code: 0, stdout: "", stderr: "" };
+    if (args[0] === "merge-base") return { code: 1, stdout: "", stderr: "" };
+    if (args.includes("merge") && args.includes("--no-edit")) return { code: 1, stdout: "", stderr: "merge refused" };
+    if (args[0] === "diff" && args.includes("--diff-filter=U")) return { code: 0, stdout: "", stderr: "" };
+    if (args[0] === "merge" && args[1] === "--abort") return { code: 0, stdout: "", stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  expect(await syncBranchWithBase(task, "main", hookFailGit, "task/t-sync")).toEqual({
+    synced: false,
+    conflicted: false,
+    error: "merge refused",
+  });
+});
+
+it("recognizes expanded disposable build/test caches and pre-clears them before git worktree remove", async () => {
+  expect(isDisposableCachePath("src-tauri/target", true)).toBe(true);
+  expect(isDisposableCachePath("src-tauri/target/debug/app.exe", false)).toBe(true);
+  expect(isDisposableCachePath("src-tauri/gen", true)).toBe(true);
+  expect(isDisposableCachePath("playwright-report", true)).toBe(true);
+  expect(isDisposableCachePath("test-results", true)).toBe(true);
+  expect(isDisposableCachePath("coverage", true)).toBe(true);
+  expect(isDisposableCachePath(".next", true)).toBe(true);
+  expect(isDisposableCachePath(".cache", true)).toBe(true);
+  expect(isDisposableCachePath("build", true)).toBe(false);
+  expect(isDisposableCachePath("out", true)).toBe(false);
+  expect(isDisposableCachePath("apps/bridge/tsconfig.tsbuildinfo", false)).toBe(true);
+  expect(isDisposableCachePath(".env", false)).toBe(false);
+  expect(isDisposableCachePath("notes.txt", false)).toBe(false);
+
+  writeFileSync(
+    join(root, ".gitignore"),
+    ".env\nnode_modules/\ndist/\nsrc-tauri/target/\nsrc-tauri/gen/\nplaywright-report/\n*.tsbuildinfo\n",
+  );
+  git(["add", ".gitignore"]);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "expand gitignore"]);
+
+  const outside = mkdtempSync(join(tmpdir(), "meridian-cache-outside-"));
+  try {
+    writeFileSync(join(outside, "precious.txt"), "keep");
+    const task = join(root, ".meridian-sessions", "t-caches");
+    git(["worktree", "add", "-q", "-b", "task/t-caches", task, "HEAD"]);
+
+    mkdirSync(join(task, "src-tauri", "target", "debug"), { recursive: true });
+    writeFileSync(join(task, "src-tauri", "target", "debug", "app.exe"), "bin");
+    mkdirSync(join(task, "src-tauri", "gen"), { recursive: true });
+    writeFileSync(join(task, "src-tauri", "gen", "schema.json"), "{}");
+    mkdirSync(join(task, "playwright-report"), { recursive: true });
+    writeFileSync(join(task, "playwright-report", "index.html"), "<html>");
+    writeFileSync(join(task, "tsconfig.tsbuildinfo"), "{}");
+    // A junction inside node_modules pointing outside must be unlinked without deleting the target.
+    mkdirSync(join(task, "node_modules"), { recursive: true });
+    symlinkSync(outside, join(task, "node_modules", "ext"), process.platform === "win32" ? "junction" : "dir");
+
+    // checkSessionClose with allowDisposableCaches treats all of these as disposable.
+    expect(await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).toEqual({
+      dirty: [],
+      extraIgnored: [],
+    });
+
+    // Spy on git to verify disposable caches are ALREADY gone before `git worktree remove` runs.
+    let targetExistedAtWorktreeRemove = true;
+    let tsbuildinfoExistedAtWorktreeRemove = true;
+    const spyGit: GitRunner = async (args, cwd, timeoutMs) => {
+      if (args[0] === "worktree" && args[1] === "remove") {
+        targetExistedAtWorktreeRemove = existsSync(join(task, "src-tauri", "target"));
+        tsbuildinfoExistedAtWorktreeRemove = existsSync(join(task, "tsconfig.tsbuildinfo"));
+      }
+      return runGit(args, cwd, timeoutMs);
+    };
+
+    const res = await removeSessionWorktree(root, task, [], spyGit, { removeCacheDirs: true });
+    expect(res.removed).toBe(true);
+    expect(targetExistedAtWorktreeRemove).toBe(false);
+    expect(tsbuildinfoExistedAtWorktreeRemove).toBe(false);
+    expect(existsSync(task)).toBe(false);
+    expect(existsSync(join(outside, "precious.txt"))).toBe(true);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+it("matches running processes targeting a copy folder with path-boundary accuracy", () => {
+  const folder = "C:\\tasks\\sample-app\\fix-1";
+  const procs = [
+    { pid: 100, name: "sample-app.exe", executablePath: "C:\\tasks\\sample-app\\fix-1\\src-tauri\\target\\debug\\sample-app.exe" },
+    { pid: 101, name: "node.exe", commandLine: "node C:/tasks/sample-app/fix-1/node_modules/.bin/vite" },
+    { pid: 102, name: "cargo.exe", commandLine: "cargo build --manifest-path \"C:\\tasks\\sample-app\\fix-1\\Cargo.toml\"" },
+    { pid: 103, name: "app.exe", executablePath: "\\\\?\\C:\\tasks\\sample-app\\fix-1\\app.exe" },
+    { pid: 104, name: "browser.exe", commandLine: "browser file:///C:/tasks/sample-app/fix-1/index.html" },
+    { pid: 105, name: "git.exe", commandLine: "git -CC:\\tasks\\sample-app\\fix-1 status" },
+    { pid: 106, name: "cmd.exe", commandLine: "cmd /c cd C:\\tasks\\sample-app\\fix-1&echo hi" },
+    { pid: 107, name: "node.exe", commandLine: 'node -e "{\\"cwd\\":\\"C:\\\\tasks\\\\sample-app\\\\fix-1\\"}"' },
+    // Sibling folder whose name shares a prefix must NOT match.
+    { pid: 200, name: "sample-app.exe", executablePath: "C:\\tasks\\sample-app\\fix-10\\src-tauri\\target\\debug\\sample-app.exe" },
+    // Meridian's own PID must be excluded.
+    { pid: process.pid, name: "node.exe", commandLine: "node C:\\tasks\\sample-app\\fix-1\\test.js" },
+    // PowerShell query process itself must be excluded.
+    { pid: 300, name: "powershell.exe", commandLine: "powershell Get-CimInstance Win32_Process | ConvertTo-Json C:\\tasks\\sample-app\\fix-1" },
+  ];
+  const matched = matchProcessesInFolder(folder, procs, { caseInsensitive: true });
+  expect(matched.map((p) => p.pid)).toEqual([100, 101, 102, 103, 104, 105, 106, 107]);
+  expect(formatProcessesInFolder(matched)).toContain("sample-app.exe (PID 100)");
+  expect(formatProcessesInFolder(matched)).toContain("cargo.exe (PID 102)");
+});

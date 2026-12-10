@@ -1,0 +1,70 @@
+#!/bin/sh
+# Quick gate on every push. A hand-run push of a branch other than slot/w* whose
+# pushed range changes apps/ runs the full gate; the per-commit auto-push does not. Seat branches are reset often and stay on
+# the quick gate. Git's stdin is one line per ref:
+# <local ref> <local sha> <remote ref> <remote sha>
+zero=0000000000000000000000000000000000000000
+
+changes_apps() {
+  remote_sha=$1
+  local_sha=$2
+  names=""
+  if [ "$remote_sha" = "$zero" ]; then
+    base=""
+    if git rev-parse --verify --quiet origin/main >/dev/null; then
+      base=$(git merge-base origin/main "$local_sha" 2>/dev/null || true)
+    fi
+    if [ -n "$base" ]; then
+      names=$(git diff --name-only "$base" "$local_sha" -- apps/) || return 0
+    else
+      names=$(git diff-tree --no-commit-id --name-only -r "$local_sha" -- apps/) || return 0
+    fi
+  else
+    names=$(git diff --name-only "$remote_sha" "$local_sha" -- apps/) || return 0
+  fi
+  [ -n "$names" ]
+}
+
+full=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "$local_ref" ] || continue
+  [ "$local_sha" = "$zero" ] && continue
+  case "$local_ref" in
+    refs/heads/slot/w*) continue ;;
+  esac
+  if changes_apps "$remote_sha" "$local_sha"; then
+    full=1
+  fi
+done
+
+# Run the gate script with node directly. Going through cmd.exe and pnpm failed silently
+# when the hook was started by the background auto-push (MSYS argument conversion is off
+# there, so cmd never received /c, opened an empty prompt and exited 0: the push went out
+# ungated, 2026-11-21).
+run_gate() {
+  root=$(git rev-parse --show-toplevel) || exit 1
+  # git exports GIT_DIR (and friends) to hooks. The gate's tests create scratch
+  # repositories with `git init`; with a seat's GIT_DIR inherited, that re-initialised
+  # the real repository as bare and every later git command in the main checkout
+  # failed with "must be run in a work tree" (2026-11-21). The gate runs with a clean
+  # git environment.
+  unset $(git rev-parse --local-env-vars)
+  if [ -f "$root/pnpm-lock.yaml" ] && { [ ! -d "$root/node_modules" ] || [ ! -d "$root/apps/ui/node_modules" ] || [ ! -d "$root/apps/bridge/node_modules" ]; }; then
+    printf '%s\n' "pre-push: installing dependencies (node_modules missing)" >&2
+    pnpm --dir "$root" install --frozen-lockfile --prefer-offline || exit 1
+  fi
+  exec node "$root/scripts/gate.mjs" "$@"
+}
+
+# A background auto-push after every commit must not start the full suites each time.
+if [ -n "${MERIDIAN_AUTOPUSH-}" ]; then
+  full=0
+fi
+
+if [ "$full" -eq 1 ]; then
+  printf '%s\n' "pre-push: pnpm gate" >&2
+  run_gate
+else
+  printf '%s\n' "pre-push: pnpm gate --quick" >&2
+  run_gate --quick
+fi

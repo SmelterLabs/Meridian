@@ -1,0 +1,676 @@
+import type {
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatFileRef, ProjectChatInterrupt,
+  ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
+  ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
+} from "../../../../shared/contracts/project-chat";
+import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+export type { ProjectChatConflictResolution, ProjectChatStatus };
+import { meridianPath } from "../appPath";
+import { requestBridge } from "../transport/http";
+import { HttpTransportError } from "../transport/types";
+
+/** The pre-sessions chat of each project, in the project folder itself. */
+export const MAIN_SESSION = "main";
+
+const string = (value: unknown): value is string => typeof value === "string";
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const image = (value: unknown): value is ProjectChatAttachment =>
+  object(value) && string(value.name) && string(value.mediaType) && value.mediaType.startsWith("image/") &&
+  string(value.base64);
+const fileRef = (value: unknown): value is ProjectChatFileRef =>
+  object(value) && string(value.name) && string(value.mediaType);
+const message = (value: unknown): value is ProjectChatMessage =>
+  object(value) && string(value.id) && string(value.text) &&
+  (value.role === "user" || value.role === "assistant" || value.role === "tool" || value.role === "notice") &&
+  (value.title === undefined || string(value.title)) && (value.status === undefined || string(value.status)) &&
+  (value.model === undefined || string(value.model)) &&
+  (value.images === undefined || (Array.isArray(value.images) && value.images.every(image))) &&
+  (value.files === undefined || (Array.isArray(value.files) && value.files.every(fileRef)));
+/** An append adds text to the message; its attachments and model stay when a later append omits them. */
+const appended = (previous: ProjectChatMessage, next: ProjectChatMessage): ProjectChatMessage => {
+  const images = next.images ?? previous.images;
+  const files = next.files ?? previous.files;
+  const model = next.model ?? previous.model;
+  return {
+    ...next,
+    text: previous.text + next.text,
+    ...(model ? { model } : {}),
+    ...(images ? { images } : {}),
+    ...(files ? { files } : {}),
+  };
+};
+const model = (value: unknown): value is ProjectChatModel =>
+  object(value) && string(value.id) && string(value.label);
+const permission = (value: unknown): value is ProjectChatPermission | null =>
+  value === null || (object(value) && string(value.id) && string(value.title) &&
+    Array.isArray(value.options) && value.options.every((option) =>
+      object(option) && string(option.id) && string(option.label) && string(option.kind)));
+
+function isChatEvent(value: unknown): value is ProjectChatEvent {
+  if (!object(value)) return false;
+  switch (value.type) {
+    case "snapshot":
+      return Array.isArray(value.messages) && value.messages.every(message) &&
+        Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
+        (value.turnId === null || string(value.turnId)) &&
+        typeof value.interrupting === "boolean" && permission(value.permission);
+    case "message":
+      return message(value.message) && (value.mode === "append" || value.mode === "replace");
+    case "model":
+      return string(value.model);
+    case "title":
+      return string(value.title);
+    case "turn":
+      return string(value.turnId) && string(value.state) &&
+        ["running", "interrupting", "finished", "interrupted", "failed"].includes(value.state);
+    case "permission":
+      return permission(value.permission);
+    case "error":
+      return string(value.message);
+    default:
+      return false;
+  }
+}
+
+const MID_TURN_REFUSED = "The CLI did not take the message you sent mid-turn. Send it again when this turn ends.";
+/** Errors that carry what a CLI said or did, which a turn ending must not wipe or replace. */
+function saidByCli(error: string | null): error is string {
+  return error === MID_TURN_REFUSED || Boolean(error?.startsWith("Could not complete the turn: "));
+}
+
+async function readChat(
+  project: string,
+  session: string,
+  signal: AbortSignal,
+  apply: (events: ProjectChatEvent[]) => void,
+): Promise<void> {
+  const response = await requestBridge(
+    `${meridianPath("/project-chat/stream")}?${new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session })}`,
+    { signal, headers: { Accept: "application/x-ndjson" } },
+  );
+  if (!response.body) throw new Error("Missing chat stream");
+  const reader = response.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const decoder = new TextDecoder();
+  let tail = "";
+  let hasSnapshot = false;
+  signal.addEventListener("abort", cancel);
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) return;
+      tail += decoder.decode(value, { stream: !done });
+      const lines = tail.split("\n");
+      tail = done ? "" : lines.pop()!;
+      const events: ProjectChatEvent[] = [];
+      try {
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event: unknown = JSON.parse(line);
+          if (!isChatEvent(event) || (!hasSnapshot && event.type !== "snapshot")) {
+            throw new Error("Invalid chat stream");
+          }
+          hasSnapshot = true;
+          const previous = events.at(-1);
+          if (event.type === "message" && event.mode === "append" &&
+              previous?.type === "message" && previous.mode === "append" &&
+              previous.message.id === event.message.id && previous.message.role === event.message.role) {
+            previous.message = appended(previous.message, event.message);
+          } else {
+            events.push(event);
+          }
+        }
+      } finally {
+        // Preserve the valid prefix of a read before reporting a malformed stream.
+        if (events.length) apply(events);
+      }
+      if (done) return;
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
+type ChatCommand =
+  | { route: "send"; body: Omit<ProjectChatSend, "project"> }
+  | { route: "model"; body: Omit<ProjectChatModelChoice, "project"> }
+  | { route: "new" }
+  | { route: "permission"; body: Omit<ProjectChatPermissionChoice, "project"> }
+  | { route: "cancel"; body: Omit<ProjectChatInterrupt, "project"> };
+
+const actionError = {
+  send: "Couldn’t send the message. Try again.",
+  model: "Couldn’t change the model. Try again.",
+  new: "Couldn’t start a new conversation. Try again.",
+  permission: "Couldn’t submit the choice. Try again.",
+  cancel: "Couldn’t stop this turn. Try again.",
+};
+
+type Pending = { route: "send" | "new" | "model" };
+const initialState = {
+  connection: "loading" as "loading" | "connected" | "disconnected",
+  messages: [] as ProjectChatMessage[],
+  models: [] as ProjectChatModel[],
+  model: "",
+  title: null as string | null,
+  turnId: null as string | null,
+  // Identity stays stable while a live suffix grows. Snapshot text starts fully visible.
+  streaming: null as { id: string; initialLength: number } | null,
+  interrupting: false,
+  permission: null as ProjectChatPermission | null,
+  pendingPermission: null as string | null,
+  pending: null as Pending | null,
+  error: null as string | null,
+  turnNotice: null as string | null,
+};
+
+/** One mounted project's browser connection. The Bridge owns the conversation and turn. */
+export class ChatSession {
+  private state = initialState;
+  private listeners = new Set<() => void>();
+  private connection?: AbortController;
+  private cancelAttempt?: object;
+
+  constructor(
+    private readonly project: string,
+    private readonly isSelected: () => boolean,
+    private readonly session: string = MAIN_SESSION,
+  ) {}
+
+  getState = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  private update(patch: Partial<typeof initialState>) {
+    this.publish({ ...this.state, ...patch });
+  }
+
+  private publish(state: typeof initialState) {
+    this.state = state;
+    for (const listener of this.listeners) listener();
+  }
+
+  connect = () => {
+    this.close();
+    if (!this.isSelected()) return;
+    const connection = this.connection = new AbortController();
+    this.update({ connection: "loading", pending: null, pendingPermission: null, error: null });
+    const disconnect = () => {
+      if (!connection.signal.aborted && this.isSelected()) {
+        this.update({ connection: "disconnected" });
+      }
+    };
+    void readChat(this.project, this.session, connection.signal, (events) => {
+      if (connection.signal.aborted || !this.isSelected()) return;
+      let state = this.state;
+      for (const event of events) {
+        const patch = this.apply(event, state);
+        if (patch) state = { ...state, ...patch };
+      }
+      if (state !== this.state) this.publish(state);
+    }).then(disconnect, disconnect);
+  };
+
+  close = () => {
+    this.connection?.abort();
+    this.connection = undefined;
+    this.cancelAttempt = undefined;
+  };
+
+  private apply(event: ProjectChatEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
+    switch (event.type) {
+      case "snapshot":
+        this.cancelAttempt = undefined;
+        return {
+          connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
+          models: event.models, model: event.model, turnId: event.turnId, streaming: null,
+          interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
+          pending: null, error: null,
+          turnNotice: state.connection === "loading" && state.turnId !== null && event.turnId === null
+            ? "Chat disconnected during the previous turn. Check the conversation before continuing."
+            : null,
+        };
+      case "message": {
+        const previous = state.messages.find((row) => row.id === event.message.id);
+        const next = previous && event.mode === "append" ? appended(previous, event.message) : event.message;
+        const messages = previous ? state.messages.map((row) => row === previous ? next : row) : [...state.messages, next];
+        if (messages.at(-1) !== next) return { messages };
+        let streaming = state.streaming?.id === next.id ? state.streaming : null;
+        if (state.turnId === null || next.role !== "assistant") {
+          streaming = null;
+        } else if (next.text !== (previous?.text ?? "")) {
+          const prefix = previous?.text ?? "";
+          // A replacement can revise text that has already been shown. Commit that revision in full.
+          streaming = next.text.startsWith(prefix)
+            ? (streaming ?? { id: next.id, initialLength: prefix.length })
+            : { id: next.id, initialLength: next.text.length };
+        }
+        return { messages, streaming };
+      }
+      case "turn":
+        if (event.state === "running") {
+          if (state.turnId !== event.turnId) {
+            this.cancelAttempt = undefined;
+            return {
+              turnId: event.turnId, streaming: null, interrupting: false, permission: null, pendingPermission: null,
+              pending: null, error: null, turnNotice: null,
+            };
+          } else if (state.interrupting) {
+            this.cancelAttempt = undefined;
+            return { interrupting: false, error: actionError.cancel };
+          }
+        } else if (event.turnId === state.turnId) {
+          if (event.state === "interrupting") {
+            return { interrupting: true };
+          } else {
+            this.cancelAttempt = undefined;
+            return {
+              turnId: null, streaming: null, interrupting: false, permission: null, pendingPermission: null,
+              // What the CLI itself said stays up after the turn ends; the next turn clears it.
+              error: saidByCli(state.error) ? state.error
+                : event.state === "failed" ? "The turn failed. You can send another message." : null,
+              turnNotice: event.state === "interrupted" ? "Stopped." : null,
+            };
+          }
+        }
+        return;
+      case "permission":
+        return {
+          permission: event.permission,
+          pendingPermission: event.permission?.id === state.pendingPermission ? state.pendingPermission : null,
+        };
+      case "model":
+        return { model: event.model, pending: state.pending?.route === "model" ? null : state.pending };
+      case "title":
+        return { title: event.title };
+      case "error":
+        this.cancelAttempt = undefined;
+        return {
+          interrupting: false,
+          error: state.interrupting
+            ? "Couldn’t confirm the stop. Try again."
+            : event.message === "Could not send mid-turn message." ? MID_TURN_REFUSED
+              // The CLI's own refusal (a quota or sign-in message) is shown as it said it.
+              : saidByCli(event.message) ? event.message
+                : "Chat encountered an error. You can reconnect to refresh the conversation.",
+        };
+    }
+  }
+
+  /** Resolves false only when the current command failed and the caller may restore its draft. */
+  async act(command: ChatCommand): Promise<boolean> {
+    const signal = this.connection?.signal;
+    const state = this.state;
+    if (!signal || signal.aborted || !this.isSelected() || state.connection !== "connected") return false;
+
+    const { route } = command;
+    let pending: Pending | undefined;
+    let cancelAttempt: object | undefined;
+    if (route === "cancel") {
+      if (state.turnId !== command.body.turnId || state.interrupting) return false;
+      cancelAttempt = this.cancelAttempt = {};
+      this.update({ interrupting: true, error: null });
+    } else if (route === "permission") {
+      const { id, optionId } = command.body;
+      if (state.permission?.id !== id || state.pendingPermission ||
+          (optionId !== null && !state.permission.options.some((option) => option.id === optionId))) return false;
+      this.update({ pendingPermission: id, error: null });
+    } else {
+      // A message may be sent while a turn runs: the Bridge hands it to that turn.
+      if (state.pending || state.interrupting ||
+          (route !== "send" && (state.turnId !== null || state.permission))) return false;
+      if (route === "model" && (command.body.model === state.model ||
+          !state.models.some((entry) => entry.id === command.body.model))) return false;
+      pending = { route };
+      this.update({ pending, error: null, turnNotice: null });
+    }
+
+    try {
+      const result = await requestBridge(meridianPath(`/project-chat/${route}`), {
+        method: "POST",
+        // Never abort an in-flight message send when the user switches tasks; let it finish cleanly.
+        ...(route === "send" ? {} : { signal }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          project: this.project,
+          ...(this.session === MAIN_SESSION ? {} : { session: this.session }),
+          ...("body" in command ? command.body : {}),
+        }),
+      });
+      const reply: unknown = await result.json();
+      if (!object(reply) || reply.ok !== true) throw new Error("Chat action was not accepted");
+      // The Bridge has the message. A mid-turn send starts no turn, so no stream event would release it.
+      if (route === "send" && this.state.pending === pending) this.update({ pending: null });
+    } catch {
+      if (route === "send") {
+        if (pending && this.state.pending === pending) this.update({ pending: null, error: actionError.send });
+        return false;
+      }
+      if (signal.aborted || !this.isSelected()) return true;
+      const error = actionError[route];
+      if (route === "cancel" && this.cancelAttempt === cancelAttempt) {
+        this.cancelAttempt = undefined;
+        this.update({ interrupting: false, error });
+      } else if (route === "permission" && this.state.pendingPermission === command.body.id) {
+        this.update({ pendingPermission: null, error });
+      } else if (pending && this.state.pending === pending) {
+        this.update({ pending: null, error });
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Task sessions                                                      */
+/* ------------------------------------------------------------------ */
+
+export type ChatSessionSummary = ProjectChatSessionSummary;
+
+export function isProjectChatSession(row: Pick<ChatSessionSummary, "id" | "kind">): boolean {
+  return row.id === MAIN_SESSION || row.kind === "project-chat";
+}
+
+/** A task belongs in Done when explicitly checked off (`done: true`) or when it is a legacy landed task
+ *  (`landed: true` with `done` omitted). Newly merged tasks set `done: false` so they stay in the active
+ *  list until checked off by hand. */
+export function isTaskDone(row: Pick<ChatSessionSummary, "landed" | "done">): boolean {
+  return row.done === true || (Boolean(row.landed) && row.done !== false);
+}
+
+/** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
+export function isTaskMerged(
+  row: Pick<ChatSessionSummary, "landed" | "pr"> | null | undefined,
+): boolean {
+  return Boolean(row?.landed || row?.pr?.state === "merged");
+}
+
+/** A task has an automated PR/commit review actively running. */
+export function isTaskReviewing(row: Pick<ChatSessionSummary, "latestReview">): boolean {
+  return row.latestReview?.status === "running";
+}
+
+/** `conflicted`: GitHub reports the open pull request cannot merge into its base; `mergeError` is why the last
+ *  merge was refused. */
+export type TaskPullRequest = ProjectChatPullRequest;
+
+// The address becomes a link, so it is only ever a web address.
+const pullRequest = (value: unknown): value is TaskPullRequest =>
+  object(value) && typeof value.number === "number" && string(value.url) && value.url.startsWith("https://") &&
+  (value.state === "open" || value.state === "merged" || value.state === "closed") &&
+  (value.conflicted === undefined || typeof value.conflicted === "boolean");
+
+const taskReviewSummary = (value: unknown): value is TaskReviewSummary =>
+  object(value) &&
+  string(value.id) &&
+  string(value.commitSha) &&
+  string(value.model) &&
+  (value.status === "running" || value.status === "completed" || value.status === "failed" || value.status === "canceled") &&
+  (value.verdict === null || value.verdict === "approve" || value.verdict === "changes_requested" || value.verdict === "comment") &&
+  typeof value.findingCount === "number" &&
+  typeof value.stale === "boolean" &&
+  (value.finishedAt === null || string(value.finishedAt));
+
+const sessionSummary = (value: unknown): value is ChatSessionSummary =>
+  object(value) && string(value.id) && string(value.title) && string(value.model) && string(value.provider) &&
+  (value.kind === undefined || value.kind === "task" || value.kind === "project-chat") &&
+  (value.branch === null || string(value.branch)) && (value.folder === null || string(value.folder)) &&
+  typeof value.running === "boolean" && (value.merging === undefined || typeof value.merging === "boolean") &&
+  (value.needsAttention === undefined || typeof value.needsAttention === "boolean") &&
+  typeof value.commits === "number" && (value.pr === null || pullRequest(value.pr)) &&
+  typeof value.landed === "boolean" && (value.done === undefined || typeof value.done === "boolean") &&
+  (value.draft === undefined || typeof value.draft === "boolean") &&
+  (value.draftPrompt === undefined || string(value.draftPrompt)) &&
+  (value.messageCount === undefined || typeof value.messageCount === "number") &&
+  (value.lastAssistantMessageId === undefined || value.lastAssistantMessageId === null || string(value.lastAssistantMessageId)) &&
+  (value.lastCommitModel === undefined || value.lastCommitModel === null || string(value.lastCommitModel)) &&
+  (value.cleanupError === undefined || string(value.cleanupError));
+
+/** Advisory `latestReview` payloads from a newer Bridge may carry statuses or verdicts this tab does not
+ *  know yet; normalize unrecognized shapes to `null` rather than rejecting the entire session list. */
+function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
+  if (row.latestReview === undefined || row.latestReview === null || taskReviewSummary(row.latestReview)) {
+    return row;
+  }
+  return { ...row, latestReview: null };
+}
+
+/** Where a task's work stands: a word or two for its row, a sentence for the Pull Request rail, and what the
+ *  rail offers (ship & merge, merge the open PR, resolve its conflicts, or view the merged pull request).
+ *  Nothing at all for a task with no commits. A pull request that was closed without merging counts as none. */
+export function taskProgress(
+  { commits, pr, landed }: Pick<ChatSessionSummary, "commits" | "pr"> & Partial<Pick<ChatSessionSummary, "landed">>,
+): { label: string; sentence: string; action: "ship" | "merge" | "resolve" | "view" | null } {
+  if (pr && pr.state !== "closed") {
+    if (pr.state === "merged") {
+      const merged = `Pull request #${pr.number} was merged.`;
+      return {
+        label: `PR #${pr.number} merged`,
+        sentence: landed ? `${merged} This task's copy is deleted.` : merged,
+        action: "view",
+      };
+    }
+    if (pr.conflicted) {
+      return {
+        label: `PR #${pr.number} · conflict`,
+        sentence: `Pull request #${pr.number} has merge conflicts with ${pr.base || "its base"}.`,
+        action: "resolve",
+      };
+    }
+    return {
+      label: `PR #${pr.number} open`,
+      sentence: `Pull request #${pr.number} is open.`,
+      action: "merge",
+    };
+  }
+  if (commits <= 0) return { label: "", sentence: "", action: null };
+  const count = commits === 1 ? "1 commit" : `${commits} commits`;
+  return { label: count, sentence: `${count} ready to ship.`, action: "ship" };
+}
+
+export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle";
+
+/** The one status a task's row shows as an icon and a word. Merging takes precedence over a regular turn;
+ *  pending approval beats a running turn; a turn in flight wins over an automated review and resting states;
+ *  an in-flight automated review shows `Reviewing…` over resting states; a saved draft shows `Draft`; a merged
+ *  or checked-off task is done; open PRs and unshipped commits stay actionable; plain idle tasks show `Replied`
+ *  while unread and calm to `Idle` once viewed. The project's own chat is idle when no turn is running. */
+export function taskStatus(
+  {
+    id, kind, running, merging, needsAttention, latestReview, commits, landed, pr, done, draft,
+  }: Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> &
+    Partial<Pick<ChatSessionSummary, "done" | "draft" | "kind" | "merging" | "needsAttention" | "latestReview" | "commits">>,
+  opts?: { unread?: boolean },
+): { kind: TaskStatusKind; label: string } {
+  if (merging) {
+    const label = pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…";
+    return { kind: "merging", label };
+  }
+  if (needsAttention) return { kind: "waiting", label: "Needs approval" };
+  if (running) return { kind: "working", label: "Working" };
+  if (latestReview?.status === "running") return { kind: "reviewing", label: "Reviewing…" };
+  if (draft) return { kind: "draft", label: "Draft" };
+  if (isTaskMerged({ landed, pr })) return { kind: "done", label: "Merged" };
+  if (done) return { kind: "done", label: "Done" };
+  if (pr?.state === "open") return { kind: "pr", label: pr.conflicted ? `PR #${pr.number} · conflict` : `PR #${pr.number} · open` };
+  if (isProjectChatSession({ id, kind })) return { kind: "idle", label: "Idle" };
+  if ((commits ?? 0) > 0) return { kind: "waiting", label: "Ready to ship" };
+  if (opts?.unread) return { kind: "replied", label: "Replied" };
+  return { kind: "idle", label: "Idle" };
+}
+
+/** A refused task request. `ignored` is the full list of ignored files a close would delete, when the
+ *  Bridge sent one; `ignoredCount` when there were too many to list. `commits` are the commits a close
+ *  would delete (on no other branch, never pushed): how many, the newest ones' subjects, and the stamp
+ *  of the whole set, which is what agreeing to lose them sends back. */
+export interface IgnoredEntry { path: string; stamp: string }
+const ignoredEntry = (value: unknown): value is IgnoredEntry => object(value) && string(value.path) && string(value.stamp);
+
+export class ChatSessionError extends Error {
+  constructor(
+    message: string,
+    readonly ignored?: IgnoredEntry[],
+    readonly ignoredCount?: number,
+    readonly commits?: { subjects: string[]; count: number; stamp: string },
+    readonly processCheckBlocked?: boolean,
+  ) { super(message); }
+}
+
+async function postSession(route: string, body: Record<string, unknown>, fallback: string): Promise<unknown> {
+  try {
+    const response = await requestBridge(meridianPath(`/project-chat/${route}`), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const reply: unknown = await response.json();
+    if (!object(reply) || reply.ok !== true) throw new Error(fallback);
+    return reply;
+  } catch (error) {
+    // A refused request carries the Bridge's own sentence (transport/http errorFromResponse).
+    const said = error instanceof Error ? error.message : "";
+    const envelope = error instanceof HttpTransportError ? error.body : {};
+    throw new ChatSessionError(
+      said && !said.startsWith("Daemon HTTP") ? said : fallback,
+      Array.isArray(envelope.ignored) && envelope.ignored.every(ignoredEntry) ? envelope.ignored : undefined,
+      typeof envelope.ignoredCount === "number" ? envelope.ignoredCount : undefined,
+      Array.isArray(envelope.commits) && envelope.commits.every(string) && typeof envelope.commitCount === "number" && string(envelope.commitStamp)
+        ? { subjects: envelope.commits, count: envelope.commitCount, stamp: envelope.commitStamp } : undefined,
+      envelope.processCheckBlocked === true ? true : undefined,
+    );
+  }
+}
+
+export async function listChatSessions(project: string, signal?: AbortSignal): Promise<ChatSessionSummary[]> {
+  const response = await requestBridge(
+    `${meridianPath("/project-chat/sessions")}?${new URLSearchParams({ project })}`,
+    signal ? { signal } : {},
+  );
+  const body: unknown = await response.json();
+  if (!object(body) || !Array.isArray(body.sessions) || !body.sessions.every(sessionSummary)) {
+    throw new Error("Invalid session list");
+  }
+  return body.sessions.map(normalizeSessionSummary);
+}
+
+export async function createChatSession(
+  project: string,
+  title: string,
+  model: string,
+  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string },
+): Promise<ChatSessionSummary> {
+  const fallback = opts?.projectChat
+    ? "Couldn’t open a new project chat tab."
+    : opts?.draft
+      ? "Couldn’t save the draft task."
+      : "Couldn’t start the task.";
+  const reply = await postSession("session/create", {
+    project,
+    title,
+    ...(model ? { model } : {}),
+    ...(opts?.projectChat ? { projectChat: true } : {}),
+    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : {}),
+  }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function updateDraftSession(
+  project: string,
+  session: string,
+  patch: { title?: string; prompt?: string; model?: string },
+): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t save the draft.";
+  const reply = await postSession("session/draft", {
+    project,
+    session,
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+    ...(patch.model !== undefined ? { model: patch.model } : {}),
+  }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function startDraftSession(
+  project: string,
+  session: string,
+  opts: { title?: string; prompt?: string; model?: string } = {},
+): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t start the task.";
+  const reply = await postSession("session/start", {
+    project,
+    session,
+    ...(opts.title !== undefined ? { title: opts.title } : {}),
+    ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
+    ...(opts.model !== undefined ? { model: opts.model } : {}),
+  }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function sendChatMessage(
+  project: string,
+  session: string,
+  text: string,
+  attachments: ProjectChatAttachment[] = [],
+): Promise<void> {
+  await postSession("send", { project, session, text, attachments }, "Couldn’t send the message.");
+}
+
+/** Fetches read-only project & task details for the pop-out right-side drawer. */
+export async function fetchChatStatus(project: string, session?: string, signal?: AbortSignal): Promise<ProjectChatStatus> {
+  const params = new URLSearchParams({ project });
+  if (session && session !== MAIN_SESSION) params.set("session", session);
+  const response = await requestBridge(
+    `${meridianPath("/project-chat/status")}?${params}`,
+    signal ? { signal } : {},
+  );
+  const body: unknown = await response.json();
+  if (!object(body) || !object(body.project)) throw new Error("Invalid status response");
+  return body as unknown as ProjectChatStatus;
+}
+
+/** Ships a task: opens a pull request if needed, merges it, and cleans up its copy and branches. An already
+ *  open pull request is merged directly, with no chat turn. */
+export async function shipChatPullRequest(project: string, session: string): Promise<void> {
+  await postSession("pr", { project, session, merge: true }, "Couldn’t ship and merge the task.");
+}
+
+/** Opens the task's pull request through a turn, without merging it. */
+export async function openChatPullRequest(project: string, session: string): Promise<void> {
+  await postSession("pr", { project, session, merge: false }, "Couldn’t open the pull request.");
+}
+
+/** Starts a turn in which the task's CLI merges its base into its branch and resolves the conflicts. */
+export async function resolveChatPullRequestConflicts(project: string, session: string): Promise<void> {
+  await postSession("pr", { project, session, resolveConflicts: true }, "Couldn’t start resolving the conflicts.");
+}
+
+export async function renameChatSession(project: string, session: string, title: string): Promise<void> {
+  await postSession("session/rename", { project, session, title }, "Couldn’t rename the task.");
+}
+
+export async function setChatSessionDone(project: string, session: string, done: boolean): Promise<void> {
+  await postSession("session/done", { project, session, done }, done ? "Couldn’t mark the task done." : "Couldn’t reopen the task.");
+}
+
+/** Closes a task, which deletes its copy of the project and its branch. `agreed` is what the person was
+ *  shown and agreed to lose: the exact ignored entries (with stamps), and the stamp of the commits no other
+ *  branch has. The Bridge refuses if closing would lose anything else, or if either changed since. */
+export async function closeChatSession(
+  project: string,
+  session: string,
+  agreed: { ignored?: readonly IgnoredEntry[]; commits?: string; ignoreProcesses?: boolean } = {},
+): Promise<void> {
+  await postSession("session/close", {
+    project, session,
+    ...(agreed.ignored ? { discardIgnored: agreed.ignored } : {}),
+    ...(agreed.commits ? { discardCommits: agreed.commits } : {}),
+    ...(agreed.ignoreProcesses ? { ignoreProcesses: true } : {}),
+  }, "Couldn’t close the task.");
+}

@@ -1,0 +1,134 @@
+# Restart a Meridian service after a rebuild.
+#   pwsh -File scripts\restart-service.ps1 bridge
+#   pwsh -File scripts\restart-service.ps1 runtime
+# Kill any listener left after stopping the hidden launcher before starting the task again.
+# Success requires the full readiness contract (scripts\pm\service-readiness.ps1): every port,
+# owned by the freshly started service process, with matching /health. Partial recovery throws.
+param(
+  [Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service,
+  [switch]$DeferredBridgeRestart,
+  [switch]$Force
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'pm\service-readiness.ps1')
+$task = if ($Service -eq 'bridge') { 'Meridian Bridge' } else { 'Meridian Runtime' }
+$ports = if ($Service -eq 'bridge') { @(8740) } else { @(8750, 8850) }
+# The launcher (run-service-hidden.vbs) runs exactly these executables.
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$exe = if ($Service -eq 'bridge') { 'C:\Program Files\nodejs\node.exe' } else { Join-Path $repo 'apps\runtime\target\release\meridian-runtime.exe' }
+
+$logPath = $null
+if ($Service -eq 'bridge') {
+  $logDir = Join-Path $env:LOCALAPPDATA 'com.smelterlabs.meridian'
+  $bridgeRestartLog = Join-Path $logDir 'bridge-restart.log'
+  if (-not $DeferredBridgeRestart) {
+    # A sandboxed CLI shell is denied CIM, which every step below needs. Without this check the
+    # lookup below finds no listener, the hand-off is skipped, and the script spends a minute on
+    # CIM timeouts before failing with an error that names none of this (Antigravity, 2026-12-05).
+    try { Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $PID" -ErrorAction Stop | Out-Null }
+    catch {
+      throw "This shell cannot query Windows processes ($($_.Exception.Message)) Nothing was stopped. If this is a sandboxed CLI shell, run the same command again outside the sandbox."
+    }
+    $bridgeOwners = @(Get-NetTCPConnection -State Listen -LocalPort 8740 -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique)
+    $ancestors = [System.Collections.Generic.HashSet[int]]::new()
+    $procId = $PID
+    while ($bridgeOwners.Count -and $procId -gt 0 -and $ancestors.Add($procId)) {
+      if ($procId -in $bridgeOwners) {
+        # WMI creates the replacement outside the Bridge task's process tree.
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $forceFlag = if ($Force) { ' -Force' } else { '' }
+        $command = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Service bridge -DeferredBridgeRestart{2}' -f $powershell, $PSCommandPath, $forceFlag
+        $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
+        if ($created.ReturnValue -ne 0 -or -not $created.ProcessId) {
+          throw "Bridge restart handoff failed: Win32_Process.Create returned $($created.ReturnValue)."
+        }
+        if ($Force) {
+          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when active chat/review turns end, or in ten minutes (-Force)."
+        } else {
+          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when active chat/review turns end (aborts safely after ten minutes if still active)."
+        }
+        Write-Host 'End your turn now. Do not wait for the restart or run it again. Check /health on your next turn.'
+        Write-Host "Log: $bridgeRestartLog"
+        return
+      }
+      $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $procId"
+      $procId = $process.ParentProcessId
+    }
+  } else {
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $logPath = $bridgeRestartLog
+  }
+}
+
+function Write-RestartLog([string]$Message) {
+  if ($logPath) { Add-Content -LiteralPath $logPath -Value "[$((Get-Date).ToString('o'))] $Message" -Encoding UTF8 }
+}
+
+try {
+  if ($logPath) {
+    Write-RestartLog 'Deferred Bridge restart started. Waiting up to ten minutes for active chat/review turns.'
+    $healthUrl = $script:MeridianServices.bridge.HealthUrl
+    $chatDeadline = (Get-Date).AddMinutes(10)
+    $reason = 'the ten-minute wait expired'
+    $timedOutWithActiveWork = $false
+    while ($true) {
+      $remaining = [Math]::Floor(($chatDeadline - (Get-Date)).TotalSeconds)
+      if ($remaining -lt 1) {
+        $timedOutWithActiveWork = $true
+        break
+      }
+      try {
+        $response = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec ([Math]::Min(3, $remaining))
+        $health = $response.Content | ConvertFrom-Json
+      } catch {
+        $reason = 'Bridge health is unavailable'
+        break
+      }
+      if ($null -eq $health.chatTurns) {
+        $reason = 'Bridge health does not report chat turns'
+        break
+      }
+      if ($health.chatTurns -le 0) {
+        $reason = 'no chat or review turns are in flight'
+        break
+      }
+      $remainingMs = [Math]::Floor(($chatDeadline - (Get-Date)).TotalMilliseconds)
+      if ($remainingMs -le 0) {
+        $timedOutWithActiveWork = $true
+        break
+      }
+      Start-Sleep -Milliseconds ([Math]::Min(3000, $remainingMs))
+    }
+    if ($timedOutWithActiveWork -and -not $Force) {
+      Write-RestartLog 'Deferred Bridge restart aborted: active chat/review turns are still running after 10 minutes.'
+      return
+    }
+    Write-RestartLog "Restarting Bridge because $reason."
+  }
+
+  Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+  $owners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalPort -in $ports } | Select-Object -ExpandProperty OwningProcess -Unique
+  foreach ($procId in $owners) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue; Write-Host "stopped pid $procId" }
+  Start-Sleep -Seconds 2
+  $startedAfter = Get-Date
+  Start-ScheduledTask -TaskName $task
+  # The hidden launcher can take 30+ seconds to start the child: poll readiness every 2 seconds
+  # until an absolute 90-second deadline, then judge the final state.
+  $deadline = (Get-Date).AddSeconds(90)
+  do {
+    Start-Sleep -Seconds 2
+    $readiness = Test-MeridianServiceReady -Service $Service -StartedAfter $startedAfter -ExpectedExe $exe
+  } while (-not $readiness.ready -and (Get-Date) -lt $deadline)
+  if (-not $readiness.ready) {
+    $readiness.reasons | ForEach-Object { Write-Host "not ready: $_" }
+    throw "$task did not fully recover: $($readiness.reasons -join '; ')"
+  }
+  foreach ($port in $readiness.ports) { Write-Host "port $($port.port) pid=$($port.pids -join ',')" }
+  Write-Host "health: $($readiness.health.service) $($readiness.health.version) (ptyVerified=$($readiness.ptyVerified): $($readiness.note))"
+  Write-RestartLog "Bridge is ready. Listener PID: $($readiness.pids -join ','). Version: $($readiness.health.version)."
+} catch {
+  Write-RestartLog "Bridge restart failed: $($_.Exception.Message)"
+  throw
+}

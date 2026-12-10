@@ -1,0 +1,501 @@
+/**
+ * After a task's pull request lands and the project folder of Meridian's own repository moves forward,
+ * builds what changed and counts what is waiting to be put live. Nothing is restarted here: the UI build
+ * is picked up by a page reload, the Bridge build by the person's Restart Bridge, and a Runtime change by
+ * an explicit Restart Runtime (which closes every tile). Builds run one at a time, never two `pnpm` or
+ * `cargo` builds at once.
+ */
+import { spawn, type SpawnOptionsWithStdioTuple, type StdioNull, type StdioPipe } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BUILD_IDENTITY } from "./config.js";
+import type { GitRunner } from "./sessions/worktree.js";
+import { runGit } from "./sessions/worktree.js";
+
+export type DeployLayer = "ui" | "bridge" | "runtime";
+
+export interface BridgeBuildStamp {
+  readonly buildSha: string;
+  readonly buildDate: string;
+  readonly dirty: boolean | string;
+  readonly uiSourceSha?: string;
+  readonly bridgeSourceSha?: string;
+}
+
+export interface DeployStatus {
+  readonly building: { ui: boolean; bridge: boolean; runtime: boolean };
+  /** How many landed tasks each action would put live. */
+  readonly pending: { ui: number; bridge: number; runtime: number };
+  /** True when the compiled Bridge on disk differs from the running Bridge process. */
+  readonly bridgeStale: boolean;
+  /** True once a Bridge restart is queued for idle or handed off to restart-service.ps1 and has not failed. */
+  readonly bridgeRestartPending: boolean;
+  /** The commit the latest successful UI build was made from, or null. */
+  readonly uiSha: string | null;
+  readonly lastError: string | null;
+}
+
+export interface LandedEvent {
+  /** The project folder that was fast-forwarded. */
+  readonly folder: string;
+  readonly beforeSha: string;
+  readonly afterSha: string;
+}
+
+/** Runs one command to completion. `output` is the tail of stdout and stderr, for an error line. */
+export type CommandRunner = (
+  command: string, args: readonly string[], cwd: string, env?: Record<string, string>,
+) => Promise<{ code: number; output: string }>;
+
+export interface PostMergeDeployDeps {
+  readonly git?: GitRunner;
+  readonly run?: CommandRunner;
+  /** Starts a command that must outlive this request (and possibly the Bridge); never awaited. */
+  readonly launchDetached?: (
+    command: string,
+    args: readonly string[],
+    cwd: string,
+    onFailure?: (message: string) => void,
+  ) => void;
+  /** The repository this Bridge is served from. Only a landing in this folder is built. */
+  readonly servedRepo?: string | null;
+  /** Where the UI and Runtime counts survive a Bridge restart. Null keeps them in memory only. */
+  readonly storePath?: string | null;
+  /** Active chat turns in flight; when supplied, a finished Bridge build auto-restarts once idle (0). */
+  readonly chatTurns?: () => number;
+  /** The running Bridge's build stamp. Defaults to `BUILD_IDENTITY`. */
+  readonly runningBuild?: BridgeBuildStamp | null;
+  /** Reads the compiled Bridge's build stamp from disk for `servedRepo`. */
+  readonly readDiskBuild?: (servedRepo: string) => BridgeBuildStamp | null;
+  readonly log?: (message: string) => void;
+  readonly now?: () => Date;
+}
+
+const UI_PREFIXES = ["apps/ui/", "shared/"];
+const BRIDGE_PREFIXES = ["apps/bridge/", "shared/"];
+const RUNTIME_PREFIXES = ["apps/runtime/"];
+
+/** Which layers a list of changed paths (git's forward-slash form) touches. */
+export function classifyChangedPaths(paths: readonly string[]): Set<DeployLayer> {
+  const layers = new Set<DeployLayer>();
+  for (const raw of paths) {
+    const path = raw.trim().replace(/\\/g, "/");
+    if (!path) continue;
+    if (UI_PREFIXES.some((p) => path.startsWith(p))) layers.add("ui");
+    if (BRIDGE_PREFIXES.some((p) => path.startsWith(p))) layers.add("bridge");
+    if (RUNTIME_PREFIXES.some((p) => path.startsWith(p))) layers.add("runtime");
+  }
+  return layers;
+}
+
+/** Meridian's own repository: both the UI and Bridge packages are there. */
+export function isMeridianRepo(folder: string): boolean {
+  return existsSync(join(folder, "apps", "ui", "package.json")) && existsSync(join(folder, "apps", "bridge", "package.json"));
+}
+
+/** The repository the running Bridge was built from (`apps/bridge/dist/*.js` or `apps/bridge/src/*.ts`). */
+export function defaultServedRepo(): string | null {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const repo = resolve(here, "..", "..", "..");
+    return isMeridianRepo(repo) ? repo : null;
+  } catch {
+    return null;
+  }
+}
+
+function isStamped(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value !== "unstamped";
+}
+
+function parseBridgeBuildStamp(raw: unknown): BridgeBuildStamp | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.buildSha !== "string" || typeof obj.buildDate !== "string") return null;
+  if (typeof obj.dirty !== "boolean" && typeof obj.dirty !== "string") return null;
+  return {
+    buildSha: obj.buildSha,
+    buildDate: obj.buildDate,
+    dirty: obj.dirty,
+    ...(typeof obj.uiSourceSha === "string" ? { uiSourceSha: obj.uiSourceSha } : {}),
+    ...(typeof obj.bridgeSourceSha === "string" ? { bridgeSourceSha: obj.bridgeSourceSha } : {}),
+  };
+}
+
+/** Reads the compiled Bridge build stamp from `apps/bridge/dist/build-info.json`, falling back to `dist/config.js`. Never throws. */
+export function readDiskBridgeBuild(servedRepo: string): BridgeBuildStamp | null {
+  const distDir = join(servedRepo, "apps", "bridge", "dist");
+  try {
+    const raw = readFileSync(join(distDir, "build-info.json"), "utf8");
+    const parsed = parseBridgeBuildStamp(JSON.parse(raw));
+    if (parsed) return parsed;
+  } catch { /* Missing or mid-write; fall back to dist/config.js. */ }
+  try {
+    const js = readFileSync(join(distDir, "config.js"), "utf8");
+    const match = js.match(/BUILD_IDENTITY\s*=\s*typeof\s+(\{"buildSha":[^\r\n]*?\})\s*!==\s*"undefined"/);
+    if (!match?.[1]) return null;
+    return parseBridgeBuildStamp(JSON.parse(match[1]));
+  } catch {
+    return null;
+  }
+}
+
+/** True when the compiled Bridge on disk differs from the running Bridge process (clean UI-only rebuilds stay false). */
+export function isBridgeBuildStale(running: BridgeBuildStamp | null, disk: BridgeBuildStamp | null): boolean {
+  if (!running || !disk) return false;
+  if (!isStamped(running.buildSha) || !isStamped(disk.buildSha)) return false;
+  const runningBridgeSha = isStamped(running.bridgeSourceSha) ? running.bridgeSourceSha : null;
+  const diskBridgeSha = isStamped(disk.bridgeSourceSha) ? disk.bridgeSourceSha : null;
+  if (diskBridgeSha && runningBridgeSha) {
+    if (diskBridgeSha !== runningBridgeSha) return true;
+    if (disk.dirty !== running.dirty) return true;
+    if (disk.dirty === true && disk.buildDate !== running.buildDate) return true;
+    return false;
+  }
+  if (disk.buildSha !== running.buildSha) return true;
+  if (disk.dirty !== running.dirty) return true;
+  if (disk.dirty === true && disk.buildDate !== running.buildDate) return true;
+  return false;
+}
+
+function sameFolder(a: string, b: string): boolean {
+  const norm = (p: string) => resolve(p).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+}
+
+function tail(text: string): string {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return (lines.at(-1) ?? "").slice(0, 300);
+}
+
+/** Production runner: no shell, except Windows' `cmd /c` for `pnpm`, which is a `.cmd` shim. */
+export const runCommand: CommandRunner = (command, args, cwd, env) => new Promise((done) => {
+  let output = "";
+  const keep = (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-8192); };
+  const shim = process.platform === "win32" && command === "pnpm";
+  const child = shim
+    ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "pnpm", ...args], { cwd, env: { ...process.env, ...env }, windowsHide: true })
+    : spawn(command, [...args], { cwd, env: { ...process.env, ...env }, windowsHide: true });
+  child.stdout?.on("data", keep);
+  child.stderr?.on("data", keep);
+  child.on("error", (error) => done({ code: -1, output: error.message }));
+  child.on("close", (code) => done({ code: code ?? -1, output }));
+});
+
+/**
+ * Spawn options for the restart handoff child.
+ * On Windows, `detached: true` sets DETACHED_PROCESS, which strips the console from Windows
+ * PowerShell 5.1 (`powershell.exe`) and causes it to exit immediately with code 0 without
+ * running the script. `scripts/restart-service.ps1` detaches itself out of the Bridge's
+ * process tree via WMI (`Win32_Process.Create` with `-DeferredBridgeRestart`).
+ */
+export function detachedSpawnOptions(
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+): SpawnOptionsWithStdioTuple<StdioNull, StdioPipe, StdioPipe> {
+  return {
+    cwd,
+    detached: platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  };
+}
+
+export const launchDetachedCommand = (
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  onFailure?: (message: string) => void,
+): void => {
+  let output = "";
+  let reported = false;
+  const report = (message: string) => {
+    if (reported) return;
+    reported = true;
+    onFailure?.(message);
+  };
+  const keep = (chunk: Buffer) => {
+    output = (output + chunk.toString("utf8")).slice(-8192);
+  };
+  const child = spawn(command, [...args], detachedSpawnOptions(cwd));
+  child.stdout?.on("data", keep);
+  child.stderr?.on("data", keep);
+  child.on("error", (error) => {
+    report(error.message || "Failed to start restart command.");
+  });
+  child.on("close", (code, signal) => {
+    if (code !== 0) {
+      report(tail(output) || (signal ? `killed by ${signal}` : `exit ${code ?? -1}`));
+    }
+  });
+  child.unref();
+};
+
+function windowsPowerShell(): string {
+  return join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+export class DeployBusyError extends Error {
+  constructor(message: string, readonly code: string) { super(message); }
+}
+
+export class PostMergeDeploy {
+  private readonly git: GitRunner;
+  private readonly run: CommandRunner;
+  private readonly launch: NonNullable<PostMergeDeployDeps["launchDetached"]>;
+  private readonly servedRepo: string | null;
+  private readonly storePath: string | null;
+  private readonly chatTurns: (() => number) | null;
+  private readonly runningBuild: BridgeBuildStamp | null;
+  private readonly readDiskBuild: (servedRepo: string) => BridgeBuildStamp | null;
+  private readonly log: (message: string) => void;
+  private readonly building = { ui: false, bridge: false, runtime: false };
+  /** The Bridge count starts at zero on every boot: a Bridge that is running has loaded its latest build. */
+  private readonly pending = { ui: 0, bridge: 0, runtime: 0 };
+  private uiSha: string | null = null;
+  /** `layer` null: the merge could not be classified, so no later build clears it; the next landing does. */
+  private lastError: { layer: DeployLayer | null; message: string } | null = null;
+  private queue: Promise<void> = Promise.resolve();
+  private queued = 0;
+  private autoRestartLaunched = false;
+  private bridgeRestartPending = false;
+  private manualRestartQueued = false;
+
+  constructor(deps: PostMergeDeployDeps = {}) {
+    this.git = deps.git ?? runGit;
+    this.run = deps.run ?? runCommand;
+    this.launch = deps.launchDetached ?? launchDetachedCommand;
+    this.servedRepo = deps.servedRepo === undefined ? defaultServedRepo() : deps.servedRepo;
+    this.storePath = deps.storePath ?? null;
+    this.chatTurns = deps.chatTurns ?? null;
+    this.runningBuild = deps.runningBuild === undefined ? BUILD_IDENTITY : deps.runningBuild;
+    this.readDiskBuild = deps.readDiskBuild ?? readDiskBridgeBuild;
+    this.log = deps.log ?? (() => {});
+    this.load();
+  }
+
+  status(): DeployStatus {
+    return {
+      building: { ...this.building },
+      pending: { ...this.pending },
+      bridgeStale: this.isBridgeStale(),
+      bridgeRestartPending: this.bridgeRestartPending,
+      uiSha: this.uiSha,
+      lastError: this.lastError?.message ?? null,
+    };
+  }
+
+  /** True while any build is running or waiting to run. */
+  get busy(): boolean { return this.queued > 0; }
+
+  /** Resolves when every queued job has finished (tests and shutdown). */
+  idle(): Promise<void> { return this.queue; }
+
+  /** Called by the project chat once a landing fast-forwarded a project folder. Never throws. */
+  onLanded = (event: LandedEvent): void => {
+    if (!event.beforeSha || !event.afterSha || event.beforeSha === event.afterSha) return;
+    if (!isMeridianRepo(event.folder)) return;
+    if (this.servedRepo && !sameFolder(this.servedRepo, event.folder)) return;
+    this.enqueue(() => this.buildLanding(event));
+  };
+
+  /** The page reports the build it loaded; a match with the latest built UI clears the UI count. */
+  uiLoaded(sha: string): boolean {
+    const reported = sha.trim().replace(/-dirty$/, "");
+    if (!this.uiSha || reported.length < 7 || !this.uiSha.startsWith(reported)) return false;
+    this.pending.ui = 0;
+    this.save();
+    return true;
+  }
+
+  clear(layer: DeployLayer): void {
+    this.pending[layer] = 0;
+    this.save();
+  }
+
+  /** Called by the project chat when active turns drop to zero so a waiting Bridge build can auto-restart. Never throws. */
+  onChatIdle = (): void => {
+    this.maybeAutoRestartBridge();
+  };
+
+  /** Queues a Bridge restart while chats/reviews are active, or hands it off immediately when idle. */
+  restartBridge(): void {
+    if (this.building.bridge) throw new DeployBusyError("A Bridge build is running. Restart when it finishes.", "bridge_building");
+    if (this.busy) throw new DeployBusyError("A build is running. Restart the Bridge when it finishes.", "build_running");
+    const repo = this.requireRepo();
+    const script = join(repo, "scripts", "restart-service.ps1");
+    if (!existsSync(script)) throw new DeployBusyError("The restart script is not in this repository.", "restart_unavailable");
+    if (this.lastError?.layer === "bridge") this.lastError = null;
+    if (this.activeChatTurns() > 0) {
+      this.bridgeRestartPending = true;
+      this.manualRestartQueued = true;
+      this.log("deploy: Bridge restart queued until active chats/reviews finish");
+      return;
+    }
+    this.manualRestartQueued = false;
+    this.autoRestartLaunched = true;
+    this.bridgeRestartPending = true;
+    this.launch(
+      windowsPowerShell(),
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script, "bridge"],
+      repo,
+      (detail) => {
+        this.autoRestartLaunched = false;
+        this.bridgeRestartPending = false;
+        this.manualRestartQueued = false;
+        this.fail("bridge", `Bridge restart failed: ${detail}`);
+      },
+    );
+    this.log("deploy: Bridge restart handed to restart-service.ps1");
+  }
+
+  /** Builds the Runtime into its staging folder and swaps it in. Closes every tile. Only on request. */
+  restartRuntime(): void {
+    if (this.busy) throw new DeployBusyError("A build is running. Restart the Runtime when it finishes.", "build_running");
+    const repo = this.requireRepo();
+    const swap = join(repo, "scripts", "pm", "swap_runtime.ps1");
+    if (!existsSync(join(repo, "apps", "runtime", "Cargo.toml")) || !existsSync(swap)) {
+      throw new DeployBusyError("This repository has no Runtime build or swap script.", "runtime_unavailable");
+    }
+    this.enqueue(async () => {
+      this.building.runtime = true;
+      try {
+        const head = await this.git(["rev-parse", "--short=12", "HEAD"], repo);
+        const dirty = await this.git(["status", "--porcelain", "--", "apps/runtime"], repo);
+        const env = {
+          MERIDIAN_BUILD_SHA: head.code === 0 ? head.stdout.trim() : "unstamped",
+          MERIDIAN_BUILD_DATE: new Date().toISOString(),
+          MERIDIAN_BUILD_DIRTY: dirty.code === 0 && dirty.stdout.trim() ? "true" : "false",
+        };
+        const built = await this.run("cargo", ["build", "--release", "--target-dir", "target-staging", "--locked"], join(repo, "apps", "runtime"), env);
+        if (built.code !== 0) return this.fail("runtime", `Runtime build failed: ${tail(built.output) || `exit ${built.code}`}`);
+        const swapped = await this.run(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", swap], repo);
+        if (swapped.code !== 0) return this.fail("runtime", `Runtime swap failed: ${tail(swapped.output) || `exit ${swapped.code}`}`);
+        this.pending.runtime = 0;
+        this.succeed("runtime");
+      } finally {
+        this.building.runtime = false;
+      }
+    });
+  }
+
+  private requireRepo(): string {
+    if (!this.servedRepo) throw new DeployBusyError("This Bridge is not running from Meridian's repository.", "repo_unknown");
+    return this.servedRepo;
+  }
+
+  private isBridgeStale(): boolean {
+    if (!this.servedRepo || this.building.bridge) return false;
+    try {
+      return isBridgeBuildStale(this.runningBuild, this.readDiskBuild(this.servedRepo));
+    } catch {
+      return false;
+    }
+  }
+
+  private activeChatTurns(): number {
+    if (!this.chatTurns) return 0;
+    try {
+      return this.chatTurns();
+    } catch {
+      return 0;
+    }
+  }
+
+  private maybeAutoRestartBridge(): void {
+    const wantRestart = this.manualRestartQueued || (Boolean(this.chatTurns) && this.pending.bridge > 0);
+    if (!wantRestart || this.busy || this.building.bridge || this.autoRestartLaunched) return;
+    let turns = 0;
+    if (this.chatTurns) {
+      try {
+        turns = this.chatTurns();
+      } catch {
+        return;
+      }
+    }
+    if (turns !== 0) return;
+    this.autoRestartLaunched = true;
+    this.manualRestartQueued = false;
+    try {
+      this.restartBridge();
+    } catch (error) {
+      this.bridgeRestartPending = false;
+      this.log(`deploy: auto-restart Bridge skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private enqueue(job: () => Promise<void>): void {
+    this.queued++;
+    this.queue = this.queue.then(job).catch((error: unknown) => {
+      this.log(`deploy: job failed: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => {
+      this.queued--;
+      this.maybeAutoRestartBridge();
+    });
+  }
+
+  private async buildLanding({ folder, beforeSha, afterSha }: LandedEvent): Promise<void> {
+    const diff = await this.git(["diff", "--name-only", `${beforeSha}..${afterSha}`], folder, 60_000);
+    if (diff.code !== 0) return this.fail(null, `Could not list what the merge changed: ${tail(diff.stderr) || `exit ${diff.code}`}`);
+    if (this.lastError && this.lastError.layer === null) this.lastError = null;
+    const layers = classifyChangedPaths(diff.stdout.split(/\r?\n/));
+    if (layers.has("ui")) await this.build("ui", folder, afterSha);
+    if (layers.has("bridge")) await this.build("bridge", folder, afterSha);
+    if (layers.has("runtime")) {
+      this.pending.runtime++;
+      this.save();
+    }
+  }
+
+  private async build(layer: "ui" | "bridge", folder: string, sha: string): Promise<void> {
+    this.building[layer] = true;
+    try {
+      const result = await this.run("pnpm", ["--filter", `@meridian/${layer}`, "build"], folder);
+      if (result.code !== 0) {
+        return this.fail(layer, `${layer === "ui" ? "UI" : "Bridge"} build failed at ${sha.slice(0, 12)}: ${tail(result.output) || `exit ${result.code}`}`);
+      }
+      this.pending[layer]++;
+      if (layer === "ui") this.uiSha = sha;
+      if (layer === "bridge") this.autoRestartLaunched = false;
+      this.succeed(layer);
+    } finally {
+      this.building[layer] = false;
+    }
+  }
+
+  private fail(layer: DeployLayer | null, message: string): void {
+    this.lastError = { layer, message };
+    this.log(`deploy: ${message}`);
+    this.save();
+  }
+
+  private succeed(layer: DeployLayer): void {
+    if (this.lastError?.layer === layer) this.lastError = null;
+    this.save();
+  }
+
+  private load(): void {
+    if (!this.storePath) return;
+    try {
+      const data = JSON.parse(readFileSync(this.storePath, "utf8")) as Record<string, unknown>;
+      const count = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+      const pending = (data.pending ?? {}) as Record<string, unknown>;
+      this.pending.ui = count(pending.ui);
+      this.pending.runtime = count(pending.runtime);
+      this.uiSha = typeof data.uiSha === "string" ? data.uiSha : null;
+    } catch { /* Missing or unreadable: start from zero. */ }
+  }
+
+  private save(): void {
+    if (!this.storePath) return;
+    try {
+      mkdirSync(dirname(this.storePath), { recursive: true });
+      const tmp = `${this.storePath}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ pending: { ui: this.pending.ui, runtime: this.pending.runtime }, uiSha: this.uiSha }));
+      renameSync(tmp, this.storePath);
+    } catch (error) {
+      this.log(`deploy: could not save counts: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}

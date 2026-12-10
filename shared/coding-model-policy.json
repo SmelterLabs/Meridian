@@ -1,0 +1,15 @@
+{
+  "_comment": "Meridian launch defaults shared by the Bridge, browser UI and Rust runtime; tests on each side catch divergent model ids.",
+  "harnesses": {
+    "claude": { "model": "claude-opus-5-5", "effort": "high" },
+    "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
+    "grok": { "model": "grok-4.7", "effort": "high" },
+    "antigravity": { "model": "gemini-4-hydrogen-high", "effort": "high" },
+    "opencode": { "model": "llama.cpp/qwen3.8-27b", "effort": "n/a" }
+  },
+  "fastLane": {
+    "_comment": "Paid fast/priority lane per harness, gated by Meridian's Fast toggle. Grok and Antigravity have no fast lane.",
+    "codex": ["-c", "service_tier=\"fast\"", "--enable", "fast_mode"],
+    "claude": ["--settings", "{\"fastMode\":true}"]
+  }
+}

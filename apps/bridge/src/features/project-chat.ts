@@ -1,0 +1,291 @@
+import { isAbsolute, join, relative, sep } from "node:path";
+import type { ProjectChatAttachment } from "../../../../shared/contracts/project-chat.js";
+import type { AccountPolicyDocument } from "../account-types.js";
+import { readBodyBuffer, sendJson } from "../http-util.js";
+import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
+import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
+import { fields, limitedString } from "../project-chat/acp.js";
+import { allowedMethodsFor } from "../routes-table.js";
+import { prepareSeat } from "../seat-seed.js";
+import type { FeatureContext, FeatureHandler } from "./context.js";
+
+const SEND_LIMIT = 8 * 1024 * 1024;
+const FILE_LIMIT = 4 * 1024 * 1024;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const STAMP = /^[0-9a-f]{64}$/;
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+export function createProjectChatFeature(
+  { config, options, requireAuth, isClosing, log }: FeatureContext,
+  onLanded?: ProjectChatDeps["onLanded"],
+  onChatIdle?: ProjectChatDeps["onChatIdle"],
+  onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
+) {
+  const setupDeps = options.registryRouteDeps?.setupDeps;
+  const chat = new ProjectChat(config.appDataDir, {
+    onLanded,
+    onChatIdle,
+    onTaskDiskChanged,
+    accountManager: options.accountManager,
+    accountBindings: options.accountBindings,
+    modelFleet: options.modelFleet ?? null,
+    spawnCli: options.projectChatSpawn,
+    findProcessesInFolder: options.findProcessesInFolder,
+    taskHome: config.taskHome,
+    log,
+    prepare: setupDeps
+      ? async (projectFolder, folder, harness) => {
+        const report = await prepareSeat(setupDeps, { projectFolder, seatFolder: folder, harness, skipSetup: true });
+        return { copied: [...report.copied, ...report.generated], linked: report.linked };
+      }
+      : undefined,
+  });
+  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
+  const handle: FeatureHandler = async (req, res, { path, method, url }) => {
+    if (!requireAuth(req, res)) return true;
+    const allowed = allowedMethodsFor(path);
+    if (method !== allowed) {
+      res.setHeader("Allow", allowed);
+      sendJson(res, 405, { error: "Method not allowed." });
+      return true;
+    }
+
+    try {
+      let body: Record<string, unknown> | undefined;
+      if (method === "POST") {
+        const bodyLimit = path === "/project-chat/send"
+          ? SEND_LIMIT
+          : (path === "/project-chat/session/create" || path === "/project-chat/session/draft" || path === "/project-chat/session/start")
+            ? Math.min(config.maxBodyBytes, 65_536)
+            : Math.min(config.maxBodyBytes, 8192);
+        const raw = await readBodyBuffer(req, bodyLimit);
+        if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
+        try { body = fields(JSON.parse(raw.toString("utf8"))); } catch {
+          throw new ProjectChatError(400, "Invalid JSON body.");
+        }
+        if (!body) throw new ProjectChatError(400, "Expected a JSON object.");
+      }
+
+      const key = body ? body.project : url.searchParams.get("project");
+      if (!limitedString(key, 256)) throw new ProjectChatError(400, "A project registry key is required.");
+      const rows = await readProjectRegistryRows(registryPath).catch(() => {
+        throw new ProjectChatError(503, "Project registry is unavailable.");
+      });
+      const matches = rows.filter((row) => row.key === key);
+      const folder = matches[0]?.folder;
+      if (matches.length !== 1 || typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) {
+        throw new ProjectChatError(400, "Unknown project registry key.");
+      }
+      if (isClosing() || res.destroyed) throw new ProjectChatError(503, "Project chat is unavailable.");
+      const root = { key, folder };
+
+      if (path === "/project-chat/sessions") {
+        sendJson(res, 200, { sessions: await chat.listSessions(key) });
+        return true;
+      }
+      if (path === "/project-chat/status") {
+        const rawSession = url.searchParams.get("session");
+        if (rawSession !== null && !limitedString(rawSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
+        sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined) });
+        return true;
+      }
+      const assertTaskHomeOutsideProjects = () => {
+        // A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by
+        // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.
+        const copies = join(chat.taskHome, key);
+        const around = rows.find((row) => {
+          const inside = typeof row.folder === "string" && isAbsolute(row.folder) ? relative(row.folder, copies) : "..";
+          return !isAbsolute(inside) && inside.split(sep)[0] !== "..";
+        });
+        if (around) {
+          throw new ProjectChatError(409, `Task copies would go in ${copies}, which is inside the folder of the project "${String(around.key)}". Set MERIDIAN_TASK_HOME to a folder outside every project.`);
+        }
+      };
+
+      if (path === "/project-chat/session/create") {
+        const title = typeof body?.title === "string" ? body.title.slice(0, 120) : "";
+        if (body?.model !== undefined && !limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
+        if (body?.projectChat !== undefined && typeof body.projectChat !== "boolean") {
+          throw new ProjectChatError(400, "projectChat must be a boolean.");
+        }
+        if (body?.draft !== undefined && typeof body.draft !== "boolean") {
+          throw new ProjectChatError(400, "draft must be a boolean.");
+        }
+        if (body?.prompt !== undefined && (typeof body.prompt !== "string" || body.prompt.length > 32_768)) {
+          throw new ProjectChatError(400, "prompt must be a string up to 32768 characters.");
+        }
+        const projectChat = body?.projectChat === true;
+        const draft = body?.draft === true;
+        if (projectChat && draft) {
+          throw new ProjectChatError(400, "A project chat tab cannot be a draft.");
+        }
+        if (!projectChat && !draft) {
+          assertTaskHomeOutsideProjects();
+        }
+        const session = await chat.createSession(root, {
+          title,
+          model: body?.model as string | undefined,
+          projectChat,
+          draft,
+          prompt: body?.prompt as string | undefined,
+        });
+        sendJson(res, 200, { ok: true, session });
+        return true;
+      }
+
+      const rawSession = body ? body.session : url.searchParams.get("session");
+      if (rawSession !== undefined && rawSession !== null && !limitedString(rawSession, 64)) {
+        throw new ProjectChatError(400, "Invalid session id.");
+      }
+      const session = rawSession ?? MAIN_SESSION;
+      const project = { key, folder: await chat.sessionFolder(root, session), session };
+
+      if (!body) {
+        await chat.stream(project, res);
+        return true;
+      }
+
+      switch (path) {
+        case "/project-chat/session/draft": {
+          if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 120)) {
+            throw new ProjectChatError(400, "title must be a string up to 120 characters.");
+          }
+          if (body.prompt !== undefined && (typeof body.prompt !== "string" || body.prompt.length > 32_768)) {
+            throw new ProjectChatError(400, "prompt must be a string up to 32768 characters.");
+          }
+          if (body.model !== undefined && !limitedString(body.model, 512)) {
+            throw new ProjectChatError(400, "A model id is required.");
+          }
+          const updated = await chat.updateDraft(root, session, {
+            title: body.title as string | undefined,
+            prompt: body.prompt as string | undefined,
+            model: body.model as string | undefined,
+          });
+          sendJson(res, 200, { ok: true, session: updated });
+          return true;
+        }
+        case "/project-chat/session/start": {
+          if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 120)) {
+            throw new ProjectChatError(400, "title must be a string up to 120 characters.");
+          }
+          if (body.prompt !== undefined && (typeof body.prompt !== "string" || body.prompt.length > 32_768)) {
+            throw new ProjectChatError(400, "prompt must be a string up to 32768 characters.");
+          }
+          if (body.model !== undefined && !limitedString(body.model, 512)) {
+            throw new ProjectChatError(400, "A model id is required.");
+          }
+          assertTaskHomeOutsideProjects();
+          const started = await chat.startDraft(root, session, {
+            title: body.title as string | undefined,
+            prompt: body.prompt as string | undefined,
+            model: body.model as string | undefined,
+          });
+          sendJson(res, 200, { ok: true, session: started });
+          return true;
+        }
+        case "/project-chat/session/rename":
+          if (!limitedString(body.title, 120)) throw new ProjectChatError(400, "A title is required.");
+          chat.renameSession(root, session, body.title);
+          break;
+        case "/project-chat/session/done":
+          if (typeof body.done !== "boolean") throw new ProjectChatError(400, "A boolean done flag is required.");
+          chat.setSessionDone(root, session, body.done);
+          break;
+        case "/project-chat/session/close":
+          {
+            const confirmed: { path: string; stamp: string }[] = [];
+            if (body.discardIgnored !== undefined) {
+              if (!Array.isArray(body.discardIgnored) || body.discardIgnored.length > 200) {
+                throw new ProjectChatError(400, "discardIgnored must be the list that was shown.");
+              }
+              for (const item of body.discardIgnored) {
+                const entry = fields(item);
+                if (!limitedString(entry?.path, 1024) || typeof entry.stamp !== "string" || !STAMP.test(entry.stamp)) {
+                  throw new ProjectChatError(400, "discardIgnored must be the list that was shown.");
+                }
+                confirmed.push({ path: entry.path, stamp: entry.stamp });
+              }
+            }
+            if (body.discardCommits !== undefined && (typeof body.discardCommits !== "string" || !STAMP.test(body.discardCommits))) {
+              throw new ProjectChatError(400, "discardCommits must be the stamp that was shown.");
+            }
+            if (body.ignoreProcesses !== undefined && typeof body.ignoreProcesses !== "boolean") {
+              throw new ProjectChatError(400, "ignoreProcesses must be a boolean.");
+            }
+            await chat.closeSession(root, session, {
+              discardIgnored: confirmed,
+              discardCommits: body.discardCommits,
+              ignoreProcesses: body.ignoreProcesses === true,
+            });
+          }
+          break;
+        case "/project-chat/send": {
+          if (typeof body.text !== "string" || body.text.length > 32_768 ||
+              !Array.isArray(body.attachments) || body.attachments.length > 6 ||
+              (!body.text.trim() && !body.attachments.length)) {
+            throw new ProjectChatError(400, "Send text or up to six attachments.");
+          }
+          const attachments: ProjectChatAttachment[] = [];
+          let totalBytes = 0;
+          for (const value of body.attachments) {
+            const attachment = fields(value);
+            const { name, mediaType, base64 } = attachment ?? {};
+            if (!limitedString(name, 200) || !name.trim() || /[\\/:\x00-\x1f\x7f]/.test(name) ||
+                name === "." || name === ".." || !limitedString(mediaType, 128) || !MEDIA_TYPE.test(mediaType) ||
+                (mediaType.startsWith("image/") && !IMAGE_TYPES.has(mediaType)) ||
+                typeof base64 !== "string" || base64.length % 4 !== 0 ||
+                (base64 !== "" && !BASE64.test(base64))) {
+              throw new ProjectChatError(400, "Invalid attachment.");
+            }
+            const bytes = Buffer.from(base64, "base64");
+            if (bytes.toString("base64") !== base64 || (!bytes.length && mediaType.startsWith("image/"))) {
+              throw new ProjectChatError(400, "Invalid attachment encoding.");
+            }
+            totalBytes += bytes.length;
+            if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
+            attachments.push({ name, mediaType, base64 });
+          }
+          chat.send(project, body.text, attachments);
+          break;
+        }
+        case "/project-chat/cancel":
+          if (!limitedString(body.turnId, 256)) throw new ProjectChatError(400, "A turn id is required.");
+          chat.cancel(project, body.turnId);
+          break;
+        case "/project-chat/permission":
+          if (!limitedString(body.id, 256) || (body.optionId !== null && !limitedString(body.optionId, 256))) {
+            throw new ProjectChatError(400, "A permission id and option are required.");
+          }
+          chat.permission(project, body.id, body.optionId);
+          break;
+        case "/project-chat/model":
+          if (!limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
+          await chat.edit(project, body.model);
+          break;
+        case "/project-chat/new":
+          await chat.edit(project);
+          break;
+        case "/project-chat/pr":
+          await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
+          break;
+        default:
+          throw new ProjectChatError(404, "Not found.");
+      }
+
+      sendJson(res, 200, { ok: true });
+    } catch (error) {
+      if (error instanceof ProjectChatError) sendJson(res, error.status, { ...error.detail, error: error.message });
+      else sendJson(res, 500, { error: "Project chat request failed." });
+    }
+    return true;
+  };
+  return {
+    chat,
+    handle,
+    get activeTurns() { return chat.activeTurns; },
+    onAccountPolicyChanged: (previous: AccountPolicyDocument, next: AccountPolicyDocument) =>
+      chat.handleAccountPolicyChanged(previous, next),
+    stop: () => chat.dispose(),
+  };
+}

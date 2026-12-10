@@ -1,0 +1,141 @@
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import spawn_task  # noqa: E402
+
+
+class SpawnTaskTests(unittest.TestCase):
+    def test_resolve_project_key_by_key_or_folder(self):
+        projects = [
+            {"key": "meridian", "folder": r"C:\Dev\Meridian"},
+            {"key": "atlas", "folder": r"C:\Dev\Atlas"},
+        ]
+        call_fn = lambda method, path, body=None, timeout=15: projects
+        self.assertEqual(spawn_task.resolve_project_key("meridian", call_fn=call_fn), "meridian")
+        self.assertEqual(spawn_task.resolve_project_key(r"c:\dev\atlas", call_fn=call_fn), "atlas")
+        with self.assertRaises(SystemExit):
+            spawn_task.resolve_project_key("unknown", call_fn=call_fn)
+
+    def test_spawn_task_uses_project_chat_model_by_default(self):
+        calls = []
+
+        def fake_call(method, path, body=None, timeout=15):
+            calls.append((method, path, body))
+            if path.startswith("/project-chat/sessions?"):
+                return {
+                    "sessions": [
+                        {"id": "", "model": "antigravity:gemini-4-neon-medium"},
+                        {"id": "older", "model": "claude:opus[1m]"},
+                    ]
+                }
+            if path == "/project-chat/session/create":
+                return {
+                    "ok": True,
+                    "session": {
+                        "id": "sess-1234",
+                        "title": body["title"],
+                        "model": body["model"],
+                        "branch": "task/add-export-sess1234",
+                    },
+                }
+            if path == "/project-chat/send":
+                return {"ok": True}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        created = spawn_task.spawn_task("meridian", "Add export", "Build CSV export.", call_fn=fake_call)
+        self.assertEqual(created["id"], "sess-1234")
+        self.assertEqual(calls[1], (
+            "POST",
+            "/project-chat/session/create",
+            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium"},
+        ))
+        self.assertEqual(calls[2], (
+            "POST",
+            "/project-chat/send",
+            {"project": "meridian", "session": "sess-1234", "text": "Build CSV export.", "attachments": []},
+        ))
+
+    def test_default_project_model_matches_main_id(self):
+        def fake_call(method, path, body=None, timeout=15):
+            self.assertEqual(method, "GET")
+            self.assertEqual(path, "/project-chat/sessions?project=meridian")
+            return {
+                "sessions": [
+                    {"id": "older", "model": "claude:opus[1m]"},
+                    {"id": "main", "model": "antigravity:gemini-4-neon-medium"},
+                ]
+            }
+
+        self.assertEqual(
+            spawn_task.default_project_model("meridian", call_fn=fake_call),
+            "antigravity:gemini-4-neon-medium",
+        )
+
+    def test_spawn_task_honors_explicit_model_override(self):
+        calls = []
+
+        def fake_call(method, path, body=None, timeout=15):
+            calls.append((method, path, body))
+            if path == "/project-chat/session/create":
+                return {"ok": True, "session": {"id": "sess-5678", "title": body["title"], "model": body["model"], "branch": "task/fix-5678"}}
+            if path == "/project-chat/send":
+                return {"ok": True}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        created = spawn_task.spawn_task("meridian", "Fix bug", "Fix it.", model="claude:opus[1m]", call_fn=fake_call)
+        self.assertEqual(created["model"], "claude:opus[1m]")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][2]["model"], "claude:opus[1m]")
+
+    def test_spawn_task_draft_creates_without_sending(self):
+        calls = []
+
+        def fake_call(method, path, body=None, timeout=15):
+            calls.append((method, path, body))
+            if path.startswith("/project-chat/sessions?"):
+                return {"sessions": [{"id": "main", "model": "claude:opus[1m]"}]}
+            if path == "/project-chat/session/create":
+                return {
+                    "ok": True,
+                    "session": {
+                        "id": "draft-abcd1234",
+                        "title": body["title"],
+                        "model": body["model"],
+                        "draft": True,
+                        "draftPrompt": body["prompt"],
+                        "branch": None,
+                        "folder": None,
+                    },
+                }
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        created = spawn_task.spawn_task(
+            "meridian",
+            "Follow-up slice",
+            "Do the follow-up work.",
+            draft=True,
+            call_fn=fake_call,
+        )
+        self.assertEqual(created["id"], "draft-abcd1234")
+        self.assertTrue(created["draft"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[1],
+            (
+                "POST",
+                "/project-chat/session/create",
+                {
+                    "project": "meridian",
+                    "title": "Follow-up slice",
+                    "model": "claude:opus[1m]",
+                    "draft": True,
+                    "prompt": "Do the follow-up work.",
+                },
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

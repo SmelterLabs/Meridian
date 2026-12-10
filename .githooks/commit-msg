@@ -1,0 +1,6 @@
+#!/bin/sh
+# Refuse commit messages containing private terms when a local denylist is present.
+if [ -f scripts/check_private_terms.py ]; then
+  python scripts/check_private_terms.py --message "$1" || exit 1
+fi
+exit 0

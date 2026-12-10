@@ -1,0 +1,64 @@
+/* Mission Control, in-tile terminal search. Part of missionControl.css (imported from there, in order). */
+/* In-tile terminal search (slice F-B). Overlays the top-right corner above
+   xterm's canvas (same band as the dead-tile overlay); theme tokens only. */
+.mc-search-bar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  padding: 4px 6px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+.mc-search-input {
+  flex: 1;
+  min-width: 80px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12.5px;
+  padding: 4px 6px;
+}
+.mc-search-count {
+  min-width: 3em;
+  text-align: center;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mc-search-btn {
+  padding: 4px 8px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.mc-search-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+.mc-search-btn:disabled {
+  color: var(--text-dim);
+  cursor: default;
+}
+.mc-search-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--panel-border);
+}
+.mc-search-input:focus-visible,
+.mc-search-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
