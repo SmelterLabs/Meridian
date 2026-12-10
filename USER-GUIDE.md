@@ -171,6 +171,7 @@ At the bottom of the screen, the quota strip displays current usage for your met
 
 - **Enter** sends; **Shift+Enter** starts a new line.
 - Drag the panel's left edge to change its width. Click **Chat** again, or ×, to close it. It follows the project you select in the list.
+- **When a message fails**, the red banner says why in the program's own words: it is not signed in, the plan's limit is spent, the program is not installed, or it stopped with an error. Fix that and send again. **Reconnect** reloads the conversation and, when the last message failed, starts the program again. If the program cannot pick its earlier session back up, Meridian starts a new one, hands it the recent conversation and answers your message; a line in the chat says so, and nothing on screen is lost.
 - **Send while working** and the CLI sees the message straight away and keeps going. It is not queued behind the turn.
 - **Stop** appears under Send while working. It ends the turn and keeps what was already written.
 - **Tool calls** show as they happen: each command with its output, and each file edit with the lines it changed.
@@ -192,6 +193,7 @@ Every task's right-side Details drawer has a **Review** tab alongside **PR**. It
 - **Follow-up questions:** After a review finishes, use the follow-up box directly under the verdict card to ask why something was flagged or push back on a finding. The reviewer answers read-only in place and can revise its verdict and findings if convinced.
 - **Retry with next model:** If a review fails because of a provider quota limit, rate limit, or CLI startup/process error, the error banner offers a one-click **Retry with `<next model>`** button from your ranked ladder, skipping models already tried on that commit.
 - **Send findings & Post to PR:** Click **Send findings to task** to copy actionable findings into the task's chat box, or **Post to PR `#N`** (when the task has an open GitHub pull request) to publish the review as a PR comment.
+- **No new commits:** If you review again before the task has committed anything new, the review looks at the same commit and repeats its findings. The Review tab says **No new commits since Round N** instead of calling it a deadlock, and warns beside **Re-review** before you start such a round. Check the task's chat: if its last message failed, send the findings again first.
 - **Recommended next step:** Directly above the section that owns the next button (**Pull Request** or **Review** — or at the top of the panel when that section is collapsed), one line says which action to take next and why, for example *Recommended: Send findings to task. 2 blockers need fixing before this can merge.* The enabled button it names gets a soft highlight. It is advice only: every other button still works, nothing is pressed for you, and every confirmation still asks. In a narrow panel the line stays on one line and ends with "…" (hover it to read the whole sentence). What it says in each situation:
 
   | Situation | Recommended | Why |

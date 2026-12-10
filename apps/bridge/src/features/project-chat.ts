@@ -142,7 +142,7 @@ export function createProjectChatFeature(
       const project = { key, folder: await chat.sessionFolder(root, session), session };
 
       if (!body) {
-        await chat.stream(project, res);
+        await chat.stream(project, res, { recover: url.searchParams.get("recover") === "1" });
         return true;
       }
 

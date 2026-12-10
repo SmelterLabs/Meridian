@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { ProjectChatPermission } from "../../../../shared/contracts/project-chat.js";
 import {
-  JsonRpcStdio, fields, limitedString, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
+  ChatBackendError, ChatExitError, JsonRpcStdio, OutputTail, describeCliExit, fields, limitedString,
+  sanitizeCliDiagnostic, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
 } from "./acp.js";
 
 /** Every Meridian CLI can chat (the maintainer, 2026-12-05): Claude over stream-json, Codex over app-server,
@@ -36,7 +37,9 @@ export interface ChatDriverCallbacks {
     respond: (optionId: string | null) => void;
   }): void;
   onSessionId(sessionId: string): void;
-  onClose(reason?: string | undefined): void;
+  /** The CLI is gone. `reason` says why when it ended on its own (see `describeCliExit`). `resumeRefused`:
+   *  it would not resume the session it was started with, so that session id is of no further use. */
+  onClose(reason?: string | undefined, info?: { resumeRefused?: boolean | undefined }): void;
 }
 
 export interface ChatDriver {
@@ -148,6 +151,9 @@ export class ClaudeDriver implements ChatDriver {
   private currentReplyKey = "";
   private streamedReplies = new Set<string>();
   private resolveExited!: () => void;
+  /** The running process: whether it was started with `--resume`, whether it has sent any frame but a
+   *  failed result, and whether it said it would not resume. */
+  private launch = { resumed: false, spoke: false, refused: false };
 
   constructor(
     private readonly cwd: string,
@@ -188,26 +194,36 @@ export class ClaudeDriver implements ChatDriver {
     this.childClosed = childClosed;
     let fragments: Buffer[] = [];
     let frameBytes = 0;
-    const handleExit = () => {
+    const stderrTail = new OutputTail();
+    this.launch = { resumed: Boolean(this.sessionId), spoke: false, refused: false };
+    const launch = this.launch;
+    const handleExit = (ended: { code?: number | null; signal?: string | null; spawnError?: string }) => {
       if (this.child !== child) return;
       this.child = null;
       this.childClosed = undefined;
+      // A resumed process that ends with an error code without one frame of output, or after saying it has
+      // no such session, never took the session up: starting it again with the same id would end the same
+      // way. A process that could not be started, or was killed by a signal, says nothing about the
+      // session, which is kept.
+      const exitedWithError = ended.spawnError === undefined && typeof ended.code === "number" && ended.code !== 0;
+      const resumeRefused = launch.refused || (launch.resumed && !launch.spoke && exitedWithError);
+      const said = describeCliExit("Claude", { ...ended, stderr: stderrTail.toString() });
       if (this.currentTurn) {
         const turn = this.currentTurn;
         this.currentTurn = null;
-        turn.reject(new Error("Claude process exited during turn."));
+        turn.reject(new ChatExitError(said, resumeRefused));
       }
       if (!this.closed) {
         this.closed = true;
-        this.cb.onClose("Claude connection closed.");
+        this.cb.onClose(said, { resumeRefused });
         void Promise.allSettled([...this.pendingKills]).finally(() => this.resolveExited());
       }
     };
-    child.once("error", handleExit);
-    child.once("close", handleExit);
+    child.once("error", (error: unknown) => handleExit({ spawnError: error instanceof Error ? error.message : String(error) }));
+    child.once("close", (code: number | null, signal: string | null) => handleExit({ code, signal }));
     child.stdin.on("error", () => this.killChild(child, childClosed));
     child.stderr.on("error", () => {});
-    child.stderr.resume();
+    child.stderr.on("data", (chunk: Buffer) => stderrTail.push(chunk));
     child.stdout.on("data", (chunk: Buffer) => {
       let start = 0;
       while (this.child === child && start < chunk.length) {
@@ -244,6 +260,7 @@ export class ClaudeDriver implements ChatDriver {
 
   private onFrame(child: ChildProcessWithoutNullStreams, frame: Fields): void {
     const type = frame.type;
+    if (type !== "result") this.launch.spoke = true;
     if (type === "system" && frame.subtype === "init" && limitedString(frame.session_id, 256)) {
       this.sessionId = frame.session_id;
       this.cb.onSessionId(frame.session_id);
@@ -349,17 +366,35 @@ export class ClaudeDriver implements ChatDriver {
       return;
     }
     if (type === "result") {
-      if (limitedString(frame.session_id, 256)) {
+      // What Claude says went wrong: its result sentence, else the errors it lists (a start-up failure
+      // such as "No conversation found with session ID: ..." has no result sentence).
+      const failed = frame.is_error === true;
+      const listed = Array.isArray(frame.errors)
+        ? frame.errors.filter((entry): entry is string => typeof entry === "string" && Boolean(entry)).slice(0, 4).join(" ")
+        : "";
+      const said = failed
+        ? sanitizeCliDiagnostic(typeof frame.result === "string" && frame.result ? frame.result : listed)
+        : "";
+      // Claude answers a `--resume` it cannot honour with a failed result before any other frame, then exits.
+      const refused = failed && this.launch.resumed && !this.launch.spoke &&
+        (limitedString(frame.startup_failure_reason, 256) || /no conversation found/i.test(said));
+      if (refused) {
+        this.launch.refused = true;
+      } else if (limitedString(frame.session_id, 256)) {
+        // A refused resume names the session it was asked for: that id is not this conversation's any more.
         this.sessionId = frame.session_id;
         this.cb.onSessionId(frame.session_id);
       }
+      // Any other result, failed or not, is the process speaking about something else (a quota, a sign-in):
+      // its exit afterwards is not a refused resume.
+      if (!refused) this.launch.spoke = true;
       const turn = this.currentTurn;
       this.currentTurn = null;
       this.streamedReplies.clear();
       if (turn) {
-        if (frame.is_error === true && !turn.interrupted) {
-          const message = typeof frame.result === "string" && frame.result ? frame.result : "Claude turn failed.";
-          turn.reject(new Error(message));
+        if (failed && !turn.interrupted) {
+          const reason = said || "Claude turn failed.";
+          turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
         } else {
           turn.resolve(turn.interrupted ? "interrupted" : "finished");
         }
@@ -463,14 +498,15 @@ export class CodexDriver implements ChatDriver {
       child,
       (method, params) => this.onNotification(method, params),
       (id, method, params) => this.onRequest(id, method, params),
-      () => {
+      (exit) => {
         if (this.activeTurn) {
           const turn = this.activeTurn;
           this.activeTurn = null;
-          turn.reject(new Error("Codex connection closed."));
+          turn.reject(exit ?? new Error("Codex connection closed."));
         }
-        this.cb.onClose("Codex connection closed.");
+        this.cb.onClose(exit?.said || "Codex connection closed.");
       },
+      "Codex",
     );
     this.exited = this.rpc.exited;
   }
@@ -584,8 +620,8 @@ export class CodexDriver implements ChatDriver {
       const status = turnObj?.status;
       if (status === "failed" && !turn.interrupted) {
         const errObj = fields(turnObj?.error);
-        const message = typeof errObj?.message === "string" && errObj.message ? errObj.message : "Codex turn failed.";
-        turn.reject(new Error(message));
+        const message = typeof errObj?.message === "string" ? sanitizeCliDiagnostic(errObj.message) : "";
+        turn.reject(new ChatBackendError(message || "Codex turn failed."));
         return;
       }
       turn.resolve(turn.interrupted || status === "interrupted" ? "interrupted" : "finished");
@@ -724,7 +760,8 @@ export class AcpDriver implements ChatDriver {
       child,
       (method, params) => { if (method === "session/update") this.onUpdate(params); },
       (id, method, params) => this.onRequest(id, method, params),
-      () => this.cb.onClose(`${ACP_LABELS[provider]} connection closed.`),
+      (exit) => this.cb.onClose(exit?.said || `${ACP_LABELS[provider]} connection closed.`),
+      ACP_LABELS[provider],
     );
     this.exited = this.rpc.exited;
   }

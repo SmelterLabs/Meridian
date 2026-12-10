@@ -356,7 +356,7 @@ it("switches to Codex and Antigravity cleanly, passing Codex primary account env
   await post("send", { text: "hi agy", attachments: [] });
   const agyReply = await a.until("message", ({ message }) => message.role === "assistant");
   expect(agyReply.message.text).toContain("agy:");
-  expect(agyReply.message.text).toContain("Continuing this conversation after switching models");
+  expect(agyReply.message.text).toContain("Continuing this conversation in a new CLI session");
   expect(agyReply.message.text).not.toContain("Switched to Antigravity");
   expect(agyReply.message.text).toContain("hi agy");
   await a.until("turn", ({ state }) => state === "finished");

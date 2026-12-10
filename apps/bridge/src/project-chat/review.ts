@@ -1394,7 +1394,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
 }
 
 const FALLBACK_ERROR_PATTERN =
-  /quota|rate.?limit|usage.?limit|limit reached|too many requests|\b429\b|insufficient.?balance|billing|resource package|out of credits|credit limit|exhausted|overloaded|\b529\b|\b503\b|enoent|failed to start|could not start|could not spawn|spawn .* (?:enoent|eacces|eperm)|connection closed|process exited|cli .* refused|unauthorized|\b401\b|\b403\b|sign.?in required|authentication (?:failed|required|error)|not logged in|model.*not.*(found|available|supported)/i;
+  /quota|rate.?limit|usage.?limit|limit reached|too many requests|\b429\b|insufficient.?balance|billing|resource package|out of credits|credit limit|exhausted|overloaded|\b529\b|\b503\b|enoent|failed to start|could not start|could not spawn|spawn .* (?:enoent|eacces|eperm)|connection closed|closed its connection|process exited|exited with code|was stopped by|could not be started|cli .* refused|unauthorized|\b401\b|\b403\b|sign.?in required|authentication (?:failed|required|error)|not logged in|model.*not.*(found|available|supported)/i;
 
 /** Returns true when a review failure message indicates a provider quota, rate limit, or CLI startup refusal. */
 export function isFallbackEligibleReviewError(error: string | null | undefined): boolean {

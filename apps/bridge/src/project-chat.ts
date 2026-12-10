@@ -17,7 +17,7 @@ import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
-import { ChatBackendError, fields } from "./project-chat/acp.js";
+import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
@@ -90,8 +90,11 @@ type Conversation = {
   tools: Map<string, ToolRow>;
   /** The CLI session that has been given the task briefing; another id here means a session that has not. */
   briefed: string | undefined;
-  /** True right after switching to a different provider CLI so its first prompt carries the prior transcript. */
+  /** True when the CLI session about to be prompted has not seen this transcript (another provider or
+   *  account, or a session the CLI would not resume), so its first prompt carries the prior transcript. */
   needsHandoff?: boolean;
+  /** The last turn failed with an error. Reconnect starts such a chat's CLI again instead of keeping it. */
+  faulted?: boolean;
   /** Monotonic sequence updated on open/send/edit/turn-end for LRU eviction of idle drivers. */
   lastUsedAt: number;
 };
@@ -224,7 +227,8 @@ function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): 
   ].filter(Boolean).join("\n") + "\n\n";
 }
 
-/** Compact transcript handoff prepended once when switching to a different provider CLI so the new model
+/** Compact transcript handoff prepended once when the CLI session being prompted has not seen the
+ *  conversation (another provider or account, or a session that could not be resumed), so the model
  *  continues the same conversation without losing context. */
 function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
   const MAX_CHARS = 16_000;
@@ -241,7 +245,7 @@ function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
   }
   if (!lines.length) return "";
   lines.reverse();
-  return `[Meridian] Continuing this conversation after switching models. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
+  return `[Meridian] Continuing this conversation in a new CLI session. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
 }
 
 function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string): string {
@@ -392,6 +396,13 @@ async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: G
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
   constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
+}
+
+/** Why a turn or a chat's start failed, as one sentence fit to show: what the CLI said or how it ended,
+ *  else the Bridge's own reason. Empty when nothing is known. */
+function failureReason(error: unknown): string {
+  if (error instanceof ChatBackendError) return sanitizeCliDiagnostic(error.said);
+  return error instanceof Error ? sanitizeCliDiagnostic(error.message) : "";
 }
 
 function snapshot(state: ProjectState): Snapshot {
@@ -659,6 +670,31 @@ export class ProjectChat {
     if (this.saveTimers.has(key)) {
       this.persistConversation(key, conversation);
     }
+    this.keepTranscript(key, conversation);
+    // Detach before closing so the driver's onClose callback does not emit an error event to open streams.
+    state.conversation = undefined;
+    conversation.driver.close();
+    if (state.streams.size === 0) {
+      this.clearSaveTimer(key);
+      this.projects.delete(key);
+    }
+    return true;
+  }
+
+  /** Closes the CLI of an idle chat whose last turn failed, keeping its transcript and its session id, so the
+   *  chat's next start launches a new process. Nothing is published: the caller is about to open the chat. */
+  private retireFaultedDriver(key: string, state: ProjectState): void {
+    const conversation = state.conversation;
+    if (!conversation?.faulted || state.turn || state.editing || state.opening || this.closing.has(key)) return;
+    this.cancelIdleDriverTimer(key);
+    this.persistConversation(key, conversation);
+    this.keepTranscript(key, conversation);
+    state.conversation = undefined;
+    conversation.driver.close();
+  }
+
+  /** Holds a conversation's full in-memory transcript for the chat's next start (bounded by MAX_PROJECTS). */
+  private keepTranscript(key: string, conversation: Conversation): void {
     this.evictedTranscripts.delete(key);
     this.evictedTranscripts.set(key, {
       messages: conversation.messages,
@@ -668,14 +704,22 @@ export class ProjectChat {
       const oldest = this.evictedTranscripts.keys().next().value;
       if (oldest !== undefined) this.evictedTranscripts.delete(oldest);
     }
-    // Detach before closing so the driver's onClose callback does not emit an error event to open streams.
-    state.conversation = undefined;
-    conversation.driver.close();
-    if (state.streams.size === 0) {
-      this.clearSaveTimer(key);
-      this.projects.delete(key);
+  }
+
+  /** The CLI would not resume this conversation's session. The id is forgotten, in memory and in the store,
+   *  so no later start asks for it again, and the conversation is marked to hand its transcript to the new
+   *  session. The transcript is kept; the driver is closed and detached. Safe to call twice. */
+  private dropCliSession(key: string, state: ProjectState, conversation: Conversation): void {
+    conversation.id = "";
+    conversation.briefed = undefined;
+    conversation.needsHandoff = conversation.messages.some(({ role }) => role !== "tool");
+    this.persistConversation(key, conversation);
+    this.keepTranscript(key, conversation);
+    if (state.conversation === conversation) {
+      this.cancelIdleDriverTimer(key);
+      state.conversation = undefined;
     }
-    return true;
+    conversation.driver?.close();
   }
 
   /** Enforces the LRU cap on idle live CLI drivers, evicting background sessions (no open streams) first,
@@ -1287,15 +1331,25 @@ export class ProjectChat {
               project.session && project.session !== MAIN_SESSION && !this.projectChatRow(project.key, project.session),
             );
             const mark = (id: string) => isTaskSession ? told(id) : toldProject(id);
-            if (sid !== conversation.id) conversation.briefed = conversation.driver && conversation.briefed === mark(conversation.id) ? mark(sid) : undefined;
+            if (sid !== conversation.id) {
+              conversation.briefed = conversation.driver && conversation.briefed === mark(conversation.id) ? mark(sid) : undefined;
+              // Codex and the ACP CLIs start a new session by themselves when the saved one will not load.
+              // That session has seen none of the transcript on screen, so its first prompt carries it.
+              if (!conversation.driver && conversation.id && conversation.messages.length > 0) conversation.needsHandoff = true;
+            }
             conversation.id = sid;
             this.persistConversation(storeKey(project.key, project.session), conversation);
           },
-          onClose: (reason) => {
+          onClose: (reason, info) => {
             if (state.conversation !== conversation) return;
             this.cancelIdleDriverTimer(exitKey);
             state.conversation = undefined;
             if (state.turn?.permission) this.clearPermission(state, null);
+            if (info?.resumeRefused) {
+              this.dropCliSession(exitKey, state, conversation);
+              // The turn that found this out starts a new session and asks again; it reports its own failure.
+              if (state.turn) return;
+            }
             publish(state, { type: "error", message: reason || "Chat connection closed." });
           },
         },
@@ -1320,18 +1374,23 @@ export class ProjectChat {
         this.enforceIdleDriverLimit(exitKey);
       }
       return conversation;
-    })().catch(() => {
-      throw new ProjectChatError(503, UNAVAILABLE);
+    })().catch((error: unknown) => {
+      // What the CLI said as it failed to start (not found, not signed in, a crash) is the useful part.
+      const said = error instanceof ChatBackendError ? failureReason(error) : "";
+      throw new ProjectChatError(503, said ? `${UNAVAILABLE.slice(0, -1)}: ${said}` : UNAVAILABLE);
     }).finally(() => { state.opening = undefined; });
     state.opening = { folder: project.folder, result };
     return result;
   }
 
-  async stream(project: Project, res: ServerResponse): Promise<void> {
+  /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
+   *  (resuming its session when it still has one) instead of being handed the same process back. */
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean } = {}): Promise<void> {
     const state = this.state(project);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
     }
+    if (opts.recover) this.retireFaultedDriver(storeKey(project.key, project.session), state);
     // A merged task or a draft task is read-only/passive: show its saved state and start no CLI.
     const merged = this.mergedRow(project);
     const draft = !merged && project.session && project.session !== MAIN_SESSION
@@ -1478,30 +1537,67 @@ export class ProjectChat {
       conversation.messages.push(message);
       publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
-      turn.driver = conversation.driver;
       // Both task sessions and Project Chat get their opening briefing once per CLI session. A session that
       // was not resumed (a new CLI, a reset, a resume the CLI refused) has another id and is briefed again.
       const mark = (id: string) => before ? told(id) : toldProject(id);
-      const brief = conversation.briefed !== mark(conversation.id);
-      const handoff = conversation.needsHandoff ? conversationHandoff(conversation.messages.slice(0, -1)) : "";
       const said = opts.instruction ?? text;
       const asked = turn.pr && before ? pullRequestBrief(before.task) + said : said;
-      const opening = brief ? (before ? taskBriefing(project.key, before.task) : projectChatBriefing(project.key, project.folder)) : "";
-      const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
-      const ended = await conversation.driver.send(prefix + asked, prepared);
-      this.flushPendingAutoTitle(state, conversation, turn);
+      /** Puts the message to a conversation's CLI, with whatever that CLI session has not been told yet. */
+      const ask = async (live: Conversation) => {
+        turn.driver = live.driver;
+        const brief = live.briefed !== mark(live.id);
+        const handoff = live.needsHandoff ? conversationHandoff(live.messages.filter(({ id }) => id !== message.id)) : "";
+        const opening = brief ? (before ? taskBriefing(project.key, before.task) : projectChatBriefing(project.key, project.folder)) : "";
+        const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
+        const ended = await live.driver.send(prefix + asked, prepared);
+        this.flushPendingAutoTitle(state, live, turn);
+        // Only a turn that ran to its end is counted as told; after anything else the note goes again.
+        if (brief && ended !== "interrupted") live.briefed = mark(live.id);
+        if (handoff && ended !== "interrupted") live.needsHandoff = false;
+        return ended;
+      };
+      let ended: Awaited<ReturnType<typeof ask>>;
+      try {
+        ended = await ask(conversation);
+      } catch (error) {
+        // A CLI that would not resume its saved session fails the same way on every message until the id is
+        // let go. So it is let go here, and the same message goes once to a new session, which is handed the
+        // transcript: the person's message is answered instead of failing on each retry.
+        if (!(error instanceof ChatExitError && error.resumeRefused) || turn.interrupting || this.disposed ||
+            this.closing.has(turnKey)) throw error;
+        const refused = conversation;
+        turn.driver = null;
+        this.dropCliSession(turnKey, state, refused);
+        try {
+          conversation = await this.open(project, state);
+        } catch (reopenError) {
+          // The turn's close-out still saves the conversation it has.
+          conversation = refused;
+          throw reopenError;
+        }
+        if (turn.interrupting) { terminal = "interrupted"; return; }
+        const notice: ProjectChatMessage = {
+          id: randomUUID(), role: "notice",
+          text: `The CLI could not resume its saved session (${failureReason(error) || "no reason given"}). Meridian started a new session${conversation.needsHandoff ? " and handed it this conversation" : ""}.`,
+        };
+        conversation.messages.push(notice);
+        publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
+        this.persistConversation(turnKey, conversation);
+        ended = await ask(conversation);
+      }
       cutShort = ended === "cut-short";
       terminal = ended === "cut-short" ? "finished" : ended;
-      // Only a turn that ran to its end is counted as told; after anything else the note goes again.
-      if (brief && terminal === "finished") conversation.briefed = mark(conversation.id);
-      if (handoff && terminal === "finished") conversation.needsHandoff = false;
+      conversation.faulted = false;
       while (turn.steers.size) await Promise.all(turn.steers);
       if (turn.interrupting && terminal === "finished") {
         publish(state, { type: "error", message: "The reply finished before it was stopped." });
       }
     })().catch((error: unknown) => {
-      const said = error instanceof ChatBackendError && error.said ? `: ${error.said}` : ".";
-      publish(state, { type: "error", message: `Could not complete the turn${said}` });
+      // The reason is said, whatever it is: what the CLI answered, how its process ended, or why the Bridge
+      // could not start the turn. "Could not complete the turn." alone tells the person nothing to act on.
+      if (conversation) conversation.faulted = true;
+      const reason = failureReason(error);
+      publish(state, { type: "error", message: `Could not complete the turn${reason ? `: ${reason}` : "."}` });
     }).finally(async () => {
       if (turn.permission) this.clearPermission(state, null);
       try {

@@ -21,6 +21,7 @@ import {
   describeFindingsPill,
   describeReviewLifecycle,
   describeReviewStatus,
+  detectNoNewCommits,
   detectReviewDeadlock,
   formatFindingsForTask,
   mergeReviewSnapshot,
@@ -2629,7 +2630,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
 describe("Review deadlock detection & stale send-back protection", () => {
   it("detects deadlock on 2+ consecutive changes_requested rounds with overlapping blockers and on Round 3+", () => {
     const r1 = makeRun({
-      id: "r1",
+      id: "r1", commitSha: "c1",
       round: 1,
       verdict: "changes_requested",
       findings: [{ severity: "blocker", file: "src/auth.ts", line: 42, title: "Missing legacy token fallback", detail: "Keep legacy token fallback." }],
@@ -2638,7 +2639,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
 
     // Round 2 with an unrelated blocker in another file does not trigger deadlock yet
     const r2Different = makeRun({
-      id: "r2-diff",
+      id: "r2-diff", commitSha: "c2",
       round: 2,
       verdict: "changes_requested",
       findings: [{ severity: "blocker", file: "src/search.ts", line: 15, title: "Unescaped SQL filter", detail: "Parameterize query." }],
@@ -2647,7 +2648,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
 
     // Round 2 with an overlapping blocker triggers repeating_blockers deadlock
     const r2Repeat = makeRun({
-      id: "r2-repeat",
+      id: "r2-repeat", commitSha: "c2",
       round: 2,
       verdict: "changes_requested",
       findings: [{ severity: "blocker", file: "src/auth.ts", line: 44, title: "Legacy token fallback still missing", detail: "Still missing fallback." }],
@@ -2662,7 +2663,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
 
     // Round 3+ still changes_requested triggers deadlock when 3 consecutive changes_requested rounds occurred
     const r3 = makeRun({
-      id: "r3",
+      id: "r3", commitSha: "c3",
       round: 3,
       verdict: "changes_requested",
       findings: [{ severity: "blocker", file: "src/other.ts", line: 8, title: "Different blocker wording", detail: "Different detail." }],
@@ -2674,16 +2675,16 @@ describe("Review deadlock detection & stale send-back protection", () => {
     });
 
     // Round 3 after failed/canceled runs is NOT a deadlock (only 1 completed changes_requested round)
-    const r1Failed = makeRun({ id: "r1-fail", round: 1, status: "failed", verdict: null, findings: [] });
-    const r2Canceled = makeRun({ id: "r2-cancel", round: 2, status: "canceled", verdict: null, findings: [] });
+    const r1Failed = makeRun({ id: "r1-fail", commitSha: "c1", round: 1, status: "failed", verdict: null, findings: [] });
+    const r2Canceled = makeRun({ id: "r2-cancel", commitSha: "c2", round: 2, status: "canceled", verdict: null, findings: [] });
     expect(detectReviewDeadlock([r3, r2Canceled, r1Failed])).toBeNull();
 
     // Round 3 after an approved Round 2 is NOT a deadlock (consecutive streak reset)
-    const r2Approved = makeRun({ id: "r2-ok", round: 2, verdict: "approve", findings: [] });
+    const r2Approved = makeRun({ id: "r2-ok", commitSha: "c2", round: 2, verdict: "approve", findings: [] });
     expect(detectReviewDeadlock([r3, r2Approved, r1])).toBeNull();
 
     // Approved Round 3 clears deadlock
-    const r3Approved = makeRun({ id: "r3-ok", round: 3, verdict: "approve", findings: [] });
+    const r3Approved = makeRun({ id: "r3-ok", commitSha: "c3", round: 3, verdict: "approve", findings: [] });
     expect(detectReviewDeadlock([r3Approved, r2Repeat, r1])).toBeNull();
   });
 
@@ -2736,6 +2737,76 @@ describe("Review deadlock detection & stale send-back protection", () => {
     const cardSendBtn = byTestId(container, "review-send-findings-btn");
     expect(cardSendBtn.getAttribute("data-prominence")).toBe("secondary");
     expect(cardSendBtn.getAttribute("class") ?? "").not.toContain("project-chat-pr-primary");
+    stream.close();
+  });
+
+  it("does not call a re-review of the same commit a deadlock", () => {
+    const blocker = (title: string, detail: string) =>
+      [{ severity: "blocker" as const, file: "src/auth.ts", line: 42, title, detail }];
+    const r1 = makeRun({ id: "r1", round: 1, commitSha: "c1", verdict: "changes_requested", findings: blocker("Missing legacy token fallback", "Keep it.") });
+    // The task's turn failed and committed nothing: Round 2 reviewed the same commit and repeats Round 1.
+    const r2Same = makeRun({ id: "r2", round: 2, commitSha: "c1", verdict: "changes_requested", findings: blocker("Legacy token fallback still missing", "Still missing.") });
+    expect(detectReviewDeadlock([r2Same, r1])).toBeNull();
+    expect(detectNoNewCommits([r2Same, r1])).toEqual({ round: 2, sinceRound: 1 });
+
+    // Any number of rounds on that one commit is still not a deadlock, and counts from the first of them.
+    const r3Same = makeRun({ id: "r3", round: 3, commitSha: "c1", verdict: "changes_requested", findings: blocker("Legacy token fallback still missing", "Still.") });
+    expect(detectReviewDeadlock([r3Same, r2Same, r1])).toBeNull();
+    expect(detectNoNewCommits([r3Same, r2Same, r1])).toEqual({ round: 3, sinceRound: 1 });
+
+    // A head that moved only by merging the base in has the same feature diff: the same work.
+    const r1Hashed = makeRun({ ...r1, diffHash: "same-diff" });
+    const r2Synced = makeRun({ ...r2Same, commitSha: "c1-merged", diffHash: "same-diff" });
+    expect(detectReviewDeadlock([r2Synced, r1Hashed])).toBeNull();
+    expect(detectNoNewCommits([r2Synced, r1Hashed])).toEqual({ round: 2, sinceRound: 1 });
+
+    // A failed or canceled run in between changes nothing: the last completed round is what is compared.
+    const canceled = makeRun({ id: "rx", round: 2, commitSha: "c1", status: "canceled", verdict: null, findings: [] });
+    expect(detectNoNewCommits([r3Same, canceled, r1])).toEqual({ round: 3, sinceRound: 1 });
+
+    // Repeat rounds on one commit do not add to the count either: two commits reviewed is two rounds, not three.
+    const r3New = makeRun({ id: "r3-new", round: 3, commitSha: "c2", verdict: "changes_requested", findings: blocker("Unrelated wording entirely", "Other.").map((f) => ({ ...f, file: "src/other.ts" })) });
+    expect(detectReviewDeadlock([r3New, r2Same, r1])).toBeNull();
+    expect(detectNoNewCommits([r3New, r2Same, r1])).toBeNull();
+
+    // New commits with the same blocker is the real thing.
+    const r3Repeat = makeRun({ id: "r3-rep", round: 3, commitSha: "c2", verdict: "changes_requested", findings: blocker("Legacy token fallback still missing", "Still missing.") });
+    expect(detectReviewDeadlock([r3Repeat, r2Same, r1])).toMatchObject({ round: 3, consecutiveRounds: 2, reason: "repeating_blockers" });
+  });
+
+  it("shows a no-new-commits notice in place of the deadlock callout, and warns before re-reviewing an unmoved head", async () => {
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+    const findings = [{ severity: "blocker" as const, file: "src/auth.ts", line: 20, title: "Restore deleted legacy endpoint", detail: "Endpoint was removed." }];
+    const r1 = makeRun({ id: "r1", round: 1, commitSha: "aaa11112222", verdict: "changes_requested", sentBackAt: "2026-12-08T10:00:00Z", findings });
+    const r2 = makeRun({ id: "r2", round: 2, commitSha: "aaa11112222", verdict: "changes_requested", findings });
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(
+      makeSnapshot({ latest: r2, history: [r2, r1], headSha: "aaa11112222", stale: false }),
+    );
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+
+    mount(
+      <TaskReviewPanel
+        project="meridian"
+        session="sess-1"
+        task={makeTask({ commits: 1 })}
+        availableModels={SAMPLE_MODELS}
+        onSendFindings={() => {}}
+      />,
+    );
+    await flush();
+
+    expect(byTestIdOptional(container, "review-deadlock-callout")).toBeUndefined();
+    expect(byTestIdOptional(container, "review-churn-notice")).toBeUndefined();
+    const notice = byTestId(container, "review-no-new-commits-notice");
+    expect(notice.textContent).toContain("No new commits since Round 1 — the task has not committed fixes yet.");
+    // Sending the findings stays the primary action: nothing is deadlocked.
+    expect(byTestId(container, "review-lifecycle-send-back-btn").getAttribute("data-prominence")).toBe("primary");
+    // Re-review is still allowed (another model may be wanted), with the reason it would repeat.
+    const warning = byTestId(container, "review-rerun-unchanged-warning");
+    expect(warning.textContent).toContain("No new commits since Round 2");
+    expect(warning.textContent).toContain("aaa1111");
+    expect(byTestId(container, "review-run-btn").getAttribute("title")).toContain("No new commits since Round 2");
     stream.close();
   });
 

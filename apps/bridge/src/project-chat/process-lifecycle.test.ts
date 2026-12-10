@@ -743,7 +743,7 @@ describe("ProjectChat idle driver eviction and session resume", () => {
         .split("\n")
         .map((line) => JSON.parse(line) as string);
       expect(promptsAfterSwitch).toHaveLength(2);
-      expect(promptsAfterSwitch[1]).toContain("[Meridian] Continuing this conversation after switching models.");
+      expect(promptsAfterSwitch[1]).toContain("[Meridian] Continuing this conversation in a new CLI session.");
       expect(promptsAfterSwitch[1]).toContain("Prior user question about architecture");
       expect(promptsAfterSwitch[1]).toContain("Continue from here");
 
@@ -762,7 +762,7 @@ describe("ProjectChat idle driver eviction and session resume", () => {
         .split("\n")
         .map((line) => JSON.parse(line) as string);
       expect(promptsFinal).toHaveLength(3);
-      expect(promptsFinal[2]).not.toContain("Continuing this conversation after switching models.");
+      expect(promptsFinal[2]).not.toContain("Continuing this conversation in a new CLI session.");
     } finally {
       await chat.dispose();
     }
