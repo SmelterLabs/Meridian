@@ -2992,7 +2992,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
       makeSnapshot({
         uiFilesTouched: false,
         suggestedEffort: "deep",
-        suggestedEffortReason: "Large diff (620 changed lines)",
+        suggestedEffortReason: "Large diff (912 changed source lines)",
       }),
     );
     const stream2 = createNdjsonStream();
@@ -3009,7 +3009,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
     });
     await flush();
     expect(byTestId(container, "review-effort-deep").getAttribute("aria-pressed")).toBe("true");
-    expect(byTestId(container, "review-effort-hint").textContent).toContain("620 changed lines");
+    expect(byTestId(container, "review-effort-hint").textContent).toContain("912 changed source lines");
 
     stream.close();
     stream2.close();
