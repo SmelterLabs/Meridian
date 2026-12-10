@@ -3,6 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DiskWarningBanner } from "./DiskWarningBanner";
 import {
+  DISK_WARNING_DISMISSED_KEY,
+  isDismissalActive,
+  readDismissedFreeBytes,
+  writeDismissedFreeBytes,
+} from "./diskWarningDismissal";
+import {
   formatDiskBytes,
   formatDriveLabel,
   notifyTaskDiskChanged,
@@ -53,12 +59,46 @@ class TestNode {
 let root: Root;
 let doc: EventTarget & { body: TestNode; visibilityState: string; hidden: boolean };
 let container: TestNode;
+let stored: Map<string, string>;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+const GIB = 1024 * 1024 * 1024;
+
+/** A 500 GiB task drive with `freeGib` free; low (warning) under the 50 GiB threshold. */
+function driveWithFree(freeGib: number): Pick<TaskDiskResponse, "drive" | "warning"> {
+  return {
+    drive: {
+      path: "C:\\Dev\\.meridian-tasks",
+      totalBytes: 500 * GIB,
+      freeBytes: freeGib * GIB,
+      usedBytes: (500 - freeGib) * GIB,
+      usedPercent: Math.round(((500 - freeGib) / 500) * 1000) / 10,
+    },
+    warning: freeGib < 50,
+  };
+}
+
+function sweepResult(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ok: true,
+    removedCount: 0,
+    prunedCount: 0,
+    freedBytes: 0,
+    skipped: [],
+    sweptTasks: 0,
+    prunedDirs: 0,
+    reclaimedBytes: 0,
+    skippedInUse: 0,
+    skippedActive: 0,
+    errors: [],
+    ...overrides,
+  };
 }
 
 function makeDisk(overrides: Partial<TaskDiskResponse> = {}): TaskDiskResponse {
@@ -70,12 +110,12 @@ function makeDisk(overrides: Partial<TaskDiskResponse> = {}): TaskDiskResponse {
     drive: {
       path: "C:\\Dev\\.meridian-tasks",
       totalBytes: 500 * 1024 * 1024 * 1024,
-      freeBytes: 75 * 1024 * 1024 * 1024,
-      usedBytes: 425 * 1024 * 1024 * 1024,
-      usedPercent: 85,
+      freeBytes: 40 * GIB,
+      usedBytes: 460 * GIB,
+      usedPercent: 92,
     },
     warning: true,
-    warningThresholdPercent: 80,
+    warningThresholdBytes: 50 * GIB,
     measuredAt: "2026-12-09T12:00:00.000Z",
     projectsMeasuredAt: "2026-12-09T12:00:00.000Z",
     refreshing: false,
@@ -134,6 +174,12 @@ beforeEach(() => {
     }),
   );
   vi.stubGlobal("document", doc);
+  stored = new Map();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => { stored.set(key, value); },
+    removeItem: (key: string) => { stored.delete(key); },
+  });
   vi.stubGlobal("HTMLElement", TestNode);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = new TestNode(doc, "DIV");
@@ -142,6 +188,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -167,49 +214,41 @@ describe("formatDriveLabel", () => {
   });
 });
 
-describe("DiskWarningBanner", () => {
-  it("stays hidden when drive usage is below the 80% warning threshold", async () => {
-    const fetchImpl = vi.fn(async () =>
-      jsonResponse(makeDisk({ warning: false, drive: { path: "C:\\Dev", totalBytes: 500e9, freeBytes: 200e9, usedBytes: 300e9, usedPercent: 60 } })),
-    );
-    await act(async () => {
-      root.render(
-        <DiskWarningBanner
-          pollMs={60_000}
-          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
-        />,
-      );
-    });
-    await flushMicrotasks();
-    expect(container.find(byTestId("disk-warning-banner"))).toBeUndefined();
+describe("disk warning dismissal", () => {
+  it("round-trips the dismissed reading and ignores a corrupt value", () => {
+    expect(readDismissedFreeBytes()).toBeNull();
+    writeDismissedFreeBytes(40 * GIB);
+    expect(readDismissedFreeBytes()).toBe(40 * GIB);
+    stored.set(DISK_WARNING_DISMISSED_KEY, "not-a-number");
+    expect(readDismissedFreeBytes()).toBeNull();
   });
 
-  it("shows drive label in the warning banner, transitions Sweep now to Sweeping…, refreshes disk stats without hiding size, and reports cleaned folders", async () => {
-    const calls: string[] = [];
-    const onOpenDiagnostics = vi.fn();
-    let resolveSweep!: (res: Response) => void;
-    const updatedDisk = makeDisk({
-      totalTaskBytes: 6.4 * 1024 * 1024 * 1024,
-      totalCopies: 1,
-      drive: {
-        path: "C:\\Dev\\.meridian-tasks",
-        totalBytes: 500 * 1024 * 1024 * 1024,
-        freeBytes: 85 * 1024 * 1024 * 1024,
-        usedBytes: 415 * 1024 * 1024 * 1024,
-        usedPercent: 83,
-      },
-    });
+  it("stays active until free space has dropped a further 10 GiB below the dismissed reading", () => {
+    expect(isDismissalActive(null, 40 * GIB)).toBe(false);
+    expect(isDismissalActive(40 * GIB, 40 * GIB)).toBe(true);
+    expect(isDismissalActive(40 * GIB, 45 * GIB)).toBe(true);
+    expect(isDismissalActive(40 * GIB, 30.5 * GIB)).toBe(true);
+    expect(isDismissalActive(40 * GIB, 30 * GIB)).toBe(false);
+  });
+
+  it("uses half the dismissed reading on a drive too small to lose another 10 GiB", () => {
+    expect(isDismissalActive(6 * GIB, 3.5 * GIB)).toBe(true);
+    expect(isDismissalActive(6 * GIB, 3 * GIB)).toBe(false);
+  });
+});
+
+describe("DiskWarningBanner", () => {
+  type FetchHandler = (url: string, init?: RequestInit) => Response | Promise<Response>;
+  let calls: string[];
+
+  /** Mounts the banner against a fake Bridge; `handler` answers every request. */
+  async function mount(handler: FetchHandler, onOpenDiagnostics?: () => void) {
+    calls = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push(`${init?.method ?? "GET"} ${url}`);
-      if (url.endsWith("/diagnostics/sweep-tasks")) {
-        return new Promise<Response>((resolve) => {
-          resolveSweep = resolve;
-        });
-      }
-      return jsonResponse(makeDisk());
+      return handler(url, init);
     });
-
     await act(async () => {
       root.render(
         <DiskWarningBanner
@@ -220,220 +259,226 @@ describe("DiskWarningBanner", () => {
       );
     });
     await flushMicrotasks();
+  }
 
-    const banner = container.find(byTestId("disk-warning-banner"));
-    expect(banner).toBeDefined();
-    expect(banner!.textContent).toContain("C: drive is 85% full");
-    expect(banner!.textContent).toContain("18.0 GB in Meridian tasks");
+  /** A sweep finished elsewhere: the banner re-reads the drive. */
+  async function refresh() {
+    await act(async () => {
+      notifyTaskDiskChanged();
+      await Promise.resolve();
+    });
+    await flushMicrotasks();
+  }
+
+  const isSweep = (url: string) => url.endsWith("/diagnostics/sweep-tasks");
+  const banner = () => container.find(byTestId("disk-warning-banner"));
+  const sweepButton = () => container.find(byTestId("disk-warning-sweep"));
+  const sweepStatus = () => container.find(byTestId("disk-warning-sweep-status"));
+
+  it("stays hidden while free space is above the threshold, however full the drive is", async () => {
+    await mount(() =>
+      jsonResponse(makeDisk({
+        warning: false,
+        drive: { path: "D:\\tasks", totalBytes: 2000 * GIB, freeBytes: 300 * GIB, usedBytes: 1700 * GIB, usedPercent: 85 },
+      })),
+    );
+    expect(banner()).toBeUndefined();
+  });
+
+  it("names the free space, shows Sweeping… during a sweep, and keeps the result through a later refresh", async () => {
+    const onOpenDiagnostics = vi.fn();
+    let resolveSweep!: (res: Response) => void;
+    const updatedDisk = makeDisk({ totalTaskBytes: 6.4 * GIB, totalCopies: 1, ...driveWithFree(45) });
+    await mount(
+      (url) => (isSweep(url) ? new Promise<Response>((resolve) => { resolveSweep = resolve; }) : jsonResponse(makeDisk())),
+      onOpenDiagnostics,
+    );
+
+    expect(banner()!.textContent).toContain("Task drive low: 40.0 GB free · 18.0 GB in Meridian tasks");
+    expect(banner()!.textContent).not.toContain("% full");
 
     await click(container.find(byTestId("disk-warning-diagnostics"))!);
     expect(onOpenDiagnostics).toHaveBeenCalledTimes(1);
 
-    // Clicking Sweep now immediately disables the button and shows Sweeping…
-    await click(container.find(byTestId("disk-warning-sweep"))!);
-    const sweepBtnDuring = container.find(byTestId("disk-warning-sweep"))!;
-    expect(sweepBtnDuring.disabled || sweepBtnDuring.attributes.has("disabled")).toBe(true);
-    expect(sweepBtnDuring.attributes.get("aria-busy")).toBe("true");
-    expect(sweepBtnDuring.textContent).toContain("Sweeping…");
+    await click(sweepButton()!);
+    expect(sweepButton()!.disabled || sweepButton()!.attributes.has("disabled")).toBe(true);
+    expect(sweepButton()!.attributes.get("aria-busy")).toBe("true");
+    expect(sweepButton()!.textContent).toContain("Sweeping…");
 
-    // Resolve sweep with refreshed disk stats and freed space.
     await act(async () => {
-      resolveSweep(jsonResponse({
-        ok: true,
+      resolveSweep(jsonResponse(sweepResult({
         removedCount: 2,
-        prunedCount: 0,
-        freedBytes: 11.6 * 1024 * 1024 * 1024,
-        skipped: [],
+        freedBytes: 11.6 * GIB,
+        reclaimedBytes: 11.6 * GIB,
         disk: updatedDisk,
-        sweptTasks: 0,
-        prunedDirs: 0,
-        reclaimedBytes: 11.6 * 1024 * 1024 * 1024,
-        skippedInUse: 0,
-        skippedActive: 0,
-        errors: [],
-      }));
+      })));
       await Promise.resolve();
     });
     await flushMicrotasks();
 
     expect(calls.some((c) => c.startsWith("GET ") && c.includes("/diagnostics/task-disk?driveOnly=1"))).toBe(true);
     expect(calls.some((c) => c.startsWith("POST ") && c.endsWith("/diagnostics/sweep-tasks"))).toBe(true);
+    expect(sweepButton()!.attributes.get("aria-busy")).toBeUndefined();
+    expect(sweepButton()!.textContent).toBe("Sweep now");
+    expect(banner()!.textContent).toContain("Task drive low: 45.0 GB free · 6.4 GB in Meridian tasks");
+    expect(sweepStatus()!.textContent).toContain("Cleaned 2 finished task folders (freed 11.6 GB).");
 
-    const sweepBtnAfter = container.find(byTestId("disk-warning-sweep"))!;
-    expect(sweepBtnAfter.disabled || sweepBtnAfter.attributes.has("disabled")).toBe(false);
-    expect(sweepBtnAfter.attributes.get("aria-busy")).toBeUndefined();
-    expect(sweepBtnAfter.textContent).toBe("Sweep now");
-
-    // Updated task-home size stays visible alongside the inline sweep result.
-    const bannerAfter = container.find(byTestId("disk-warning-banner"))!;
-    expect(bannerAfter.textContent).toContain("C: drive is 83% full · 6.4 GB in Meridian tasks");
-    const status = container.find(byTestId("disk-warning-sweep-status"))!;
-    expect(status.textContent).toContain("Cleaned 2 finished task folders (freed 11.6 GB).");
-
-    // External sweep notification without inline disk triggers a driveOnly refresh without wiping status.
     const beforeNotify = calls.length;
-    await act(async () => {
-      notifyTaskDiskChanged();
-      await Promise.resolve();
-    });
-    await flushMicrotasks();
+    await refresh();
     expect(calls.length).toBeGreaterThan(beforeNotify);
-    expect(container.find(byTestId("disk-warning-sweep-status"))?.textContent).toContain("Cleaned 2 finished task folders");
+    expect(sweepStatus()?.textContent).toContain("Cleaned 2 finished task folders");
 
     await click(container.find(byTestId("disk-warning-dismiss"))!);
-    expect(container.find(byTestId("disk-warning-banner"))).toBeUndefined();
+    expect(banner()).toBeUndefined();
   });
 
-  it("reports nothing-to-clean with remaining size and skipped reasons when nothing is eligible", async () => {
-    const disk = makeDisk({
-      totalTaskBytes: 6.4 * 1024 * 1024 * 1024,
-      drive: {
-        path: "C:\\Dev\\.meridian-tasks",
-        totalBytes: 500 * 1024 * 1024 * 1024,
-        freeBytes: 70 * 1024 * 1024 * 1024,
-        usedBytes: 430 * 1024 * 1024 * 1024,
-        usedPercent: 86,
-      },
-    });
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith("/diagnostics/sweep-tasks")) {
-        return jsonResponse({
-          ok: true,
-          removedCount: 0,
-          prunedCount: 0,
-          freedBytes: 0,
-          skipped: [
-            { folder: "C:\\Dev\\.meridian-tasks\\demo\\a", reason: "uncommitted changes (index.ts)" },
-            { folder: "C:\\Dev\\.meridian-tasks\\demo\\b", reason: "node.exe (PID 9012)" },
-          ],
-          disk,
-          sweptTasks: 0,
-          prunedDirs: 0,
-          reclaimedBytes: 0,
-          skippedInUse: 0,
-          skippedActive: 2,
-          errors: [],
-        });
-      }
-      return jsonResponse(disk);
-    });
+  it("does not let a refresh that lands right after a sweep clear the result, and keeps it past 10 seconds while the warning stands", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // No `disk` in the sweep response: the banner re-reads the drive itself, and the
+    // sweep's own change notification queues another read behind it.
+    await mount((url) => (isSweep(url) ? jsonResponse(sweepResult({ prunedCount: 1, prunedDirs: 1, sweptTasks: 1 })) : jsonResponse(makeDisk())));
 
-    await act(async () => {
-      root.render(
-        <DiskWarningBanner
-          pollMs={60_000}
-          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
-        />,
-      );
-    });
+    await click(sweepButton()!);
+    await flushMicrotasks();
+    expect(sweepStatus()!.textContent).toContain("Pruned 1 build cache across 1 task.");
+
+    const readsBefore = calls.filter((c) => c.startsWith("GET ")).length;
+    await refresh();
+    await refresh();
+    expect(calls.filter((c) => c.startsWith("GET ")).length).toBeGreaterThan(readsBefore);
+    expect(sweepStatus()!.textContent).toContain("Pruned 1 build cache across 1 task.");
+
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    await refresh();
+    expect(sweepStatus()!.textContent).toContain("Pruned 1 build cache across 1 task.");
+  });
+
+  it("says Nothing to sweep, with what was skipped, when nothing was eligible", async () => {
+    const disk = makeDisk({ totalTaskBytes: 6.4 * GIB });
+    await mount((url) =>
+      isSweep(url)
+        ? jsonResponse(sweepResult({
+            skipped: [
+              { folder: "C:\\Dev\\.meridian-tasks\\demo\\a", reason: "uncommitted changes (index.ts)" },
+              { folder: "C:\\Dev\\.meridian-tasks\\demo\\b", reason: "node.exe (PID 9012)" },
+            ],
+            disk,
+            skippedActive: 2,
+          }))
+        : jsonResponse(disk),
+    );
+
+    await click(sweepButton()!);
     await flushMicrotasks();
 
-    await click(container.find(byTestId("disk-warning-sweep"))!);
-    await flushMicrotasks();
-
-    const banner = container.find(byTestId("disk-warning-banner"))!;
-    expect(banner.textContent).toContain("C: drive is 86% full · 6.4 GB in Meridian tasks");
-    const status = container.find(byTestId("disk-warning-sweep-status"))!;
-    expect(status.textContent).toContain("Nothing to clean — remaining 6.4 GB is in active tasks.");
-    expect(status.textContent).toContain("Skipped 2 (1 with uncommitted work, 1 with running processes).");
+    expect(sweepStatus()!.textContent).toContain("Nothing to sweep: the remaining 6.4 GB is in active tasks.");
+    expect(sweepStatus()!.textContent).toContain("Skipped 2 (1 with uncommitted work, 1 with running processes).");
   });
 
   it("shows the error text clearly when POST /diagnostics/sweep-tasks fails", async () => {
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith("/diagnostics/sweep-tasks")) {
-        return jsonResponse({ error: "A task sweep is already running." }, 429);
-      }
-      return jsonResponse(makeDisk());
-    });
-
-    await act(async () => {
-      root.render(
-        <DiskWarningBanner
-          pollMs={60_000}
-          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
-        />,
-      );
-    });
-    await flushMicrotasks();
-
-    await click(container.find(byTestId("disk-warning-sweep"))!);
-    await flushMicrotasks();
-
-    const status = container.find(byTestId("disk-warning-sweep-status"))!;
-    expect(status.attributes.get("role")).toBe("alert");
-    expect(status.textContent).toContain("A task sweep is already running.");
-    // Disk size remains visible on error.
-    expect(container.find(byTestId("disk-warning-banner"))?.textContent).toContain("18.0 GB in Meridian tasks");
-  });
-
-  it("keeps the banner visible with the sweep result when the sweep drops drive usage below 80%", async () => {
-    const beforeDisk = makeDisk({
-      totalTaskBytes: 12 * 1024 * 1024 * 1024,
-      drive: {
-        path: "C:\\Dev\\.meridian-tasks",
-        totalBytes: 500 * 1024 * 1024 * 1024,
-        freeBytes: 95 * 1024 * 1024 * 1024,
-        usedBytes: 405 * 1024 * 1024 * 1024,
-        usedPercent: 81,
-      },
-      warning: true,
-    });
-    const afterDisk = makeDisk({
-      totalTaskBytes: 2 * 1024 * 1024 * 1024,
-      totalCopies: 1,
-      drive: {
-        path: "C:\\Dev\\.meridian-tasks",
-        totalBytes: 500 * 1024 * 1024 * 1024,
-        freeBytes: 110 * 1024 * 1024 * 1024,
-        usedBytes: 390 * 1024 * 1024 * 1024,
-        usedPercent: 78,
-      },
-      warning: false,
-    });
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith("/diagnostics/sweep-tasks")) {
-        return jsonResponse({
-          ok: true,
-          removedCount: 3,
-          prunedCount: 0,
-          freedBytes: 10 * 1024 * 1024 * 1024,
-          skipped: [],
-          disk: afterDisk,
-          sweptTasks: 0,
-          prunedDirs: 0,
-          reclaimedBytes: 10 * 1024 * 1024 * 1024,
-          skippedInUse: 0,
-          skippedActive: 0,
-          errors: [],
-        });
-      }
-      return jsonResponse(beforeDisk);
-    });
-
-    await act(async () => {
-      root.render(
-        <DiskWarningBanner
-          pollMs={60_000}
-          clientOptions={{ fetchImpl: fetchImpl as unknown as typeof fetch, token: "tok", baseUrl: "http://127.0.0.1:8740" }}
-        />,
-      );
-    });
-    await flushMicrotasks();
-
-    expect(container.find(byTestId("disk-warning-banner"))?.textContent).toContain("C: drive is 81% full");
-
-    await click(container.find(byTestId("disk-warning-sweep"))!);
-    await flushMicrotasks();
-
-    // Even though warning is now false, the banner stays visible so the user sees what was cleaned.
-    const bannerAfter = container.find(byTestId("disk-warning-banner"));
-    expect(bannerAfter).toBeDefined();
-    expect(bannerAfter!.textContent).toContain("C: drive is 78% full · 2.0 GB in Meridian tasks");
-    expect(container.find(byTestId("disk-warning-sweep-status"))?.textContent).toContain(
-      "Cleaned 3 finished task folders (freed 10.0 GB).",
+    await mount((url) =>
+      isSweep(url) ? jsonResponse({ error: "A task sweep is already running." }, 429) : jsonResponse(makeDisk()),
     );
 
+    await click(sweepButton()!);
+    await flushMicrotasks();
+
+    expect(sweepStatus()!.attributes.get("role")).toBe("alert");
+    expect(sweepStatus()!.textContent).toContain("A task sweep is already running.");
+    expect(banner()?.textContent).toContain("18.0 GB in Meridian tasks");
+  });
+
+  it("holds the result for 10 seconds when the sweep clears the warning, then hides the banner", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const afterDisk = makeDisk({ totalTaskBytes: 2 * GIB, totalCopies: 1, ...driveWithFree(60) });
+    let swept = false;
+    await mount((url) => {
+      if (isSweep(url)) {
+        swept = true;
+        return jsonResponse(sweepResult({ removedCount: 3, freedBytes: 20 * GIB, reclaimedBytes: 20 * GIB, disk: afterDisk }));
+      }
+      return jsonResponse(swept ? afterDisk : makeDisk());
+    });
+
+    await click(sweepButton()!);
+    await flushMicrotasks();
+
+    // The warning is gone, but the banner stays so the result can be read.
+    expect(banner()!.textContent).toContain("Task drive: 60.0 GB free · 2.0 GB in Meridian tasks");
+    expect(banner()!.textContent).not.toContain("low");
+    expect(sweepStatus()!.textContent).toContain("Cleaned 3 finished task folders (freed 20.0 GB).");
+
+    // A background refresh inside the 10 seconds does not take it away.
+    await refresh();
+    await act(async () => { vi.advanceTimersByTime(9_999); });
+    expect(sweepStatus()!.textContent).toContain("Cleaned 3 finished task folders");
+
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(banner()).toBeUndefined();
+  });
+
+  it("remembers a dismissal across a reload and shows again only after a further 10 GB drop", async () => {
+    let disk = makeDisk();
+    const handler: FetchHandler = () => jsonResponse(disk);
+    await mount(handler);
+
     await click(container.find(byTestId("disk-warning-dismiss"))!);
-    expect(container.find(byTestId("disk-warning-banner"))).toBeUndefined();
+    expect(banner()).toBeUndefined();
+    expect(stored.get(DISK_WARNING_DISMISSED_KEY)).toBe(String(40 * GIB));
+
+    // Reload: a fresh mount reads the remembered dismissal.
+    act(() => root.unmount());
+    root = createRoot(container as unknown as HTMLElement);
+    await mount(handler);
+    expect(banner()).toBeUndefined();
+
+    disk = makeDisk(driveWithFree(31));
+    await refresh();
+    expect(banner()).toBeUndefined();
+
+    disk = makeDisk(driveWithFree(30));
+    await refresh();
+    expect(banner()!.textContent).toContain("Task drive low: 30.0 GB free");
+  });
+
+  it("shows a dismissed warning again after it cleared and came back", async () => {
+    let disk = makeDisk();
+    await mount(() => jsonResponse(disk));
+    await click(container.find(byTestId("disk-warning-dismiss"))!);
+    expect(banner()).toBeUndefined();
+
+    disk = makeDisk(driveWithFree(60));
+    await refresh();
+    expect(banner()).toBeUndefined();
+    expect(stored.has(DISK_WARNING_DISMISSED_KEY)).toBe(false);
+
+    // Back under the threshold, with more free than when it was dismissed.
+    disk = makeDisk(driveWithFree(45));
+    await refresh();
+    expect(banner()!.textContent).toContain("Task drive low: 45.0 GB free");
+  });
+
+  it("offers Sweep now only when the cached scan shows at least 1 GB of task copies, and never starts a scan", async () => {
+    let disk = makeDisk({ projects: [], totalTaskBytes: 0, totalCopies: 0, projectsMeasuredAt: null });
+    await mount(() => jsonResponse(disk));
+
+    // Not measured yet: no sweep button, no size, Diagnostics still offered.
+    expect(banner()!.textContent).toContain("Task drive low: 40.0 GB free");
+    expect(banner()!.textContent).not.toContain("in Meridian tasks");
+    expect(sweepButton()).toBeUndefined();
+    expect(container.find(byTestId("disk-warning-diagnostics"))).toBeDefined();
+
+    disk = makeDisk({ totalTaskBytes: GIB - 1 });
+    await refresh();
+    expect(sweepButton()).toBeUndefined();
+    expect(container.find(byTestId("disk-warning-diagnostics"))).toBeDefined();
+
+    disk = makeDisk({ totalTaskBytes: GIB });
+    await refresh();
+    expect(sweepButton()).toBeDefined();
+
+    // Every read asked for the drive only, which never walks task directories.
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((c) => c.startsWith("GET ") && c.endsWith("/diagnostics/task-disk?driveOnly=1"))).toBe(true);
   });
 });

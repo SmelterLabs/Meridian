@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   computeDriveInfo,
   DEFAULT_TASK_DISK_TTL_MS,
-  DISK_WARNING_THRESHOLD_PERCENT,
+  LOW_FREE_SPACE_CAP_BYTES,
+  lowFreeSpaceThresholdBytes,
   TaskDiskMonitor,
 } from "./task-disk.js";
 
@@ -20,19 +21,60 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
     rmSync(taskHome, { recursive: true, force: true });
   });
 
-  it("computes drive usage and flags warning at >= 80% used", () => {
+  const GIB = 1024 ** 3;
+  /** statfs reading for a drive of `totalGib` with `freeGib` free (1 GiB blocks keep the maths exact). */
+  const driveOf = (totalGib: number, freeGib: number) => ({ bsize: GIB / 1024, blocks: totalGib * 1024, bavail: Math.round(freeGib * 1024) });
+  const snapshotFor = (totalGib: number, freeGib: number) =>
+    new TaskDiskMonitor({ taskHome, statfsFn: async () => driveOf(totalGib, freeGib) }).getSnapshot({ driveOnly: true });
+
+  it("computes drive usage from statfs", () => {
     expect(DEFAULT_TASK_DISK_TTL_MS).toBe(15 * 60_000);
-    const low = computeDriveInfo("C:\\Dev", { bsize: 4096, blocks: 1000, bavail: 201 });
-    expect(low.usedPercent).toBe(79.9);
-    expect(low.usedPercent >= DISK_WARNING_THRESHOLD_PERCENT).toBe(false);
+    const info = computeDriveInfo("/data", { bsize: 4096, blocks: 1000, bavail: 75 });
+    expect(info.totalBytes).toBe(4096 * 1000);
+    expect(info.freeBytes).toBe(4096 * 75);
+    expect(info.usedPercent).toBe(92.5);
+  });
 
-    const exact = computeDriveInfo("C:\\Dev", { bsize: 4096, blocks: 1000, bavail: 200 });
-    expect(exact.usedPercent).toBe(80);
-    expect(exact.usedPercent >= DISK_WARNING_THRESHOLD_PERCENT).toBe(true);
+  it("sets the low-free-space threshold to min(50 GiB, 10% of the drive)", () => {
+    expect(LOW_FREE_SPACE_CAP_BYTES).toBe(50 * GIB);
+    expect(lowFreeSpaceThresholdBytes(2000 * GIB)).toBe(50 * GIB);
+    expect(lowFreeSpaceThresholdBytes(500 * GIB)).toBe(50 * GIB);
+    expect(lowFreeSpaceThresholdBytes(100 * GIB)).toBe(10 * GIB);
+    expect(lowFreeSpaceThresholdBytes(0)).toBe(0);
+  });
 
-    const high = computeDriveInfo("C:\\Dev", { bsize: 4096, blocks: 1000, bavail: 75 });
-    expect(high.usedPercent).toBe(92.5);
-    expect(high.usedPercent >= DISK_WARNING_THRESHOLD_PERCENT).toBe(true);
+  it("does not warn on a large drive that is mostly full but has plenty free", async () => {
+    // 2 TB drive, 85% used, 300 GiB free: the old percent rule warned here forever.
+    const snapshot = await snapshotFor(2000, 300);
+    expect(snapshot.drive?.usedPercent).toBe(85);
+    expect(snapshot.warningThresholdBytes).toBe(50 * GIB);
+    expect(snapshot.warning).toBe(false);
+  });
+
+  it("warns on a large drive once free space is under 50 GiB, and not at exactly 50 GiB", async () => {
+    expect((await snapshotFor(2000, 50)).warning).toBe(false);
+    const low = await snapshotFor(2000, 49.5);
+    expect(low.warning).toBe(true);
+    expect(low.warningThresholdBytes).toBe(50 * GIB);
+  });
+
+  it("uses the 10% rule on a small drive", async () => {
+    // 100 GiB drive: threshold is 10 GiB, so 30 GiB free (under the 50 GiB cap) is fine.
+    const roomy = await snapshotFor(100, 30);
+    expect(roomy.warningThresholdBytes).toBe(10 * GIB);
+    expect(roomy.warning).toBe(false);
+    expect((await snapshotFor(100, 10)).warning).toBe(false);
+    expect((await snapshotFor(100, 9.5)).warning).toBe(true);
+  });
+
+  it("reports no warning and a zero threshold when the drive cannot be read", async () => {
+    const snapshot = await new TaskDiskMonitor({
+      taskHome,
+      statfsFn: async () => { throw new Error("unreadable"); },
+    }).getSnapshot({ driveOnly: true });
+    expect(snapshot.drive).toBeNull();
+    expect(snapshot.warning).toBe(false);
+    expect(snapshot.warningThresholdBytes).toBe(0);
   });
 
   it("answers driveOnly snapshots from statfs alone without walking task directories", async () => {
@@ -42,7 +84,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
     let walkCalls = 0;
     const monitor = new TaskDiskMonitor({
       taskHome,
-      statfsFn: async () => ({ bsize: 1000, blocks: 1000, bavail: 150 }), // 85% used
+      statfsFn: async () => ({ bsize: 1000, blocks: 1000, bavail: 50 }), // 5% free: under the 10% rule
       measureDirBytes: async () => {
         walkCalls++;
         return 3000;
@@ -50,7 +92,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
     });
 
     const driveOnly = await monitor.getSnapshot({ driveOnly: true });
-    expect(driveOnly.drive?.usedPercent).toBe(85);
+    expect(driveOnly.drive?.usedPercent).toBe(95);
     expect(driveOnly.warning).toBe(true);
     expect(driveOnly.projectsMeasuredAt).toBeNull();
     expect(driveOnly.refreshing).toBe(false);
@@ -89,7 +131,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
       { projectKey: "meridian", copyCount: 1, bytes: 1000 },
     ]);
     expect(first.drive?.usedPercent).toBe(85);
-    expect(first.warning).toBe(true);
+    expect(first.warning).toBe(false);
     expect(measureCalls).toBe(3);
 
     // Within 15-min TTL: per-project totals served from cache without re-walking.

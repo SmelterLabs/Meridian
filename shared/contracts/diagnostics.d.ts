@@ -95,9 +95,10 @@ export interface TaskDiskResponse {
   readonly totalTaskBytes: number;
   readonly totalCopies: number;
   readonly drive: TaskDiskDriveInfo | null;
-  /** True when the drive holding `taskHome` is at or above `warningThresholdPercent` (80%). */
+  /** True when free space on the drive holding `taskHome` is below `warningThresholdBytes`. */
   readonly warning: boolean;
-  readonly warningThresholdPercent: number;
+  /** Low-free-space level for this drive: min(50 GiB, 10% of the drive). 0 when the drive could not be read. */
+  readonly warningThresholdBytes: number;
   readonly measuredAt: string;
   /** ISO timestamp of the last completed per-project directory scan, or null before the first scan finishes. */
   readonly projectsMeasuredAt: string | null;

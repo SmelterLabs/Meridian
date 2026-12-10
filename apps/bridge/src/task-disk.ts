@@ -3,8 +3,9 @@
  *
  * Keeps drive capacity (`statfs`) completely decoupled from the expensive
  * per-project directory walk:
- * - `driveOnly: true` (used by the cockpit 80% warning banner) answers in <1 ms
- *   from `statfs` alone and never starts a filesystem walk.
+ * - `driveOnly: true` (used by the cockpit low-free-space banner) answers in <1 ms
+ *   from `statfs` plus whatever per-project totals are already cached, and never
+ *   starts a filesystem walk.
  * - Full snapshots (Settings → Diagnostics / Projects) also answer immediately
  *   with fresh `statfs` data plus cached per-project totals, triggering at most
  *   one deduplicated background walk when the 15-minute cache is cold or stale
@@ -19,7 +20,22 @@ import type {
   TaskDiskResponse,
 } from "../../../shared/contracts/diagnostics.js";
 
-export const DISK_WARNING_THRESHOLD_PERCENT = 80;
+const GIB = 1024 ** 3;
+/** Free space below this always warns on a large drive. */
+export const LOW_FREE_SPACE_CAP_BYTES = 50 * GIB;
+/** On a drive too small for the cap to make sense, warn below this share of the drive. */
+export const LOW_FREE_SPACE_FRACTION = 0.1;
+
+/**
+ * Free-space level below which the task drive counts as low:
+ * `min(50 GiB, 10% of the drive)`. A percent-used rule alone warns forever on a
+ * large drive that still has hundreds of GB free; a fixed 50 GiB alone would
+ * warn forever on a small one.
+ */
+export function lowFreeSpaceThresholdBytes(totalBytes: number): number {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return 0;
+  return Math.min(LOW_FREE_SPACE_CAP_BYTES, Math.floor(totalBytes * LOW_FREE_SPACE_FRACTION));
+}
 /** Per-project directory walk TTL: 15 minutes so large task homes are never walked continuously. */
 export const DEFAULT_TASK_DISK_TTL_MS = 15 * 60_000;
 
@@ -32,7 +48,6 @@ export interface DriveStatsInput {
 export interface TaskDiskMonitorDeps {
   readonly taskHome: string;
   readonly ttlMs?: number;
-  readonly warningThresholdPercent?: number;
   readonly now?: () => number;
   readonly statfsFn?: (path: string) => Promise<DriveStatsInput>;
   readonly measureDirBytes?: (dir: string) => Promise<number>;
@@ -106,7 +121,6 @@ export function computeDriveInfo(
 export class TaskDiskMonitor {
   private readonly taskHome: string;
   private readonly ttlMs: number;
-  private readonly warningThresholdPercent: number;
   private readonly now: () => number;
   private readonly statfsFn: (path: string) => Promise<DriveStatsInput>;
   private readonly measureDirBytes: (dir: string) => Promise<number>;
@@ -119,7 +133,6 @@ export class TaskDiskMonitor {
   constructor(deps: TaskDiskMonitorDeps) {
     this.taskHome = resolve(deps.taskHome);
     this.ttlMs = deps.ttlMs ?? DEFAULT_TASK_DISK_TTL_MS;
-    this.warningThresholdPercent = deps.warningThresholdPercent ?? DISK_WARNING_THRESHOLD_PERCENT;
     this.now = deps.now ?? (() => Date.now());
     this.statfsFn = deps.statfsFn ?? (async (target) => {
       const result = await statfs(target);
@@ -160,7 +173,8 @@ export class TaskDiskMonitor {
   /**
    * Returns a task-disk snapshot immediately without blocking on a multi-minute
    * directory walk:
-   * - `driveOnly: true`: reads fresh `statfs` only and never triggers a project scan.
+   * - `driveOnly: true`: reads fresh `statfs`, returns the per-project totals already
+   *   cached (if any) and never triggers a project scan.
    * - `force: true`: kicks off a deduplicated background project scan if none is running.
    * - `awaitScan: true`: awaits the project scan (intended for unit tests).
    */
@@ -168,7 +182,8 @@ export class TaskDiskMonitor {
     opts: { driveOnly?: boolean; force?: boolean; awaitScan?: boolean } = {},
   ): Promise<TaskDiskResponse> {
     const drive = await this.readDriveInfo();
-    const warning = drive !== null && drive.usedPercent >= this.warningThresholdPercent;
+    const warningThresholdBytes = drive ? lowFreeSpaceThresholdBytes(drive.totalBytes) : 0;
+    const warning = drive !== null && drive.freeBytes < warningThresholdBytes;
 
     if (!opts.driveOnly) {
       const age = this.cachedProjects ? this.now() - this.cachedProjects.measuredAtMs : Infinity;
@@ -193,7 +208,7 @@ export class TaskDiskMonitor {
       totalCopies: proj ? proj.totalCopies : 0,
       drive,
       warning,
-      warningThresholdPercent: this.warningThresholdPercent,
+      warningThresholdBytes,
       measuredAt: new Date(this.now()).toISOString(),
       projectsMeasuredAt: proj ? proj.measuredAt : null,
       refreshing: this.inFlight !== null,
