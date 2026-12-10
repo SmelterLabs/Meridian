@@ -542,18 +542,62 @@ function findingsOverlap(a: TaskReviewFinding, b: TaskReviewFinding): boolean {
   return titleShared >= 2 && unionSize > 0 && titleShared / unionSize >= 0.4;
 }
 
+/** True when two review rounds looked at the same work: the same commit, or the same feature diff (a head
+ *  that moved only by merging the base in). */
+export function reviewedSameWork(
+  a: Pick<TaskReviewRun, "commitSha" | "diffHash">,
+  b: Pick<TaskReviewRun, "commitSha" | "diffHash">,
+): boolean {
+  return a.commitSha === b.commitSha || Boolean(a.diffHash && a.diffHash === b.diffHash);
+}
+
+export interface ReviewNoNewCommitsInfo {
+  /** The newest completed round. */
+  readonly round: number;
+  /** The earliest completed round in a row that reviewed the same work as the newest one. */
+  readonly sinceRound: number;
+}
+
+/**
+ * The newest review is a completed one that looked at work an earlier completed round had already
+ * reviewed: nothing was committed in between (the task's turn failed, or it has not acted on the findings
+ * yet). Its findings repeat the earlier round's because the code is the same, which is not a deadlock.
+ */
+export function detectNoNewCommits(history: readonly TaskReviewRun[]): ReviewNoNewCommitsInfo | null {
+  const latest = history[0];
+  if (!latest || latest.status !== "completed") return null;
+  let since: TaskReviewRun | null = null;
+  for (let index = 1; index < history.length; index++) {
+    const run = history[index]!;
+    if (run.status !== "completed") continue;
+    if (!reviewedSameWork(run, latest)) break;
+    since = run;
+  }
+  if (!since) return null;
+  return {
+    round: runRoundNumber(latest, history, 0),
+    sinceRound: runRoundNumber(since, history, history.indexOf(since)),
+  };
+}
+
 /**
  * Detects when automated review rounds are deadlocked:
  * - 2+ consecutive completed `changes_requested` rounds with overlapping/repeating blockers, OR
  * - 3+ consecutive completed `changes_requested` rounds.
+ *
+ * Only a round on new work counts. A round that reviewed the same commit (or the same feature diff) as
+ * the completed round before it repeats that round's findings because nothing changed, so it neither
+ * opens a deadlock nor adds to the count: `detectNoNewCommits` reports that case instead.
  */
 export function detectReviewDeadlock(history: readonly TaskReviewRun[]): ReviewDeadlockInfo | null {
   if (history.length === 0) return null;
   const latest = history[0]!;
   if (latest.status !== "completed" || latest.verdict !== "changes_requested") return null;
 
-  const completed = history.filter((run) => run.status === "completed");
-  if (completed.length === 0 || completed[0]!.id !== latest.id) return null;
+  const everyCompleted = history.filter((run) => run.status === "completed");
+  if (everyCompleted.length === 0 || everyCompleted[0]!.id !== latest.id) return null;
+  if (everyCompleted.length > 1 && reviewedSameWork(latest, everyCompleted[1]!)) return null;
+  const completed = everyCompleted.filter((run, index) => index === 0 || !reviewedSameWork(run, everyCompleted[index - 1]!));
 
   let consecutiveRounds = 0;
   for (const run of completed) {
@@ -1253,6 +1297,24 @@ export function TaskReviewPanel({
     isViewingLatest &&
     lifecycle?.stage === "changes_requested",
   );
+  // A round that re-reviewed a commit an earlier round had reviewed says so, in place of a deadlock.
+  const noNewCommits = useMemo(() => detectNoNewCommits(history), [history]);
+  const showNoNewCommits = Boolean(
+    noNewCommits &&
+    !isMerged &&
+    isViewingLatest &&
+    latestRun?.verdict === "changes_requested" &&
+    !snapshot?.stale,
+  );
+  // Before another round is started: the head has not moved since the newest completed review.
+  const lastCompleted = useMemo(() => {
+    const index = history.findIndex((run) => run.status === "completed");
+    return index < 0 ? null : { run: history[index]!, round: runRoundNumber(history[index]!, history, index) };
+  }, [history]);
+  const rerunUnchangedWarning = !isMerged && !isRunning && lastCompleted && snapshot?.headSha &&
+    snapshot.headSha === lastCompleted.run.commitSha && !hasUncommitted
+    ? `No new commits since Round ${lastCompleted.round} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
+    : null;
   const latestRound = latestRun ? runRoundNumber(latestRun, history, 0) : 1;
   const sendBlockedReason = !isViewingLatest
     ? `Superseded by Round ${latestRound}`
@@ -1418,6 +1480,20 @@ export function TaskReviewPanel({
         </section>
       )}
 
+      {showNoNewCommits && noNewCommits && (
+        <div
+          className="task-review-banner task-review-banner-warn"
+          data-testid="review-no-new-commits-notice"
+          role="status"
+        >
+          <span>
+            No new commits since Round {noNewCommits.sinceRound} — the task has not committed fixes yet.
+            Round {noNewCommits.round} reviewed the same commit, so its findings repeat. Check the task’s
+            chat: if its last turn failed, send the findings again before re-reviewing.
+          </span>
+        </div>
+      )}
+
       {/* Controls card (hidden once the task is merged unless a review is still running) */}
       {(!isMerged || isRunning) && (
       <section className="task-review-controls" aria-label="Review controls">
@@ -1565,7 +1641,7 @@ export function TaskReviewPanel({
               data-testid="review-run-btn"
               data-prominence={isRunBtnPrimary ? "primary" : "secondary"}
               disabled={!canStart}
-              title={disabledReason ?? undefined}
+              title={disabledReason ?? rerunUnchangedWarning ?? undefined}
               onClick={() => void handleStart()}
             >
               {starting ? "Starting…" : history.length > 0 ? (lifecycle?.rerunLabel ?? "Re-review") : "Run Review"}
@@ -1575,6 +1651,11 @@ export function TaskReviewPanel({
         {!isRunning && disabledReason && (
           <p className="task-review-guard" data-testid="review-disabled-reason" role="status">
             {disabledReason}
+          </p>
+        )}
+        {!disabledReason && rerunUnchangedWarning && (
+          <p className="task-review-guard" data-testid="review-rerun-unchanged-warning" role="status">
+            {rerunUnchangedWarning}
           </p>
         )}
       </section>
@@ -1805,7 +1886,8 @@ export function TaskReviewPanel({
               selectedRun.verdict === "changes_requested" &&
               !isMerged &&
               isViewingLatest &&
-              !isDeadlocked && (
+              !isDeadlocked &&
+              !showNoNewCommits && (
                 <div className="task-review-banner task-review-banner-warn" data-testid="review-churn-notice" role="status">
                   <span>
                     Round {selectedRound} still has open issues — consider splitting the task or resetting the approach before running another automated round.

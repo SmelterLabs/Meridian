@@ -10,7 +10,65 @@ export class ChatBackendError extends Error {
     super("Chat backend rejected the request.");
   }
 }
+
+/** The CLI process ended on its own, or never started. `said` is what is known of why (its exit code and the
+ *  end of what it wrote to stderr, cleaned by `sanitizeCliDiagnostic`). `resumeRefused`: it ended because it
+ *  would not resume the session it was asked to, so a new session is the way on. */
+export class ChatExitError extends ChatBackendError {
+  constructor(said: string, readonly resumeRefused = false) {
+    super(said);
+  }
+}
 export type Fields = Record<string, unknown>;
+
+const DIAGNOSTIC_LINES = 3;
+const DIAGNOSTIC_CHARS = 400;
+const OUTPUT_TAIL_CHARS = 8192;
+
+/** What a CLI wrote, made fit to show in the chat: no terminal escapes, no credentials, no home folder, and
+ *  only its last few lines. A CLI's stderr is whatever it chose to print, so nothing in it is trusted. */
+export function sanitizeCliDiagnostic(text: string): string {
+  const cleaned = text
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "[redacted]")
+    .replace(/\b(?:sk-|pk-|rk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{12,}/g, "[redacted]")
+    .replace(/\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\])[^\s"',;]{6,}/gi, "$1[redacted]")
+    .replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'<>|:]+/g, "~")
+    .replace(/\/(?:home|Users)\/[^/\s"'<>|:]+/g, "~");
+  const lines = cleaned.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const said = lines.slice(-DIAGNOSTIC_LINES).join(" ");
+  return said.length > DIAGNOSTIC_CHARS ? `${said.slice(0, DIAGNOSTIC_CHARS - 1)}…` : said;
+}
+
+/** The end of what a process wrote to a stream, bounded. */
+export class OutputTail {
+  private text = "";
+  push(chunk: Buffer | string): void {
+    this.text = (this.text + (typeof chunk === "string" ? chunk : chunk.toString("utf8"))).slice(-OUTPUT_TAIL_CHARS);
+  }
+  toString(): string {
+    return this.text;
+  }
+}
+
+/** One sentence for a CLI that ended on its own: how it ended, then what it last wrote to stderr. */
+export function describeCliExit(
+  label: string,
+  ended: { code?: number | null | undefined; signal?: string | null | undefined; spawnError?: string | undefined; stderr?: string | undefined },
+): string {
+  const wrote = sanitizeCliDiagnostic(ended.stderr ?? "");
+  if (ended.spawnError !== undefined) {
+    const why = sanitizeCliDiagnostic(ended.spawnError);
+    return `${label} could not be started${why ? `: ${why}` : "."}`;
+  }
+  const how = typeof ended.code === "number" ? `${label} exited with code ${ended.code}`
+    : ended.signal ? `${label} was stopped by ${ended.signal}`
+      : `${label} closed its connection`;
+  return wrote ? `${how}: ${wrote}` : `${how}.`;
+}
 
 export function fields(value: unknown): Fields | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Fields : undefined;
@@ -296,6 +354,7 @@ export function spawnAntigravity(cwd: string, env: NodeJS.ProcessEnv): ChildProc
 
 const FRAME_BYTES = 12 * 1024 * 1024;
 const MAX_PENDING = 64;
+const LEAVE_WAIT_MS = 250;
 
 /** Line-delimited JSON-RPC 2.0 client over stdio (used by Antigravity ACP and Codex app-server). */
 export class JsonRpcStdio {
@@ -306,6 +365,10 @@ export class JsonRpcStdio {
   private closed = false;
   private fragments: Buffer[] = [];
   private frameBytes = 0;
+  private readonly stderrTail = new OutputTail();
+  /** How the child ended, when it ended on its own rather than by `close()`. */
+  private ended: { code?: number | null; signal?: string | null; spawnError?: string } | undefined;
+  private leaving = false;
   private readonly pending = new Map<number, {
     timer: NodeJS.Timeout;
     resolve: (value: unknown) => void;
@@ -317,7 +380,8 @@ export class JsonRpcStdio {
     private readonly child: ChildProcessWithoutNullStreams,
     onNotification: (method: string, params: Fields) => void,
     onRequest: (id: RpcId, method: string, params: Fields) => void,
-    private readonly onClose: () => void,
+    private readonly onClose: (exit?: ChatExitError) => void,
+    private readonly label = "The CLI",
   ) {
     this.exited = new Promise((resolve) => { this.resolveExited = resolve; });
     this.childClosed = new Promise((resolve) => {
@@ -333,13 +397,19 @@ export class JsonRpcStdio {
     void this.childClosed.then(() => {
       if (!this.closed) this.resolveExited();
     });
-    child.once("error", () => this.close());
-    child.once("exit", () => this.close());
+    child.once("error", (error: unknown) => {
+      this.ended ??= { spawnError: error instanceof Error ? error.message : String(error) };
+      this.close();
+    });
+    child.once("exit", (code: number | null, signal: string | null) => {
+      this.ended ??= { code, signal };
+      this.leave();
+    });
     child.stdin.on("error", () => this.close());
     child.stdout.on("error", () => this.close());
-    child.stdout.once("end", () => this.close());
+    child.stdout.once("end", () => this.leave());
     child.stderr.on("error", () => this.close());
-    child.stderr.resume();
+    child.stderr.on("data", (chunk: Buffer) => this.stderrTail.push(chunk));
     child.stdout.on("data", (chunk: Buffer) => {
       let start = 0;
       while (!this.closed && start < chunk.length) {
@@ -414,16 +484,34 @@ export class JsonRpcStdio {
     this.child.stdin.write(line, (error) => { if (error) this.close(); });
   }
 
+  /** The child is going on its own. Its exit code and the last of its stderr arrive with its `close`, a
+   *  moment after its `exit` or the end of its stdout, so the connection is closed then: what it said about
+   *  why it left is what the chat is told. A child that never reports `close` is not waited for. */
+  private leave(): void {
+    if (this.closed || this.leaving) return;
+    this.leaving = true;
+    const timer = setTimeout(() => this.close(), LEAVE_WAIT_MS);
+    timer.unref();
+    void this.childClosed.then(() => {
+      clearTimeout(timer);
+      this.close();
+    });
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.fragments = [];
+    // Only a child that ended on its own has a reason to report; one this side closed says nothing.
+    const exit = this.ended || this.leaving
+      ? new ChatExitError(describeCliExit(this.label, { ...this.ended, stderr: this.stderrTail.toString() }))
+      : undefined;
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(new Error("Chat connection closed."));
+      pending.reject(exit ?? new Error("Chat connection closed."));
     }
     this.pending.clear();
     void terminateChildProcess(this.child, this.childClosed).finally(() => this.resolveExited());
-    this.onClose();
+    this.onClose(exit);
   }
 }

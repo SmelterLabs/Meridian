@@ -272,6 +272,64 @@ describe("project chat browser session", () => {
     }));
   });
 
+  it("shows the Bridge's own error sentence instead of a generic reconnect line", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    // A CLI that died outside a turn: how it ended and what it wrote is what the banner says.
+    const exited = "Claude exited with code 1: No conversation found with session ID: 1234";
+    wire.event({ type: "error", message: exited });
+    await vi.waitFor(() => expect(session.getState().error).toBe(exited));
+
+    // A failed turn keeps the reason it was given: a process exit, a sign-in refusal, a quota message.
+    for (const reason of [
+      "Could not complete the turn: Claude exited with code 1: Invalid API key · Please run /login",
+      "Could not complete the turn: Codex could not be started: spawn codex ENOENT",
+      "Could not complete the turn: You have hit your usage limit.",
+    ]) {
+      wire.event({ type: "turn", state: "running", turnId: reason });
+      await vi.waitFor(() => expect(session.getState()).toMatchObject({ turnId: reason, error: null }));
+      wire.event({ type: "error", message: "Claude exited with code 1." });
+      wire.event({ type: "error", message: reason });
+      wire.event({ type: "turn", state: "failed", turnId: reason });
+      await vi.waitFor(() => expect(session.getState()).toMatchObject({ turnId: null, error: reason }));
+      expect(session.getState().error).not.toContain("Chat encountered an error");
+    }
+  });
+
+  it("asks the Bridge to recover on Reconnect, and says why a chat could not be opened", async () => {
+    const first = stream();
+    const second = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(first.body))
+      .mockResolvedValueOnce(new Response(second.body))
+      .mockResolvedValueOnce(Response.json(
+        { error: "Project chat is unavailable: Codex could not be started: spawn codex ENOENT" }, { status: 503 },
+      ));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    first.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    // Opening a chat is a plain read; only the Reconnect button asks for the CLI to be started again.
+    expect(String(fetch.mock.calls[0]?.[0])).not.toContain("recover");
+    first.event({ type: "error", message: "Could not complete the turn: Claude exited with code 1." });
+    await vi.waitFor(() => expect(session.getState().error).toContain("exited with code 1"));
+
+    session.reconnect();
+    expect(String(fetch.mock.calls[1]?.[0])).toContain("recover=1");
+    second.event(snapshot);
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({ connection: "connected", error: null }));
+
+    // A stream the Bridge refuses to open carries its reason to the banner.
+    session.reconnect();
+    await vi.waitFor(() => expect(session.getState()).toMatchObject({
+      connection: "disconnected",
+      error: "Project chat is unavailable: Codex could not be started: spawn codex ENOENT",
+    }));
+  });
+
   it("keeps the exact approval options during interruption and unlocks retry on failure", async () => {
     const wire = stream();
     const fetch = vi.fn<typeof globalThis.fetch>()

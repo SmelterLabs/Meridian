@@ -84,9 +84,13 @@ async function readChat(
   session: string,
   signal: AbortSignal,
   apply: (events: ProjectChatEvent[]) => void,
+  recover = false,
 ): Promise<void> {
+  const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session });
+  // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
+  if (recover) query.set("recover", "1");
   const response = await requestBridge(
-    `${meridianPath("/project-chat/stream")}?${new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session })}`,
+    `${meridianPath("/project-chat/stream")}?${query}`,
     { signal, headers: { Accept: "application/x-ndjson" } },
   );
   if (!response.body) throw new Error("Missing chat stream");
@@ -195,14 +199,22 @@ export class ChatSession {
     for (const listener of this.listeners) listener();
   }
 
-  connect = () => {
+  connect = () => this.open(false);
+
+  /** The Reconnect button: reopens the stream and has the Bridge restart the CLI of a chat whose last turn failed. */
+  reconnect = () => this.open(true);
+
+  private open(recover: boolean) {
     this.close();
     if (!this.isSelected()) return;
     const connection = this.connection = new AbortController();
     this.update({ connection: "loading", pending: null, pendingPermission: null, error: null });
-    const disconnect = () => {
+    const disconnect = (failure?: unknown) => {
       if (!connection.signal.aborted && this.isSelected()) {
-        this.update({ connection: "disconnected" });
+        // A stream the Bridge refused to open says why (the CLI could not be started, say): keep its sentence.
+        // A stream that simply ended has no reason: an older error would read as if it were one.
+        const said = failure instanceof HttpTransportError && (failure.status ?? 0) >= 400 ? failure.message.trim() : "";
+        this.update({ connection: "disconnected", error: said || null });
       }
     };
     void readChat(this.project, this.session, connection.signal, (events) => {
@@ -213,8 +225,8 @@ export class ChatSession {
         if (patch) state = { ...state, ...patch };
       }
       if (state !== this.state) this.publish(state);
-    }).then(disconnect, disconnect);
-  };
+    }, recover).then(() => disconnect(), disconnect);
+  }
 
   close = () => {
     this.connection?.abort();
@@ -295,9 +307,9 @@ export class ChatSession {
           error: state.interrupting
             ? "Couldn’t confirm the stop. Try again."
             : event.message === "Could not send mid-turn message." ? MID_TURN_REFUSED
-              // The CLI's own refusal (a quota or sign-in message) is shown as it said it.
-              : saidByCli(event.message) ? event.message
-                : "Chat encountered an error. You can reconnect to refresh the conversation.",
+              // The Bridge's sentence is shown as sent: it carries why (what the CLI said, how its process
+              // ended, a sign-in or quota refusal). A generic line here hid every one of those.
+              : event.message,
         };
     }
   }

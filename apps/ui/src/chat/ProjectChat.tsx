@@ -2040,8 +2040,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
         {state.turnNotice && <div className="project-chat-status" role="status">{state.turnNotice}</div>}
         {(state.connection === "disconnected" || state.error) && (
           <div className="project-chat-status project-chat-status-error" role="alert">
-            <span>{state.connection === "disconnected" ? "Chat disconnected. Reconnect to check the conversation." : state.error}</span>
-            <button type="button" className="project-chat-pill-btn" onClick={session.connect}>Reconnect</button>
+            <span>{state.connection === "disconnected" ? (state.error ?? "Chat disconnected. Reconnect to check the conversation.") : state.error}</span>
+            <button type="button" className="project-chat-pill-btn" onClick={session.reconnect}>Reconnect</button>
           </div>
         )}
         {permission && (
