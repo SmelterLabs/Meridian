@@ -1,5 +1,7 @@
 # The PM playbook: driving worker tiles from a project root
 
+> **Dispatch is paused (the maintainer), in every project.** Do not hand a slice or a review to a worker tile: no `dispatch.py`, no `note.py`, no task file written into a seat. The PM builds, tests, reviews and merges directly in its own session, in every registered project and every harness, until the maintainer says in the conversation that workers are back on. A slice or review already running on a tile may finish; send nothing new. Reading seats and cleaning up seats you used is still fine. The rest of this playbook describes how dispatch works when it is on. The same notice is at the top of the `meridian-pm` skill; remove both when he lifts the pause.
+
 This is the one document a **PM** (the expensive-model session the maintainer opens at a project root, outside the
 cockpit) needs in order to hand work to Meridian worker tiles, watch them, and merge. It applies to every
 project registered in Meridian (Meridian itself, Atlas, SampleApp, and any project created with the "+"
