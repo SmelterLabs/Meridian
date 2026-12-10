@@ -232,16 +232,46 @@ export class AppUpdater {
     if (channel !== "stable" && channel !== "main") {
       throw new AppUpdateError("Channel must be 'stable' or 'main'.", 400, "invalid_channel");
     }
-    this.channel = channel;
-    saveChannel(this.settingsPath, channel);
-    this.cached = { ...this.cached, channel };
+    // A move in flight was decided for the channel it started on; the channel cannot change under it.
+    if (this.updating) {
+      throw new AppUpdateError("An update is in progress. Change the channel when it has finished.", 409, "update_in_progress");
+    }
+    if (channel !== this.channel) {
+      this.channel = channel;
+      saveChannel(this.settingsPath, channel);
+      // What the old channel offered says nothing about the new one: until the check for the new
+      // channel lands, the status keeps the position and offers no update.
+      this.cached = {
+        ...this.cached,
+        channel,
+        targetVersion: null,
+        targetRef: null,
+        targetSha: null,
+        releaseUrl: null,
+        releaseNotes: null,
+        updateAvailable: false,
+        commitsLostByUpdate: 0,
+        willRestart: { ui: false, bridge: false, runtime: false },
+      };
+    }
     return this.check();
   }
 
+  /**
+   * One check at a time; callers that arrive during one share its answer. The answer is always
+   * for the channel selected when it is given: a check that the channel changed under is thrown
+   * away and run again, so a caller never gets one channel's name on another channel's offer.
+   */
   async check(): Promise<AppUpdateStatus> {
+    // A move in flight owns the checkout and runs its own checks; a second fetch beside it adds nothing.
+    if (this.updating) return this.getStatus();
     if (this.checkInFlight) return this.checkInFlight;
-    // The answer is the finished check, so it does not describe itself as still checking.
-    const pending = this.performCheck().then((status) => ({ ...status, checking: false })).finally(() => {
+    const pending = (async () => {
+      let status = await this.performCheck();
+      while (status.channel !== this.channel) status = await this.performCheck();
+      // The answer is the finished check, so it does not describe itself as still checking.
+      return { ...status, checking: false };
+    })().finally(() => {
       if (this.checkInFlight === pending) this.checkInFlight = null;
     });
     this.checkInFlight = pending;
@@ -409,8 +439,9 @@ export class AppUpdater {
       dirtyWorkingTree,
       willRestart,
     };
-    this.cached = next;
-    return this.getStatus();
+    // Kept only if it is for the channel still selected; `check()` runs it again otherwise.
+    if (channel === this.channel) this.cached = next;
+    return { ...next, checking: this.checkInFlight !== null };
   }
 
   /** Applies the selected channel's update. Refuses anything that is not a move forward. */
@@ -432,8 +463,13 @@ export class AppUpdater {
     }
     this.updating = true;
     try {
-      // Refresh against the remote first: the decision is made on what is there now.
+      // A check already under way finishes before anything moves, so two git commands never
+      // work the checkout at once.
+      if (this.checkInFlight) await this.checkInFlight.catch(() => undefined);
+      // Refresh against the remote first: the decision is made on what is there now. Everything
+      // below reads the channel this check was made for, never the setting.
       const checked = await this.performCheck();
+      const channel = checked.channel;
       if (checked.dirtyWorkingTree) {
         throw new AppUpdateError(
           "Local repository has uncommitted changes. Commit or stash them before updating.",
@@ -451,7 +487,7 @@ export class AppUpdater {
           );
         }
       } else if (!checked.updateAvailable || !checked.targetRef) {
-        if (this.channel === "stable" && checked.switchBack) {
+        if (channel === "stable" && checked.switchBack) {
           throw new AppUpdateError(
             `Meridian is ${plural(checked.switchBack.commitsRemoved, "commit")} ahead of ${checked.switchBack.tag}. ` +
               "An update never moves the running app backwards; use Switch back in Settings to return to that release.",
@@ -459,7 +495,7 @@ export class AppUpdater {
             "would_move_backwards",
           );
         }
-        if (this.channel === "main" && checked.commitsBehindMain > 0 && checked.commitsAheadOfMain > 0) {
+        if (channel === "main" && checked.commitsBehindMain > 0 && checked.commitsAheadOfMain > 0) {
           throw new AppUpdateError(
             `The running build has ${plural(checked.commitsAheadOfMain, "commit")} that main does not, so main cannot be applied without removing them.`,
             409,
@@ -469,7 +505,7 @@ export class AppUpdater {
         throw new AppUpdateError("Meridian is already up to date on this channel.", 409, "up_to_date");
       }
 
-      const moveToTag = switchBackTag ?? (this.channel === "stable" ? checked.targetRef : null);
+      const moveToTag = switchBackTag ?? (channel === "stable" ? checked.targetRef : null);
       const destination = moveToTag ? `refs/tags/${moveToTag}` : MAIN_REF;
       if (switchBackTag === null) {
         // Asked again of git itself, immediately before anything moves: a destination already
@@ -554,7 +590,8 @@ export class AppUpdater {
         this.onLanded({ folder: this.repoDir, beforeSha, afterSha });
       }
 
-      const status = await this.performCheck();
+      // The move is over by the time this answer is read.
+      const status = { ...(await this.performCheck()), updating: false };
       this.log(
         `app-update: ${switchBackTag ? "switched back" : "updated"} to ${formatRunningVersion({
           lastStableTag: status.lastStableTag,

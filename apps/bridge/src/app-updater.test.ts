@@ -324,6 +324,100 @@ describe("AppUpdater switch back", { timeout: 60_000 }, () => {
   });
 });
 
+/** Real git whose next `fetch` waits until released, so a second request can arrive in the middle of a check. */
+function pausableGit(): { git: GitRunner; fetchStarted: Promise<void>; release: () => void } {
+  let started!: () => void;
+  let release!: () => void;
+  const fetchStarted = new Promise<void>((resolve) => { started = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let armed = true;
+  const git: GitRunner = async (args, cwd) => {
+    if (armed && args[0] === "fetch") {
+      armed = false;
+      started();
+      await gate;
+    }
+    return runGit(args, cwd);
+  };
+  return { git, fetchStarted, release };
+}
+
+describe("AppUpdater channel changes during other work", { timeout: 60_000 }, () => {
+  /** One commit past v0.2.0, with v0.2.1 released and main two commits past that. */
+  function behindBoth() {
+    const { root, origin } = makeOrigin();
+    commit(origin);
+    const app = install(root, origin);
+    commit(origin);
+    git(origin, "tag", "v0.2.1");
+    commits(origin, 2);
+    return { root, origin, app };
+  }
+
+  it("a channel switch during a check answers for the new channel, not the check already running", async () => {
+    const { root, app } = behindBoth();
+    const paused = pausableGit();
+    const updater = updaterFor(root, app, { git: paused.git });
+
+    const stableCheck = updater.check();
+    await paused.fetchStarted;
+    const switched = updater.setChannel("main");
+    // Between the switch and its check, the status never pairs the new channel with the old offer.
+    expect(updater.getStatus()).toMatchObject({ channel: "main", targetRef: null, updateAvailable: false });
+    paused.release();
+
+    const expected = { channel: "main", targetRef: "origin/main", targetVersion: null, updateAvailable: true, commitsBehindMain: 3 };
+    expect(await switched).toMatchObject(expected);
+    expect(await stableCheck).toMatchObject(expected);
+    expect(updater.getStatus()).toMatchObject({ ...expected, checking: false });
+  });
+
+  it("the reverse switch, Main to Stable, also answers for Stable", async () => {
+    const { root, app } = behindBoth();
+    await updaterFor(root, app).setChannel("main");
+    const paused = pausableGit();
+    const updater = updaterFor(root, app, { git: paused.git });
+
+    const mainCheck = updater.check();
+    await paused.fetchStarted;
+    const switched = updater.setChannel("stable");
+    paused.release();
+    await mainCheck;
+    expect(await switched).toMatchObject({ channel: "stable", targetRef: "v0.2.1", targetVersion: "0.2.1", updateAvailable: true });
+  });
+
+  it("refuses a channel switch while an update is being applied, and the update lands where it was confirmed", async () => {
+    const { root, origin, app } = behindBoth();
+    const paused = pausableGit();
+    const updater = updaterFor(root, app, { git: paused.git });
+
+    const applying = updater.apply();
+    await paused.fetchStarted;
+    await expect(updater.setChannel("main")).rejects.toMatchObject({ code: "update_in_progress", statusCode: 409 });
+    // A check asked for meanwhile does not start a second fetch beside the move.
+    expect((await updater.check()).updating).toBe(true);
+    paused.release();
+
+    const applied = await applying;
+    expect(applied.afterSha).toBe(git(origin, "rev-parse", "refs/tags/v0.2.1^{commit}"));
+    expect(applied.status).toMatchObject({ channel: "stable", currentTag: "v0.2.1", updating: false });
+    expect(updater.getStatus().channel).toBe("stable");
+  });
+
+  it("an update asked for during a check waits for it and then applies", async () => {
+    const { root, origin, app } = behindBoth();
+    const paused = pausableGit();
+    const updater = updaterFor(root, app, { git: paused.git });
+
+    const checking = updater.check();
+    await paused.fetchStarted;
+    const applying = updater.apply();
+    paused.release();
+    await checking;
+    expect((await applying).afterSha).toBe(git(origin, "rev-parse", "refs/tags/v0.2.1^{commit}"));
+  });
+});
+
 describe("AppUpdater settings and guards", { timeout: 60_000 }, () => {
   it("defaults to the stable channel and persists a switch", async () => {
     const { root, origin } = makeOrigin();
