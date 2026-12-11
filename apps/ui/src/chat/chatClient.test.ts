@@ -4,7 +4,7 @@ import { fakePage } from "../transport/liveStream.fixture";
 import {
   ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
-  shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskStatus, updateDraftSession,
+  shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, updateDraftSession,
 } from "./chatClient";
 
 describe("finished-task ordering", () => {
@@ -721,16 +721,16 @@ describe("a task's pull request", () => {
     expect(taskProgress({ commits: 3, pr: { ...pr, state: "open", conflicted: false } }).action).toBe("merge");
   });
 
-  it("gives a task one status: merging, needs approval, working, merged/done, open/conflicted PR, ready to ship, replied, or idle", () => {
+  it("gives a task one status: merging, needs approval, working, merged/done, open/conflicted PR, unshipped commits, replied, or idle", () => {
     const pr = { number: 12, url: "https://example.test/o/r/pull/12" };
     const task = { id: "task-1", running: false, landed: false, pr: null, commits: 0 };
     expect(taskStatus(task)).toEqual({ kind: "idle", label: "Idle" });
     expect(taskStatus(task, { unread: true })).toEqual({ kind: "replied", label: "Replied" });
-    expect(taskStatus({ ...task, commits: 2 })).toEqual({ kind: "waiting", label: "Ready to ship" });
-    expect(taskStatus({ ...task, commits: 2 }, { unread: false })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, commits: 2 })).toEqual({ kind: "waiting", label: "Not reviewed", review: "none" });
+    expect(taskStatus({ ...task, commits: 2 }, { unread: false })).toEqual({ kind: "waiting", label: "Not reviewed", review: "none" });
     expect(taskStatus({ ...task, running: true, needsAttention: true })).toEqual({ kind: "waiting", label: "Needs approval" });
     expect(taskStatus({ ...task, running: true, pr: { ...pr, state: "open" } })).toEqual({ kind: "working", label: "Working" });
-    expect(taskStatus({ ...task, pr: { ...pr, state: "open" } })).toEqual({ kind: "pr", label: "PR #12 · open" });
+    expect(taskStatus({ ...task, pr: { ...pr, state: "open" } })).toEqual({ kind: "pr", label: "PR #12 · not reviewed", review: "none" });
     expect(taskStatus({ ...task, pr: { ...pr, state: "open", conflicted: true } })).toEqual({ kind: "pr", label: "PR #12 · conflict" });
     expect(taskStatus({ ...task, pr: { ...pr, state: "merged" } }).kind).toBe("done");
     expect(taskStatus({ ...task, landed: true }).kind).toBe("done");
@@ -740,7 +740,7 @@ describe("a task's pull request", () => {
     // A pull request closed without merging falls back to unshipped commits or unread/idle.
     expect(taskStatus({ ...task, pr: { ...pr, state: "closed" } })).toEqual({ kind: "idle", label: "Idle" });
     expect(taskStatus({ ...task, pr: { ...pr, state: "closed" } }, { unread: true })).toEqual({ kind: "replied", label: "Replied" });
-    expect(taskStatus({ ...task, commits: 1, pr: { ...pr, state: "closed" } })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, commits: 1, pr: { ...pr, state: "closed" } })).toEqual({ kind: "waiting", label: "Not reviewed", review: "none" });
     expect(taskStatus({ ...task, id: MAIN_SESSION })).toEqual({ kind: "idle", label: "Idle" });
     expect(taskStatus({ ...task, id: MAIN_SESSION, running: true }).kind).toBe("working");
     // Merging takes precedence over regular working and resting states, including the active PR number when known.
@@ -764,9 +764,83 @@ describe("a task's pull request", () => {
     expect(taskStatus({ ...task, running: true, latestReview: runningReview })).toEqual({ kind: "working", label: "Working" });
     expect(taskStatus({ ...task, needsAttention: true, latestReview: runningReview })).toEqual({ kind: "waiting", label: "Needs approval" });
     expect(taskStatus({ ...task, merging: true, latestReview: runningReview })).toEqual({ kind: "merging", label: "Merging…" });
-    expect(taskStatus({ ...task, commits: 2, latestReview: completedReview })).toEqual({ kind: "waiting", label: "Ready to ship" });
+    expect(taskStatus({ ...task, commits: 2, latestReview: completedReview })).toEqual({ kind: "waiting", label: "Approved · ready to merge", review: "approved" });
     expect(taskStatus({ ...task, latestReview: { ...completedReview, status: "failed" as const, verdict: null } })).toEqual({ kind: "idle", label: "Idle" });
     expect(taskStatus({ ...task, latestReview: { ...completedReview, status: "canceled" as const, verdict: null } })).toEqual({ kind: "idle", label: "Idle" });
+  });
+
+  describe("says where the review stands on a task waiting to be shipped or merged", () => {
+    const pr = { number: 101, url: "https://example.test/o/r/pull/101", state: "open" as const };
+    const task = { id: "task-1", running: false, landed: false, pr: null, commits: 1 };
+    const approved = {
+      id: "rev-1", commitSha: "abc1234", model: "claude:claude-opus-4-6", status: "completed" as const,
+      verdict: "approve" as const, findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1,
+      stale: false, finishedAt: "2026-12-08T10:00:00.000Z",
+    };
+    const changesRequested = { ...approved, verdict: "changes_requested" as const, findingCount: 2, blockerCount: 1, warningCount: 1 };
+    const states = [
+      { name: "not reviewed", latestReview: null, review: "none", label: "Not reviewed", prWord: "not reviewed" },
+      { name: "approved", latestReview: approved, review: "approved", label: "Approved · ready to merge", prWord: "approved" },
+      { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested" },
+      { name: "a stale approval", latestReview: { ...approved, stale: true }, review: "stale", label: "Review out of date", prWord: "review out of date" },
+    ] as const;
+
+    for (const state of states) {
+      it(`${state.name}: on unshipped commits and on an open pull request`, () => {
+        expect(taskStatus({ ...task, latestReview: state.latestReview })).toEqual({ kind: "waiting", label: state.label, review: state.review });
+        expect(taskStatus({ ...task, pr, latestReview: state.latestReview })).toEqual({ kind: "pr", label: `PR #101 · ${state.prWord}`, review: state.review });
+      });
+    }
+
+    it("never reads a review of older commits as approved, whatever else it carries", () => {
+      for (const latestReview of [
+        { ...approved, stale: true },
+        { ...approved, stale: true, sentBackAt: "2026-12-08T10:01:00.000Z" },
+        { ...approved, stale: true, syncedWithBase: false, round: 3 },
+      ]) {
+        expect(taskStatus({ ...task, latestReview }).review).toBe("stale");
+        expect(taskStatus({ ...task, pr, latestReview }).label).toBe("PR #101 · review out of date");
+      }
+      // A base-branch merge that left the reviewed diff unchanged is not stale: the Bridge reports it so.
+      expect(taskStatus({ ...task, latestReview: { ...approved, stale: false, syncedWithBase: true } }).review).toBe("approved");
+    });
+
+    it("counts blockers, sent-back findings and a changes-requested verdict as changes requested", () => {
+      // An approve verdict that still carries a blocker is not an approval.
+      expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...changesRequested, sentBackAt: "2026-12-08T10:01:00.000Z" })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...changesRequested, findingCount: 1, blockerCount: 0, warningCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...changesRequested, findingCount: 0, blockerCount: 0, warningCount: 0 })).toEqual({ state: "changes", label: "Changes requested" });
+    });
+
+    it("names the other finished reviews without calling them approved", () => {
+      const comment = { ...approved, verdict: "comment" as const };
+      expect(taskReviewState(comment)).toEqual({ state: "reviewed", label: "Reviewed" });
+      expect(taskReviewState({ ...comment, findingCount: 2, warningCount: 2 })).toEqual({ state: "warnings", label: "2 warnings" });
+      expect(taskReviewState({ ...approved, status: "failed" as const, verdict: null })).toEqual({ state: "failed", label: "Review failed" });
+      expect(taskReviewState({ ...approved, status: "canceled" as const, verdict: null })).toEqual({ state: "none", label: "Not reviewed" });
+      expect(taskReviewState(undefined)).toEqual({ state: "none", label: "Not reviewed" });
+    });
+
+    it("keeps the states that outrank a resting review, and gives them no review state", () => {
+      const conflicted = { ...pr, conflicted: true };
+      expect(taskStatus({ ...task, pr: conflicted, latestReview: approved })).toEqual({ kind: "pr", label: "PR #101 · conflict" });
+      expect(taskStatus({ ...task, merging: true, latestReview: approved })).toEqual({ kind: "merging", label: "Merging…" });
+      expect(taskStatus({ ...task, needsAttention: true, latestReview: approved })).toEqual({ kind: "waiting", label: "Needs approval" });
+      expect(taskStatus({ ...task, running: true, latestReview: approved })).toEqual({ kind: "working", label: "Working" });
+      expect(taskStatus({ ...task, draft: true, latestReview: approved })).toEqual({ kind: "draft", label: "Draft" });
+      expect(taskStatus({ ...task, done: true, latestReview: approved })).toEqual({ kind: "done", label: "Done" });
+      expect(taskStatus({ ...task, pr: { ...pr, state: "merged" }, latestReview: approved })).toEqual({ kind: "done", label: "Merged" });
+      expect(taskStatus({ ...task, commits: 0, latestReview: approved })).toEqual({ kind: "idle", label: "Idle" });
+    });
+
+    it("puts the commit count after the status except where the status already says it all", () => {
+      expect(taskStatusText(taskStatus({ ...task, latestReview: null }), "1 commit")).toBe("Not reviewed · 1 commit");
+      expect(taskStatusText(taskStatus({ ...task, latestReview: changesRequested }), "1 commit")).toBe("Changes requested · 1 commit");
+      expect(taskStatusText(taskStatus({ ...task, latestReview: approved }), "1 commit")).toBe("Approved · ready to merge");
+      expect(taskStatusText(taskStatus({ ...task, pr, latestReview: approved }), "PR #101 open")).toBe("PR #101 · approved");
+      expect(taskStatusText(taskStatus({ ...task, needsAttention: true }), "1 commit")).toBe("Needs approval · 1 commit");
+    });
   });
 
   it("reads a task's commits, pull request, and latestReview from the list, and normalizes unrecognized advisory review shapes", async () => {
