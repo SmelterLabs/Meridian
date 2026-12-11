@@ -6,6 +6,7 @@ import type {
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
+import { describeReviewStatus } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { requestBridge } from "../transport/http";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
@@ -490,6 +491,22 @@ export function isTaskDone(row: Pick<ChatSessionSummary, "landed" | "done">): bo
   return row.done === true || (Boolean(row.landed) && row.done !== false);
 }
 
+type FinishedTaskTimes = Pick<ChatSessionSummary, "completedAt" | "lastTurnAt" | "updatedAt" | "createdAt">;
+
+/** When a finished task finished, in ms (0 when nothing is known): its `completedAt` (merge time, else the
+ *  time it was marked done). A task finished before that was recorded falls back to its last turn, then its
+ *  last change, then its creation, so old rows still land in a sensible place. */
+export function taskFinishedAt(row: FinishedTaskTimes): number {
+  const ts = Date.parse(row.completedAt ?? row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "");
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/** Orders finished tasks (the Done sections and the Merged group) newest-finished first, whatever ordering
+ *  is selected for active tasks. The title only breaks an exact tie. */
+export function compareFinishedTasks(a: FinishedTaskTimes & Pick<ChatSessionSummary, "title">, b: FinishedTaskTimes & Pick<ChatSessionSummary, "title">): number {
+  return taskFinishedAt(b) - taskFinishedAt(a) || a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+}
+
 /** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
 export function isTaskMerged(
   row: Pick<ChatSessionSummary, "landed" | "pr"> | null | undefined,
@@ -582,18 +599,50 @@ export function taskProgress(
 
 export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle";
 
+/** Where the review of a task's current commits stands, for a task waiting on the person to ship or merge:
+ *  `none` (never reviewed, or the last run was canceled), `approved`, `changes` (changes requested, blockers,
+ *  or findings sent back and not yet answered with commits), `stale` (commits newer than the last review),
+ *  `warnings` and `reviewed` (a finished review that neither approved nor asked for changes) and `failed`. */
+export type TaskReviewState = "none" | "approved" | "changes" | "stale" | "warnings" | "reviewed" | "failed";
+
+/** The review state and its words for a task's row. The decision is `describeReviewStatus`, the same one
+ *  the Details pane's review chip uses, so a review of older commits is `stale` and never `approved`. */
+export function taskReviewState(
+  latestReview: ChatSessionSummary["latestReview"],
+): { state: TaskReviewState; label: string } {
+  const badge = describeReviewStatus(latestReview);
+  switch (badge?.kind) {
+    case "approved": return { state: "approved", label: "Approved" };
+    case "stale":
+    case "fixes_ready": return { state: "stale", label: "Review out of date" };
+    case "issues":
+    case "sent_back": return { state: "changes", label: "Changes requested" };
+    case "failed": return { state: "failed", label: "Review failed" };
+    case "warnings":
+      return latestReview?.verdict === "changes_requested"
+        ? { state: "changes", label: "Changes requested" }
+        : { state: "warnings", label: badge.shortLabel };
+    case "comment":
+      return latestReview?.verdict === "changes_requested"
+        ? { state: "changes", label: "Changes requested" }
+        : { state: "reviewed", label: "Reviewed" };
+    default: return { state: "none", label: "Not reviewed" };
+  }
+}
+
 /** The one status a task's row shows as an icon and a word. Merging takes precedence over a regular turn;
  *  pending approval beats a running turn; a turn in flight wins over an automated review and resting states;
  *  an in-flight automated review shows `Reviewing…` over resting states; a saved draft shows `Draft`; a merged
- *  or checked-off task is done; open PRs and unshipped commits stay actionable; plain idle tasks show `Replied`
- *  while unread and calm to `Idle` once viewed. The project's own chat is idle when no turn is running. */
+ *  or checked-off task is done; open PRs and unshipped commits stay actionable and say where their review
+ *  stands (`review`; a conflicted PR says `conflict` instead); plain idle tasks show `Replied` while unread
+ *  and calm to `Idle` once viewed. The project's own chat is idle when no turn is running. */
 export function taskStatus(
   {
     id, kind, running, merging, needsAttention, latestReview, commits, landed, pr, done, draft,
   }: Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> &
     Partial<Pick<ChatSessionSummary, "done" | "draft" | "kind" | "merging" | "needsAttention" | "latestReview" | "commits">>,
   opts?: { unread?: boolean },
-): { kind: TaskStatusKind; label: string } {
+): { kind: TaskStatusKind; label: string; review?: TaskReviewState } {
   if (merging) {
     const label = pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…";
     return { kind: "merging", label };
@@ -604,11 +653,26 @@ export function taskStatus(
   if (draft) return { kind: "draft", label: "Draft" };
   if (isTaskMerged({ landed, pr })) return { kind: "done", label: "Merged" };
   if (done) return { kind: "done", label: "Done" };
-  if (pr?.state === "open") return { kind: "pr", label: pr.conflicted ? `PR #${pr.number} · conflict` : `PR #${pr.number} · open` };
+  if (pr?.state === "open") {
+    if (pr.conflicted) return { kind: "pr", label: `PR #${pr.number} · conflict` };
+    const review = taskReviewState(latestReview);
+    return { kind: "pr", label: `PR #${pr.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+  }
   if (isProjectChatSession({ id, kind })) return { kind: "idle", label: "Idle" };
-  if ((commits ?? 0) > 0) return { kind: "waiting", label: "Ready to ship" };
+  if ((commits ?? 0) > 0) {
+    const review = taskReviewState(latestReview);
+    return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state };
+  }
   if (opts?.unread) return { kind: "replied", label: "Replied" };
   return { kind: "idle", label: "Idle" };
+}
+
+/** The words on a task's row: its status, with the commit count after it where that adds something. An open
+ *  pull request, an approved task and the settled states already say all there is to say. */
+export function taskStatusText(status: ReturnType<typeof taskStatus>, progress: string): string {
+  if (status.kind === "pr" || status.kind === "done" || status.kind === "replied" || status.kind === "idle" || status.kind === "draft") return status.label;
+  if (status.review === "approved") return status.label;
+  return progress ? `${status.label} · ${progress}` : status.label;
 }
 
 /** A refused task request. `ignored` is the full list of ignored files a close would delete, when the

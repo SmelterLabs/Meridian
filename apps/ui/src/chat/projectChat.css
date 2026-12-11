@@ -2796,6 +2796,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-task-status[data-kind="replied"] { color: var(--accent); }
 .project-chat-task-status[data-kind="draft"] { color: var(--text-dim); opacity: 0.85; }
 .project-chat-task-status[data-kind="idle"] { opacity: 0.6; }
+/* A task waiting to be shipped or merged takes its colour from its review: green only once the current
+   commits are approved, the warning colour for everything short of that. After the kind rules so it wins. */
+.project-chat-task-status[data-review] { color: var(--warn); }
+.project-chat-task-status[data-review="approved"] { color: var(--ok); }
 
 .project-chat-task-unread-dot {
   width: 7px;
@@ -2851,6 +2855,8 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-task-stand[data-kind="replied"] { color: var(--accent); font-weight: 500; }
 .project-chat-task-stand[data-kind="draft"],
 .project-chat-session-stand[data-kind="draft"] { color: var(--text-dim); font-style: italic; }
+.project-chat-task-stand[data-review] { color: var(--warn-text); }
+.project-chat-task-stand[data-review="approved"] { color: var(--ok-text); font-weight: 600; }
 
 .project-chat-newtask-project {
   width: 100%;
@@ -3018,6 +3024,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-session-stand[data-kind="reviewing"] { color: var(--indigo); }
 
 .project-chat-session-stand[data-kind="pr"] { color: var(--ok-text); }
+
+.project-chat-session-stand[data-review] { color: var(--warn-text); }
+
+.project-chat-session-stand[data-review="approved"] { color: var(--ok-text); font-weight: 600; }
 
 .project-chat-session-close,
 .project-chat-session-close:disabled {

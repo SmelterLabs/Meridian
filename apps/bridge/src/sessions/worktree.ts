@@ -298,21 +298,25 @@ export interface TaskPullRequest {
   conflicted?: boolean;
   /** Why the last merge attempt was refused, as `gh` said it. */
   mergeError?: string;
+  /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
+   *  seen. Written once, when the row first records the merge, and never changed after. */
+  mergedAt?: string;
 }
 
 /** What GitHub says now of a pull request (by URL or branch name); null when none exists or gh could not answer.
  *  `mergeable` is GitHub's MERGEABLE / CONFLICTING / UNKNOWN, when it said. */
 export async function pullRequestState(
   root: string, ref: string, gh: GitRunner = runGh,
-): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string } | null> {
+): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string; mergedAt?: string } | null> {
   const seen = await gh(
-    ["pr", "view", ref, "--json", "number,url,state,baseRefName,mergeable,headRefOid"],
+    ["pr", "view", ref, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt"],
     root, 60_000,
   );
   if (seen.code !== 0) return null;
   try {
     const data = JSON.parse(seen.stdout) as {
       number?: unknown; url?: unknown; state?: unknown; baseRefName?: unknown; mergeable?: unknown; headRefOid?: unknown;
+      mergedAt?: unknown;
     };
     const state = typeof data.state === "string" ? data.state.toLowerCase() : "";
     if (typeof data.number !== "number" || typeof data.url !== "string" || typeof data.baseRefName !== "string") return null;
@@ -321,6 +325,8 @@ export async function pullRequestState(
       number: data.number, url: data.url, state, base: data.baseRefName,
       ...(typeof data.headRefOid === "string" && data.headRefOid.trim() ? { headSha: data.headRefOid.trim() } : {}),
       ...(typeof data.mergeable === "string" ? { mergeable: data.mergeable.toUpperCase() } : {}),
+      ...(state === "merged" && typeof data.mergedAt === "string" && Number.isFinite(Date.parse(data.mergedAt))
+        ? { mergedAt: new Date(data.mergedAt).toISOString() } : {}),
     };
   } catch {
     return null;
