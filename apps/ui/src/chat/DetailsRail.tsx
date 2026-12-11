@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { ChangedFilesList } from "./ChangedFilesList";
 import {
   fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
@@ -678,21 +679,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 )}
               </div>
 
-              <div className="project-chat-details-sub">
-                <h5>Changed files ({status.task.changedFiles.length})</h5>
-                {status.task.changedFiles.length === 0 ? (
-                  <p className="project-chat-details-muted">{isMerged ? "—" : "None yet."}</p>
-                ) : (
-                  <ul className="project-chat-details-list">
-                    {status.task.changedFiles.map((f, idx) => (
-                      <li key={`${f.path}-${idx}`}>
-                        <span className="project-chat-details-file-st" data-st={f.status}>{f.status}</span>
-                        <span className="project-chat-details-item-text" title={f.path}>{f.path}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+              <ChangedFilesList
+                taskId={status.task.id}
+                files={status.task.changedFiles}
+                emptyText={isMerged ? "—" : "None yet."}
+              />
 
               {status.task.uncommitted.length > 0 && (
                 <div className="project-chat-details-sub">
