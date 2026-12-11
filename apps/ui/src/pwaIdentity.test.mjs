@@ -14,6 +14,20 @@ describe("Meridian install identity", () => {
     expect(html).toContain('href="./meridian-192.png?v=20260924"');
   });
 
+  it("declares itself a standalone app to iOS and Android", () => {
+    const html = readFileSync(join(root, "index.html"), "utf8");
+    expect(html).toContain('<meta name="mobile-web-app-capable" content="yes" />');
+    expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes" />');
+    expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="default" />');
+    expect(html).toContain('<meta name="apple-mobile-web-app-title" content="Meridian" />');
+    // The layout pads only the composer for a safe area, so the page must not be drawn under a notch.
+    expect(html).not.toContain("viewport-fit=cover");
+  });
+
+  it("ships a service worker beside the manifest, at the app root", () => {
+    expect(readFileSync(join(root, "public", "sw.js"), "utf8")).toContain('addEventListener("fetch"');
+  });
+
   it("serves the Stage from the root, not a /builder/ subpath", () => {
     const html = readFileSync(join(root, "index.html"), "utf8");
     expect(html).not.toContain("/builder/");
@@ -28,10 +42,15 @@ describe("Meridian install identity", () => {
       start_url: "./",
       scope: "./",
       display: "standalone",
+      // Unlocked: a tablet held upright, or a phone, must not be forced sideways.
+      orientation: "any",
     });
-    expect(m.icons.map((i) => i.src)).toEqual([
-      "./meridian-192.png?v=20260924",
-      "./meridian-512.png?v=20260924",
+    // One purpose per entry, and a maskable icon at each size, so a launcher never crops the "any" icon.
+    expect(m.icons.map((i) => [i.src, i.sizes, i.purpose])).toEqual([
+      ["./meridian-192.png?v=20260924", "192x192", "any"],
+      ["./meridian-192.png?v=20260924", "192x192", "maskable"],
+      ["./meridian-512.png?v=20260924", "512x512", "any"],
+      ["./meridian-512.png?v=20260924", "512x512", "maskable"],
     ]);
     for (const mount of ["/", "/chat/"]) {
       const manifestUrl = new URL(`${mount}manifest.json`, "https://meridian.test");

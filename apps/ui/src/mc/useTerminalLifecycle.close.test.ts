@@ -29,6 +29,23 @@ function mount(persistent = false) {
   return { panel, stageHandle, lifecycle, onCloseError, replace: () => { current = { ...panel, api: { close: vi.fn() } }; } };
 }
 
+describe("a lifecycle whose stage is held back", () => {
+  beforeEach(() => {
+    mocks.effects.length = 0;
+    mocks.listeners.clear();
+  });
+  it("subscribes to nothing, so the terminal socket stays closed", () => {
+    useTerminalLifecycle({ stageHandle: { current: null }, enabled: false });
+    for (const effect of mocks.effects) effect();
+    expect([...mocks.listeners.keys()]).toEqual([]);
+  });
+  it("subscribes to fleet spawn and close once the stage is wanted", () => {
+    useTerminalLifecycle({ stageHandle: { current: null } });
+    for (const effect of mocks.effects) effect();
+    expect([...mocks.listeners.keys()].sort()).toEqual(["fleet:close", "fleet:spawn"]);
+  });
+});
+
 describe("lifecycle close entry points", () => {
   beforeEach(() => {
     mocks.call.mockReset().mockResolvedValue({});

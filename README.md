@@ -99,7 +99,9 @@ Meridian's web UI is a responsive **Progressive Web App (PWA)** — you can use 
    - **Android (Chrome):** Open your Tailscale URL → tap **⋮ → Add to Home screen → Install**.
    - **iPhone / iPad (Safari):** Open your Tailscale URL → tap **Share → Add to Home Screen**.
 
-Because the phone/tablet app loads straight from your computer's Bridge, it **updates automatically** every time you update Meridian on your computer.
+Meridian opens as its own full-screen app in either orientation, and stays light in the background: the worker terminals are loaded only when you tap **Terminals**.
+
+Because the phone/tablet app loads straight from your computer's Bridge, it **updates automatically** every time you update Meridian on your computer. The one exception is the install itself: a device reads the app's install settings only when it is added. **If you added Meridian to your home screen before this version, remove it and add it again** to pick up the new behaviour (your chats and tasks live on your computer and are not affected).
 
 **It picks up where you left off.** Switch to another app and come back, and the chat reconnects by itself and catches up on everything that happened while you were away — the work keeps running on your computer the whole time. If your phone closed Meridian in the background, it reopens on the same project and task, with the message you were typing still in the box.
 

@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isBridgeApiPath } from "./routes-table.js";
@@ -53,6 +53,9 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 };
 
 const FALLBACK_MIME = "application/octet-stream";
+
+/** The UI's service worker, at the UI root so its scope is the whole app under either mount. */
+const SERVICE_WORKER_FILE = "sw.js";
 
 /** Minimal response surface the static handler needs (satisfied by ServerResponse). */
 export interface StaticUiResponse {
@@ -165,8 +168,11 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
             buffer,
             mime,
             // The manifest names the icons; a day-long cache on it kept an
-            // installed app on the old icon (2026-09-24).
-            ext === ".html" || ext === ".json" ? "no-cache" : "public, max-age=86400",
+            // installed app on the old icon (2026-09-24). The service worker
+            // is revalidated every time so a new one is never held back.
+            ext === ".html" || ext === ".json" || basename(candidate).toLowerCase() === SERVICE_WORKER_FILE
+              ? "no-cache"
+              : "public, max-age=86400",
           );
           return true;
         }
