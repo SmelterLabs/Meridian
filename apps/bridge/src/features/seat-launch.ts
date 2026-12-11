@@ -2,6 +2,7 @@ import { type IncomingMessage, type ServerResponse } from "node:http";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { MalformedProfilesError } from "../profiles.js";
 import { PROJECT_REGISTRY_ERROR_CODE, ProjectRegistryUnavailableError, readProjectRegistryRows } from "../project-registry.js";
+import { ensureOpencodeTerminalConfig } from "../opencode-terminal-config.js";
 import { injectAccountIntoPtyStart, PtyAccountResolutionError } from "../pty-start.js";
 import {
   handleSeatLaunchPrefsRoute,
@@ -88,6 +89,7 @@ export function createSeatLaunch({ options, config, termhostOrigin, token, log, 
         }
         throw error;
       }
+      await ensureOpencodeTerminalConfig(forwarded, { log });
       await termhostProxy(req, res, pathWithSearch, forwarded);
       if (res.statusCode >= 200 && res.statusCode < 500) {
         definitive = true;

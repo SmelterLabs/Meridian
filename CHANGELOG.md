@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **New terminal:** a **+ New terminal** button on the Terminals screen opens a tile wherever you want one: in the selected project's folder or in one of its open tasks, running Claude Code, Codex, OpenCode, Grok, Antigravity, Muse or a plain shell, on the model and account you pick. It creates no folder and no branch, and Restart keeps what you picked.
 - **Fold the lists in a task's Pull Request section:** **Commits (N)**, **Changed files (N)** and **Uncommitted in copy (N)** are now buttons that fold their lists, each with a clear arrow and a hover highlight across the whole heading row. Long lists (more than 8 items) start folded so they no longer push the rest of the panel down, and your choice is remembered per list and per task.
 - **See where your build stands against both channels:** Settings → Updates now shows two rows whatever channel you are on: **Stable** (the release you are built on, and whether you are on it, ahead of it, or a newer release is out) and **Main** (up to date, commits behind, or commits ahead).
 - **One version string everywhere:** `Meridian v0.2.0` on a release, `Meridian v0.2.0+9 · 53ad2b14` when you are 9 commits past it. Shown on the Updates card, at the foot of Settings, in the update dialog and in the browser tab, always separate from CLI versions.
@@ -14,6 +15,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **The Fast switches moved to the New terminal dialog:** Claude Fast and Codex Fast are now set where you open a terminal, and Settings no longer has a Workers section.
 - **Quieter update indicator:** the title-bar button is now a small **Update available** button styled like its neighbours, with a tooltip naming the newer release or the number of commits behind main. The update dialog refreshes before it shows, and lists which parts restart and what work is running.
 - **Task drive warning goes by free space:** the banner now appears when the task drive has under 50 GB free (or under 10% on a small drive) and reads **Task drive low: X GB free**, so a large drive that is mostly full but has plenty of room no longer warns all the time. Dismissing it is remembered across reloads until free space drops a further 10 GB or the warning clears and returns. **Sweep now** appears in the banner only when there is at least 1 GB of task copies to sweep, and the sweep result stays readable: a background refresh no longer clears it, and a sweep that found nothing says **Nothing to sweep**.
 

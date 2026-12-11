@@ -4,7 +4,7 @@
  * cockpit mounts it, and section links can pick a section — none of
  * them share a React tree, so the state cannot live in a component.
  */
-export type SettingsSectionId = "projects" | "accounts" | "github" | "workers" | "review" | "appearance" | "updates" | "diagnostics";
+export type SettingsSectionId = "projects" | "accounts" | "github" | "review" | "appearance" | "updates" | "diagnostics";
 
 export interface SettingsState {
   readonly open: boolean;

@@ -93,6 +93,30 @@ describe("restartSpecForSession", () => {
     });
   });
 
+  it("keeps the model and effort picked for a New terminal tile, in a project folder or a task's copy", () => {
+    for (const folder of ["C:\\Projects\\Meridian", "C:\\Tasks\\meridian\\fix-the-login-a1b2c3d4"]) {
+      const target = panel({
+        sessionId: "picked",
+        harness: "claude",
+        folder,
+        model: "claude-sonnet-5-5",
+        effort: "low",
+        accountId: "claude_work",
+        terminalKind: "freeform",
+      });
+      const spec = restartSpecForSession([target], "picked");
+      expect(spec).toMatchObject({
+        harness: "claude",
+        folder,
+        model: "claude-sonnet-5-5",
+        effort: "low",
+        accountId: "claude_work",
+        terminalKind: "freeform",
+      });
+      expect(spec?.registeredSeat).toBeUndefined();
+    }
+  });
+
   it("preserves the exact duplicate-account profile id for restart", () => {
     const target = panel({
       sessionId: "g-dead-b",

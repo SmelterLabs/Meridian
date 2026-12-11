@@ -1,0 +1,77 @@
+/* The New terminal dialog and its button on the rail. */
+.mc-rail-actions .mc-new-terminal {
+  grid-column: 1 / -1;
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.mc-new-terminal-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+}
+.mc-terminal-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.mc-terminal-field--picker {
+  align-items: start;
+}
+.mc-terminal-field select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+}
+.mc-terminal-folder {
+  margin: -4px 0 10px 106px;
+  color: var(--text-dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-terminal-note {
+  margin: 10px 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.mc-terminal-fast {
+  margin: 10px 0 14px;
+}
+.mc-terminal-fast-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.mc-terminal-open {
+  padding: 6px 14px;
+  cursor: pointer;
+  background: var(--accent-soft);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mc-terminal-open:hover {
+  background: var(--accent);
+  color: var(--bg);
+}
+.mc-terminal-open:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: 2px;
+}

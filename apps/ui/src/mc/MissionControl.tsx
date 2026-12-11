@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ACTIVE_WORKSPACE_EVENT, ACTIVE_WORKSPACE_KEY, PROJECTS_CHANGED_EVENT, notifyProjectsChanged, readStoredActiveWorkspace, storageOrNull, type StorageLike } from "./workspaceStorage";
 import type { TermParams } from "./TerminalPanel";
 import { McRail } from "./McRail";
+import type { NewTerminalLaunch } from "./NewTerminalDialog";
+import { rememberTerminalPlace } from "./terminalPlaces";
 import { TerminalStage } from "./TerminalStage";
 import type { TerminalStageHandle } from "./TerminalStage";
 import { stageHiddenAttr, workspaceStageStyle } from "../builderWrapperStyle";
@@ -909,6 +911,21 @@ export function MissionControl({
     });
   };
 
+  /** New terminal: a plain terminal in the active project's folder or in one
+   *  of its tasks' copies. Nothing is registered; the tile lives on the
+   *  project's screen whichever folder it runs in. */
+  const handleNewTerminal = (launch: NewTerminalLaunch) => {
+    const project = activeProject();
+    const stage = stageFor(project.folder) ?? stageHandle.current;
+    if (!stage) {
+      setRailError("This project's terminals are not on screen yet, so nothing was opened. Try again in a moment.");
+      return;
+    }
+    if (launch.place) rememberTerminalPlace(launch.folder, launch.place);
+    stage.addTerminal(launch.harness, launch.folder, launch.model, launch.opts);
+    setRailError(null);
+  };
+
   /** Default fleet: create one prepared seat per default-fleet profile, then
    *  open every eligible (non-standby) seat that has no live tile yet. */
   const handleSpawnAll = async () => {
@@ -1061,6 +1078,7 @@ export function MissionControl({
         onDeleteProject={handleDeleteProject}
         onRefreshProjects={refreshProjects}
         onOpenWorker={handleOpenWorker}
+        onNewTerminal={handleNewTerminal}
         onWorkerRemoved={handleWorkerRemoved}
         onResumeConversation={handleResumeConversation}
         onFocusAttentionSession={handleFocusAttentionSession}

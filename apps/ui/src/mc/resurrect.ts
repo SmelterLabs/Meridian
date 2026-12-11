@@ -1,6 +1,7 @@
 import { getTransport } from "../transport";
 import { projectForCwd, normPath, type Project } from "./projectModel";
 import { HOME_BASE_FOLDER } from "./homeBase";
+import { resolveSessionProject } from "./attentionNavigation";
 import { harnessLaunchSpec } from "./launchDefaults";
 import { readRememberedAccountId } from "./accountChoice";
 import { resolveSeatLaunch } from "./seatLaunch";
@@ -97,7 +98,9 @@ function belongsToWorkspace(
   workspaceFolder: string,
   projects: Project[],
 ): boolean {
-  const target = projectForCwd(sessionFolder, projects);
+  // The same owner reattach uses, so a terminal in a task's copy counts as
+  // live on its project's screen and not as a Home Base orphan.
+  const target = resolveSessionProject({ folder: sessionFolder }, projects);
   if (target) {
     return pathKey(target.folder) === pathKey(workspaceFolder);
   }

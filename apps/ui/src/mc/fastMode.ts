@@ -2,6 +2,16 @@
 export const FAST_CAPABLE_HARNESSES = ["claude", "codex"] as const;
 export type FastCapableHarness = (typeof FAST_CAPABLE_HARNESSES)[number];
 
+/** The switch's name and what the lane costs against standard speed. */
+export const FAST_LABELS: Record<FastCapableHarness, string> = {
+  claude: "Claude Fast",
+  codex: "Codex Fast",
+};
+export const FAST_MULTIPLIERS: Record<FastCapableHarness, string> = {
+  claude: "2×",
+  codex: "2.5×",
+};
+
 /** Legacy single-global key from the first Fast toggle (live <1h). Dropped, never migrated. */
 export const FAST_MODE_LEGACY_KEY = "meridian.fastMode";
 

@@ -15,6 +15,7 @@ import { getProfiles } from "../transport/profiles";
 import { resolveSeatLaunch } from "./seatLaunch";
 import { resetSeatRosterForTesting } from "./seatPresentation";
 import { ProjectsRail } from "./ProjectsRail";
+import { NewTerminalDialog } from "./NewTerminalDialog";
 
 describe("McRail keeps only what is used all day", () => {
   it("has no Fleet configuration, no Accounts button and no Fast pills, even with the old props", () => {
@@ -155,6 +156,34 @@ describe("McRail workflow-first order", () => {
     expect(findNodes(tree, (node) => node.type === "button" && textOf(node) === "+ Add worker")).toHaveLength(1);
   });
 
+  it("leads the action row with + New terminal, which opens the dialog for the active project", () => {
+    const onNewTerminal = vi.fn();
+    const props = { fleetProject, onNewTerminal };
+    let tree = renderRail(props);
+    const actions = findNode(tree, (node) => node.props?.className === "mc-rail-actions");
+    const buttons = findNodes(actions, (node) => node.type === "button").map(textOf);
+    expect(buttons[0]).toBe("+ New terminal");
+    expect(findNode(tree, (node) => node.type === NewTerminalDialog)).toBeUndefined();
+
+    findNode(tree, (node) => node.props?.["data-testid"] === "mc-new-terminal").props.onClick();
+    tree = rerenderRail(props);
+    const dialog = findNode(tree, (node) => node.type === NewTerminalDialog);
+    expect(dialog.props.project).toBe(fleetProject);
+    expect(dialog.props.onOpen).toBe(onNewTerminal);
+
+    dialog.props.onClose();
+    tree = rerenderRail(props);
+    expect(findNode(tree, (node) => node.type === NewTerminalDialog)).toBeUndefined();
+  });
+
+  it("offers + New terminal on a project that has no registered folders of its own", () => {
+    const tree = renderRail({
+      fleetProject: { ...fleetProject, workers: [], seat_eligibility: [] },
+      onNewTerminal: vi.fn(),
+    });
+    expect(findNode(tree, (node) => node.props?.["data-testid"] === "mc-new-terminal")).toBeTruthy();
+  });
+
   it("Arrange grid calls tidy", () => {
     const onTidy = vi.fn();
     const tidyTree = renderRail({
@@ -186,8 +215,7 @@ describe("McRail workflow-first order", () => {
       renderRail({ rows: [] }),
       (node) => node.props?.["data-testid"] === "mc-rail-empty",
     );
-    expect(textOf(empty)).toMatch(/Add worker/);
-    expect(textOf(empty)).toMatch(/launch/i);
+    expect(textOf(empty)).toBe("No open terminals. Use + New terminal to open one.");
 
     const noWorkers = renderRail({
       fleetProject: { ...fleetProject, workers: [], seat_eligibility: [] },

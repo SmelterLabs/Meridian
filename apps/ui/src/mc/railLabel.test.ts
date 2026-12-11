@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { runWord } from "./railLabel";
 import { setLiveHarnessModels } from "./modelDisplayName";
 import {
@@ -869,4 +869,33 @@ describe("seatDisplay · eight provider shapes (86akm8td9)", () => {
       }
     },
   );
+});
+
+describe("a New terminal tile's title", () => {
+  it("names the project folder, and the task when the terminal is in a task's copy", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+    });
+    try {
+      const { rememberTerminalPlace } = await import("./terminalPlaces");
+      const copy = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
+      expect(terminalTabTitle({ harness: "codex", folder: "C:\\Projects\\Atlas", model: "gpt-6.2-sol" }))
+        .toBe("Codex GPT-6.2 Sol · Atlas");
+      expect(terminalTabTitle({ harness: "codex", folder: copy, model: "gpt-6.2-sol" }))
+        .toBe("Codex GPT-6.2 Sol · fix-the-login-a1b2c3d4");
+      rememberTerminalPlace(copy, { projectFolder: "C:\\Projects\\Atlas", label: "Fix the login" });
+      expect(terminalTabTitle({ harness: "codex", folder: copy, model: "gpt-6.2-sol" }))
+        .toBe("Codex GPT-6.2 Sol · Fix the login");
+      expect(terminalTabTitleParts({ harness: "cmd", folder: copy }))
+        .toEqual({ harness: "Shell", worktree: "Fix the login", account: "" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("calls the plain shell Shell", () => {
+    expect(terminalTabTitle({ harness: "cmd", folder: "C:\\Projects\\Atlas" })).toBe("Shell · Atlas");
+  });
 });

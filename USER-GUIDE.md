@@ -4,7 +4,7 @@ Meridian is your coding cockpit. It runs in your browser as a grid of terminal t
 
 Cheaper models run in the worker tiles inside Meridian to do the coding.
 
-**Settings.** The gear at the right of the title bar opens one window for everything you set up rather than use all day: **Projects** (every project and its workers), **Accounts**, **Workers** (the Fast switches), **Appearance**, **Updates** and **Diagnostics**. Escape or the close button shuts it. Meridian's version and the build codes of its parts are at the foot of its section list (see "Updating Meridian").
+**Settings.** The gear at the right of the title bar opens one window for everything you set up rather than use all day: **Projects** (every project and its workers), **Accounts**, **Appearance**, **Updates** and **Diagnostics**. Escape or the close button shuts it. Meridian's version and the build codes of its parts are at the foot of its section list (see "Updating Meridian").
 
 **Look and feel.** **Settings → Appearance** offers three looks: **Celestial Light** (warm and light) and **Dusk Glass** (calm indigo dark) share one sleek shape: rounded tile cards, almost no lines, frosted menus. **Night Circuit** is the neon dark look with its boxed panels. The choice is remembered per browser.
 
@@ -29,6 +29,25 @@ http://localhost:8740
 ```
 
 This opens the Meridian cockpit with the navigation rail on the left and terminal tiles on the right.
+
+---
+
+## Opening a Terminal
+
+**+ New terminal**, at the top of the buttons under the project list on the Terminals screen, opens a terminal tile for the project selected in the rail.
+
+1. **Where:** the project's own folder, or one of its open tasks. A task opens in that task's own copy of the project, so what you run there sees the task's changes and nothing else does. Drafts, merged tasks and tasks you have checked off are not listed.
+2. **Run:** Claude Code, Codex, OpenCode, Grok, Antigravity, Muse, or **Shell** for a plain command prompt.
+3. **Model:** the models that CLI offers, starting on its default. Muse runs the model its subscription is set to, and a shell has none.
+4. **Account:** for Claude Code and Codex, which of your accounts the terminal signs in with. It starts on the primary account from **Settings → Accounts**.
+5. **Fast:** for Claude Code and Codex, a switch for the paid fast lane (Claude Fast costs 2× and Codex Fast 2.5× the usual rate). It stays as you set it for the next terminal of that CLI. This is the only place the switch lives.
+6. Click **Open terminal**.
+
+The tile appears in the grid, titled with what it runs and where: `Claude · Opus · Meridian · Work`, or the task's title when it is in a task. It is an ordinary tile: **Arrange grid**, the themes, **Take over**, **↻ Restart** and **✕ Close** all work, and Restart keeps the model and account you picked. Opening a terminal creates no folder and no branch, and you can open more than one in the same place.
+
+Claude Code and Antigravity ask once whether you trust a folder they have not run in before; answer in the tile. OpenCode opens with Meridian's model providers (the local model server included) unless the folder has its own `opencode.json`.
+
+A terminal opened in a task is remembered by the browser you opened it in. Reload the page in another browser and that tile shows under Home Base, titled with the task copy's folder name.
 
 ---
 

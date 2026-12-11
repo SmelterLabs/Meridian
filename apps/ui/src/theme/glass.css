@@ -1217,6 +1217,7 @@
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field input,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field select,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-terminal-field select,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-field select {
   border-color: var(--panel-border);
   border-radius: 8px;
