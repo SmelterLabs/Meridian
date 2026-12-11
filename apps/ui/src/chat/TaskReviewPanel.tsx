@@ -13,6 +13,7 @@ import type {
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
 import { requestBridge } from "../transport/http";
+import { LiveStream, bridgeRefusal } from "../transport/liveStream";
 import { getModelFleet } from "../transport/modelFleet";
 import {
   DEFAULT_UI_VERIFY_MODE,
@@ -814,10 +815,12 @@ export function applyReviewStreamEvent(
   }
 }
 
+/** `beat` is called for every chunk read, with `true` when it held one of the Bridge's keep-alive lines. */
 async function consumeReviewStream(
   url: string,
   signal: AbortSignal,
   onEvent: (event: TaskReviewStreamEvent) => void,
+  beat: (keepAlive: boolean) => void = () => {},
 ): Promise<void> {
   const response = await requestBridge(url, {
     signal,
@@ -836,6 +839,7 @@ async function consumeReviewStream(
       tail += decoder.decode(value, { stream: !done });
       const lines = tail.split("\n");
       tail = done ? "" : lines.pop()!;
+      if (!done) beat(lines.some((line) => !line.trim()));
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed) continue;
@@ -999,7 +1003,15 @@ export function TaskReviewPanel({
         setLoading(false);
       });
 
-    void consumeReviewStream(taskReviewStreamUrl(project, session), signal, (event) => {
+    // The stream reopens by itself after a drop and when the person returns to the page (`LiveStream`), and
+    // every open starts with a snapshot, so a review that moved on while a phone had the app in the
+    // background is current again without a refresh.
+    const url = taskReviewStreamUrl(project, session);
+    const stream = new LiveStream({
+      open: (attempt, beat) => consumeReviewStream(url, attempt, onStreamEvent, beat),
+      onDrop: (failure) => !bridgeRefusal(failure),
+    });
+    function onStreamEvent(event: TaskReviewStreamEvent) {
       if (signal.aborted) return;
       if (event.type === "error") {
         setStreamError(event.message || "Review stream error.");
@@ -1016,11 +1028,13 @@ export function TaskReviewPanel({
         setActionError(null);
       }
       setSnapshot((prev) => applyReviewStreamEvent(prev, event));
-    }).catch(() => {
-      // Ignore clean abort or disconnect; initial fetch already populated state.
-    });
+    }
+    stream.start();
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      stream.stop();
+    };
   }, [project, session]);
 
   // Report live summary updates back to TaskDetailsDrawer for the Review header badge and PR pill.

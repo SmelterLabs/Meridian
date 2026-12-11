@@ -4,6 +4,7 @@ import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
 import { normPath } from "../mc/projectModel";
 import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspaceStorage";
+import { DraftStore } from "./draftStore";
 import {
   ChatSessionError, MAIN_SESSION, closeChatSession, isProjectChatSession, isTaskReviewing,
   taskProgress, taskStatus,
@@ -35,8 +36,9 @@ export const TASK_COLLAPSED_KEY = "meridian.taskCollapsed";
 export const SESSION_POLL_MS = 4000;
 export const DETAILS_POLL_MS = 2500;
 export const MAX_CONFLICT_FILES = 6;
-/** Unsent text and attachments per task, so switching tasks does not lose a half-written message. */
-export const drafts = new Map<string, string>();
+/** Unsent text and attachments per task, so switching tasks does not lose a half-written message. The text
+ *  also survives a reload or a cold start (`DraftStore`); attachments live only as long as the page. */
+export const drafts = new DraftStore();
 export const draftFiles = new Map<string, File[]>();
 /** Per-draft key while a draft is being started; the sidebar row and the draft editor both read it. */
 export const draftStartBusyKey = (projectKey: string, sessionId: string) => `${projectKey}:${sessionId}:start`;
@@ -599,7 +601,7 @@ export function Header({
   title: string;
   subtitle?: string | undefined;
   tabs?: ReactNode;
-  connection?: "loading" | "connected" | "disconnected";
+  connection?: "loading" | "connected" | "reconnecting" | "disconnected";
   working?: boolean;
   merging?: boolean;
   mergingLabel?: string | undefined;
@@ -612,15 +614,19 @@ export function Header({
         {connection && (
           <span
             className="project-chat-conn-dot"
-            data-state={merging ? "merging" : working ? "working" : connection}
+            data-state={merging ? "merging" : connection === "reconnecting" ? connection : working ? "working" : connection}
             aria-hidden="true"
-            title={merging ? (mergingLabel ?? "Merging…") : working ? "Working" : connection === "connected" ? "Connected" : connection === "loading" ? "Connecting…" : "Disconnected"}
+            title={merging ? (mergingLabel ?? "Merging…") : connection === "reconnecting" ? "Reconnecting…" : working ? "Working" : connection === "connected" ? "Connected" : connection === "loading" ? "Connecting…" : "Disconnected"}
           />
         )}
         <div className="project-chat-header-names">
           <h2 title={title}>{title}</h2>
           {subtitle && <span className="project-chat-header-subtitle" title={subtitle}>{subtitle}</span>}
         </div>
+        {/* In the header so it moves nothing: the transcript and the composer stay exactly where they are. */}
+        {connection === "reconnecting" && (
+          <span className="project-chat-conn-label" role="status">Reconnecting…</span>
+        )}
         {tabs}
       </div>
       <div className="project-chat-header-actions">

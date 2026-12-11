@@ -10,8 +10,9 @@ import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconClose, IconFile, IconPaperclip, IconSend, IconStop,
   MAX_BYTES, MAX_FILES, extractPastedImages, formatBytes, readAttachments,
-  type RegisteredProject, type ShownImage,
+  drafts, type RegisteredProject, type ShownImage,
 } from "./chatShared";
+import { NEW_TASK_DRAFT_KEY } from "./draftStore";
 
 export function useImagePreviews(files: File[]): Map<File, string> {
   // Pasted and attached images preview from object URLs, released when the list changes or the composer unmounts.
@@ -133,7 +134,12 @@ export function DraftTaskComposer({ projects, projectKey, models, model, busy, e
   onSubmit: (text: string, attachments: ProjectChatAttachment[]) => void;
   onSaveDraft?: ((text: string) => void) | undefined;
 }) {
-  const [draft, setDraft] = useState("");
+  // Kept in the draft store, so a new task being written survives a reload or a cold start like any message.
+  const [draft, setDraft] = useState(() => drafts.get(NEW_TASK_DRAFT_KEY) ?? "");
+  useEffect(() => {
+    if (draft) drafts.set(NEW_TASK_DRAFT_KEY, draft);
+    else drafts.delete(NEW_TASK_DRAFT_KEY);
+  }, [draft]);
   const [files, setFiles] = useState<File[]>([]);
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);

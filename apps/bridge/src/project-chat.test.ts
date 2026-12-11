@@ -117,8 +117,11 @@ async function connect(project = "alpha") {
       buffer += decoder.decode(bytes.value, { stream: true });
     }
     const end = buffer.indexOf("\n");
-    const event = JSON.parse(buffer.slice(0, end + 1)) as ProjectChatEvent;
+    const line = buffer.slice(0, end);
     buffer = buffer.slice(end + 1);
+    // An empty line is the stream's keep-alive, not an event.
+    if (!line.trim()) return next();
+    const event = JSON.parse(line) as ProjectChatEvent;
     events.push(event);
     return event;
   }

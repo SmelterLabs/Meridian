@@ -14,6 +14,8 @@ import {
 } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
 import { requestBridge } from "../transport/http";
+import { onPageResume } from "../visibility";
+import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
 import { markTaskReviewSentBack } from "../transport/review";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
@@ -150,7 +152,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [selected, setSelected] = useState<{ projectKey: string; sessionId: string } | null>(() => readSavedTask());
   const [models, setModels] = useState<ProjectChatModel[]>([]);
   const [currentModel, setCurrentModel] = useState("");
-  const [draftProjectKey, setDraftProjectKey] = useState<string | null>(null);
+  // The New task composer comes back after a reload or a cold start only when something was written in it.
+  const [draftProjectKey, setDraftProjectKeyState] = useState<string | null>(
+    () => drafts.get(NEW_TASK_DRAFT_KEY) ? readNewTaskProject() : null,
+  );
+  const setDraftProjectKey = useCallback((key: string | null) => {
+    setDraftProjectKeyState(key);
+    writeNewTaskProject(key);
+  }, []);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [startingDrafts, setStartingDrafts] = useState<ReadonlySet<string>>(() => new Set());
@@ -187,6 +196,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setComposerInsert(null);
     setSelected({ projectKey, sessionId });
     setChatAttention((prev) => markProjectChatTabRead(prev, projectChatTabKey(projectKey, sessionId)));
+    // Saved on every selection: after a reload, or a cold start when a phone discarded the page, the app
+    // opens on this project and this task (`readSavedTask`), not on a start screen.
     try {
       localStorage.setItem(SELECTED_TASK_KEY, JSON.stringify({ projectKey, sessionId }));
       if (projectFolder) {
@@ -196,7 +207,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     } catch {
       // ignore storage errors
     }
-  }, []);
+  }, [setDraftProjectKey]);
 
   useEffect(() => {
     const onProjectsChanged = (event: Event) => {
@@ -295,8 +306,16 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     const controller = new AbortController();
     void refreshAll(projects, controller.signal);
     const timer = setInterval(() => void refreshAll(projects, controller.signal), SESSION_POLL_MS);
-    return () => { controller.abort(); clearInterval(timer); };
+    // Back on the page (a phone froze it in the background): the task list is refreshed now, not a poll later.
+    const offResume = onPageResume(() => void refreshAll(projects, controller.signal));
+    return () => { controller.abort(); clearInterval(timer); offResume(); };
   }, [projects, refreshAll]);
+
+  // A project list that failed to load (the network was not back yet) is asked for again on return.
+  useEffect(() => {
+    if (!projectsError) return;
+    return onPageResume(() => retry((n) => n + 1));
+  }, [projectsError]);
 
   // Pick an initial project/task once the registry loads if nothing valid is selected.
   useEffect(() => {
@@ -393,6 +412,23 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setModels(list);
     setCurrentModel(chosenModel);
   }, []);
+
+  // The model list arrives on a conversation's stream. A New task composer restored on a cold start is on screen
+  // before any conversation has opened, so it reads that project's chat just long enough to learn the models;
+  // without them it could neither start nor save what was written.
+  const needsModels = draftProjectKey !== null && models.length === 0;
+  useEffect(() => {
+    if (!needsModels || !draftProjectKey) return;
+    const session = new ChatSession(draftProjectKey, () => true);
+    const unsubscribe = session.subscribe(() => {
+      const state = session.getState();
+      if (!state.models.length) return;
+      onModels(state.models, state.model);
+      session.close();
+    });
+    session.connect();
+    return () => { unsubscribe(); session.close(); };
+  }, [needsModels, draftProjectKey, onModels]);
 
   const onTitle = useCallback((nextTitle: string) => {
     if (!activeProject || activeSessionId === MAIN_SESSION) return;
@@ -507,6 +543,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         if (!rows || rows.some((r) => r.id === created.id)) return prev;
         return { ...prev, [targetProjectKey]: [rows[0]!, created, ...rows.slice(1)] };
       });
+      drafts.delete(NEW_TASK_DRAFT_KEY);
       setDraftProjectKey(null);
       setModel("");
       selectTask(targetProjectKey, created.id, proj?.folder);
@@ -975,7 +1012,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           error={error}
           onChangeProject={(key) => setDraftProjectKey(key)}
           onSelectModel={setModel}
-          onCancel={() => { setDraftProjectKey(null); setError(null); }}
+          onCancel={() => { drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
           onSubmit={(text, attachments) => void submitDraftTask(text, attachments)}
           onSaveDraft={(text) => void saveNewDraftTask(text)}
         />
@@ -1185,7 +1222,8 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
     const controller = new AbortController();
     void refresh(controller.signal);
     const timer = setInterval(() => void refresh(controller.signal), SESSION_POLL_MS);
-    return () => { controller.abort(); clearInterval(timer); };
+    const offResume = onPageResume(() => void refresh(controller.signal));
+    return () => { controller.abort(); clearInterval(timer); offResume(); };
   }, [refresh]);
 
   const select = useCallback((id: string) => {
@@ -2038,6 +2076,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </button>
         )}
         {state.turnNotice && <div className="project-chat-status" role="status">{state.turnNotice}</div>}
+        {/* A dropped stream reopens by itself (the header says Reconnecting…); this bar is for when that has
+            not worked for a while, or the Bridge refused the chat and said why. */}
         {(state.connection === "disconnected" || state.error) && (
           <div className="project-chat-status project-chat-status-error" role="alert">
             <span>{state.connection === "disconnected" ? (state.error ?? "Chat disconnected. Reconnect to check the conversation.") : state.error}</span>

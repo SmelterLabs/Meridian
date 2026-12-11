@@ -18,6 +18,7 @@ import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
+import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
@@ -1415,6 +1416,7 @@ export class ProjectChat {
       }
     });
     state.streams.add(res);
+    keepStreamAlive(res);
     // The catalog is the real one: the page takes the models it offers for a new task from the open chat.
     const passive = merged ?? draft;
     const models = passive ? await this.buildModels() : [];

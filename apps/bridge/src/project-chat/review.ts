@@ -35,6 +35,7 @@ import {
 } from "../review-settings.js";
 import { commentPullRequest, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
+import { keepStreamAlive } from "./stream-heartbeat.js";
 import {
   createChatDriver,
   defaultSpawnCli,
@@ -2442,6 +2443,7 @@ export class TaskReviewRunner {
       if (set && set.size === 0) this.streams.delete(key);
     });
     set.add(res);
+    keepStreamAlive(res);
     const initial: TaskReviewStreamEvent = { type: "snapshot", snapshot: snap };
     res.write(JSON.stringify(initial) + "\n");
   }

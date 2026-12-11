@@ -1,6 +1,7 @@
 import { MERIDIAN_CHAT_MOUNT, resolveMeridianBasePath, meridianPath } from "../appPath";
 import { type Transport, HttpTransportError, TransportUnavailableError } from "./types";
 import { VIEWER_PROTOCOL_VERSION, getViewerId } from "../mc/viewerOwnership";
+import { onPageResume } from "../visibility";
 
 // ---------------------------------------------------------------------------
 // Config point — the ONE place base URLs are derived.
@@ -812,6 +813,20 @@ export class WsHub {
     };
   }
 
+  /**
+   * The person is back on the page: reopen a closed socket now. A phone or tablet cuts the socket while the
+   * app is in the background, and the backoff that was running then would otherwise be waited out (up to its
+   * cap) before the terminals come back.
+   */
+  wake(): void {
+    if (this.disposed || this.connecting || this.ws) return;
+    if (this.topics.size === 0 && this.outbound.length === 0) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.backoff = this.baseReconnectMs;
+    this.ensureOpen();
+  }
+
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer) return;
     // Only reconnect while something still cares about the stream.
@@ -1056,6 +1071,7 @@ export class HttpTransport implements Transport {
   private readonly wsCtor: WsCtor | undefined;
   private readonly endpoints: TransportEndpoints;
   private readonly hub: WsHub;
+  private readonly offResume: () => void;
   /** Explicit override from opts — when undefined the Bridge token is resolved lazily. */
   private readonly injectedToken: string | null | undefined;
 
@@ -1077,6 +1093,7 @@ export class HttpTransport implements Transport {
     this.endpoints = opts.endpoints ?? browserEndpoints();
 
     this.hub = new WsHub(() => this.wsUrlWithToken(), () => this.wsCtor, opts.reconnectMs ?? 1000);
+    this.offResume = onPageResume(() => this.hub.wake());
   }
 
   /** Token at CALL time: injected opts.token wins, else read storage. */
@@ -1199,6 +1216,7 @@ export class HttpTransport implements Transport {
 
   /** Tear down the shared WS + snapshot poller (tests / hot-reload). Not part of the Transport interface. */
   dispose(): void {
+    this.offResume();
     this.hub.dispose();
   }
 

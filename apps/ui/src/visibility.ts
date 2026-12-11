@@ -13,3 +13,40 @@ export function onVisibilityChange(cb: () => void): () => void {
   document.addEventListener("visibilitychange", handler);
   return () => document.removeEventListener("visibilitychange", handler);
 }
+
+/** `persisted`: the browser restored the page from its back/forward cache. `wasHidden`: the document has been
+ *  hidden since the last resume, so anything started before it may have been frozen or cut. */
+export type PageResume = { persisted: boolean; wasHidden: boolean };
+
+/**
+ * Calls back when a person is looking at the page again after it could have been suspended: the document
+ * became visible, the page was shown (including a back/forward-cache restore), or the network came back.
+ * A phone or tablet freezes a backgrounded page and drops its connections without telling it, so anything
+ * live (a stream, a socket, a poll) refreshes here instead of waiting out a timer that was frozen too.
+ * Never fires while the document is hidden: the network returning behind a hidden page waits for the person.
+ */
+export function onPageResume(cb: (resume: PageResume) => void): () => void {
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return () => {};
+  }
+  let wasHidden = !isDocumentVisible();
+  const fire = (persisted: boolean) => {
+    if (!isDocumentVisible()) {
+      wasHidden = true;
+      return;
+    }
+    const resume = { persisted, wasHidden };
+    wasHidden = false;
+    cb(resume);
+  };
+  const onChange = () => fire(false);
+  const onShow = (event: Event) => fire(Boolean((event as PageTransitionEvent).persisted));
+  const offVisibility = onVisibilityChange(onChange);
+  window.addEventListener("pageshow", onShow);
+  window.addEventListener("online", onChange);
+  return () => {
+    offVisibility();
+    window.removeEventListener("pageshow", onShow);
+    window.removeEventListener("online", onChange);
+  };
+}
