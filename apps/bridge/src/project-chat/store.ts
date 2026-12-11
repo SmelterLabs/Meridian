@@ -32,6 +32,9 @@ export interface PersistedSessionMeta {
   title?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** What the task list is ordered by: when this session's latest turn started or ended, and until its first
+   *  turn when it was created. Nothing that happens inside a turn writes it; `updatedAt` is the any-change stamp. */
+  lastTurnAt?: string;
   /** A task's worktree, its branch, the project checkout both belong to (`root`), and the commit it started from. */
   root?: string;
   folder?: string;
@@ -380,7 +383,7 @@ export class ProjectChatStore {
               };
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
-                "project", "session", "title", "createdAt", "updatedAt",
+                "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt",
                 "root", "folder", "branch", "base", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
               ] as const) {
                 const value = obj[field];

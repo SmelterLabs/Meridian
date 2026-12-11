@@ -106,8 +106,11 @@ function parseTimestamp(iso: string | null | undefined): number {
   return Number.isFinite(ts) ? ts : 0;
 }
 
+/** What Recent ordering, the tiebreak of the other orderings and the Date buckets go by: when the session's
+ *  latest turn started or ended, which nothing inside a turn changes, so working rows hold their places.
+ *  A session saved before `lastTurnAt` existed falls back to `updatedAt`, then `createdAt`. */
 function recentTimestamp(row: ChatSessionSummary): number {
-  return parseTimestamp(row.updatedAt ?? row.createdAt);
+  return parseTimestamp(row.lastTurnAt ?? row.updatedAt ?? row.createdAt);
 }
 
 function statusSortRank(row: ChatSessionSummary, unread = false): number {
