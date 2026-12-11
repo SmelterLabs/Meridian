@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { onPageResume } from "../visibility";
 import { ChangedFilesList } from "./ChangedFilesList";
 import {
   fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
@@ -366,6 +367,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     const timer = setInterval(() => setPollTick((n) => n + 1), DETAILS_POLL_MS);
     return () => clearInterval(timer);
   }, [shouldPollStatus]);
+
+  // Back on the page: commits, the pull request and the branch state may all have moved while a phone had the
+  // app in the background, whether or not a turn is running now. A quiet refresh, like a poll.
+  useEffect(() => onPageResume(() => setPollTick((n) => n + 1)), []);
 
   useEffect(() => {
     const controller = new AbortController();

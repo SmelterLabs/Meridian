@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat";
+import { fakePage } from "../transport/liveStream.fixture";
 import {
   ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, createChatSession, isTaskMerged, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
@@ -389,11 +390,11 @@ describe("project chat browser session", () => {
     expect(session.getState().messages).toEqual(snapshot.messages);
     wire.event({ ...snapshot, messages: [] });
     await vi.waitFor(() => expect(session.getState().messages).toEqual([]));
+    // A stream that ends is reopened without anyone asking, and the Bridge sends the conversation again.
     wire.end();
-    await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
-    session.connect();
+    await vi.waitFor(() => expect(session.getState().connection).toBe("reconnecting"));
     replay.event({ ...snapshot, model: "nous:hermes", messages: [{ id: "r", role: "assistant", text: "Replay" }] });
-    await vi.waitFor(() => expect(session.getState().messages[0]?.text).toBe("Replay"));
+    await vi.waitFor(() => expect(session.getState().messages[0]?.text).toBe("Replay"), { timeout: 3000 });
     expect(session.getState().connection).toBe("connected");
     expect(fetch).toHaveBeenCalledTimes(4);
   });
@@ -416,6 +417,233 @@ describe("project chat browser session", () => {
       { id: "a1", role: "assistant", model: "claude:opus", text: "Hello" },
       { id: "sw1", role: "notice", status: "model", model: "codex:gpt", text: "Switched to Codex · GPT" },
     ]);
+  });
+});
+
+describe("keeping the chat connected", () => {
+  const offline = () => Promise.reject(new TypeError("Failed to fetch"));
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  /** Lets a stream's reads and a fetch's promise chain run; only timers and the clock are faked. */
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    await tick(0);
+  };
+  const keepAlive = new TextEncoder().encode("\n");
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }); });
+  afterEach(() => {
+    sessions.splice(0).forEach((session) => session.close());
+    vi.useRealTimers();
+  });
+
+  /** A chat that is connected and showing `snapshot`, on a page the test can hide and show. */
+  async function connected(...later: Array<() => Promise<Response>>) {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(wire.body));
+    for (const answer of later) fetch.mockImplementationOnce(answer);
+    fetch.mockImplementation(offline);
+    vi.stubGlobal("fetch", fetch);
+    const page = fakePage();
+    const session = new ChatSession("project-a", () => true, MAIN_SESSION, page.env);
+    sessions.push(session);
+    session.connect();
+    wire.event(snapshot);
+    await settle();
+    expect(session.getState().connection).toBe("connected");
+    return { wire, fetch, page, session, state: () => session.getState() };
+  }
+
+  it("reconnects by itself with capped backoff after a drop, keeping the transcript and never asking to recover", async () => {
+    const chat = await connected();
+    chat.wire.end();
+    await settle();
+    // Quiet: no bar, and the conversation stays exactly as it was.
+    expect(chat.state()).toMatchObject({ connection: "reconnecting", error: null, messages: snapshot.messages });
+    expect(chat.fetch).toHaveBeenCalledTimes(1);
+
+    // 0.5 s, 1 s, 2 s, 5 s, then every 10 s.
+    let calls = 1;
+    for (const wait of [500, 1_000, 2_000, 5_000, 10_000, 10_000]) {
+      await tick(wait - 1);
+      await settle();
+      expect(chat.fetch).toHaveBeenCalledTimes(calls);
+      await tick(1);
+      await settle();
+      expect(chat.fetch).toHaveBeenCalledTimes(++calls);
+    }
+    // The automatic reopen is the plain read. Restarting a failed CLI is the Reconnect button's alone.
+    for (const [url] of chat.fetch.mock.calls) expect(String(url)).not.toContain("recover");
+    expect(chat.state().messages).toEqual(snapshot.messages);
+  });
+
+  it("shows the disconnected bar only after about 15 seconds without a stream, and clears it when one opens", async () => {
+    const replay = stream();
+    const chat = await connected(offline, offline, offline, offline, offline, async () => new Response(replay.body));
+    chat.wire.end();
+    await settle();
+    await tick(14_900);
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "reconnecting", error: null });
+    await tick(100);
+    await settle();
+    // `disconnected` with no reason is the bar: "Chat disconnected. Reconnect to check the conversation."
+    expect(chat.state()).toMatchObject({ connection: "disconnected", error: null, messages: snapshot.messages });
+
+    // It keeps trying behind the bar: the next attempts are at 18.5 s and 28.5 s after the drop.
+    await tick(14_000);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(7);
+    replay.event({ ...snapshot, messages: [...snapshot.messages, { id: "late", role: "assistant", text: "Caught up" }] });
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "connected", error: null });
+    expect(chat.state().messages.at(-1)?.text).toBe("Caught up");
+  });
+
+  it("does not loop on a stream the Bridge refused with a reason, but keeps trying through a gateway error", async () => {
+    const reason = "Project chat is unavailable: Codex could not be started: spawn codex ENOENT";
+    const chat = await connected(
+      // A proxy in front of a Bridge that is restarting: not the Bridge speaking, so the network.
+      async () => new Response("Bad Gateway", { status: 502 }),
+      async () => Response.json({ error: reason }, { status: 503 }),
+    );
+    chat.wire.end();
+    await settle();
+    await tick(500);
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "reconnecting", error: null });
+    await tick(1_000);
+    await settle();
+    // The Bridge said why: the bar shows its sentence at once, with no quiet period.
+    expect(chat.state()).toMatchObject({ connection: "disconnected", error: reason });
+    expect(chat.fetch).toHaveBeenCalledTimes(3);
+    await tick(10 * 60_000);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(3);
+    expect(chat.state()).toMatchObject({ connection: "disconnected", error: reason, messages: snapshot.messages });
+  });
+
+  it.each(["show", "pageshow", "online"] as const)("reconnects at once on %s and starts the backoff over", async (comeBack) => {
+    const replay = stream();
+    const chat = await connected(offline, offline, offline, offline, async () => new Response(replay.body));
+    chat.wire.end();
+    await settle();
+    await tick(3_500);
+    await settle();
+    // Four failed reopens so far; the next would be five seconds away.
+    expect(chat.fetch).toHaveBeenCalledTimes(4);
+    chat.page[comeBack]();
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(5);
+    expect(chat.state().connection).toBe("reconnecting");
+    // That one failed too: the wait is back to half a second.
+    await tick(500);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(6);
+    replay.event(snapshot);
+    await settle();
+    expect(chat.state().connection).toBe("connected");
+  });
+
+  it("makes no attempt while the page is hidden, then catches up on return with no button pressed", async () => {
+    const replay = stream();
+    const chat = await connected(async () => new Response(replay.body));
+    chat.page.hide();
+    chat.wire.end();
+    await settle();
+    await tick(10 * 60_000);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(1);
+    // Nobody saw it, so the quiet period has not been spent: no bar is waiting for the person.
+    expect(chat.state().connection).toBe("reconnecting");
+
+    chat.page.show();
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(2);
+    expect(chat.state().connection).toBe("reconnecting");
+    // The turn ran on while the page was away; the Bridge sends the whole conversation.
+    replay.event({ ...snapshot, messages: [...snapshot.messages, { id: "answer", role: "assistant", text: "Done while you were away" }] });
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "connected", error: null, turnNotice: null });
+    expect(chat.state().messages.map((row) => row.text)).toEqual(["What does this project do?", "Done while you were away"]);
+  });
+
+  it("replaces a stream that looks open but went silent, when the page is seen again", async () => {
+    const replay = stream();
+    const chat = await connected(async () => new Response(replay.body));
+    chat.wire.bytes(keepAlive);
+    await settle();
+    // A keep-alive is not an event: nothing changes on screen.
+    expect(chat.state()).toMatchObject({ connection: "connected", messages: snapshot.messages });
+    chat.page.hide();
+    await tick(2 * 60_000);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(1);
+
+    chat.page.show();
+    await settle();
+    // The frozen stream never ended or failed; it is dropped and a new one opened.
+    expect(chat.fetch).toHaveBeenCalledTimes(2);
+    expect(chat.wire.cancel).toHaveBeenCalled();
+    expect(chat.state()).toMatchObject({ connection: "reconnecting", messages: snapshot.messages });
+    replay.event({ ...snapshot, turnId: "turn-9" });
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "connected", turnId: "turn-9" });
+  });
+
+  it("replaces a visible stream once the Bridge's keep-alives stop, and leaves a healthy one alone", async () => {
+    const replay = stream();
+    const chat = await connected(async () => new Response(replay.body));
+    for (let i = 0; i < 6; i++) {
+      chat.wire.bytes(keepAlive);
+      await settle();
+      await tick(5_000);
+    }
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(1);
+    expect(chat.state().connection).toBe("connected");
+    // The wifi-to-mobile handover: the connection is gone and nothing says so.
+    await tick(12_000);
+    await settle();
+    expect(chat.fetch).toHaveBeenCalledTimes(2);
+    replay.event(snapshot);
+    await settle();
+    expect(chat.state().connection).toBe("connected");
+  });
+
+  it("keeps what the CLI said about a failed turn across a quiet reconnect", async () => {
+    const replay = stream();
+    const chat = await connected(async () => new Response(replay.body));
+    const reason = "Could not complete the turn: You have hit your usage limit.";
+    chat.wire.event({ type: "turn", state: "running", turnId: "turn-1" });
+    chat.wire.event({ type: "error", message: reason });
+    chat.wire.event({ type: "turn", state: "failed", turnId: "turn-1" });
+    await settle();
+    expect(chat.state().error).toBe(reason);
+    chat.wire.end();
+    await settle();
+    await tick(500);
+    replay.event(snapshot);
+    await settle();
+    expect(chat.state()).toMatchObject({ connection: "connected", error: reason });
+  });
+
+  it("lets a command in flight finish when the stream is replaced under it", async () => {
+    const replay = stream();
+    let answer!: (response: Response) => void;
+    const chat = await connected(
+      () => new Promise<Response>((resolve) => { answer = resolve; }),
+      async () => new Response(replay.body),
+    );
+    const sent = chat.session.act({ route: "send", body: { text: "hello", attachments: [] } });
+    await settle();
+    chat.wire.end();
+    await settle();
+    await tick(500);
+    replay.event(snapshot);
+    await settle();
+    answer(Response.json({ ok: true }));
+    await expect(sent).resolves.toBe(true);
+    expect(chat.state()).toMatchObject({ connection: "connected", error: null, pending: null });
   });
 });
 

@@ -6,7 +6,9 @@ import type {
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
+import { isDocumentVisible } from "../visibility";
 import { requestBridge } from "../transport/http";
+import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
 
 /** The pre-sessions chat of each project, in the project folder itself. */
@@ -79,12 +81,23 @@ function saidByCli(error: string | null): error is string {
   return error === MID_TURN_REFUSED || Boolean(error?.startsWith("Could not complete the turn: "));
 }
 
+/** The stream answered, but not in the chat protocol: opening it again would get the same answer. */
+class InvalidChatStream extends Error {
+  constructor() { super("Invalid chat stream"); }
+}
+
+/** How long the chat reconnects quietly before it shows the "Chat disconnected" bar and its button. */
+export const RECONNECT_GRACE_MS = 15_000;
+
+/** `beat` is called for every chunk read, with `true` when it held one of the Bridge's keep-alive lines (an
+ *  empty line, which carries no event). */
 async function readChat(
   project: string,
   session: string,
   signal: AbortSignal,
   apply: (events: ProjectChatEvent[]) => void,
   recover = false,
+  beat: (keepAlive: boolean) => void = () => {},
 ): Promise<void> {
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session });
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
@@ -107,13 +120,19 @@ async function readChat(
       tail += decoder.decode(value, { stream: !done });
       const lines = tail.split("\n");
       tail = done ? "" : lines.pop()!;
+      if (!done) beat(lines.some((line) => !line.trim()));
       const events: ProjectChatEvent[] = [];
       try {
         for (const line of lines) {
           if (!line.trim()) continue;
-          const event: unknown = JSON.parse(line);
+          let event: unknown;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            throw new InvalidChatStream();
+          }
           if (!isChatEvent(event) || (!hasSnapshot && event.type !== "snapshot")) {
-            throw new Error("Invalid chat stream");
+            throw new InvalidChatStream();
           }
           hasSnapshot = true;
           const previous = events.at(-1);
@@ -155,7 +174,8 @@ const actionError = {
 
 type Pending = { route: "send" | "new" | "model" };
 const initialState = {
-  connection: "loading" as "loading" | "connected" | "disconnected",
+  // `reconnecting`: the stream dropped and is being reopened; the transcript stays as it was.
+  connection: "loading" as "loading" | "connected" | "reconnecting" | "disconnected",
   messages: [] as ProjectChatMessage[],
   models: [] as ProjectChatModel[],
   model: "",
@@ -171,18 +191,49 @@ const initialState = {
   turnNotice: null as string | null,
 };
 
-/** One mounted project's browser connection. The Bridge owns the conversation and turn. */
+/**
+ * One mounted project's browser connection. The Bridge owns the conversation and turn, and every stream it
+ * opens starts with the whole conversation, so the stream reopens by itself whenever it drops (`LiveStream`:
+ * a phone or tablet cuts it each time the app is backgrounded). The "Chat disconnected" bar appears only when
+ * that has not worked for `RECONNECT_GRACE_MS`, or at once when the Bridge refused the stream and said why.
+ */
 export class ChatSession {
   private state = initialState;
   private listeners = new Set<() => void>();
-  private connection?: AbortController;
+  /** Open from `connect()` until `close()`: commands sent on it outlive any one stream. */
+  private lifetime?: AbortController;
   private cancelAttempt?: object;
+  private readonly stream: LiveStream;
+  /** The next stream opened is the Reconnect button's: it asks the Bridge to restart a failed CLI. */
+  private recoverNext = false;
+  /** A conversation is on screen, so a reopen is shown as `reconnecting`, not as a first load. */
+  private hasSnapshot = false;
+  private graceTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly project: string,
     private readonly isSelected: () => boolean,
     private readonly session: string = MAIN_SESSION,
-  ) {}
+    private readonly env?: LiveStreamEnv,
+  ) {
+    this.stream = new LiveStream({
+      open: (signal, beat) => {
+        const recover = this.recoverNext;
+        this.recoverNext = false;
+        return readChat(this.project, this.session, signal, (events) => {
+          if (signal.aborted || !this.isSelected()) return;
+          let state = this.state;
+          for (const event of events) {
+            const patch = this.apply(event, state);
+            if (patch) state = { ...state, ...patch };
+          }
+          if (state !== this.state) this.publish(state);
+        }, recover, beat);
+      },
+      onDrop: (failure) => this.dropped(failure),
+      onAttempt: (kind) => this.reopening(kind),
+    }, env);
+  }
 
   getState = () => this.state;
   subscribe = (listener: () => void) => {
@@ -201,52 +252,95 @@ export class ChatSession {
 
   connect = () => this.open(false);
 
-  /** The Reconnect button: reopens the stream and has the Bridge restart the CLI of a chat whose last turn failed. */
+  /** The Reconnect button: reopens the stream and has the Bridge restart the CLI of a chat whose last turn failed.
+   *  Only a person asks for that; the automatic reopens never do. */
   reconnect = () => this.open(true);
 
   private open(recover: boolean) {
     this.close();
     if (!this.isSelected()) return;
-    const connection = this.connection = new AbortController();
+    this.lifetime = new AbortController();
+    this.recoverNext = recover;
+    this.hasSnapshot = false;
     this.update({ connection: "loading", pending: null, pendingPermission: null, error: null });
-    const disconnect = (failure?: unknown) => {
-      if (!connection.signal.aborted && this.isSelected()) {
-        // A stream the Bridge refused to open says why (the CLI could not be started, say): keep its sentence.
-        // A stream that simply ended has no reason: an older error would read as if it were one.
-        const said = failure instanceof HttpTransportError && (failure.status ?? 0) >= 400 ? failure.message.trim() : "";
-        this.update({ connection: "disconnected", error: said || null });
-      }
-    };
-    void readChat(this.project, this.session, connection.signal, (events) => {
-      if (connection.signal.aborted || !this.isSelected()) return;
-      let state = this.state;
-      for (const event of events) {
-        const patch = this.apply(event, state);
-        if (patch) state = { ...state, ...patch };
-      }
-      if (state !== this.state) this.publish(state);
-    }, recover).then(() => disconnect(), disconnect);
+    this.stream.start();
   }
 
   close = () => {
-    this.connection?.abort();
-    this.connection = undefined;
+    this.stream.stop();
+    this.clearGrace();
+    this.lifetime?.abort();
+    this.lifetime = undefined;
     this.cancelAttempt = undefined;
   };
 
+  private clearGrace() {
+    if (this.graceTimer !== undefined) clearTimeout(this.graceTimer);
+    this.graceTimer = undefined;
+  }
+
+  /** Starts the quiet period, if it is not already running: when it ends with no stream, the bar appears. */
+  private armGrace() {
+    if (this.graceTimer !== undefined) return;
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = undefined;
+      // Nobody is looking and nothing is being retried: the return to the page starts a new quiet period.
+      if (!(this.env?.isVisible ?? isDocumentVisible)()) return;
+      const { connection } = this.state;
+      // No reason is known. An older error would read as if it were one.
+      if (connection === "loading" || connection === "reconnecting") this.update({ connection: "disconnected", error: null });
+    }, RECONNECT_GRACE_MS);
+  }
+
+  /** A stream ended or failed without being closed on purpose. True keeps the timed reopens going. */
+  private dropped(failure: unknown): boolean {
+    if (!this.isSelected()) return false;
+    // A stream the Bridge refused to open says why (the CLI could not be started, say): show its sentence and
+    // stop, because asking again gets the same answer.
+    const said = bridgeRefusal(failure);
+    if (said || failure instanceof InvalidChatStream) {
+      this.clearGrace();
+      this.update({ connection: "disconnected", error: said || null });
+      return false;
+    }
+    // Anything else is the network: the connection was cut, or the Bridge is not answering yet.
+    if (this.state.connection !== "disconnected") {
+      this.update({ connection: this.hasSnapshot ? "reconnecting" : "loading" });
+      this.armGrace();
+    }
+    return true;
+  }
+
+  private reopening(kind: LiveStreamAttempt) {
+    if (kind === "start" || kind === "retry") return;
+    // The person is back on the page, or the open stream went silent: a fresh quiet period for this attempt.
+    this.clearGrace();
+    const refused = this.state.connection === "disconnected";
+    this.update({ connection: this.hasSnapshot ? "reconnecting" : "loading", ...(refused ? { error: null } : {}) });
+    this.armGrace();
+  }
+
   private apply(event: ProjectChatEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
     switch (event.type) {
-      case "snapshot":
+      case "snapshot": {
         this.cancelAttempt = undefined;
+        this.clearGrace();
+        this.hasSnapshot = true;
+        // A quiet reopen replaces the conversation with the same conversation, caught up.
+        const quiet = state.connection === "reconnecting";
         return {
           connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
           models: event.models, model: event.model, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
-          pending: null, error: null,
-          turnNotice: state.connection === "loading" && state.turnId !== null && event.turnId === null
-            ? "Chat disconnected during the previous turn. Check the conversation before continuing."
-            : null,
+          pending: null,
+          // What the CLI said about this turn is not in the snapshot: a quiet reopen must not wipe it.
+          error: quiet && event.turnId === state.turnId && saidByCli(state.error) ? state.error : null,
+          turnNotice: quiet ? (event.turnId === state.turnId ? state.turnNotice : null)
+            : state.connection !== "connected" && state.turnId !== null && event.turnId === null
+              ? "Chat disconnected during the previous turn. Check the conversation before continuing."
+              : null,
         };
+      }
       case "message": {
         const previous = state.messages.find((row) => row.id === event.message.id);
         const next = previous && event.mode === "append" ? appended(previous, event.message) : event.message;
@@ -316,7 +410,7 @@ export class ChatSession {
 
   /** Resolves false only when the current command failed and the caller may restore its draft. */
   async act(command: ChatCommand): Promise<boolean> {
-    const signal = this.connection?.signal;
+    const signal = this.lifetime?.signal;
     const state = this.state;
     if (!signal || signal.aborted || !this.isSelected() || state.connection !== "connected") return false;
 

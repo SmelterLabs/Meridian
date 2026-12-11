@@ -101,6 +101,8 @@ Meridian's web UI is a responsive **Progressive Web App (PWA)** — you can use 
 
 Because the phone/tablet app loads straight from your computer's Bridge, it **updates automatically** every time you update Meridian on your computer.
 
+**It picks up where you left off.** Switch to another app and come back, and the chat reconnects by itself and catches up on everything that happened while you were away — the work keeps running on your computer the whole time. If your phone closed Meridian in the background, it reopens on the same project and task, with the message you were typing still in the box.
+
 ---
 
 ## Staying Up to Date

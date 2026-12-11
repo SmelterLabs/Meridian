@@ -881,6 +881,39 @@ describe("WsHub — pty data cheap skip & backoff greed", () => {
     t.dispose();
   });
 
+  it("reopens a dropped socket at once when the person returns, instead of waiting out the backoff", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = makeTransport(makeFetch(() => jsonResponse({})), 100);
+      await t.subscribe("pty:data:1", vi.fn());
+      const hub = t.getHubForTesting();
+      // A phone cut the socket in the background and the reopens kept failing: the wait has grown.
+      for (let i = 0; i < 4; i++) {
+        FakeWebSocket.instances.at(-1)!.drop();
+        vi.advanceTimersByTime(hub.currentBackoff());
+      }
+      FakeWebSocket.instances.at(-1)!.drop();
+      expect(hub.currentBackoff()).toBeGreaterThan(1_000);
+      const before = FakeWebSocket.instances.length;
+
+      hub.wake();
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+      expect(hub.currentBackoff()).toBe(100);
+      // The timer that was waiting is gone: it does not open a second socket later.
+      vi.advanceTimersByTime(60_000);
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+
+      // Nothing to do for a socket that is connecting or open.
+      hub.wake();
+      FakeWebSocket.instances.at(-1)!.open();
+      hub.wake();
+      expect(FakeWebSocket.instances).toHaveLength(before + 1);
+      t.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("only resets backoff after socket stays open BACKOFF_STABLE_MS", async () => {
     vi.useFakeTimers();
     try {

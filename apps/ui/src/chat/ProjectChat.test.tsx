@@ -10,6 +10,7 @@ import { getTransport } from "../transport";
 import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { ProjectChat } from "./ProjectChat";
 import type { ChatSession } from "./chatClient";
+import { drafts } from "./chatShared";
 
 const fixture = vi.hoisted(() => ({
   mounted: false,
@@ -257,6 +258,12 @@ async function mountChat() {
       }
     }),
     resize: () => act(() => { resizeCallback?.(); }),
+    /** The connection is cut: the stream ends, and every later request fails like a dead network. */
+    drop: () => act(async () => {
+      writer.close();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }),
+    wait: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
     frames,
     region: () => container.find((node) => node.attributes.get("aria-label") === "Conversation")!,
     active: () => container.find((node) => node.attributes.get("data-streaming") === "true"),
@@ -1015,9 +1022,9 @@ async function mountMainWorkspace(opts: {
     if (url.includes("/project-chat/review/stream") && opts.reviewSnapshot) {
       const line = JSON.stringify({ type: "snapshot", snapshot: opts.reviewSnapshot }) + "\n";
       const reviewStream = new ReadableStream<Uint8Array>({
+        // Left open, like the Bridge's: a stream that ends is reopened by the page.
         start(controller) {
           controller.enqueue(new TextEncoder().encode(line));
-          controller.close();
         },
       });
       return new Response(reviewStream, { headers: { "Content-Type": "application/x-ndjson" } });
@@ -3336,7 +3343,7 @@ it("syncs Review tab running state to the sidebar immediately without overriding
   expect(findTaskRow()?.attributes.get("data-status")).toBe("reviewing");
   expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Reviewing… · 2 commits");
 
-  // Even while the Review tab stays open with its ended-stream 'running' snapshot, a subsequent
+  // Even while the Review tab stays open with its stream's 'running' snapshot, a subsequent
   // 4 s session poll reporting the review completed clears 'Reviewing…' and stays authoritative.
   chat.setSessions([
     {
@@ -3880,4 +3887,100 @@ it("disables the Merged check-mark button while in flight, ignores rapid double-
   expect(chat.find(byClass("project-chat-sessions-error"))?.textContent).toContain("Disk write failed");
   // Button is re-enabled after the bulk request finishes.
   expect(mergedSection?.find(byLabel("Mark all merged tasks done"))?.attributes.get("disabled")).toBeUndefined();
+});
+
+it("reconnects quietly: the transcript and the message being typed stay, and the bar waits about 15 seconds", async () => {
+  const chat = await mountChat();
+  await chat.emit({ ...snapshot, turnId: null, messages: [{ id: "earlier", role: "assistant", text: "An earlier answer" }] });
+  const textarea = () => chat.find((node) => node.nodeName === "TEXTAREA") as unknown as { value?: string };
+  await chat.fire(textarea() as unknown as TestNode, "onChange", { target: { value: "half-written reply" } });
+  const bar = () => chat.find((node) => Boolean(node.attributes.get("class")?.includes("project-chat-status-error")));
+  const label = () => chat.find(byClass("project-chat-conn-label"));
+  expect(label()).toBeUndefined();
+
+  // The phone was switched to another app and the connection is gone.
+  await chat.drop();
+  expect(label()?.textContent).toBe("Reconnecting…");
+  expect(bar()).toBeUndefined();
+  expect(chat.text()).toContain("An earlier answer");
+  expect(chat.text()).not.toContain("Loading conversation");
+  expect(textarea().value).toBe("half-written reply");
+
+  // Still down after several tries: nothing louder yet.
+  await chat.wait(14_000);
+  expect(bar()).toBeUndefined();
+  expect(label()?.textContent).toBe("Reconnecting…");
+
+  // About 15 seconds in, the bar and its button appear. Nothing typed or read is lost.
+  await chat.wait(1_500);
+  expect(bar()?.textContent).toContain("Chat disconnected. Reconnect to check the conversation.");
+  expect(bar()?.find((node) => node.nodeName === "BUTTON")?.textContent).toBe("Reconnect");
+  expect(label()).toBeUndefined();
+  expect(chat.text()).toContain("An earlier answer");
+  expect(textarea().value).toBe("half-written reply");
+  drafts.clear();
+});
+
+it("reopens on the project, the task and the unsent message that a discarded page left behind", async () => {
+  const projects = [
+    { key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" },
+    { key: "project-b", name: "Beta", folder: "C:/Projects/Beta" },
+  ];
+  const task = {
+    id: "t-keep", title: "Keep chat connected", model: "codex:gpt", provider: "codex", kind: "task",
+    branch: "task/keep-1", folder: "C:/Tasks/project-b/keep-1", running: false, commits: 0, pr: null, landed: false,
+    createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:01:00.000Z",
+  };
+  const tasksByProject = { "project-b": [task] };
+  drafts.clear();
+
+  const before = await mountMainWorkspace({ projects, tasksByProject });
+  const row = (page: typeof before) => page.find((node) =>
+    node.attributes.get("class") === "project-chat-session" && node.textContent.includes("Keep chat connected"));
+  await before.click(row(before)!);
+  await before.changeTextarea("half-written reply");
+  // Typing pauses; the draft is written. Then the phone discards the page: nothing in memory survives.
+  await before.tickPoll();
+  const left = Object.fromEntries(before.storage);
+  expect(JSON.parse(left["meridian.selectedTask"]!)).toEqual({ projectKey: "project-b", sessionId: "t-keep" });
+  act(() => root?.unmount());
+  root = undefined;
+  drafts.reload();
+
+  const after = await mountMainWorkspace({ projects, tasksByProject, initialStorage: left });
+  // Not the first project's chat, and not an empty composer.
+  expect(after.find((node) => node.nodeName === "H2" && node.textContent === "Keep chat connected")).toBeDefined();
+  expect(row(after)?.attributes.get("aria-current")).toBe("true");
+  expect((after.find((node) => node.nodeName === "TEXTAREA") as unknown as { value?: string }).value).toBe("half-written reply");
+  expect(after.storage.get("meridian.activeWorkspace")).toBe("C:/Projects/Beta");
+  drafts.clear();
+});
+
+it("brings back a new task that was being written when the page was discarded", async () => {
+  const projects = [
+    { key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" },
+    { key: "project-b", name: "Beta", folder: "C:/Projects/Beta" },
+  ];
+  drafts.clear();
+  const before = await mountMainWorkspace({ projects });
+  await before.click(before.find(byLabel("New task in Beta"))!);
+  await before.changeTextarea("Add a dark mode toggle");
+  await before.tickPoll();
+  const left = Object.fromEntries(before.storage);
+  act(() => root?.unmount());
+  root = undefined;
+  drafts.reload();
+
+  const after = await mountMainWorkspace({ projects, initialStorage: left });
+  const prompt = after.find(byLabel("Task prompt")) as unknown as { value?: string } | undefined;
+  expect(prompt?.value).toBe("Add a dark mode toggle");
+  // On the project it was being written for, not the first one.
+  expect(after.find(byLabel("Task prompt"))?.attributes.get("placeholder")).toBe("What should this task do in Beta?");
+
+  // Cancel throws the text away, as it always did: the next New task starts empty.
+  await after.click(after.find((node) => node.nodeName === "BUTTON" && node.textContent === "Cancel")!);
+  expect(after.find(byLabel("Task prompt"))).toBeUndefined();
+  await after.click(after.find(byLabel("New task in Beta"))!);
+  expect((after.find(byLabel("Task prompt")) as unknown as { value?: string }).value).toBe("");
+  drafts.clear();
 });

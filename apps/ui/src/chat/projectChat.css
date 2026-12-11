@@ -311,7 +311,29 @@
   background: var(--warn);
   animation: project-chat-pulse 1.4s ease-in-out infinite;
 }
+.project-chat-conn-dot[data-state="reconnecting"] {
+  background: var(--warn);
+  animation: project-chat-pulse 1.4s ease-in-out infinite;
+}
 .project-chat-conn-dot[data-state="disconnected"] { background: var(--err); }
+
+/* A reopen usually takes a fraction of a second, so the word waits before it appears: returning to the app
+   shows nothing at all unless the reconnect is actually slow. */
+.project-chat-conn-label {
+  /* Gives way before the title's neighbours do: in a narrow pane it shortens, and the dot still says it. */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  animation: project-chat-conn-label-in 0.2s ease-out 0.6s both;
+}
+@keyframes project-chat-conn-label-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 .project-chat-header-actions {
   display: flex;
