@@ -5,7 +5,7 @@ import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
 import {
-  MAIN_SESSION, createChatSession, isProjectChatSession, isTaskDone, isTaskMerged, isTaskReviewing,
+  MAIN_SESSION, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskMerged, isTaskReviewing,
   renameChatSession, setChatSessionDone, taskProgress, taskStatus,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -495,9 +495,8 @@ export function ProjectSidebar({
         sortBy,
       ),
     );
-    const sortedVisibleCompleted = [...visibleCompleted].sort((a, b) =>
-      compareTasks({ proj, row: a, projectChatTabCount }, { proj, row: b, projectChatTabCount }, sortBy),
-    );
+    // Finished tasks go by when they finished, newest first: the selected ordering is for active tasks only.
+    const sortedVisibleCompleted = [...visibleCompleted].sort(compareFinishedTasks);
     const visiblePrimaryRows = visibleMain ? [visibleMain, ...sortedVisibleTasks] : sortedVisibleTasks;
     const hasFilterMatch = sidebarFilter === "all"
       ? true
@@ -545,7 +544,7 @@ export function ProjectSidebar({
       row,
       projectChatTabCount: entry.projectChatTabCount,
     })))
-    .sort((a, b) => compareTasks(a, b, sortBy));
+    .sort((a, b) => compareFinishedTasks(a.row, b.row));
 
   return (
       <nav className="project-chat-sessions" aria-label="All project tasks" style={{ width: sidebarWidth }}>
@@ -952,7 +951,7 @@ export function ProjectSidebar({
                 );
                 const mergedTasks = allVisibleActiveTasks.filter(({ row }) =>
                   !row.merging && !row.running && !isTaskReviewing(row) && !row.needsAttention && isTaskMerged(row),
-                );
+                ).sort((a, b) => compareFinishedTasks(a.row, b.row));
                 const needsYouTasks = allVisibleActiveTasks.filter(({ row, unread }) => {
                   if (row.merging || isTaskMerged(row)) return false;
                   if (row.needsAttention) return true;
@@ -1339,7 +1338,7 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
       ) : (() => {
         const visible = sidebarSessionRows(sessions);
         const active = visible.filter((row) => !isTaskDone(row));
-        const completed = visible.filter((row) => isTaskDone(row));
+        const completed = visible.filter((row) => isTaskDone(row)).sort(compareFinishedTasks);
         const renderRow = (row: ChatSessionSummary) => {
           const checked = isTaskDone(row);
           const chatAttentionSummary = row.id === MAIN_SESSION ? projectChatAttention : undefined;

@@ -463,7 +463,14 @@ it("updates a project's folder only by a fast-forward to the merge, on the merge
     let answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main" }), stderr: "" };
     const gh: GitRunner = async (args) => { asked.push(args); return answer; };
     expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "merged", base: "main" });
-    expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid"]);
+    expect(asked[0]).toEqual(["pr", "view", url, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt"]);
+    // GitHub's merge time rides along on a merged pull request, and only there.
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main", mergedAt: "2026-12-01T10:00:00Z" }), stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "merged", base: "main", mergedAt: "2026-12-01T10:00:00.000Z" });
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "MERGED", baseRefName: "main", mergedAt: "not a time" }), stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "merged", base: "main" });
+    answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergedAt: null }), stderr: "" };
+    expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main" });
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main" }), stderr: "" };
     expect(await pullRequestState(project, url, gh)).toEqual({ number: 7, url, state: "open", base: "main" });
     answer = { code: 0, stdout: JSON.stringify({ number: 7, url, state: "OPEN", baseRefName: "main", mergeable: "CONFLICTING" }), stderr: "" };

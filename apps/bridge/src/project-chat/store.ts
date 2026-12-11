@@ -57,6 +57,9 @@ export interface PersistedSessionMeta {
   landed?: boolean;
   /** Marked done by the person (moves into Completed/Done without deleting the copy or branch). */
   done?: boolean;
+  /** When the person marked the task done; removed when they un-mark it. The task's merge time
+   *  (`pr.mergedAt`), when it has one, is what the Done list goes by instead. */
+  doneAt?: string;
   /** Lightweight draft task saved in the sidebar with no worktree, branch, or CLI child yet. */
   draft?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when started. */
@@ -383,7 +386,7 @@ export class ProjectChatStore {
               };
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
-                "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt",
+                "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
                 "root", "folder", "branch", "base", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
               ] as const) {
                 const value = obj[field];
@@ -399,6 +402,7 @@ export class ProjectChatStore {
                 if (limitedString(pr.headSha, 128)) row.pr.headSha = pr.headSha;
                 if (pr.conflicted === true) row.pr.conflicted = true;
                 if (limitedString(pr.mergeError, 2048)) row.pr.mergeError = pr.mergeError;
+                if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
               }
               if (obj.landed === true) row.landed = true;
               if (typeof obj.done === "boolean") row.done = obj.done;
