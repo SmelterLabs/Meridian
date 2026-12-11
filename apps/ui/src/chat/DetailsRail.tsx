@@ -3,7 +3,12 @@ import type { ProjectChatModel } from "../../../../shared/contracts/project-chat
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { onPageResume } from "../visibility";
-import { ChangedFilesList } from "./ChangedFilesList";
+import {
+  CHANGED_FILES_EXPANDED_KEY,
+  COMMITS_EXPANDED_KEY,
+  DetailsDisclosureList,
+  UNCOMMITTED_EXPANDED_KEY,
+} from "./DetailsDisclosureList";
 import {
   fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
@@ -668,38 +673,49 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 </div>
               )}
 
-              <div className="project-chat-details-sub">
-                <h5>Commits ({status.task.commits.length})</h5>
-                {status.task.commits.length === 0 ? (
-                  <p className="project-chat-details-muted">{isMerged ? "Merged." : "No commits yet."}</p>
-                ) : (
-                  <ul className="project-chat-details-list">
-                    {status.task.commits.map((c) => (
-                      <li key={c.sha}>
-                        <span className="project-chat-details-sha">{c.sha}</span>
-                        <span className="project-chat-details-item-text" title={c.subject}>{c.subject}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              <ChangedFilesList
+              <DetailsDisclosureList
                 taskId={status.task.id}
-                files={status.task.changedFiles}
-                emptyText={isMerged ? "—" : "None yet."}
-              />
+                storageKey={COMMITS_EXPANDED_KEY}
+                title="Commits"
+                count={status.task.commits.length}
+                emptyText={isMerged ? "Merged." : "No commits yet."}
+                testId="commits"
+              >
+                {status.task.commits.map((c) => (
+                  <li key={c.sha}>
+                    <span className="project-chat-details-sha">{c.sha}</span>
+                    <span className="project-chat-details-item-text" title={c.subject}>{c.subject}</span>
+                  </li>
+                ))}
+              </DetailsDisclosureList>
 
-              {status.task.uncommitted.length > 0 && (
-                <div className="project-chat-details-sub">
-                  <h5>Uncommitted in copy ({status.task.uncommitted.length})</h5>
-                  <ul className="project-chat-details-list">
-                    {status.task.uncommitted.map((line, idx) => (
-                      <li key={idx}><span className="project-chat-details-item-text" title={line}>{line}</span></li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <DetailsDisclosureList
+                taskId={status.task.id}
+                storageKey={CHANGED_FILES_EXPANDED_KEY}
+                title="Changed files"
+                count={status.task.changedFiles.length}
+                emptyText={isMerged ? "—" : "None yet."}
+                testId="changed-files"
+              >
+                {status.task.changedFiles.map((f, idx) => (
+                  <li key={`${f.path}-${idx}`}>
+                    <span className="project-chat-details-file-st" data-st={f.status}>{f.status}</span>
+                    <span className="project-chat-details-item-text" title={f.path}>{f.path}</span>
+                  </li>
+                ))}
+              </DetailsDisclosureList>
+
+              <DetailsDisclosureList
+                taskId={status.task.id}
+                storageKey={UNCOMMITTED_EXPANDED_KEY}
+                title="Uncommitted in copy"
+                count={status.task.uncommitted.length}
+                testId="uncommitted"
+              >
+                {status.task.uncommitted.map((line, idx) => (
+                  <li key={idx}><span className="project-chat-details-item-text" title={line}>{line}</span></li>
+                ))}
+              </DetailsDisclosureList>
             </>
           ) : loading ? (
             <p className="project-chat-details-muted" role="status">Loading…</p>

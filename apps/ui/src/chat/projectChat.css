@@ -3745,12 +3745,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--text-dim);
 }
 
-/* A sub-heading that folds its list. The negative margin cancels the padding, so the heading keeps the
+/* A sub-heading that folds its list. The whole row is the button, so it is the click target and shows the
+   hover and focus state edge to edge. The negative margin cancels the padding, so the heading keeps the
    height and left edge of the plain h5 beside it and nothing shifts when the list opens or closes. */
 .project-chat-details-disclosure {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  box-sizing: border-box;
+  width: calc(100% + 8px);
   margin: -2px -4px;
   padding: 2px 4px;
   border: 0;
@@ -3762,7 +3765,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   cursor: pointer;
 }
 
-.project-chat-details-disclosure:hover {
+.project-chat-details-disclosure:hover,
+.project-chat-details-disclosure:focus-visible {
   background: var(--control-hover);
   color: var(--ink);
 }
@@ -3772,8 +3776,11 @@ a.project-chat-pill-btn { text-decoration: none; }
   outline-offset: 1px;
 }
 
+/* The chevron is drawn in the strongest text colour, not the heading's dim one, so it reads as a control
+   at rest in every theme: pointing right when the list is folded, down when it is open. */
 .project-chat-details-disclosure > svg {
   flex: 0 0 auto;
+  color: var(--ink);
   transition: transform 0.12s ease;
 }
 
