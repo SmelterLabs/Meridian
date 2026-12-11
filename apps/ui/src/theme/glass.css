@@ -717,16 +717,6 @@
   box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-organize-field {
-  border-color: var(--line);
-  background: var(--glass);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-organize-field:focus-within {
-  border-color: var(--chrome-border);
-  background: var(--glass-hover);
-}
-
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-badge {
   border-color: var(--line);
   background: var(--glass);
