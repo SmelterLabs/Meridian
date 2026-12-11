@@ -6,7 +6,7 @@ import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskMerged, isTaskReviewing,
-  renameChatSession, setChatSessionDone, taskProgress, taskStatus,
+  renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
@@ -666,11 +666,7 @@ export function ProjectSidebar({
                   ].filter(Boolean).join(" · ")
                 : status.kind === "merging"
                   ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
-                  : status.kind === "pr" || status.kind === "done" || status.kind === "replied" || status.kind === "idle" || status.kind === "draft"
-                    ? status.label
-                    : progress
-                      ? `${status.label} · ${progress}`
-                      : status.label;
+                  : taskStatusText(status, progress);
               const displayTitle = opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
               const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
@@ -755,7 +751,7 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" data-kind={standKind}>{standText}</span>
+                            <span className="project-chat-task-stand" data-kind={standKind} data-review={isMain ? undefined : status.review}>{standText}</span>
                           </>
                         )}
                       </span>

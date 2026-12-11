@@ -48,23 +48,7 @@ import "./taskReviewPanel.css";
 /*  Pure helpers (exported for unit tests and TaskDetailsDrawer)       */
 /* ------------------------------------------------------------------ */
 
-export type ReviewStatusKind =
-  | "running"
-  | "approved"
-  | "issues"
-  | "warnings"
-  | "sent_back"
-  | "fixes_ready"
-  | "comment"
-  | "stale"
-  | "failed"
-  | "canceled";
-
-export interface ReviewStatusBadge {
-  readonly kind: ReviewStatusKind;
-  readonly pillLabel: string;
-  readonly shortLabel: string;
-}
+export { describeReviewStatus, type ReviewStatusBadge, type ReviewStatusKind } from "./reviewStatus";
 
 export interface ActionableFindingsCount {
   readonly blockerCount: number;
@@ -132,61 +116,6 @@ export function runRoundNumber(
 ): number {
   if (run.round && run.round > 0) return run.round;
   return Math.max(1, history.length - indexInHistory);
-}
-
-export function describeReviewStatus(
-  summary: TaskReviewSummary | null | undefined,
-  opts: { taskRunning?: boolean; hasUncommitted?: boolean; repliedAfterSendBack?: boolean; merged?: boolean } = {},
-): ReviewStatusBadge | null {
-  if (!summary) return null;
-  const round = summary.round && summary.round > 0 ? summary.round : 1;
-  if (summary.status === "running") {
-    return round > 1
-      ? { kind: "running", pillLabel: `Re-reviewing · Round ${round}`, shortLabel: `Re-reviewing · R${round}` }
-      : { kind: "running", pillLabel: "Reviewing · Round 1", shortLabel: "Reviewing · R1" };
-  }
-  if (!opts.merged) {
-    if (summary.sentBackAt && opts.taskRunning) {
-      return { kind: "sent_back", pillLabel: "Sent back · working on fixes…", shortLabel: "Sent back" };
-    }
-    if (summary.sentBackAt && (summary.stale || (opts.hasUncommitted && opts.repliedAfterSendBack))) {
-      return { kind: "fixes_ready", pillLabel: "Fixes ready", shortLabel: "Fixes ready" };
-    }
-    if (summary.stale) {
-      return { kind: "stale", pillLabel: `New commits since Round ${round}`, shortLabel: "Review updates" };
-    }
-  }
-  if (summary.status === "failed") {
-    return { kind: "failed", pillLabel: "Review failed", shortLabel: "Failed" };
-  }
-  if (summary.status === "canceled") {
-    return { kind: "canceled", pillLabel: "Review canceled", shortLabel: "Canceled" };
-  }
-  if (!opts.merged && summary.sentBackAt) {
-    return { kind: "sent_back", pillLabel: "Sent back to task", shortLabel: "Sent back" };
-  }
-
-  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
-  const blockerCount = hasBreakdown
-    ? (summary.blockerCount ?? 0)
-    : (summary.verdict === "changes_requested" ? summary.findingCount : 0);
-  const warningCount = hasBreakdown
-    ? (summary.warningCount ?? 0)
-    : (summary.verdict === "changes_requested" ? 0 : summary.findingCount);
-  const actionableCount = blockerCount + warningCount;
-
-  if (blockerCount >= 1) {
-    const label = `${actionableCount} ${actionableCount === 1 ? "issue" : "issues"}`;
-    return { kind: "issues", pillLabel: `Reviewed · ${label}`, shortLabel: label };
-  }
-  if (summary.verdict === "approve") {
-    return { kind: "approved", pillLabel: `Approved · Round ${round}`, shortLabel: "Approved" };
-  }
-  if (warningCount >= 1) {
-    const label = `${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
-    return { kind: "warnings", pillLabel: `Reviewed · ${label}`, shortLabel: label };
-  }
-  return { kind: "comment", pillLabel: "Reviewed · Comment", shortLabel: "Comment" };
 }
 
 export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskReviewSummary | null {

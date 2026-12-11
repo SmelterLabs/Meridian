@@ -1642,7 +1642,7 @@ it("renders static Project Chat first with live state and compact 2-line task ro
   expect(taskItem.find(byClass("project-chat-pr-pill"))?.textContent).toBe("#99");
   expect(taskItem.find(byClass("project-chat-row-line2"))?.textContent).toContain("GPT-6.2 Sol");
   expect(taskItem.find(byClass("project-chat-row-line2"))?.textContent).not.toContain("gpt-6.2-sol");
-  expect(taskItem.find(byClass("project-chat-task-stand"))?.textContent).toBe("PR #99 · open");
+  expect(taskItem.find(byClass("project-chat-task-stand"))?.textContent).toBe("PR #99 · not reviewed");
 });
 
 it("renders the project-chat tab strip, opens and switches tabs, rolls up running state, and confirms before closing non-empty tabs", async () => {
@@ -3356,8 +3356,8 @@ it("splits unread Replied tasks (clearing to Idle on view) from actionable Needs
 
   await clickNode(needsYouPill());
   expect(taskButton("Plain FYI reply")?.textContent).toContain("Replied");
-  expect(taskButton("Ready task")?.textContent).toContain("Ready to ship");
-  expect(taskButton("Open PR task")?.textContent).toContain("PR #10 · open");
+  expect(taskButton("Ready task")?.textContent).toContain("Not reviewed");
+  expect(taskButton("Open PR task")?.textContent).toContain("PR #10 · not reviewed");
   expect(taskButton("Conflicted PR task")?.textContent).toContain("PR #11 · conflict");
   expect(taskButton("Approval task")?.textContent).toContain("Needs approval");
 
@@ -3776,7 +3776,47 @@ it("syncs Review tab running state to the sidebar immediately without overriding
   ]);
   await chat.tickPoll();
   expect(findTaskRow()?.attributes.get("data-status")).toBe("waiting");
-  expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Ready to ship · 2 commits");
+  // The finished review approved the current commits: the row says so, in the approved look.
+  expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Approved · ready to merge");
+  expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.attributes.get("data-review")).toBe("approved");
+  expect(findTaskRow()?.find(byClass("project-chat-task-status"))?.attributes.get("data-review")).toBe("approved");
+});
+
+it("shows each review outcome on a task's sidebar row, and never shows a stale approval as approved", async () => {
+  const review = {
+    id: "rev-row-1", commitSha: "abc1234", model: "claude:claude-opus-4-6", status: "completed" as const,
+    verdict: "approve" as const, findingCount: 0, blockerCount: 0, warningCount: 0, round: 1, stale: false,
+    finishedAt: "2026-12-08T10:06:00.000Z",
+  };
+  const row = (id: string, title: string, extra: Record<string, unknown>) => ({
+    id, title, model: "codex:gpt", provider: "codex", kind: "task", branch: `task/${id}`, folder: `C:/Tasks/${id}`,
+    running: false, commits: 1, pr: null, landed: false, messageCount: 1, latestReview: null,
+    createdAt: "2026-12-08T10:00:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", ...extra,
+  });
+  const pr = { number: 101, url: "https://example.test/o/r/pull/101", state: "open" };
+  const chat = await mountMainWorkspace({
+    projects: [{ key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" }],
+    tasks: [
+      row("t-none", "Unreviewed work", {}),
+      row("t-approved", "Approved work", { latestReview: review }),
+      row("t-changes", "Sent back work", { latestReview: { ...review, verdict: "changes_requested", findingCount: 1, blockerCount: 1 } }),
+      row("t-stale", "Moved on work", { commits: 2, latestReview: { ...review, stale: true } }),
+      row("t-pr", "Approved pull request", { pr, latestReview: review }),
+      row("t-pr-stale", "Moved on pull request", { pr: { ...pr, number: 102 }, latestReview: { ...review, stale: true } }),
+    ],
+    initialStorage: { "meridian.taskDetailsOpen": "0" },
+  });
+  const stand = (title: string) => chat
+    .find((n) => n.nodeName === "LI" && Boolean(n.attributes.get("class")?.includes("project-chat-task")) && n.textContent.includes(title))
+    ?.find(byClass("project-chat-task-stand"));
+  const shown = (title: string) => [stand(title)?.textContent, stand(title)?.attributes.get("data-review")];
+
+  expect(shown("Unreviewed work")).toEqual(["Not reviewed · 1 commit", "none"]);
+  expect(shown("Approved work")).toEqual(["Approved · ready to merge", "approved"]);
+  expect(shown("Sent back work")).toEqual(["Changes requested · 1 commit", "changes"]);
+  expect(shown("Moved on work")).toEqual(["Review out of date · 2 commits", "stale"]);
+  expect(shown("Approved pull request")).toEqual(["PR #101 · approved", "approved"]);
+  expect(shown("Moved on pull request")).toEqual(["PR #102 · review out of date", "stale"]);
 });
 
 it("project actions menu closes after clicking Pin to top and other items", async () => {
