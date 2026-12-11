@@ -169,8 +169,15 @@ class TestNode {
   removeChild(child: TestNode) { this.children.splice(this.children.indexOf(child), 1); }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   removeAttribute(name: string) { this.attributes.delete(name); }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null; }
+  get disabled() { return this.attributes.has("disabled"); }
+  set disabled(value: boolean) {
+    if (value) this.attributes.set("disabled", "");
+    else this.attributes.delete("disabled");
+  }
   addEventListener() {}
-  focus() {}
+  focus() { (this.ownerDocument as { activeElement?: TestNode }).activeElement = this; }
+  contains(other: TestNode | null): boolean { return Boolean(other && this.find((node) => node === other)); }
   find(predicate: (node: TestNode) => boolean): TestNode | undefined {
     if (predicate(this)) return this;
     for (const child of this.children) {
@@ -675,6 +682,42 @@ it("re-engages auto-scroll when clicking the down arrow or manually scrolling ba
 const byClass = (name: string) => (node: TestNode) => node.attributes.get("class") === name;
 const byLabel = (label: string) => (node: TestNode) => node.attributes.get("aria-label") === label;
 const isImg = (node: TestNode) => node.nodeName === "IMG";
+
+/** The sidebar's View options menu: one icon button whose menu holds the Grouping and Ordering submenus. */
+type SidebarViewHost = {
+  find: (predicate: (node: TestNode) => boolean) => TestNode | undefined;
+  click: (node: TestNode) => Promise<void>;
+  window: object;
+};
+const byMenu = (label: string) => (node: TestNode) =>
+  node.attributes.get("role") === "menu" && node.attributes.get("aria-label") === label;
+/** The button, given a place on screen (these host nodes have no layout) at the top right of a 272px sidebar. */
+const viewButton = (chat: SidebarViewHost) => {
+  const viewport = chat.window as { innerWidth?: number };
+  viewport.innerWidth ??= 1400;
+  return Object.assign(chat.find(byLabel("View options"))!, {
+    getBoundingClientRect: () => ({ top: 8, bottom: 36, left: 204, right: 232, width: 28, height: 28 }),
+  });
+};
+const viewMenu = (chat: SidebarViewHost) => chat.find(byMenu("View options"));
+const viewRow = (chat: SidebarViewHost, row: "Grouping" | "Ordering") =>
+  viewMenu(chat)!.find((node) => node.nodeName === "BUTTON" && node.attributes.get("role") === "menuitem" && node.textContent.startsWith(row))!;
+const viewChoices = (chat: SidebarViewHost, row: "Grouping" | "Ordering") => {
+  const out: TestNode[] = [];
+  const walk = (node: TestNode) => {
+    if (node.attributes.get("role") === "menuitemradio") out.push(node);
+    for (const child of node.children) walk(child);
+  };
+  const submenu = chat.find(byMenu(row));
+  if (submenu) walk(submenu);
+  return out;
+};
+/** Picks a Grouping or Ordering value the way a user does: open the menu, open the submenu, click the choice. */
+async function pickSidebarView(chat: SidebarViewHost, row: "Grouping" | "Ordering", choice: string) {
+  if (!viewMenu(chat)) await chat.click(viewButton(chat));
+  if (!chat.find(byMenu(row))) await chat.click(viewRow(chat, row));
+  await chat.click(viewChoices(chat, row).find((node) => node.textContent === choice)!);
+}
 
 it("shows a sent image as a thumbnail that opens full size and closes by button, Escape, or backdrop", async () => {
   const chat = await mountChat();
@@ -2175,6 +2218,210 @@ it("renders live conflict-resolution progress and polls status while resolving c
   expect(card().textContent).toContain("All conflicts resolved — verifying & pushing…");
 });
 
+it("replaces the Group and Sort dropdowns with one View options button whose menu shows both current values", async () => {
+  const chat = await mountMainWorkspace({
+    initialStorage: { "meridian.taskSidebarGroupBy": "date", "meridian.taskSidebarSortBy": "title" },
+  });
+
+  expect(chat.find((node) => node.nodeName === "SELECT")).toBeUndefined();
+  expect(chat.find(byLabel("Group by"))).toBeUndefined();
+  expect(chat.find(byLabel("Sort by"))).toBeUndefined();
+  expect(chat.findAll(byLabel("View options"))).toHaveLength(1);
+  expect(viewButton(chat).attributes.get("title")).toBe("Group and sort");
+  expect(viewButton(chat).attributes.get("aria-haspopup")).toBe("menu");
+  expect(viewButton(chat).attributes.get("aria-expanded")).toBe("false");
+  expect(viewMenu(chat)).toBeUndefined();
+
+  await chat.click(viewButton(chat));
+  expect(viewButton(chat).attributes.get("aria-expanded")).toBe("true");
+  const items = viewMenu(chat)!.children.flatMap((node) => node.nodeName === "BUTTON" ? [node] : node.children)
+    .filter((node) => node.attributes.get("role") === "menuitem");
+  expect(items.map((node) => node.textContent)).toEqual(["GroupingDate", "OrderingTitle", "Reset to defaults"]);
+  expect(viewRow(chat, "Grouping").attributes.get("aria-haspopup")).toBe("menu");
+  expect(viewRow(chat, "Grouping").attributes.get("aria-expanded")).toBe("false");
+  // Focus moves into the menu, and there is no Collapse all item: the sidebar has no such capability to call.
+  expect(document.activeElement).toBe(viewRow(chat, "Grouping"));
+  expect(viewMenu(chat)!.textContent).not.toContain("Collapse all");
+
+  // Pressing the button again closes the menu.
+  await chat.click(viewButton(chat));
+  expect(viewMenu(chat)).toBeUndefined();
+  expect(viewButton(chat).attributes.get("aria-expanded")).toBe("false");
+});
+
+it("applies each Grouping and Ordering choice at once, keeps the menu open, and moves the check mark and row value", async () => {
+  const chat = await mountMainWorkspace();
+  const checked = (row: "Grouping" | "Ordering") =>
+    viewChoices(chat, row).filter((node) => node.attributes.get("aria-checked") === "true").map((node) => node.textContent);
+  const groupsAttr = () => chat.find(byClass("project-chat-groups"))!.attributes.get("data-group-by");
+
+  await chat.click(viewButton(chat));
+  await chat.click(viewRow(chat, "Grouping"));
+  expect(viewRow(chat, "Grouping").attributes.get("aria-expanded")).toBe("true");
+  expect(viewChoices(chat, "Grouping").map((node) => node.textContent)).toEqual(["Project", "Status", "Date", "None"]);
+  expect(checked("Grouping")).toEqual(["Project"]);
+
+  for (const [label, value] of [["Status", "status"], ["Date", "date"], ["None", "none"], ["Project", "project"]] as const) {
+    await pickSidebarView(chat, "Grouping", label);
+    expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe(value);
+    expect(groupsAttr()).toBe(value);
+    expect(checked("Grouping")).toEqual([label]);
+    expect(viewRow(chat, "Grouping").textContent).toBe(`Grouping${label}`);
+    expect(viewMenu(chat)).toBeDefined();
+  }
+
+  // The other setting can be changed without reopening the menu; only one submenu is open at a time.
+  await chat.click(viewRow(chat, "Ordering"));
+  expect(chat.find(byMenu("Grouping"))).toBeUndefined();
+  expect(viewChoices(chat, "Ordering").map((node) => node.textContent)).toEqual(["Recent", "Status", "Project", "Title", "Created"]);
+  expect(checked("Ordering")).toEqual(["Recent"]);
+  for (const [label, value] of [["Status", "status"], ["Project", "project"], ["Title", "title"], ["Created", "created"], ["Recent", "recent"]] as const) {
+    await pickSidebarView(chat, "Ordering", label);
+    expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe(value);
+    expect(checked("Ordering")).toEqual([label]);
+    expect(viewRow(chat, "Ordering").textContent).toBe(`Ordering${label}`);
+    expect(viewMenu(chat)).toBeDefined();
+  }
+});
+
+it("resets grouping and ordering to their defaults from the View options menu, and disables Reset when already there", async () => {
+  const chat = await mountMainWorkspace({
+    initialStorage: { "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarSortBy": "created" },
+  });
+  const reset = () => viewMenu(chat)!.find((node) => node.nodeName === "BUTTON" && node.textContent === "Reset to defaults")!;
+
+  await chat.click(viewButton(chat));
+  expect(reset().disabled).toBe(false);
+  await chat.click(reset());
+  expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe("project");
+  expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("recent");
+  expect(chat.find(byClass("project-chat-groups"))!.attributes.get("data-group-by")).toBe("project");
+  expect(viewRow(chat, "Grouping").textContent).toBe("GroupingProject");
+  expect(viewRow(chat, "Ordering").textContent).toBe("OrderingRecent");
+  expect(reset().disabled).toBe(true);
+  // The menu stays open and focus leaves the now-disabled item.
+  expect(document.activeElement).toBe(viewRow(chat, "Grouping"));
+
+  // Changing only one setting enables Reset again.
+  await pickSidebarView(chat, "Ordering", "Title");
+  expect(reset().disabled).toBe(false);
+});
+
+it("closes the View options menu on Escape and on an outside click, returning focus to the button", async () => {
+  const chat = await mountMainWorkspace();
+  const pressAt = (target: unknown) => act(async () => {
+    const event = new Event("pointerdown");
+    Object.defineProperty(event, "target", { value: target });
+    document.dispatchEvent(event);
+  });
+
+  // Escape closes an open submenu first, then the menu.
+  await chat.click(viewButton(chat));
+  await chat.click(viewRow(chat, "Ordering"));
+  expect(chat.find(byMenu("Ordering"))).toBeDefined();
+  await chat.escape();
+  expect(chat.find(byMenu("Ordering"))).toBeUndefined();
+  expect(viewMenu(chat)).toBeDefined();
+  expect(document.activeElement).toBe(viewRow(chat, "Ordering"));
+  await chat.escape();
+  expect(viewMenu(chat)).toBeUndefined();
+  expect(document.activeElement).toBe(viewButton(chat));
+
+  // A press inside the menu keeps it open; a press anywhere else closes it.
+  await chat.click(viewButton(chat));
+  await chat.click(viewRow(chat, "Grouping"));
+  await pressAt(viewChoices(chat, "Grouping")[1]);
+  expect(viewMenu(chat)).toBeDefined();
+  await pressAt(viewButton(chat));
+  expect(viewMenu(chat)).toBeDefined();
+  await pressAt(document.body);
+  expect(viewMenu(chat)).toBeUndefined();
+  expect(chat.find(byMenu("Grouping"))).toBeUndefined();
+  expect(document.activeElement).toBe(viewButton(chat));
+});
+
+it("drives the View options menu from the keyboard: arrows move, Right opens a submenu, Left leaves it", async () => {
+  const chat = await mountMainWorkspace({ initialStorage: { "meridian.taskSidebarSortBy": "title" } });
+  const popover = () => chat.find(byClass("project-chat-view-menu"))!;
+  const key = (name: string) => chat.fire(popover(), "onKeyDown", { key: name });
+  const focused = () => (document.activeElement as unknown as TestNode | null)?.textContent;
+
+  await chat.click(viewButton(chat));
+  expect(focused()).toBe("GroupingProject");
+  await key("ArrowDown");
+  expect(focused()).toBe("OrderingTitle");
+  // Ordering is not at its default, so Reset is reachable.
+  await key("ArrowDown");
+  expect(focused()).toBe("Reset to defaults");
+  await key("ArrowDown");
+  expect(focused()).toBe("GroupingProject");
+  await key("ArrowUp");
+  expect(focused()).toBe("Reset to defaults");
+  await key("Home");
+  expect(focused()).toBe("GroupingProject");
+  await key("End");
+  await key("ArrowUp");
+  expect(focused()).toBe("OrderingTitle");
+
+  // Right opens the submenu with focus on the current choice.
+  await key("ArrowRight");
+  expect(chat.find(byMenu("Ordering"))).toBeDefined();
+  expect(focused()).toBe("Title");
+  await key("ArrowDown");
+  expect(focused()).toBe("Created");
+  await key("ArrowDown");
+  expect(focused()).toBe("Recent");
+  // Enter on a choice is the button's own click: it applies and the submenu stays open.
+  await chat.click(document.activeElement as unknown as TestNode);
+  expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("recent");
+  expect(chat.find(byMenu("Ordering"))).toBeDefined();
+
+  // Left closes the submenu and puts focus back on its row.
+  await key("ArrowLeft");
+  expect(chat.find(byMenu("Ordering"))).toBeUndefined();
+  expect(focused()).toBe("OrderingRecent");
+  // With both settings at their defaults, Reset is disabled and the arrows skip it.
+  await key("ArrowDown");
+  expect(focused()).toBe("GroupingProject");
+
+  // Enter on a row is its click: it opens that submenu.
+  await chat.click(document.activeElement as unknown as TestNode);
+  expect(chat.find(byMenu("Grouping"))).toBeDefined();
+  expect(focused()).toBe("Project");
+
+  // Tab closes the whole menu and hands focus back to the button.
+  await key("Tab");
+  expect(viewMenu(chat)).toBeUndefined();
+  expect(document.activeElement).toBe(viewButton(chat));
+});
+
+it("opens View options submenus beside the menu on a wide screen and inside it when there is no room", async () => {
+  const wide = await mountMainWorkspace();
+  await wide.click(viewButton(wide));
+  await wide.click(viewRow(wide, "Grouping"));
+  const widePopover = wide.find(byClass("project-chat-view-menu"))!;
+  expect(widePopover.attributes.get("data-submenu-side")).toBe("right");
+  // A flyout is a sibling of the main panel, not nested in it.
+  expect(viewMenu(wide)!.find(byMenu("Grouping"))).toBeUndefined();
+  expect(widePopover.find(byMenu("Grouping"))).toBeDefined();
+  await wide.click(viewButton(wide));
+
+  (wide.window as unknown as { innerWidth: number }).innerWidth = 360;
+  await wide.click(viewButton(wide));
+  await wide.click(viewRow(wide, "Ordering"));
+  const narrowPopover = wide.find(byClass("project-chat-view-menu"))!;
+  expect(narrowPopover.attributes.get("data-submenu-side")).toBe("inline");
+  expect(viewMenu(wide)!.find(byMenu("Ordering"))).toBeDefined();
+  // The menu itself is clamped inside the viewport.
+  const placed = narrowPopover.style as { left?: string; width?: string };
+  const left = Number.parseInt(placed.left ?? "", 10);
+  const width = Number.parseInt(placed.width ?? "", 10);
+  expect(left).toBeGreaterThanOrEqual(8);
+  expect(left + width).toBeLessThanOrEqual(360 - 8);
+  await pickSidebarView(wide, "Ordering", "Created");
+  expect(wide.storage.get("meridian.taskSidebarSortBy")).toBe("created");
+});
+
 it("switches Group by across Project, Status, Date, and None with persistence, proper buckets, and project badges", async () => {
   const now = new Date();
   const isoOffsetDays = (daysAgo: number, hoursOffset = 0) => {
@@ -2229,7 +2476,6 @@ it("switches Group by across Project, Status, Date, and None with persistence, p
     },
   });
 
-  const groupSelect = () => chat.find(byLabel("Group by"))!;
   const sections = () =>
     chat.findAll((node) => node.nodeName === "SECTION" && (node.attributes.get("class") ?? "").includes("project-chat-group"));
   const sectionByLabel = (label: string) =>
@@ -2250,7 +2496,7 @@ it("switches Group by across Project, Status, Date, and None with persistence, p
   expect(chat.find(byClass("project-chat-project-badge"))).toBeUndefined();
 
   // Switch to Status grouping: Project Chats stays at top (running Alpha chat does NOT bounce into Working).
-  await chat.changeInput(groupSelect(), "status");
+  await pickSidebarView(chat, "Grouping", "Status");
   expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe("status");
   expect(sections().map((s) => s.attributes.get("aria-label"))).toEqual(["Project Chats", "Working", "Needs you"]);
   expect(taskTitlesIn(sectionByLabel("Project Chats"))).toEqual(["Alpha", "Beta"]);
@@ -2266,7 +2512,7 @@ it("switches Group by across Project, Status, Date, and None with persistence, p
   expect(chat.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-completed-flat"))?.textContent).toContain("Finished task");
 
   // Switch to Date grouping: Today, Yesterday, This week, Older + Project Chats at top.
-  await chat.changeInput(groupSelect(), "date");
+  await pickSidebarView(chat, "Grouping", "Date");
   expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe("date");
   expect(sections().map((s) => s.attributes.get("aria-label"))).toEqual([
     "Project Chats", "Today", "Yesterday", "This week", "Older",
@@ -2277,7 +2523,7 @@ it("switches Group by across Project, Status, Date, and None with persistence, p
   expect(taskTitlesIn(sectionByLabel("Older"))).toEqual(["Older waiting"]);
 
   // Switch to None (flat) grouping: Project Chats + single flat Tasks list.
-  await chat.changeInput(groupSelect(), "none");
+  await pickSidebarView(chat, "Grouping", "None");
   expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe("none");
   expect(sections().map((s) => s.attributes.get("aria-label"))).toEqual(["Project Chats", "Tasks"]);
   expect(taskTitlesIn(sectionByLabel("Tasks"))).toEqual([
@@ -2285,7 +2531,7 @@ it("switches Group by across Project, Status, Date, and None with persistence, p
   ]);
 
   // Switch back to Project grouping.
-  await chat.changeInput(groupSelect(), "project");
+  await pickSidebarView(chat, "Grouping", "Project");
   expect(chat.storage.get("meridian.taskSidebarGroupBy")).toBe("project");
   expect(sections().map((s) => s.attributes.get("aria-label"))).toEqual(["Alpha", "Beta"]);
 });
@@ -2353,8 +2599,7 @@ it("sorts tasks by Recent, Status, Project, Title, and Created with localStorage
   });
 
   // Switch to None (flat) so task order is directly observable in one list.
-  await chat.changeInput(chat.find(byLabel("Group by"))!, "none");
-  const sortSelect = () => chat.find(byLabel("Sort by"))!;
+  await pickSidebarView(chat, "Grouping", "None");
   const flatTitles = () => {
     const flatSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Tasks")!;
     const out: string[] = [];
@@ -2372,28 +2617,28 @@ it("sorts tasks by Recent, Status, Project, Title, and Created with localStorage
   ]);
 
   // Status: merging -> working -> conflict -> waiting/pr (tie-broken by updatedAt desc).
-  await chat.changeInput(sortSelect(), "status");
+  await pickSidebarView(chat, "Ordering", "Status");
   expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("status");
   expect(flatTitles()).toEqual([
     "Delta merging", "Bravo working", "alpha conflict", "charlie waiting", "Echo PR open",
   ]);
 
   // Project: pinned projects first (Zeta), then unpinned A-Z (Alpha), then updatedAt desc.
-  await chat.changeInput(sortSelect(), "project");
+  await pickSidebarView(chat, "Ordering", "Project");
   expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("project");
   expect(flatTitles()).toEqual([
     "charlie waiting", "Bravo working", "Echo PR open", "alpha conflict", "Delta merging",
   ]);
 
   // Title: case-insensitive A-Z.
-  await chat.changeInput(sortSelect(), "title");
+  await pickSidebarView(chat, "Ordering", "Title");
   expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("title");
   expect(flatTitles()).toEqual([
     "alpha conflict", "Bravo working", "charlie waiting", "Delta merging", "Echo PR open",
   ]);
 
   // Created: createdAt descending.
-  await chat.changeInput(sortSelect(), "created");
+  await pickSidebarView(chat, "Ordering", "Created");
   expect(chat.storage.get("meridian.taskSidebarSortBy")).toBe("created");
   expect(flatTitles()).toEqual([
     "alpha conflict", "Bravo working", "Echo PR open", "Delta merging", "charlie waiting",
@@ -2432,7 +2677,7 @@ it("applies filter pills, search, unified project pinning, and More projects tog
   };
 
   const chat = await mountMainWorkspace({ projects, sessionsByProject });
-  await chat.changeInput(chat.find(byLabel("Group by"))!, "status");
+  await pickSidebarView(chat, "Grouping", "Status");
 
   const projectChatsSection = () =>
     chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Project Chats");
@@ -3113,10 +3358,10 @@ it("keeps newly merged tasks in the active list until manually checked off, whil
   expect(checkbox("Mark Legacy merged fix not done")).toBeUndefined();
 
   // 2. Group by Status shows the unchecked merged task cleanly under a Merged section.
-  await chat.changeInput(chat.find(byLabel("Group by"))!, "status");
+  await pickSidebarView(chat, "Grouping", "Status");
   const mergedSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Merged");
   expect(mergedSection?.textContent).toContain("Newly merged fix");
-  await chat.changeInput(chat.find(byLabel("Group by"))!, "project");
+  await pickSidebarView(chat, "Grouping", "Project");
 
   // 3. Clicking the checkbox on the newly merged task marks it done and moves it into Done (2).
   await chat.fire(checkbox("Mark Newly merged fix done")!, "onChange", { target: { checked: true } });
@@ -3274,7 +3519,7 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   await chat.click(groupToggle);
 
   // 4. Group by Status places the reviewing task in the Working bucket.
-  await chat.changeInput(chat.find(byLabel("Group by"))!, "status");
+  await pickSidebarView(chat, "Grouping", "Status");
   const workingSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Working");
   expect(workingSection?.textContent).toContain("Audit sidebar state");
   const idleSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Idle");
@@ -3711,7 +3956,7 @@ it("reorders pinned projects in Project Chats under non-Project groupings, honor
   expect(reloadedOrder).toEqual(["Gamma", "Alpha", "Beta", "Delta"]);
 
   // Switch back to Group by: None + Sort by: Project after reload: custom pinned order still holds.
-  await reloaded.changeInput(reloaded.find(byLabel("Group by"))!, "none");
+  await pickSidebarView(reloaded, "Grouping", "None");
   const reloadedFlatTasks = reloaded.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Tasks")!
     .find((n) => n.nodeName === "UL")!.children
     .map((li) => li.find(byClass("project-chat-session-title"))?.textContent);

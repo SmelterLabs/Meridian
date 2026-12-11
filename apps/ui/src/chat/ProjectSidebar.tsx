@@ -14,6 +14,10 @@ import {
   isTaskUnread, summarizeProjectChatAttention,
   type ProjectChatAttentionMap, type ProjectChatAttentionSummary, type TaskReadMap,
 } from "./projectChatAttention";
+import {
+  DEFAULT_SIDEBAR_GROUP_BY, DEFAULT_SIDEBAR_SORT_BY, SIDEBAR_GROUP_OPTIONS, SIDEBAR_SORT_OPTIONS, SidebarViewMenu,
+  type SidebarGroupBy, type SidebarSortBy,
+} from "./SidebarViewMenu";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
   IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
@@ -48,8 +52,6 @@ export function readSavedTask(): { projectKey: string; sessionId: string } | nul
 }
 
 type SidebarFilter = "all" | "active" | "needs-you";
-type SidebarGroupBy = "project" | "status" | "date" | "none";
-type SidebarSortBy = "recent" | "status" | "project" | "title" | "created";
 type DateBucketId = "today" | "yesterday" | "week" | "older";
 
 const DATE_BUCKETS: readonly { id: DateBucketId; label: string }[] = [
@@ -72,21 +74,23 @@ function readSidebarFilter(): SidebarFilter {
 function readSidebarGroupBy(): SidebarGroupBy {
   try {
     const raw = localStorage.getItem(TASK_SIDEBAR_GROUP_BY_KEY);
-    if (raw === "project" || raw === "status" || raw === "date" || raw === "none") return raw;
+    const saved = SIDEBAR_GROUP_OPTIONS.find((option) => option.value === raw);
+    if (saved) return saved.value;
   } catch {
     // ignore storage errors
   }
-  return "project";
+  return DEFAULT_SIDEBAR_GROUP_BY;
 }
 
 function readSidebarSortBy(): SidebarSortBy {
   try {
     const raw = localStorage.getItem(TASK_SIDEBAR_SORT_BY_KEY);
-    if (raw === "recent" || raw === "status" || raw === "project" || raw === "title" || raw === "created") return raw;
+    const saved = SIDEBAR_SORT_OPTIONS.find((option) => option.value === raw);
+    if (saved) return saved.value;
   } catch {
     // ignore storage errors
   }
-  return "recent";
+  return DEFAULT_SIDEBAR_SORT_BY;
 }
 
 type TaskWithProject = {
@@ -559,6 +563,7 @@ export function ProjectSidebar({
         <div className="project-chat-sessions-head">
           <span>Projects</span>
           <div className="project-chat-head-controls">
+            <SidebarViewMenu groupBy={groupBy} sortBy={sortBy} onGroupBy={changeGroupBy} onSortBy={changeSortBy} />
             <button
               type="button"
               className="project-chat-icon-btn"
@@ -621,37 +626,6 @@ export function ProjectSidebar({
                 <IconClose />
               </button>
             )}
-          </div>
-          <div className="project-chat-organize-row">
-            <label className="project-chat-organize-field">
-              <span className="project-chat-organize-label">Group</span>
-              <select
-                className="project-chat-organize-select"
-                aria-label="Group by"
-                value={groupBy}
-                onChange={(event) => changeGroupBy(event.target.value as SidebarGroupBy)}
-              >
-                <option value="project">Project</option>
-                <option value="status">Status</option>
-                <option value="date">Date</option>
-                <option value="none">None</option>
-              </select>
-            </label>
-            <label className="project-chat-organize-field">
-              <span className="project-chat-organize-label">Sort</span>
-              <select
-                className="project-chat-organize-select"
-                aria-label="Sort by"
-                value={sortBy}
-                onChange={(event) => changeSortBy(event.target.value as SidebarSortBy)}
-              >
-                <option value="recent">Recent</option>
-                <option value="status">Status</option>
-                <option value="project">Project</option>
-                <option value="title">Title</option>
-                <option value="created">Created</option>
-              </select>
-            </label>
           </div>
         </div>
         {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}

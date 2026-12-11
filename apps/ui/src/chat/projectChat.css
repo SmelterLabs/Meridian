@@ -2071,59 +2071,6 @@ a.project-chat-pill-btn { text-decoration: none; }
   height: 12px;
 }
 
-.project-chat-organize-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-}
-
-.project-chat-organize-field {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  height: 26px;
-  padding: 0 5px 0 7px;
-  border: 1px solid var(--panel-border);
-  border-radius: 7px;
-  background: var(--panel-subtle);
-  box-sizing: border-box;
-  transition: border-color 0.12s ease, background 0.12s ease;
-}
-
-.project-chat-organize-field:focus-within {
-  border-color: var(--accent);
-}
-
-.project-chat-organize-label {
-  flex: 0 0 auto;
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--text-dim);
-  user-select: none;
-}
-
-.project-chat-organize-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  outline: none;
-  text-overflow: ellipsis;
-}
-
-.project-chat-organize-select option {
-  background: var(--panel);
-  color: var(--text);
-}
-
 .project-chat-filter-empty {
   display: flex;
   flex-direction: column;
@@ -2280,6 +2227,126 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-group-menu button.project-chat-group-menu-danger {
   color: var(--err);
+}
+
+/* View options: the sidebar's Grouping / Ordering menu. It is portaled to <body> and fixed to its button, so it
+   never shifts the sidebar and its submenu can open over the conversation. The panels reuse .project-chat-group-menu. */
+.project-chat-view-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.project-chat-view-menu {
+  position: fixed;
+  z-index: var(--layer-modal, 10000);
+  color: var(--text);
+  font-family: var(--font);
+}
+
+.project-chat-view-menu .project-chat-view-panel {
+  position: relative;
+  top: auto;
+  right: auto;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+}
+
+.project-chat-view-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.project-chat-view-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 9px;
+}
+
+.project-chat-view-menu button:focus-visible,
+.project-chat-view-menu button[aria-expanded="true"] {
+  outline: none;
+  background: var(--control-hover);
+}
+
+.project-chat-view-menu button:disabled {
+  opacity: 0.45;
+  background: transparent;
+  cursor: default;
+}
+
+.project-chat-view-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-chat-view-value {
+  flex: 0 0 auto;
+  color: var(--text-dim);
+}
+
+.project-chat-view-chevron,
+.project-chat-view-check {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  color: var(--text-dim);
+}
+
+.project-chat-view-check { color: var(--accent); }
+
+.project-chat-view-divider {
+  flex: 0 0 auto;
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--line);
+}
+
+.project-chat-view-menu .project-chat-view-submenu {
+  top: 0;
+  right: auto;
+  left: calc(100% + 4px);
+  width: 168px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.project-chat-view-menu[data-submenu-side="left"] .project-chat-view-submenu {
+  left: auto;
+  right: calc(100% + 4px);
+}
+
+/* Each flyout lines up with the row that opened it. */
+.project-chat-view-menu .project-chat-view-submenu[data-for="sort"] {
+  top: 29px;
+}
+
+/* No room beside the menu (a phone, a narrow window): the choices expand under their row instead. */
+.project-chat-view-menu[data-submenu-side="inline"] .project-chat-group-menu.project-chat-view-submenu {
+  position: static;
+  width: auto;
+  padding: 0 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.project-chat-view-menu[data-submenu-side="inline"] button[aria-expanded="true"] .project-chat-view-chevron {
+  transform: rotate(90deg);
+}
+
+@media (pointer: coarse) {
+  .project-chat-view-menu button { min-height: 40px; font-size: 14px; }
+  .project-chat-view-menu .project-chat-view-submenu[data-for="sort"] { top: 41px; }
 }
 
 .project-chat-group-add {
