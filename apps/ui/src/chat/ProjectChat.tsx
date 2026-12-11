@@ -413,6 +413,23 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setCurrentModel(chosenModel);
   }, []);
 
+  // The model list arrives on a conversation's stream. A New task composer restored on a cold start is on screen
+  // before any conversation has opened, so it reads that project's chat just long enough to learn the models;
+  // without them it could neither start nor save what was written.
+  const needsModels = draftProjectKey !== null && models.length === 0;
+  useEffect(() => {
+    if (!needsModels || !draftProjectKey) return;
+    const session = new ChatSession(draftProjectKey, () => true);
+    const unsubscribe = session.subscribe(() => {
+      const state = session.getState();
+      if (!state.models.length) return;
+      onModels(state.models, state.model);
+      session.close();
+    });
+    session.connect();
+    return () => { unsubscribe(); session.close(); };
+  }, [needsModels, draftProjectKey, onModels]);
+
   const onTitle = useCallback((nextTitle: string) => {
     if (!activeProject || activeSessionId === MAIN_SESSION) return;
     const projectKey = activeProject.key;

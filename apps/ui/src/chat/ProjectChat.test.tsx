@@ -3976,6 +3976,10 @@ it("brings back a new task that was being written when the page was discarded", 
   expect(prompt?.value).toBe("Add a dark mode toggle");
   // On the project it was being written for, not the first one.
   expect(after.find(byLabel("Task prompt"))?.attributes.get("placeholder")).toBe("What should this task do in Beta?");
+  // No conversation has been opened in this page, and the task can still be started or saved: the models loaded.
+  const button = (text: string) => after.find((node) => node.nodeName === "BUTTON" && node.textContent === text);
+  expect(button("Save as draft")?.attributes.has("disabled")).toBe(false);
+  expect(after.find(byLabel("Start task"))?.attributes.has("disabled")).toBe(false);
 
   // Cancel throws the text away, as it always did: the next New task starts empty.
   await after.click(after.find((node) => node.nodeName === "BUTTON" && node.textContent === "Cancel")!);
