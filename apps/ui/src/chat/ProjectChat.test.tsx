@@ -2645,6 +2645,85 @@ it("sorts tasks by Recent, Status, Project, Title, and Created with localStorage
   ]);
 });
 
+it("keeps working tasks in place through mid-turn updates, moves a row when its turn starts, and buckets dates by the turn stamp", async () => {
+  const now = new Date();
+  const localIso = (daysAgo: number, hour: number, minute = 0) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, minute, 0).toISOString();
+  const mkTask = (
+    id: string,
+    title: string,
+    opts: { running?: boolean; createdAt: string; updatedAt: string; lastTurnAt?: string },
+  ): Record<string, unknown> => ({
+    id, title, model: "codex:gpt", provider: "codex", kind: "task",
+    branch: `task/${id}`, folder: `C:/Tasks/${id}`, running: Boolean(opts.running),
+    commits: 1, pr: null, landed: false, done: false, messageCount: 1,
+    createdAt: opts.createdAt, updatedAt: opts.updatedAt,
+    ...(opts.lastTurnAt ? { lastTurnAt: opts.lastTurnAt } : {}),
+  });
+  const main = {
+    id: "main", title: "Project chat", model: "claude:claude-opus-5-5", provider: "claude", kind: "project-chat",
+    branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
+  };
+  const sessionsByProject: Record<string, Array<Record<string, unknown>>> = {
+    alpha: [
+      main,
+      mkTask("t-first", "First running", { running: true, createdAt: localIso(2, 9), updatedAt: localIso(0, 10), lastTurnAt: localIso(0, 10) }),
+      mkTask("t-second", "Second running", { running: true, createdAt: localIso(2, 8), updatedAt: localIso(0, 9), lastTurnAt: localIso(0, 9) }),
+      // Its last turn was yesterday; a rename today moved `updatedAt` only.
+      mkTask("t-renamed", "Renamed today", { createdAt: localIso(3, 9), updatedAt: localIso(0, 11), lastTurnAt: localIso(1, 13) }),
+      // Saved before the turn stamp existed: ordered and bucketed by `updatedAt`.
+      mkTask("t-legacy", "Legacy session", { createdAt: localIso(5, 9), updatedAt: localIso(1, 12) }),
+    ],
+  };
+  const chat = await mountMainWorkspace({
+    projects: [{ key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha", pinned: true }],
+    sessionsByProject,
+  });
+  const titlesIn = (label: string) => {
+    const section = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === label);
+    const out: string[] = [];
+    const walk = (n: TestNode) => {
+      if (n.attributes.get("class") === "project-chat-session-title") out.push(n.textContent);
+      for (const c of n.children) walk(c);
+    };
+    if (section) walk(section);
+    return out;
+  };
+  const patch = (id: string, change: Record<string, unknown>) => {
+    sessionsByProject.alpha = sessionsByProject.alpha!.map((row) => (row.id === id ? { ...row, ...change } : row));
+  };
+
+  await pickSidebarView(chat, "Grouping", "None");
+  const settled = ["First running", "Second running", "Renamed today", "Legacy session"];
+  expect(titlesIn("Tasks")).toEqual(settled);
+
+  // Many interleaved mid-turn saves: each poll one of the two working tasks has the newer `updatedAt` and a
+  // longer transcript. Neither row moves.
+  for (let round = 0; round < 8; round++) {
+    const id = round % 2 === 0 ? "t-second" : "t-first";
+    patch(id, { updatedAt: localIso(0, 12, round + 1), messageCount: 2 + round, lastAssistantMessageId: `reply-${round}` });
+    await chat.tickPoll();
+    expect(titlesIn("Tasks")).toEqual(settled);
+  }
+  // The tiebreak inside another ordering holds still as well (both are Working).
+  await pickSidebarView(chat, "Ordering", "Status");
+  expect(titlesIn("Tasks").slice(0, 2)).toEqual(["First running", "Second running"]);
+  patch("t-second", { updatedAt: localIso(0, 13) });
+  await chat.tickPoll();
+  expect(titlesIn("Tasks").slice(0, 2)).toEqual(["First running", "Second running"]);
+  await pickSidebarView(chat, "Ordering", "Recent");
+
+  // A new turn starting on the lower task moves it above.
+  patch("t-second", { lastTurnAt: localIso(0, 14), updatedAt: localIso(0, 14) });
+  await chat.tickPoll();
+  expect(titlesIn("Tasks")).toEqual(["Second running", "First running", "Renamed today", "Legacy session"]);
+
+  // Date buckets follow the turn stamp, not `updatedAt`.
+  await pickSidebarView(chat, "Grouping", "Date");
+  expect(titlesIn("Today")).toEqual(["Second running", "First running"]);
+  expect(titlesIn("Yesterday")).toEqual(["Renamed today", "Legacy session"]);
+});
+
 it("applies filter pills, search, unified project pinning, and More projects toggle in non-Project groupings", async () => {
   const mkMain = (running = false) => ({
     id: "main", title: "Project chat", model: "claude:claude-opus-5-5", provider: "claude", kind: "project-chat",

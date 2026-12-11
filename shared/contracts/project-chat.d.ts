@@ -97,7 +97,12 @@ export interface ProjectChatSessionSummary {
   /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
   cleanupError?: string;
   createdAt: string | null;
+  /** When anything about the session last changed, mid-turn saves included. Not what the list is ordered by. */
   updatedAt: string | null;
+  /** What the task list is ordered by: when the session's latest turn started or ended (its creation time until
+   *  the first turn). Unchanged by anything inside a turn. Absent or null on a session saved before the field
+   *  existed: order those by `updatedAt`, then `createdAt`. */
+  lastTurnAt?: string | null;
 }
 /** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a

@@ -52,6 +52,8 @@ type Snapshot = Extract<ProjectChatEvent, { type: "snapshot" }>;
 type PendingPermission = { toolId?: string | undefined; visible: ProjectChatPermission; respond: (optionId: string | null) => void };
 type Turn = {
   id: string;
+  /** When the turn began: the task list's ordering stamp for a session whose row is not saved yet. */
+  startedAt: string;
   interrupting: boolean;
   driver: ChatDriver | null;
   permission: PendingPermission | null;
@@ -1052,6 +1054,16 @@ export class ProjectChat {
     this.saveTimers.set(key, timer);
   }
 
+  /** Moves a session in the task list: called when a turn starts and when it ends, and by nothing else.
+   *  Streamed text, tool calls, saves, renames, model changes, reviews and pull request refreshes all leave
+   *  `lastTurnAt` alone, so rows that are working do not trade places while they work. */
+  private stampTurn(key: string, at: string): void {
+    const row = this.loadStore().get(key);
+    if (!row) return;
+    row.lastTurnAt = at;
+    this.trySave();
+  }
+
   private persistConversation(projectKey: string, conversation: Conversation): void {
     this.clearSaveTimer(projectKey);
     const store = this.loadStore();
@@ -1063,10 +1075,14 @@ export class ProjectChat {
       return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
     });
     const stats = summarizeMessages(messages);
+    // A save never moves the row in the task list: only a turn starting or ending does (`stampTurn`). A row
+    // first written by this save takes the stamp of the turn that is writing it.
+    const lastTurnAt = previous?.lastTurnAt ?? this.projects.get(projectKey)?.turn?.startedAt;
     store.set(projectKey, {
       // Everything a task's row carries besides its conversation stays as it is.
       ...previous,
       updatedAt: new Date().toISOString(),
+      ...(lastTurnAt ? { lastTurnAt } : {}),
       provider: conversation.provider,
       accountId: conversation.accountId,
       model: conversation.model,
@@ -1469,12 +1485,13 @@ export class ProjectChat {
       return;
     }
     const turn: Turn = {
-      id: randomUUID(), interrupting: false, driver: null, permission: null, replies: new Map(), steers: new Set(),
+      id: randomUUID(), startedAt: new Date().toISOString(), interrupting: false, driver: null, permission: null, replies: new Map(), steers: new Set(),
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
     };
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
+    this.stampTurn(turnKey, turn.startedAt);
     this.cancelIdlePruneTimer(turnKey);
     this.cancelIdleDriverTimer(turnKey);
     publish(state, { type: "turn", turnId: turn.id, state: "running" });
@@ -1827,6 +1844,8 @@ export class ProjectChat {
         if (ownedMerge) this.merging.add(key);
         turn.driver = null;
         state.turn = null;
+        // The turn is over, however it ended: the row settles once, here.
+        this.stampTurn(key, new Date().toISOString());
         publish(state, { type: "turn", turnId: turn.id, state: terminal });
         if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
         try {
@@ -2314,6 +2333,7 @@ export class ProjectChat {
       } : {}),
       createdAt: row?.createdAt ?? null,
       updatedAt: row?.updatedAt ?? null,
+      lastTurnAt: row?.lastTurnAt ?? live?.turn?.startedAt ?? null,
     };
   }
 
@@ -2474,7 +2494,8 @@ export class ProjectChat {
     }
     if (counted) this.trySave();
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
-    tasks.sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
+    const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
+    tasks.sort((a, b) => orderedAt(b).localeCompare(orderedAt(a)));
     return [this.summary(projectKey, store.get(projectKey), MAIN_SESSION, fallback), ...projectChats, ...tasks];
   }
 
@@ -3063,6 +3084,7 @@ export class ProjectChat {
         title,
         createdAt: now,
         updatedAt: now,
+        lastTurnAt: now,
       };
       store.set(key, row);
       if (!this.trySave()) {
@@ -3096,6 +3118,7 @@ export class ProjectChat {
         commits: 0,
         createdAt: now,
         updatedAt: now,
+        lastTurnAt: now,
       };
       store.set(key, row);
       if (!this.trySave()) {
@@ -3120,7 +3143,7 @@ export class ProjectChat {
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
-      project: project.key, session: id, title, createdAt: now, updatedAt: now,
+      project: project.key, session: id, title, createdAt: now, updatedAt: now, lastTurnAt: now,
       ...place, creating: true,
     };
     store.set(key, row);
