@@ -2724,6 +2724,104 @@ it("keeps working tasks in place through mid-turn updates, moves a row when its 
   expect(titlesIn("Yesterday")).toEqual(["Renamed today", "Legacy session"]);
 });
 
+it("lists Done and Merged tasks newest-finished first, whatever ordering is selected", async () => {
+  const mkTask = (id: string, title: string, opts: Record<string, unknown>): Record<string, unknown> => ({
+    id, title, model: "codex:gpt", provider: "codex", kind: "task",
+    branch: `task/${id}`, folder: `C:/Tasks/${id}`, running: false,
+    commits: 1, pr: null, landed: false, done: false, messageCount: 1,
+    createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+    ...opts,
+  });
+  const main = {
+    id: "main", title: "Project chat", model: "claude:claude-opus-5-5", provider: "claude", kind: "project-chat",
+    branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
+  };
+  const merged = (number: number, mergedAt?: string) =>
+    ({ number, url: `https://example.test/a/pull/${number}`, state: "merged", ...(mergedAt ? { mergedAt } : {}) });
+  const sessionsByProject: Record<string, Array<Record<string, unknown>>> = {
+    alpha: [
+      main,
+      // Done: merged yesterday but opened and talked to today; alphabetically first.
+      mkTask("d-yesterday", "Alpha merged yesterday", {
+        done: true, landed: true, pr: merged(1, "2026-12-10T09:00:00.000Z"), completedAt: "2026-12-10T09:00:00.000Z",
+        lastTurnAt: "2026-12-11T15:00:00.000Z", updatedAt: "2026-12-11T16:00:00.000Z",
+      }),
+      // Done: merged today, last turn days ago; alphabetically last.
+      mkTask("d-today", "Zulu merged today", {
+        done: true, landed: true, pr: merged(2, "2026-12-11T08:00:00.000Z"), completedAt: "2026-12-11T08:00:00.000Z",
+        lastTurnAt: "2026-12-08T12:00:00.000Z", updatedAt: "2026-12-08T12:00:00.000Z",
+      }),
+      // Done: never merged, checked off by hand between the two.
+      mkTask("d-marked", "Mike marked done", {
+        done: true, completedAt: "2026-12-10T20:00:00.000Z", lastTurnAt: "2026-12-02T12:00:00.000Z",
+      }),
+      // Done before the time was recorded (a legacy landed row has no `done` flag): goes by its last turn.
+      mkTask("d-legacy", "Bravo legacy", { done: undefined, landed: true, pr: merged(3), lastTurnAt: "2026-12-05T12:00:00.000Z", updatedAt: "2026-12-11T17:00:00.000Z" }),
+      // Merged, not yet checked off.
+      mkTask("m-old", "Charlie merged first", {
+        landed: true, pr: merged(4, "2026-12-09T09:00:00.000Z"), completedAt: "2026-12-09T09:00:00.000Z",
+        lastTurnAt: "2026-12-11T18:00:00.000Z",
+      }),
+      mkTask("m-new", "Yankee merged last", {
+        landed: true, pr: merged(5, "2026-12-11T10:00:00.000Z"), completedAt: "2026-12-11T10:00:00.000Z",
+        lastTurnAt: "2026-12-09T08:00:00.000Z",
+      }),
+    ],
+    beta: [
+      main,
+      mkTask("b-done", "Beta done in between", { done: true, completedAt: "2026-12-10T12:00:00.000Z", lastTurnAt: "2026-12-11T19:00:00.000Z" }),
+    ],
+  };
+  const chat = await mountMainWorkspace({
+    projects: [
+      { key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha", pinned: true },
+      { key: "beta", name: "Beta", folder: "C:/Projects/Beta", pinned: true },
+    ],
+    sessionsByProject,
+    initialStorage: { "meridian.taskSidebarSortBy": "title" },
+  });
+  const titlesUnder = (node: TestNode | undefined) => {
+    const out: string[] = [];
+    const walk = (n: TestNode) => {
+      if (n.attributes.get("class") === "project-chat-session-title") out.push(n.textContent);
+      for (const c of n.children) walk(c);
+    };
+    if (node) walk(node);
+    return out;
+  };
+  const section = (label: string) => chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === label);
+  const hasClass = (name: string) => (n: TestNode) => (n.attributes.get("class") ?? "").split(" ").includes(name);
+  const doneToggle = (count: number) => chat.find((n) => n.nodeName === "BUTTON" && n.textContent.includes(`Done (${count})`))!;
+  const alphaDone = ["Zulu merged today", "Mike marked done", "Alpha merged yesterday", "Bravo legacy"];
+
+  // Project grouping, Title ordering: the active rows are alphabetical, the project's Done list is not.
+  await chat.click(doneToggle(4));
+  expect(titlesUnder(section("Alpha")?.find(hasClass("project-chat-session-list-completed")))).toEqual(alphaDone);
+
+  // Every other ordering leaves the Done list exactly where it is.
+  for (const ordering of ["Recent", "Status", "Project", "Created", "Title"]) {
+    await pickSidebarView(chat, "Ordering", ordering);
+    expect(titlesUnder(section("Alpha")?.find(hasClass("project-chat-session-list-completed")))).toEqual(alphaDone);
+  }
+
+  // Status grouping: the Merged group and the all-projects Done list go by finish time as well.
+  await pickSidebarView(chat, "Grouping", "Status");
+  expect(titlesUnder(section("Merged"))).toEqual(["Yankee merged last", "Charlie merged first"]);
+  await chat.click(doneToggle(5));
+  const allDone = ["Zulu merged today", "Mike marked done", "Beta done in between", "Alpha merged yesterday", "Bravo legacy"];
+  expect(titlesUnder(chat.find(hasClass("project-chat-completed-flat")))).toEqual(allDone);
+
+  // Nothing after completion moves a finished row: a later change, a reopened conversation, a PR refresh.
+  sessionsByProject.alpha = sessionsByProject.alpha!.map((row) => (
+    row.id === "d-yesterday" ? { ...row, updatedAt: "2026-12-11T23:00:00.000Z", lastTurnAt: "2026-12-11T23:00:00.000Z", messageCount: 9 }
+      : row.id === "m-old" ? { ...row, updatedAt: "2026-12-11T23:30:00.000Z", pr: { ...(row.pr as object), base: "main" } }
+        : row
+  ));
+  await chat.tickPoll();
+  expect(titlesUnder(section("Merged"))).toEqual(["Yankee merged last", "Charlie merged first"]);
+  expect(titlesUnder(chat.find(hasClass("project-chat-completed-flat")))).toEqual(allDone);
+});
+
 it("applies filter pills, search, unified project pinning, and More projects toggle in non-Project groupings", async () => {
   const mkMain = (running = false) => ({
     id: "main", title: "Project chat", model: "claude:claude-opus-5-5", provider: "claude", kind: "project-chat",

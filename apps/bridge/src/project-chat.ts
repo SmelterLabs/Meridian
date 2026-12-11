@@ -120,6 +120,14 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
 const LANDED = "This task's pull request was merged and its copy is deleted. Start a new task to go on.";
 const MERGED_UNLANDED = "This task's pull request was merged. Close the task to remove its copy, or start a new task to go on.";
 
+/** Gives a merged pull request its merge time, once. The time the row already holds wins, so nothing after
+ *  the merge can move the task in the Done and Merged lists; else GitHub's own merge time; else now, which
+ *  is when the merge was first seen. */
+export function withMergeTime(pr: TaskPullRequest, previous: TaskPullRequest | undefined): TaskPullRequest {
+  const kept = previous?.state === "merged" && previous.number === pr.number ? previous.mergedAt : undefined;
+  return { ...pr, mergedAt: kept ?? pr.mergedAt ?? new Date().toISOString() };
+}
+
 /** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
 export function isTaskMerged(
   row: { landed?: boolean | undefined; pr?: { state: string } | null | undefined } | null | undefined,
@@ -1773,6 +1781,7 @@ export class ProjectChat {
                         state: "merged",
                         ...(finalBase ? { base: finalBase } : {}),
                         ...(finalHeadSha ? { headSha: finalHeadSha } : {}),
+                        ...(info?.mergedAt ? { mergedAt: info.mergedAt } : {}),
                       };
                       mergedPr = opened;
                     }
@@ -1793,6 +1802,7 @@ export class ProjectChat {
                     state: "merged",
                     base: seen.base,
                     ...(seen.headSha ? { headSha: seen.headSha } : {}),
+                    ...(seen.mergedAt ? { mergedAt: seen.mergedAt } : {}),
                   };
                   mergedPr = opened;
                 } else if (seen?.state === "closed" && open) {
@@ -1832,7 +1842,11 @@ export class ProjectChat {
               }
             }
             if (row && commits !== undefined && row.commits !== commits) { row.commits = commits; changed = true; }
-            if (row && opened) { row.pr = opened; changed = true; }
+            if (row && opened) {
+              row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : opened;
+              if (mergedPr) mergedPr = row.pr;
+              changed = true;
+            }
             if (row && !opened && row.pr?.state === "open") {
               // A push supersedes what GitHub said before it: the next status read asks again.
               if (pushedOpen && (row.pr.conflicted || row.pr.mergeError)) {
@@ -1941,6 +1955,7 @@ export class ProjectChat {
               state: "merged",
               ...(existing.base ? { base: existing.base } : {}),
               ...(existing.headSha ? { headSha: existing.headSha } : {}),
+              ...(existing.mergedAt ? { mergedAt: existing.mergedAt } : {}),
             };
             await this.landMergedTask(project.key, key, mergedPr);
             return;
@@ -1989,6 +2004,7 @@ export class ProjectChat {
             conflicted: false,
             ...(info?.base ? { base: info.base } : {}),
             ...(info?.headSha ? { headSha: info.headSha } : {}),
+            ...(info?.mergedAt ? { mergedAt: info.mergedAt } : {}),
           };
           delete mergedPr.mergeError;
           await this.landMergedTask(project.key, key, mergedPr);
@@ -2350,6 +2366,8 @@ export class ProjectChat {
       createdAt: row?.createdAt ?? null,
       updatedAt: row?.updatedAt ?? null,
       lastTurnAt: row?.lastTurnAt ?? live?.turn?.startedAt ?? null,
+      // The merge time wins over the marked-done time: un-marking and re-marking a merged task does not move it.
+      completedAt: (row?.pr?.state === "merged" ? row.pr.mergedAt : undefined) ?? row?.doneAt ?? null,
     };
   }
 
@@ -2687,7 +2705,7 @@ export class ProjectChat {
     const owned = !this.merging.has(key);
     if (owned) this.merging.add(key);
     try {
-      row.pr = { ...pr, state: "merged" };
+      row.pr = withMergeTime({ ...pr, state: "merged" }, row.pr);
       this.trySave();
       const git = this.deps.git ?? runGit;
       let closeError: string | null = null;
@@ -3436,15 +3454,17 @@ export class ProjectChat {
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
     const currentlyDone = row.done === true || (Boolean(row.landed) && row.done !== false);
     if (currentlyDone === done) return;
-    const before = { done: row.done, updatedAt: row.updatedAt };
+    const before = { done: row.done, doneAt: row.doneAt, updatedAt: row.updatedAt };
     if (done) row.done = true;
     else if (row.landed) row.done = false;
     else delete row.done;
     row.updatedAt = new Date().toISOString();
+    if (done) row.doneAt = row.updatedAt; else delete row.doneAt;
     try {
       this.saveStoreOrThrow();
     } catch (error) {
       if (before.done === undefined) delete row.done; else row.done = before.done;
+      if (before.doneAt === undefined) delete row.doneAt; else row.doneAt = before.doneAt;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
       throw error;
     }

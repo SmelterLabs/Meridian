@@ -59,6 +59,9 @@ export interface ProjectChatPullRequest {
   base?: string;
   conflicted?: boolean;
   mergeError?: string;
+  /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
+   *  the field existed. */
+  mergedAt?: string;
 }
 export type ProjectChatSessionKind = "task" | "project-chat";
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
@@ -103,6 +106,10 @@ export interface ProjectChatSessionSummary {
    *  the first turn). Unchanged by anything inside a turn. Absent or null on a session saved before the field
    *  existed: order those by `updatedAt`, then `createdAt`. */
   lastTurnAt?: string | null;
+  /** When the task finished: when its pull request merged, else when it was marked done. What the Done
+   *  sections and the Merged group are ordered by (newest first), whatever ordering is selected. Absent or
+   *  null on a task finished before the field existed: order those by `lastTurnAt`, `updatedAt`, `createdAt`. */
+  completedAt?: string | null;
 }
 /** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
