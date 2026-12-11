@@ -2,10 +2,46 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
-  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, createChatSession, isTaskMerged, listChatSessions,
+  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
-  shipChatPullRequest, startDraftSession, taskProgress, taskStatus, updateDraftSession,
+  shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskStatus, updateDraftSession,
 } from "./chatClient";
+
+describe("finished-task ordering", () => {
+  const task = (title: string, times: { completedAt?: string | null; lastTurnAt?: string | null; updatedAt?: string | null; createdAt?: string | null }) =>
+    ({ title, createdAt: null, updatedAt: null, ...times });
+  const order = (rows: Array<ReturnType<typeof task>>) => [...rows].sort(compareFinishedTasks).map((row) => row.title);
+
+  it("puts the most recently finished task first, whatever its last turn says", () => {
+    // Merged yesterday but talked to today, against merged today with an older last turn.
+    const yesterday = task("Merged yesterday", { completedAt: "2026-12-10T09:00:00.000Z", lastTurnAt: "2026-12-11T15:00:00.000Z", updatedAt: "2026-12-11T16:00:00.000Z" });
+    const today = task("Merged today", { completedAt: "2026-12-11T08:00:00.000Z", lastTurnAt: "2026-12-09T12:00:00.000Z", updatedAt: "2026-12-09T12:00:00.000Z" });
+    expect(order([yesterday, today])).toEqual(["Merged today", "Merged yesterday"]);
+    expect(order([today, yesterday])).toEqual(["Merged today", "Merged yesterday"]);
+  });
+
+  it("falls back to the last turn, then the last change, then creation for a task finished before the time was recorded", () => {
+    expect(taskFinishedAt(task("a", { completedAt: null, lastTurnAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-08T00:00:00.000Z" })))
+      .toBe(Date.parse("2026-12-03T00:00:00.000Z"));
+    expect(taskFinishedAt(task("b", { updatedAt: "2026-12-02T00:00:00.000Z", createdAt: "2026-12-01T00:00:00.000Z" })))
+      .toBe(Date.parse("2026-12-02T00:00:00.000Z"));
+    expect(taskFinishedAt(task("c", { createdAt: "2026-12-01T00:00:00.000Z" }))).toBe(Date.parse("2026-12-01T00:00:00.000Z"));
+    expect(taskFinishedAt(task("d", {}))).toBe(0);
+    expect(order([
+      task("Legacy, created only", { createdAt: "2026-12-01T00:00:00.000Z" }),
+      task("Recorded", { completedAt: "2026-12-04T00:00:00.000Z", lastTurnAt: "2026-12-01T00:00:00.000Z" }),
+      task("Legacy, last turn", { lastTurnAt: "2026-12-05T00:00:00.000Z", updatedAt: "2026-12-10T00:00:00.000Z" }),
+      task("Legacy, updated only", { updatedAt: "2026-12-02T00:00:00.000Z", createdAt: "2026-11-01T00:00:00.000Z" }),
+      task("Nothing known", {}),
+    ])).toEqual(["Legacy, last turn", "Recorded", "Legacy, updated only", "Legacy, created only", "Nothing known"]);
+  });
+
+  it("uses the title only to break an exact tie", () => {
+    const at = { completedAt: "2026-12-04T00:00:00.000Z" };
+    expect(order([task("beta", at), task("Alpha", at), task("Zulu", { completedAt: "2026-12-05T00:00:00.000Z" })]))
+      .toEqual(["Zulu", "Alpha", "beta"]);
+  });
+});
 
 const snapshot: Extract<ProjectChatEvent, { type: "snapshot" }> = {
   type: "snapshot",

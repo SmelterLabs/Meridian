@@ -490,6 +490,22 @@ export function isTaskDone(row: Pick<ChatSessionSummary, "landed" | "done">): bo
   return row.done === true || (Boolean(row.landed) && row.done !== false);
 }
 
+type FinishedTaskTimes = Pick<ChatSessionSummary, "completedAt" | "lastTurnAt" | "updatedAt" | "createdAt">;
+
+/** When a finished task finished, in ms (0 when nothing is known): its `completedAt` (merge time, else the
+ *  time it was marked done). A task finished before that was recorded falls back to its last turn, then its
+ *  last change, then its creation, so old rows still land in a sensible place. */
+export function taskFinishedAt(row: FinishedTaskTimes): number {
+  const ts = Date.parse(row.completedAt ?? row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "");
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/** Orders finished tasks (the Done sections and the Merged group) newest-finished first, whatever ordering
+ *  is selected for active tasks. The title only breaks an exact tie. */
+export function compareFinishedTasks(a: FinishedTaskTimes & Pick<ChatSessionSummary, "title">, b: FinishedTaskTimes & Pick<ChatSessionSummary, "title">): number {
+  return taskFinishedAt(b) - taskFinishedAt(a) || a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+}
+
 /** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
 export function isTaskMerged(
   row: Pick<ChatSessionSummary, "landed" | "pr"> | null | undefined,

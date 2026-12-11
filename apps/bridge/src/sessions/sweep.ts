@@ -571,6 +571,7 @@ export class TaskWorktreeSweeper {
           conflicted: false,
           ...(seen.base ? { base: seen.base } : {}),
           ...(seen.headSha ? { headSha: seen.headSha } : {}),
+          ...(seen.mergedAt ? { mergedAt: seen.mergedAt } : {}),
         };
         delete mergedPr.mergeError;
         const result = await this.deps.projectChat.landExternallyMergedTask(
