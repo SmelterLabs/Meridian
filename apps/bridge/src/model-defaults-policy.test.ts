@@ -191,6 +191,11 @@ describe("model-defaults baseline and seed", () => {
         expect(effortOptionsForModel(harness, model.id)).toEqual(model.efforts ?? entry.efforts);
       }
     }
+    // The newest Codex model leads the picker, with its 900K variant, on the full effort ladder.
+    expect(SELECTABLE_MODELS.codex.slice(0, 2)).toEqual(["gpt-6.3-astra", "gpt-6.3-astra-900k"]);
+    for (const id of ["gpt-6.3-astra", "gpt-6.3-astra-900k"]) {
+      expect(effortOptionsForModel("codex", id)).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+    }
     // The two 900K GPT-6 models the UI table used to miss.
     expect(effortOptionsForModel("codex", "gpt-6-sol-900k")).toContain("ultra");
     expect(effortOptionsForModel("codex", "gpt-6-luna-900k")).toEqual([

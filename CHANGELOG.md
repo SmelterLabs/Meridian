@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **GPT-6.3 Astra:** `GPT-6.3 Astra` and `GPT-6.3 Astra · 900K` lead the Codex model pickers, with every effort level from Low to Ultra. The default Codex model is unchanged.
 - **Fold the lists in a task's Pull Request section:** **Commits (N)**, **Changed files (N)** and **Uncommitted in copy (N)** are now buttons that fold their lists, each with a clear arrow and a hover highlight across the whole heading row. Long lists (more than 8 items) start folded so they no longer push the rest of the panel down, and your choice is remembered per list and per task.
 - **See where your build stands against both channels:** Settings → Updates now shows two rows whatever channel you are on: **Stable** (the release you are built on, and whether you are on it, ahead of it, or a newer release is out) and **Main** (up to date, commits behind, or commits ahead).
 - **One version string everywhere:** `Meridian v0.2.0` on a release, `Meridian v0.2.0+9 · 53ad2b14` when you are 9 commits past it. Shown on the Updates card, at the foot of Settings, in the update dialog and in the browser tab, always separate from CLI versions.
@@ -19,6 +20,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
+- **Recheck finds newly released Codex models:** checking for models now asks your installed Codex CLI directly, for each Codex account, so a new model shows up in the pickers as soon as your CLI supports it. Before, Meridian only read a cache file that an older Codex app on the same PC could overwrite with an out-of-date list.
 - **An update can no longer downgrade Meridian:** on the Stable channel, a build that was already ahead of the latest release was offered that release as an update, and applying it moved the app back and removed newer fixes. An update is now offered only when it is strictly newer than what is running, and the updater refuses any backwards move.
 - **Main channel no longer reports an update when you are only ahead of main:** a build with its own commits is shown as ahead, not as out of date.
 

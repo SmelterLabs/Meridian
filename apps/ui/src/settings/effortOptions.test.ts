@@ -37,6 +37,9 @@ describe("chatEffortOptions", () => {
   it("offers the shared tiers for the GPT-6 Sol and Luna 900K models", () => {
     expect(ids(chatEffortOptions("codex", "gpt-6-sol-900k"))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
     expect(ids(chatEffortOptions("codex", "gpt-6-luna-900k"))).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    for (const id of ["gpt-6.3-astra", "gpt-6.3-astra-900k"]) {
+      expect(ids(chatEffortOptions("codex", id))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+    }
     expect(chatEffortOptions("codex", "gpt-6-sol-900k").map((option) => option.label)).toEqual([
       "Low", "Medium", "High", "Extra high", "Max", "Ultra",
     ]);

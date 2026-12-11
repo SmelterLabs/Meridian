@@ -11,6 +11,8 @@ describe("harness catalog", () => {
       { id: "claude-haiku-5-5", label: "Haiku 5.5" },
     ]);
     expect(modelsFor("codex")).toEqual([
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+      { id: "gpt-6.3-astra-900k", label: "GPT-6.3 Astra · 900K" },
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
       { id: "gpt-6.2-sol-900k", label: "GPT-6.2 Sol · 900K" },
       { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
