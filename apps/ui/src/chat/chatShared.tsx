@@ -7,7 +7,7 @@ import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspa
 import { DraftStore } from "./draftStore";
 import {
   ChatSessionError, MAIN_SESSION, closeChatSession, isProjectChatSession, isTaskReviewing,
-  taskProgress, taskStatus,
+  taskProgress, taskStatus, taskStatusText,
   type ChatSessionSummary, type IgnoredEntry,
 } from "./chatClient";
 import type { ProjectChatAttentionSummary, ProjectChatTabAttention } from "./projectChatAttention";
@@ -670,9 +670,9 @@ export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredPro
 
 /** A task's one status as an icon: a pulsing merge icon while shipping/merging, a spinner while it works, a pulsing review icon while an automated review runs, and a different mark for each way it can be at rest. */
 export function TaskStatusIcon({ row, unread = false }: { row: ChatSessionSummary; unread?: boolean }) {
-  const { kind, label } = taskStatus(row, { unread });
+  const { kind, label, review } = taskStatus(row, { unread });
   return (
-    <span className="project-chat-task-status" data-kind={kind} role="img" aria-label={label} title={label}>
+    <span className="project-chat-task-status" data-kind={kind} data-review={review} role="img" aria-label={label} title={label}>
       {kind === "merging" ? <IconMerge />
         : kind === "working" ? <span className="project-chat-task-spinner" />
         : kind === "reviewing" ? <IconReview />
@@ -693,8 +693,11 @@ export function shortModel(model: string): string {
 export function SessionStand({ row }: { row: ChatSessionSummary }) {
   if (row.draft) return <span className="project-chat-session-stand" data-kind="draft">Draft</span>;
   const reviewing = !row.merging && !row.running && isTaskReviewing(row);
-  const label = row.merging ? taskStatus(row).label : row.running ? "working" : reviewing ? "Reviewing…" : taskProgress(row).label;
+  const status = taskStatus(row);
+  // A task waiting to be shipped or merged says where its review stands, in the sidebar row's words.
+  const label = row.merging ? status.label : row.running ? "working" : reviewing ? "Reviewing…"
+    : status.review ? taskStatusText(status, taskProgress(row).label) : taskProgress(row).label;
   if (!label) return null;
   const kind = row.merging ? "merging" : row.running ? "working" : reviewing ? "reviewing" : row.pr?.state === "open" && row.pr.conflicted ? "conflict" : row.pr && row.pr.state !== "closed" ? "pr" : "commits";
-  return <span className="project-chat-session-stand" data-kind={kind}>{label}</span>;
+  return <span className="project-chat-session-stand" data-kind={kind} data-review={row.merging || row.running || reviewing ? undefined : status.review}>{label}</span>;
 }
