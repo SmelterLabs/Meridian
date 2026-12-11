@@ -2740,6 +2740,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   .project-chat-session-dot[data-merging="true"],
   .project-chat-session-dot[data-reviewing="true"] { animation: none; }
   .project-chat-group-toggle > svg { transition: none; }
+  .project-chat-details-disclosure > svg { transition: none; }
 }
 
 .project-chat-task-stand {
@@ -3654,6 +3655,42 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
   color: var(--text-dim);
 }
+
+/* A sub-heading that folds its list. The negative margin cancels the padding, so the heading keeps the
+   height and left edge of the plain h5 beside it and nothing shifts when the list opens or closes. */
+.project-chat-details-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-chat-details-disclosure:hover {
+  background: var(--control-hover);
+  color: var(--ink);
+}
+
+.project-chat-details-disclosure:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.project-chat-details-disclosure > svg {
+  flex: 0 0 auto;
+  transition: transform 0.12s ease;
+}
+
+.project-chat-details-disclosure[aria-expanded="true"] > svg { transform: rotate(90deg); }
+
+.project-chat-details-list[hidden] { display: none; }
 
 .project-chat-details-kv {
   margin: 0;

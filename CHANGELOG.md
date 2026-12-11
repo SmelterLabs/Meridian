@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **Fold the changed files list:** in a task's Pull Request section, **Changed files (N)** is now a button that folds the list. Long lists (more than 8 files) start folded so they no longer push the rest of the panel down, and your choice is remembered per task.
 - **See where your build stands against both channels:** Settings → Updates now shows two rows whatever channel you are on: **Stable** (the release you are built on, and whether you are on it, ahead of it, or a newer release is out) and **Main** (up to date, commits behind, or commits ahead).
 - **One version string everywhere:** `Meridian v0.2.0` on a release, `Meridian v0.2.0+9 · 53ad2b14` when you are 9 commits past it. Shown on the Updates card, at the foot of Settings, in the update dialog and in the browser tab, always separate from CLI versions.
 - **Switch back to the latest release:** when you are ahead of the latest release, Settings offers a clearly labelled **Switch back to vX.Y.Z** with its own confirmation, saying how many newer commits leave the running app.
