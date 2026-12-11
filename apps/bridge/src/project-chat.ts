@@ -127,6 +127,23 @@ export function isTaskMerged(
   return Boolean(row?.landed || row?.pr?.state === "merged");
 }
 
+/** How many open tasks (drafts included) a project may hold before a new task or draft is refused. */
+export const MAX_OPEN_TASKS_PER_PROJECT = 64;
+/** How many extra Project Chat tabs a project may hold. Counted apart from tasks: neither can block the other. */
+export const MAX_PROJECT_CHAT_TABS = 64;
+
+/** Whether a stored row is a task that takes one of its project's open-task slots: a draft, or a task that is
+ *  neither marked done nor landed (pull request merged, copy and branch deleted). A task being created or
+ *  closed still counts, so creates in flight cannot overshoot. Finished tasks never count: they are kept to
+ *  read, hold no slot, and are only ever removed by the person closing them. */
+export function isOpenTaskRow(
+  row: Pick<PersistedSessionMeta, "project" | "session" | "kind" | "done" | "landed">,
+  projectKey: string,
+): boolean {
+  return row.project === projectKey && row.session !== undefined && row.session !== MAIN_SESSION &&
+    row.kind !== "project-chat" && row.done !== true && !row.landed;
+}
+
 export interface ProjectChatDeps {
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
@@ -170,7 +187,6 @@ export interface ProjectChatDeps {
 }
 
 const MAX_PROJECTS = 48;
-const MAX_SESSIONS_PER_PROJECT = 64;
 const MAX_STREAMS = 8;
 const MAX_TOOL_TEXT = 16 * 1024;
 const MAX_DIFF_FILE = 512 * 1024;
@@ -2706,10 +2722,7 @@ export class ProjectChat {
       if (closeError) {
         if (now) {
           if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
-            delete now.cleanupError;
-            now.landed = true;
-            now.done = false;
-            this.compactLandedTranscript(key);
+            this.markLanded(key, now);
             this.trySave();
           } else if (!transientBusy) {
             now.cleanupError = closeError.slice(0, 500);
@@ -2725,10 +2738,7 @@ export class ProjectChat {
         return false;
       }
       if (now) {
-        delete now.cleanupError;
-        now.landed = true;
-        now.done = false;
-        this.compactLandedTranscript(key);
+        this.markLanded(key, now);
       }
       await this.note(key, `Pull request #${pr.number} was merged. The task copy and branches were deleted. ${folder.said}`.trim());
       return true;
@@ -2935,10 +2945,7 @@ export class ProjectChat {
         if (closeError) {
           if (now) {
             if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
-              delete now.cleanupError;
-              now.landed = true;
-              now.done = false;
-              this.compactLandedTranscript(key);
+              this.markLanded(key, now);
               this.trySave();
             } else if (!transientBusy) {
               const bounded = closeError.slice(0, 500);
@@ -2953,10 +2960,7 @@ export class ProjectChat {
         const git = this.deps.git ?? runGit;
         await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
         if (now) {
-          delete now.cleanupError;
-          now.landed = true;
-          now.done = false;
-          this.compactLandedTranscript(key);
+          this.markLanded(key, now);
         }
         didCleanup = true;
         await this.note(key, `Pull request #${row.pr.number}'s task copy and local branch were cleaned up.`);
@@ -3046,6 +3050,32 @@ export class ProjectChat {
     return this.taskRow(project.key, session).folder;
   }
 
+  /** Refuses a new task or draft when the project already holds the most open tasks it may. Both create paths
+   *  go through here so they count the same rows (`isOpenTaskRow`): finished tasks never take a slot. */
+  private requireOpenTaskSlot(store: ReadonlyMap<string, PersistedProject>, projectKey: string): void {
+    let open = 0;
+    for (const row of store.values()) if (isOpenTaskRow(row, projectKey)) open++;
+    if (open >= MAX_OPEN_TASKS_PER_PROJECT) {
+      throw new ProjectChatError(
+        409,
+        `This project has ${open} open tasks, the most it can hold (${MAX_OPEN_TASKS_PER_PROJECT}). ` +
+          "Mark a task done, merge its pull request, or close a task or draft to free a slot. Finished tasks do not count.",
+      );
+    }
+  }
+
+  /** Marks a task landed: its pull request merged and its copy and branch are gone, so what is left is the
+   *  conversation, to read. Drops what only the copy needed (`seeded` can be thousands of entries), so a long
+   *  tail of finished tasks stays about a kilobyte a row in the index. */
+  private markLanded(key: string, row: PersistedProject): void {
+    delete row.cleanupError;
+    delete row.seeded;
+    delete row.linked;
+    row.landed = true;
+    row.done = false;
+    this.compactLandedTranscript(key);
+  }
+
   /** Creates a task (in its own git worktree), a lightweight draft task (`draft: true`, no worktree or CLI yet),
    *  or a secondary project-chat tab (`projectChat: true`, running in the project's own root folder). */
   async createSession(
@@ -3066,8 +3096,10 @@ export class ProjectChat {
 
     if (opts.projectChat) {
       const store = this.loadStore();
-      const existing = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
-      if (existing.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open sessions; close some first.");
+      const tabs = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION && row.kind === "project-chat");
+      if (tabs.length >= MAX_PROJECT_CHAT_TABS) {
+        throw new ProjectChatError(409, `This project has ${tabs.length} extra Project Chat tabs, the most it can hold. Close one to open another.`);
+      }
       const id = `chat-${randomUUID().slice(0, 8)}`;
       const key = storeKey(project.key, id);
       const now = new Date().toISOString();
@@ -3096,8 +3128,7 @@ export class ProjectChat {
 
     if (opts.draft) {
       const store = this.loadStore();
-      const existing = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
-      if (existing.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open tasks; close some first.");
+      this.requireOpenTaskSlot(store, project.key);
       const id = `draft-${randomUUID().slice(0, 8)}`;
       const key = storeKey(project.key, id);
       const now = new Date().toISOString();
@@ -3135,9 +3166,8 @@ export class ProjectChat {
     // Nothing awaits between here and the row going into the store, so creates in flight are counted, and
     // one of them cannot have taken the same name.
     const store = this.loadStore();
-    const tasks = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION);
-    if (tasks.length >= MAX_SESSIONS_PER_PROJECT) throw new ProjectChatError(409, "This project has too many open tasks; close some first.");
-    if (tasks.some((row) => row.folder === names.folder)) throw new ProjectChatError(409, "Could not name the task. Try again.");
+    this.requireOpenTaskSlot(store, project.key);
+    if ([...store.values()].some((row) => row.project === project.key && row.folder === names.folder)) throw new ProjectChatError(409, "Could not name the task. Try again.");
     const key = storeKey(project.key, id);
     const now = new Date().toISOString();
     const place: TaskPlace = { root: project.folder, ...names };
