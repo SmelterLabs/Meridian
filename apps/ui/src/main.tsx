@@ -16,12 +16,14 @@ import { installExternalLinkGuard, installZoomChrome } from "./bootChrome";
 import { migrateMeridianStorage } from "./storageMigration";
 import { primeCodexModels } from "./models/codexModelsClient";
 import { primeFleetInventory } from "./models/fleetInventoryClient";
+import { registerServiceWorker } from "./serviceWorker";
 
 try { migrateMeridianStorage(window.localStorage); } catch { /* Storage can be disabled. */ }
 initializeTheme();
 initTabTitle("Meridian");
 installExternalLinkGuard({ document, origin: window.location.origin });
 installZoomChrome(detectEnvironment());
+registerServiceWorker();
 
 await bootstrapDaemonToken();
 // The live Codex model list; never rejects, and the static registry applies until it lands.

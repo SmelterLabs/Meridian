@@ -271,9 +271,13 @@ export async function serverWorkerTerminalLaunch(
 export function MissionControl({
   active,
   surfaceView = "projects",
+  terminals = true,
 }: {
   active?: boolean;
   surfaceView?: SurfaceView;
+  /** False holds back the terminal stages and the terminal socket (a phone or tablet that has not opened
+   *  the cockpit). The rail, Settings and the usage strip still mount. */
+  terminals?: boolean;
 } = {}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -461,7 +465,7 @@ export function MissionControl({
     setSessions,
     activeId,
     setActiveId,
-  } = useTerminalLifecycle({ stageHandle, onCloseError: setRailError });
+  } = useTerminalLifecycle({ stageHandle, onCloseError: setRailError, enabled: terminals });
 
   const flushPendingForFolder = useCallback((folderNorm: string, h: TerminalStageHandle) => {
     flushPendingSeeds(pendingSeedsRef.current, folderNorm, h);
@@ -1107,7 +1111,7 @@ export function MissionControl({
         <ProjectOverlapsEntry projectKey={overlapRoutingKey} projectLabel={overlapProjectLabel} />
       </div>
       <div className="mc-stage-container" style={{ flex: 1, position: "relative", minWidth: 0, minHeight: 0 }}>
-        {[...workspaceState.openFolders.map((folder) => {
+        {[...(terminals ? workspaceState.openFolders : []).map((folder) => {
           const isActiveWorkspace = isActive(workspaceState, folder);
           return (
             <div

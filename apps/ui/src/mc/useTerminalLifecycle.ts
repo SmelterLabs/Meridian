@@ -11,9 +11,12 @@ const transport = getTransport();
 export function useTerminalLifecycle({
   stageHandle,
   onCloseError,
+  enabled = true,
 }: {
   stageHandle: React.RefObject<TerminalStageHandle | null>;
   onCloseError?: (message: string) => void;
+  /** False subscribes to nothing, so the shared terminal socket is not opened for a stage that is not mounted. */
+  enabled?: boolean;
 }) {
   const [sessions, setSessions] = useState<McSession[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -34,6 +37,7 @@ export function useTerminalLifecycle({
   };
 
   useEffect(() => {
+    if (!enabled) return;
     const unlistenSpawn = transport.subscribe(
       "fleet:spawn",
       (payload) => {
@@ -66,7 +70,7 @@ export function useTerminalLifecycle({
       unlistenSpawn.then((un) => un());
       unlistenClose.then((un) => un());
     };
-  }, [stageHandle, onCloseError]);
+  }, [stageHandle, onCloseError, enabled]);
 
   return {
     sessions,

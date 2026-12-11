@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Shell is called as a plain function (no React render), so its hooks
 // must be tolerated — same stub pattern as McRail.test.tsx.
@@ -26,6 +26,7 @@ import { MissionControl } from "./mc/MissionControl";
 import { DeployBanner } from "./DeployBanner";
 import { DiskWarningBanner } from "./DiskWarningBanner";
 import { InsightsWorkspace } from "./InsightsWorkspace";
+import { TermhostDegradeBanner } from "./TermhostDegradeBanner";
 
 function findAll(node: any, pred: (n: any) => boolean, out: any[] = []): any[] {
   if (!node || typeof node !== "object") return out;
@@ -79,5 +80,50 @@ describe("Shell — Stage only", () => {
 
   it("names the stage-shown event the stage listens for", () => {
     expect(BUILDER_STAGE_SHOWN_EVENT).toBe("meridian:builder-shown");
+  });
+});
+
+describe("Shell: terminals on a phone or tablet", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const screen = (smallOrTouch: boolean, stored: Record<string, string> = {}) => {
+    const queries: string[] = [];
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => {
+        queries.push(query);
+        return { matches: smallOrTouch };
+      },
+    });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored[key] ?? null, setItem: () => undefined });
+    return queries;
+  };
+  /** MissionControl's props, after checking the terminal-host banner (a socket listener) mounts only with the terminals. */
+  const missionControl = () => {
+    insightsWorkspaceForTests.reset();
+    const tree = Shell() as any;
+    const found = findAll(tree, (n) => n.type === MissionControl);
+    expect(found).toHaveLength(1);
+    expect(findAll(tree, (n) => n.type === TermhostDegradeBanner)).toHaveLength(found[0].props.terminals ? 1 : 0);
+    return found[0].props;
+  };
+
+  it("does not mount the terminal stage behind Tasks & Chat on a small or touch-first screen", () => {
+    const queries = screen(true);
+    expect(missionControl()).toMatchObject({ active: false, terminals: false });
+    expect(queries).toEqual(["(max-width: 900px), (pointer: coarse)"]);
+  });
+
+  it("mounts it there once the terminal cockpit is what is open", () => {
+    screen(true, { "meridian.terminalsOpen": "1" });
+    expect(missionControl()).toMatchObject({ active: true, terminals: true });
+  });
+
+  it("mounts it at once on a desktop, behind Tasks & Chat as before", () => {
+    screen(false);
+    expect(missionControl()).toMatchObject({ active: false, terminals: true });
+  });
+
+  it("mounts it where the screen cannot be asked", () => {
+    expect(missionControl()).toMatchObject({ terminals: true });
   });
 });

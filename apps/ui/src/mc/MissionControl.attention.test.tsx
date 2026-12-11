@@ -103,13 +103,14 @@ vi.mock("./resurrect", () => ({
   resurrectWorkspace: (...args: unknown[]) => resurrectMock(...args),
 }));
 
+const terminalLifecycleMock = vi.fn((_options: any) => ({
+  sessions: [],
+  setSessions: vi.fn(),
+  activeId: null,
+  setActiveId: vi.fn(),
+}));
 vi.mock("./useTerminalLifecycle", () => ({
-  useTerminalLifecycle: () => ({
-    sessions: [],
-    setSessions: vi.fn(),
-    activeId: null,
-    setActiveId: vi.fn(),
-  }),
+  useTerminalLifecycle: (options: any) => terminalLifecycleMock(options),
 }));
 
 const refreshStageTilesMock = vi.fn();
@@ -316,6 +317,37 @@ describe("MissionControl attention navigation (I-WIRE-U)", () => {
     resurrectMock.mockReset();
     resurrectMock.mockResolvedValue(undefined);
     resetSeatRosterForTesting();
+  });
+
+  it("holds back every terminal stage and the terminal socket until terminals are wanted", async () => {
+    const stages = (tree: any) => {
+      const found: any[] = [];
+      walk(tree, (node) => {
+        if (typeof node.props?.children?.props?.stageRef === "function") found.push(node);
+      });
+      return found;
+    };
+    const mount = (terminals?: boolean) => {
+      resetHooks();
+      terminalLifecycleMock.mockClear();
+      const tree = MissionControl({ active: false, surfaceView: "projects", ...(terminals === undefined ? {} : { terminals }) });
+      runPendingEffects();
+      return tree;
+    };
+
+    const held = mount(false);
+    expect(stages(held)).toEqual([]);
+    expect(terminalLifecycleMock.mock.calls[0][0]).toMatchObject({ enabled: false });
+    // The rail and the rest of the cockpit still mount: Settings lives here.
+    expect(railProps(held)).toBeTruthy();
+
+    const opened = mount(true);
+    expect(stages(opened).map((node) => node.key)).toEqual([ATLAS_FOLDER]);
+    expect(terminalLifecycleMock.mock.calls[0][0]).toMatchObject({ enabled: true });
+
+    // A caller that says nothing (the desktop cockpit before this prop existed) gets its stages.
+    expect(stages(mount()).map((node) => node.key)).toEqual([ATLAS_FOLDER]);
+    expect(terminalLifecycleMock.mock.calls[0][0]).toMatchObject({ enabled: true });
   });
 
   it("portals Settings to the document body and opens Projects first", async () => {

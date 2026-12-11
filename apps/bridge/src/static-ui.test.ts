@@ -116,6 +116,31 @@ describe("static-ui: SPA serving", () => {
     expect(asset.headers["cache-control"]).toMatch(/^public, max-age=\d+$/);
   });
 
+  it("serves the service worker and the manifest so an installed app can use them", async () => {
+    await writeFile(join(uiDir, "sw.js"), "self.addEventListener('fetch', () => {});", "utf8");
+    await writeFile(join(uiDir, "manifest.json"), '{"name":"Meridian"}', "utf8");
+    const handler = createStaticUiHandler(uiDir);
+
+    // At the UI root, so its scope is the whole app; a mount such as /chat/ is stripped before this handler.
+    const worker = new FakeRes();
+    await handler(worker, "/sw.js");
+    expect(worker.status).toBe(200);
+    expect(worker.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+    expect(worker.headers["cache-control"]).toBe("no-cache");
+    expect(worker.body).toContain("addEventListener");
+
+    const manifest = new FakeRes();
+    await handler(manifest, "/manifest.json");
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers["content-type"]).toBe("application/json; charset=utf-8");
+    expect(manifest.headers["cache-control"]).toBe("no-cache");
+
+    // Only the worker: every other script keeps its day-long cache.
+    const script = new FakeRes();
+    await handler(script, "/assets/app.js");
+    expect(script.headers["cache-control"]).toBe("public, max-age=86400");
+  });
+
   it("falls back to index.html when the file does not exist", async () => {
     const handler = createStaticUiHandler(uiDir);
     const res = new FakeRes();
