@@ -20,6 +20,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
+- **Finished tasks no longer stop you creating a new one:** a project with many done or merged tasks could be refused a new task or draft with "too many open tasks" even when nothing was open, and marking tasks done did not help. The limit of 64 now counts only tasks that are actually open (drafts and unfinished tasks). Done and merged tasks never count, and extra Project Chat tabs have their own separate limit. If you do reach 64 open tasks, the message says how many are open and what frees a slot: mark a task done, merge it, or close a task or draft. Nothing finished is ever deleted to make room.
 - **An update can no longer downgrade Meridian:** on the Stable channel, a build that was already ahead of the latest release was offered that release as an update, and applying it moved the app back and removed newer fixes. An update is now offered only when it is strictly newer than what is running, and the updater refuses any backwards move.
 - **Main channel no longer reports an update when you are only ahead of main:** a build with its own commits is shown as ahead, not as out of date.
 
