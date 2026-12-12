@@ -3,7 +3,7 @@ import type {
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
 } from "../../../../shared/contracts/project-chat";
-import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { describeReviewStatus } from "./reviewStatus";
@@ -576,7 +576,9 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
  *  rail offers (ship & merge, merge the open PR, resolve its conflicts, or view the merged pull request).
  *  Nothing at all for a task with no commits. A pull request that was closed without merging counts as none. */
 export function taskProgress(
-  { commits, pr, landed }: Pick<ChatSessionSummary, "commits" | "pr"> & Partial<Pick<ChatSessionSummary, "landed">>,
+  { commits, pr, landed, latestReview, lane }: Pick<ChatSessionSummary, "commits" | "pr"> &
+    Partial<Pick<ChatSessionSummary, "landed" | "latestReview">> &
+    { lane?: TaskReviewLane | null },
 ): { label: string; sentence: string; action: "ship" | "merge" | "resolve" | "view" | null } {
   if (pr && pr.state !== "closed") {
     if (pr.state === "merged") {
@@ -602,6 +604,33 @@ export function taskProgress(
   }
   if (commits <= 0) return { label: "", sentence: "", action: null };
   const count = commits === 1 ? "1 commit" : `${commits} commits`;
+  if (latestReview?.status === "running") {
+    return { label: count, sentence: `${count} — review in progress.`, action: "ship" };
+  }
+  if (latestReview !== undefined || lane !== undefined) {
+    const review = taskReviewState(latestReview ?? null);
+    if (review.state === "changes") {
+      return { label: count, sentence: `${count} — changes requested in review.`, action: "ship" };
+    }
+    if (review.state === "stale") {
+      return { label: count, sentence: `${count} — new commits since last review.`, action: "ship" };
+    }
+    if (review.state === "failed") {
+      return { label: count, sentence: `${count} — last review failed.`, action: "ship" };
+    }
+    if (review.state === "approved") {
+      return { label: count, sentence: `${count} approved and ready to ship.`, action: "ship" };
+    }
+    if (review.state === "warnings" || review.state === "reviewed") {
+      return { label: count, sentence: `${count} reviewed and ready to ship.`, action: "ship" };
+    }
+    if (lane === "fast") {
+      return { label: count, sentence: `${count} ready to ship (Fast lane).`, action: "ship" };
+    }
+    if (lane === "standard" || lane === "deep") {
+      return { label: count, sentence: `${count} waiting for review.`, action: "ship" };
+    }
+  }
   return { label: count, sentence: `${count} ready to ship.`, action: "ship" };
 }
 
@@ -831,6 +860,10 @@ export async function resolveChatPullRequestConflicts(project: string, session: 
 
 export async function renameChatSession(project: string, session: string, title: string): Promise<void> {
   await postSession("session/rename", { project, session, title }, "Couldn’t rename the task.");
+}
+
+export async function setChatSessionModel(project: string, session: string, model: string): Promise<void> {
+  await postSession("model", { project, session, model }, "Couldn’t switch the task’s model.");
 }
 
 export async function setChatSessionDone(project: string, session: string, done: boolean): Promise<void> {

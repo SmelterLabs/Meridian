@@ -27,6 +27,9 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
 /** Longest reviewer-written reason that is kept. */
 export const MAX_RECOMMENDATION_REASON_LENGTH = 200;
 
+/** Default cap on automated review rounds before escalating open blockers to the user. */
+export const DEFAULT_MAX_REVIEW_ROUNDS = 2;
+
 export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 
 export function verdictLabel(verdict) {
@@ -170,11 +173,16 @@ export function recommendNextAction(state) {
   // A finished, current review with findings nobody has sent yet: send them before anything else,
   // because resolving a conflict changes the code and the findings could no longer be sent.
   if (fresh && !sentBack && hasFindingsToSend) {
-    const decision = review?.decision ?? (review?.repeatedFindings ? "repeat" : null);
+    const roundNum = review?.round ?? 0;
+    const maxRounds = typeof state.maxRounds === "number" && state.maxRounds > 0 ? state.maxRounds : DEFAULT_MAX_REVIEW_ROUNDS;
+    const decision = review?.decision ?? (review?.repeatedFindings ? "repeat" : (!review?.sameCommitRereview && roundNum >= maxRounds ? "cap" : null));
     const round = review?.round ? "Round " + review.round : "This review";
     const issue = review?.issue;
     if (decision) {
       const point = issue ? "“" + issue + "”" : "the requested change";
+      if (decision === "cap") {
+        return rec("decide", `Still unresolved after ${roundNum || maxRounds} rounds (${point}). Choose the next step below.`);
+      }
       if (decision === "verify") {
         return rec("decide", round + " still requests changes. Verify the exact trigger before asking for another fix.");
       }
@@ -247,6 +255,15 @@ export function recommendNextAction(state) {
   }
 
   if (!review) {
+    if (state.lane === "fast") {
+      if (typeof behind === "number" && behind > 0) {
+        return rec("ship_merge", `Fast lane: ready to ship. Merging brings in newer work from ${base} first.`);
+      }
+      if (behind === 0) {
+        return rec("ship_merge", `Fast lane: ready to ship and the branch is up to date with ${base}.`);
+      }
+      return rec("ship_merge", "Fast lane: ready to ship (review optional).");
+    }
     return reviewRec("run_review", "This task has changes that have never been reviewed.");
   }
 

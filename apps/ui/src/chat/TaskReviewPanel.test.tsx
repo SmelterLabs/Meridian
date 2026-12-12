@@ -877,6 +877,7 @@ describe("TaskReviewPanel", () => {
       model: "antigravity:gemini-4-neon-high",
       verifyUi: false,
       effort: "standard",
+      lane: "standard",
     });
     stream.close();
   });
@@ -925,6 +926,7 @@ describe("TaskReviewPanel", () => {
       verifyUi: true,
       uiVerifyMode: "headless",
       effort: "standard",
+      lane: "standard",
     });
 
     // Unchecking Verify live UI disables the mode toggle
@@ -952,6 +954,7 @@ describe("TaskReviewPanel", () => {
       verifyUi: true,
       uiVerifyMode: "visible",
       effort: "standard",
+      lane: "standard",
     });
     stream.close();
   });
@@ -1374,6 +1377,7 @@ describe("TaskReviewPanel", () => {
       verifyUi: true,
       uiVerifyMode: "visible",
       effort: "standard",
+      lane: "standard",
     });
 
     stream.close();
@@ -2955,6 +2959,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
       model: "codex:gpt-6.2-sol",
       verifyUi: false,
       effort: "deep",
+      lane: "standard",
     });
 
     // Manual override to Standard survives a subsequent snapshot event suggesting deep
@@ -2996,6 +3001,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
       model: "codex:gpt-6.2-sol",
       verifyUi: false,
       effort: "standard",
+      lane: "standard",
     });
 
     // Switching to another task resets the manual override back to the new task's suggestion
@@ -3077,6 +3083,7 @@ describe("Review deadlock detection & stale send-back protection", () => {
       model: "codex:gpt-6.2-sol",
       verifyUi: false,
       effort: "deep",
+      lane: "standard",
     });
 
     stream.close();

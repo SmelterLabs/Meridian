@@ -719,6 +719,27 @@ describe("a task's pull request", () => {
       label: "PR #12 · conflict", sentence: "Pull request #12 has merge conflicts with main.", action: "resolve",
     });
     expect(taskProgress({ commits: 3, pr: { ...pr, state: "open", conflicted: false } }).action).toBe("merge");
+    // Lane and review state keep the Pull Request sentence aligned with review status.
+    expect(taskProgress({ commits: 2, pr: null, lane: "fast" }).sentence).toBe("2 commits ready to ship (Fast lane).");
+    expect(taskProgress({ commits: 2, pr: null, lane: "standard" }).sentence).toBe("2 commits waiting for review.");
+    expect(taskProgress({
+      commits: 2,
+      pr: null,
+      lane: "standard",
+      latestReview: {
+        id: "r1", commitSha: "abc1234", model: "codex:gpt-6.2-sol", status: "completed",
+        verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, stale: false, finishedAt: "2026-12-12T10:00:00Z",
+      },
+    }).sentence).toBe("2 commits — changes requested in review.");
+    expect(taskProgress({
+      commits: 2,
+      pr: null,
+      lane: "standard",
+      latestReview: {
+        id: "r1", commitSha: "abc1234", model: "codex:gpt-6.2-sol", status: "completed",
+        verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, stale: false, finishedAt: "2026-12-12T10:00:00Z",
+      },
+    }).sentence).toBe("2 commits approved and ready to ship.");
   });
 
   it("gives a task one status: merging, needs approval, working, merged/done, open/conflicted PR, unshipped commits, replied, or idle", () => {

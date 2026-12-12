@@ -16,6 +16,7 @@ export type ReviewNextAction =
 
 export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
+export declare const DEFAULT_MAX_REVIEW_ROUNDS: number;
 export declare const REVIEW_SEND_BACK_PREFIX: string;
 export declare function verdictLabel(verdict: string | null): string;
 export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
@@ -53,14 +54,19 @@ export interface RecommendationReviewState {
   /** Consecutive rounds keep raising the same points. */
   repeatedFindings?: boolean;
   round?: number;
+  sameCommitRereview?: boolean;
   issue?: string;
-  decision?: "repeat" | "changed" | "dispute" | "verify";
+  decision?: "repeat" | "changed" | "dispute" | "verify" | "cap";
   recommendation?: ReviewerRecommendation | null;
 }
 
 export interface RecommendationState {
   /** Commits on the task's branch. */
   commits: number;
+  /** Effective review lane (`"fast"`, `"standard"`, or `"deep"`). */
+  lane?: "fast" | "standard" | "deep";
+  /** Optional override for the maximum automated review rounds before escalating (defaults to 2). */
+  maxRounds?: number;
   sendAvailable?: boolean;
   workUnknown?: boolean;
   /** The pull request merged, or the task's copy was landed. */

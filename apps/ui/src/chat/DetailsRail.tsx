@@ -10,7 +10,8 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
+  cleanupNotice, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
@@ -20,8 +21,17 @@ import {
   type RightRailSectionConfig,
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
-import { RecommendationLine, recommendationSection, recommendForTask } from "./reviewRecommendation";
-import { TaskReviewPanel, describeReviewStatus, olderReview, type LiveReview } from "./TaskReviewPanel";
+import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
+import {
+  TaskReviewPanel,
+  describeReviewStatus,
+  formatRethinkPrompt,
+  formatTargetedFixForTask,
+  laneLabel,
+  olderReview,
+  pickAlternateModel,
+  type LiveReview,
+} from "./TaskReviewPanel";
 import {
   DETAILS_CHAT_MIN_WIDTH, DETAILS_DEFAULT_WIDTH, DETAILS_EXPANDED_WIDTH, DETAILS_MAX_WIDTH,
   DETAILS_MIN_WIDTH, DETAILS_POLL_MS, DETAILS_RESIZE_STEP, DETAILS_WIDTH_KEY,
@@ -115,6 +125,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
   const [actingBySession, setActingBySession] = useState<Record<string, ActivePrAction>>({});
   const [actionErrorBySession, setActionErrorBySession] = useState<Record<string, string>>({});
+  const [switchingModelSession, setSwitchingModelSession] = useState<string | null>(null);
+  const [decisionErrorBySession, setDecisionErrorBySession] = useState<Record<string, string>>({});
   const [detailsWidth, setDetailsWidth] = useState(() => readStoredDetailsWidth(sidebarWidth));
   const [resizing, setResizing] = useState(false);
   const [, setViewportTick] = useState(0);
@@ -251,12 +263,22 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const behindCount = taskStatusData?.behindCount;
   const conflictingFiles = taskStatusData?.conflictingFiles ?? [];
   const prBase = pr?.base || status?.project.branch || "main";
-  const progress = task ? taskProgress({ commits: task.commits, pr, landed: task.landed }) : null;
+  const effectiveLane = currentLive?.lane ?? null;
+  const progress = task
+    ? taskProgress({
+      commits: task.commits,
+      pr,
+      landed: task.landed,
+      latestReview: effectiveReviewSummary,
+      lane: effectiveLane,
+    })
+    : null;
   const canAct = Boolean(task && !task.running && !task.merging && !isMerged) && currentActing === null;
   // Advice only: which of this task's buttons to press next. It changes no button's behaviour.
   const recommendation = task && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
+      lane: currentLive.lane,
       taskRunning: task.running,
       merging: Boolean(task.merging) || currentActing !== null,
       merged: isMerged,
@@ -275,6 +297,61 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       review: currentLive.summary,
     })
     : null;
+  const alternateModel = task
+    ? pickAlternateModel(task.model, models, currentLive?.latestRun?.model)
+    : null;
+  const decisionBusyAction: "switch" | "ship" | null = switchingModelSession === sessionKey
+    ? "switch"
+    : currentActing && isMergePrAction(currentActing.action)
+      ? "ship"
+      : null;
+  const decisionError = decisionErrorBySession[sessionKey] ?? null;
+  const decisionLatestRun = currentLive?.latestRun ?? null;
+  const decisionActions: DecisionCardActions | undefined = recommendation?.action === "decide" && task && !isMerged
+    ? {
+      onTargetedFix: decisionLatestRun && onInsertComposerText
+        ? () => onInsertComposerText(formatTargetedFixForTask(decisionLatestRun), decisionLatestRun.id)
+        : undefined,
+      onSwitchModelAndFix: alternateModel && decisionLatestRun && onInsertComposerText
+        ? () => {
+          const targetKey = sessionKey;
+          const targetProject = project.key;
+          const targetSession = sessionId;
+          const targetModel = alternateModel.id;
+          const targetRun = decisionLatestRun;
+          setSwitchingModelSession(targetKey);
+          setDecisionErrorBySession((prev) => {
+            if (!(targetKey in prev)) return prev;
+            const next = { ...prev };
+            delete next[targetKey];
+            return next;
+          });
+          void setChatSessionModel(targetProject, targetSession, targetModel)
+            .then(() => {
+              onInsertComposerText(formatTargetedFixForTask(targetRun), targetRun.id);
+            })
+            .catch((failure: unknown) => {
+              const msg = failure instanceof Error ? failure.message : "Couldn’t switch the task’s model.";
+              setDecisionErrorBySession((prev) => ({ ...prev, [targetKey]: msg }));
+            })
+            .finally(() => {
+              setSwitchingModelSession((prev) => (prev === targetKey ? null : prev));
+            });
+        }
+        : undefined,
+      switchModelLabel: alternateModel?.label,
+      onShipAnyway: canAct && progress && (progress.action === "ship" || progress.action === "merge")
+        ? () => void act(progress.action === "merge" ? "merge" : "ship")
+        : undefined,
+      shipLabel: pr?.state === "open" ? "Merge anyway" : "Ship anyway",
+      onStopAndRethink: onInsertComposerText
+        ? () => onInsertComposerText(formatRethinkPrompt(decisionLatestRun, currentLive?.evidence?.issue))
+        : undefined,
+      disabled: Boolean(task.running || task.merging || isMerged),
+      busyAction: decisionBusyAction,
+      error: decisionError,
+    }
+    : undefined;
   const recommendsMerge = recommendation?.action === "ship_merge" && !recommendation.blocked;
   // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
   const mergeBtnClass = !recommendation || recommendsMerge
@@ -492,21 +569,37 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         <div className="project-chat-details-section-content">
           {status?.task ? (
             <>
-              {isWorktreeTask && reviewStatus && (
+              {isWorktreeTask && (reviewStatus || effectiveLane) && (
                 <div className="project-chat-pr-review-row">
-                  <button
-                    type="button"
-                    className="project-chat-review-pill"
-                    data-state={reviewStatus.kind}
-                    data-testid="pr-review-pill"
-                    title="Jump to Review section"
-                    onClick={focusReviewSection}
-                  >
-                    {reviewStatus.kind === "running" && (
-                      <span className="project-chat-task-spinner" aria-hidden="true" />
-                    )}
-                    <span>{reviewStatus.pillLabel}</span>
-                  </button>
+                  {reviewStatus && (
+                    <button
+                      type="button"
+                      className="project-chat-review-pill"
+                      data-state={reviewStatus.kind}
+                      data-testid="pr-review-pill"
+                      title="Jump to Review section"
+                      onClick={focusReviewSection}
+                    >
+                      {reviewStatus.kind === "running" && (
+                        <span className="project-chat-task-spinner" aria-hidden="true" />
+                      )}
+                      <span>{reviewStatus.pillLabel}</span>
+                    </button>
+                  )}
+                  {effectiveLane && (
+                    <button
+                      type="button"
+                      className="project-chat-review-pill project-chat-lane-pill"
+                      data-lane={effectiveLane}
+                      data-testid="task-lane-badge"
+                      title={currentLive?.suggestedLaneReason
+                        ? `${laneLabel(effectiveLane)} lane — ${currentLive.suggestedLaneReason} (click to change)`
+                        : `${laneLabel(effectiveLane)} lane (click to change)`}
+                      onClick={focusReviewSection}
+                    >
+                      <span>{laneLabel(effectiveLane)} lane</span>
+                    </button>
+                  )}
                 </div>
               )}
               {resolving && (
@@ -908,6 +1001,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           <RecommendationLine
             recommendation={recommendation}
             evidence={currentLive?.evidence}
+            decisionActions={decisionActions}
             className="project-chat-recommendation-rail-top"
           />
         )}

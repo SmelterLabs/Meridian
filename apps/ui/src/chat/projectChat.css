@@ -3706,6 +3706,24 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--ink);
 }
 
+.project-chat-lane-pill[data-lane="fast"] {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--panel-border));
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.project-chat-lane-pill[data-lane="standard"] {
+  border-color: var(--panel-border);
+  background: var(--panel-subtle);
+  color: var(--text-dim);
+}
+
+.project-chat-lane-pill[data-lane="deep"] {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--panel-border));
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
 .project-chat-subagents-count {
   display: inline-flex;
   align-items: center;
