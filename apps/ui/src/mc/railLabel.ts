@@ -1,6 +1,7 @@
 import { harnessDisplayName } from "../settings/harnessDisplayName";
 import { modelDisplayName, profileDisplayLabel } from "./modelDisplayName";
 import { normPath } from "./projectModel";
+import { terminalPlaceFor } from "./terminalPlaces";
 import { getCachedSeatRoster } from "./seatPresentation";
 import { accountLabel, accountShortLabel, tileTitleWithAccount, type AccountOption } from "./accountChoice";
 import type { WorkerSeatLite } from "./builderFolders";
@@ -97,6 +98,12 @@ function folderName(folder: string): string {
   return parts.length ? parts[parts.length - 1] : folder;
 }
 
+/** The place word of a tile title: a task's title when the terminal was opened
+ *  in that task's copy (terminalPlaces), else the folder's own name. */
+function placeName(folder: string): string {
+  return terminalPlaceFor(folder)?.label ?? folderName(folder);
+}
+
 /** Display name for a session's folder: agent worktrees show the PROJECT name.
  *  Nested (`…\Proj\codex`, leaf === harness) → parent segment ("Proj").
  *  Sibling (`…\Proj-codex`, leaf ends with `-{harness}`) → leaf minus the suffix ("Proj").
@@ -127,7 +134,7 @@ export function terminalTabTitleParts(
   const account = session.accountId
     ? accountShortLabel(accountLabel(accounts, session.accountId), session.harness)
     : "";
-  return { harness: runWord(session.harness, session.model), worktree: folderName(session.folder), account };
+  return { harness: runWord(session.harness, session.model), worktree: placeName(session.folder), account };
 }
 
 /**
@@ -139,6 +146,8 @@ export function terminalTabTitleParts(
  * Falls back to the bare harness word when the model is unknown.
  */
 export function runWord(harness: string, model?: string | null): string {
+  // The plain shell has no model and no brand name of its own.
+  if (harness === "cmd") return "Shell";
   const given = typeof model === "string" ? model.trim() : "";
   // Muse launches with no model (its subscription picks it); that is the
   // subscription-default sentinel the live model lookup reads.
@@ -163,7 +172,7 @@ export function terminalTabTitle(
   const account = session.accountId
     ? accountShortLabel(accountLabel(accounts, session.accountId), session.harness)
     : "";
-  return tileTitleWithAccount(runWord(session.harness, session.model), folderName(session.folder), account);
+  return tileTitleWithAccount(runWord(session.harness, session.model), placeName(session.folder), account);
 }
 
 function workerForSession(

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
   attentionRowsByProject,
   beginAttentionNav,
@@ -11,6 +11,7 @@ import {
 } from "./attentionNavigation";
 import { HOME_BASE_FOLDER } from "./homeBase";
 import { normPath, type Project } from "./projectModel";
+import { rememberTerminalPlace } from "./terminalPlaces";
 
 function project(partial: Partial<Project> & Pick<Project, "name" | "folder">): Project {
   return { createdAt: "", lastActiveAt: "", ...partial } as Project;
@@ -36,6 +37,24 @@ const bolt = project({
 });
 
 describe("resolveSessionProject", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("routes a terminal in a task's copy to the project it was opened from", () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+    });
+    const copy = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
+    // Before the place is remembered no project owns the folder.
+    expect(resolveSessionProject({ id: "t1", folder: copy, terminalKind: "freeform" }, [atlas, bolt])).toBeNull();
+    rememberTerminalPlace(copy, { projectFolder: atlas.folder, label: "Fix the login" });
+    expect(resolveSessionProject({ id: "t1", folder: copy, terminalKind: "freeform" }, [bolt, atlas])).toBe(atlas);
+    expect(sessionWorkspaceFolder({ id: "t1", folder: copy }, [bolt, atlas])).toBe(atlas.folder);
+    // The remembered project is gone from the registry: no owner, as before.
+    expect(resolveSessionProject({ id: "t1", folder: copy }, [bolt])).toBeNull();
+  });
+
   it("resolves a registered session by its exact registeredSeat project folder, even from another project's worktree shape", () => {
     // The session cwd is a NESTED worktree of Atlas, but the identity is what
     // routes: exact project folder match, not cwd shape.

@@ -154,7 +154,7 @@ describe("stage dormancy gates", () => {
 
   it("shows the empty-stage guidance, keeps tiles mounted, and forgets a removed panel", () => {
     const { api, stage, element } = mount(true);
-    expect(textOf(element)).toContain("+ Add worker");
+    expect(textOf(element)).toContain("+ New terminal");
     stage.addTerminal("codex", "C:\\dev\\Atlas", "gpt", { sessionId: "pty-1" });
     const added = api.addPanel.mock.calls[0][0] as { renderer?: string; params: { stageActive?: boolean } };
     expect(added.renderer).toBe("always");

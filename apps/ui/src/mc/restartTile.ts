@@ -144,7 +144,11 @@ function restartPlan<P extends PanelLike>(
   // OpenCode seat is the exception: its model is the pick the maintainer made in the
   // Add worker form (local, OpenRouter, Nous, OpenCode Zen), so a restart
   // keeps it rather than falling back to the default profile's model.
-  const keepsOwnModel = harness === "opencode" && typeof model === "string" && model.length > 0;
+  // A terminal opened from New terminal is the same case for every CLI: its
+  // model and effort are what was picked in that dialog, so Restart keeps them.
+  const keepsOwnModel =
+    typeof model === "string" && model.length > 0 &&
+    (harness === "opencode" || terminalKind === "freeform");
   if (!keepsOwnModel) {
     const policy = harnessLaunchSpec(harness);
     return { seat: null, spec: {

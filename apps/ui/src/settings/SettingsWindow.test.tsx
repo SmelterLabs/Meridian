@@ -38,7 +38,7 @@ vi.mock("../theme/theme", async (importOriginal) => ({
   setTheme: vi.fn(),
 }));
 
-import { AppearanceSection, SettingsWindow, WorkersSection } from "./SettingsWindow";
+import { AppearanceSection, SettingsWindow } from "./SettingsWindow";
 import { AccountSettingsBody } from "./AccountSettings";
 import { GitHubSection } from "./GitHubSettings";
 import { ReviewSection } from "./ReviewSettings";
@@ -50,7 +50,6 @@ import {
   openSettings,
   settingsStoreForTests,
 } from "./settingsStore";
-import { subscribeFastMode } from "../mc/fastMode";
 import { setTheme } from "../theme/theme";
 
 function walk(node: ReactNode, visit: (node: any) => void) {
@@ -128,9 +127,6 @@ describe("SettingsWindow", () => {
     navButton(tree, "github").props.onClick();
     tree = renderWindow();
     expect(findAll(tree, (node) => node.type === GitHubSection)).toHaveLength(1);
-    navButton(tree, "workers").props.onClick();
-    tree = renderWindow();
-    expect(findAll(tree, (node) => node.type === WorkersSection)).toHaveLength(1);
     navButton(tree, "review").props.onClick();
     tree = renderWindow();
     expect(findAll(tree, (node) => node.type === ReviewSection)).toHaveLength(1);
@@ -170,33 +166,11 @@ describe("SettingsWindow", () => {
     closeSettings();
   });
 
-  it("toggling Fast in the Workers section notifies a subscribeFastMode listener and flips the switch", () => {
-    const values = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      get length() { return values.size; },
-      clear: () => values.clear(),
-      getItem: (key: string) => values.get(key) ?? null,
-      key: (index: number) => [...values.keys()][index] ?? null,
-      removeItem: (key: string) => { values.delete(key); },
-      setItem: (key: string, value: string) => { values.set(key, value); },
-    });
-    const listener = vi.fn();
-    const unsubscribe = subscribeFastMode(listener);
-    try {
-      let tree = WorkersSection() as any;
-      const switches = findAll(tree, (node) => node.type === "input" && node.props?.role === "switch");
-      expect(switches.map((node) => node.props["aria-label"])).toEqual(["Claude Fast 2×", "Codex Fast 2.5×"]);
-      const claudeSwitch = switches[0];
-      expect(claudeSwitch.props.checked).toBe(false);
-      claudeSwitch.props.onChange({ currentTarget: { checked: true } });
-      expect(listener).toHaveBeenCalled();
-      tree = WorkersSection() as any;
-      const updated = findAll(tree, (node) => node.type === "input" && node.props?.["aria-label"] === "Claude Fast 2×")[0];
-      expect(updated.props.checked).toBe(true);
-      updated.props.onChange({ currentTarget: { checked: false } });
-    } finally {
-      unsubscribe();
-      vi.unstubAllGlobals();
-    }
+  it("has no Workers section: the Fast switches are in the New terminal dialog", () => {
+    openSettings("accounts");
+    const tree = renderWindow();
+    expect(findAll(tree, (node) => node.props?.["data-settings-section"] === "workers")).toHaveLength(0);
+    expect(findAll(tree, (node) => node.type === "input" && node.props?.role === "switch")).toHaveLength(0);
+    closeSettings();
   });
 });
