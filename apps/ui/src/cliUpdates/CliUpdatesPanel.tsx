@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { DismissiblePanel } from "../mc/SeatChangesPanel";
+import { DismissiblePanel } from "../components/DismissiblePanel";
 import { cliUpdatesController, type CliUpdatesController } from "./controller";
 import type { CliUpdateState } from "../transport/cliUpdates";
 import "./cliUpdates.css";

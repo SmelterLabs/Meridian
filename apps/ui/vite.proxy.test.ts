@@ -8,9 +8,9 @@ import config from "./vite.config";
 import { httpRouteTable } from "./src/transport/http";
 
 const scratch = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "hermes/cache/scratch") : tmpdir();
-it("proxies every retained transport route, including worker activity and bootstrap", () => {
+it("proxies every retained transport route, including bootstrap and health", () => {
   const proxy = config.server!.proxy!;
-  const paths = [...Object.values(httpRouteTable).map((route) => route.path), "/worker-activity", "/token-bootstrap", "/health"];
+  const paths = [...Object.values(httpRouteTable).map((route) => route.path), "/token-bootstrap", "/health"];
   for (const path of paths) expect(Object.keys(proxy).some((prefix) => path.startsWith(prefix)), path).toBe(true);
   expect(proxy["/termhost-ws"]).toMatchObject({ ws: true, changeOrigin: true });
 });
@@ -31,7 +31,7 @@ it("forwards method, synthetic auth/header/body and encoded query to loopback wi
     vite = await createServer({ configFile: false, root: folder, server: { host: "127.0.0.1", port: 0, proxy }, logLevel: "silent" });
     await vite.listen();
     const origin = `http://127.0.0.1:${(vite.httpServer!.address() as { port: number }).port}`;
-    const url = "/worker-activity?seat=w2&title=a%20b%2B%E7%95%8C";
+    const url = "/usage?account=a1&title=a%20b%2B%E7%95%8C";
     expect((await fetch(origin + url, { signal: AbortSignal.timeout(5000) })).status).toBe(401);
     for (const method of ["GET", "POST"]) {
       const res = await fetch(origin + url, { method, headers: { Authorization: "Bearer rh1-fixture", "x-rh1": "synthetic" }, ...(method === "POST" ? { body: '{"op":"fixture"}' } : {}), signal: AbortSignal.timeout(5000) });

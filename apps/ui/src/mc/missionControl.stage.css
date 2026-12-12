@@ -8,7 +8,7 @@
   flex-direction: column;
 }
 
-/* The dot used to be the ONLY difference between a running seat and an idle one,
+/* The dot used to be the ONLY difference between a running tile and an idle one,
    so the strip was a colour code. Each tile now names its state in words too.
    Idle says idle rather than staying silent, and the strip already scrolls
    (overflow-x: auto) so the extra glyphs can never push the page sideways. */

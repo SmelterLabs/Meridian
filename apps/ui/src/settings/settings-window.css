@@ -158,7 +158,7 @@
 }
 
 .settings-project-index-head,
-.settings-project-worker-head,
+.settings-project-disk-head,
 .settings-project-page-top,
 .settings-project-actions {
   display: flex;
@@ -246,44 +246,7 @@
   overflow-wrap: anywhere;
 }
 
-.settings-project-worker-head { margin-bottom: 8px; }
-.settings-window .settings-project-workers .mc-fleet-prefs-header { display: none; }
-
-:root .settings-window .settings-project-workers > .mc-fleet-prefs {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-.settings-window .settings-project-workers .mc-fleet-prefs-list {
-  gap: 0;
-  border-block-start: 1px solid var(--line);
-}
-
-.settings-window .settings-project-workers .mc-fleet-prefs .mc-fleet-prefs-row {
-  padding: 6px 8px;
-  border: 0;
-  border-block-end: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.settings-window .settings-project-workers .mc-fleet-prefs .mc-fleet-prefs-row:hover {
-  background: var(--control-hover);
-  transform: none;
-}
-
-.settings-window .settings-project-workers .mc-fleet-prefs .mc-fleet-prefs-row.reviewer {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.settings-window .settings-project-workers .mc-fleet-prefs .mc-fleet-prefs-row.backup-reviewer {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
+.settings-project-disk-head { margin-bottom: 8px; }
 .settings-project-footer {
   margin-top: auto;
   padding-top: 12px;
@@ -303,23 +266,6 @@
   .settings-window .settings-project-list { min-height: 0; overflow: auto; }
 
   /* Role remains in the name group in the DOM. Reserve its width before the grip and switch columns. */
-  .settings-window .settings-project-workers .mc-fleet-name-with-badge {
-    position: relative;
-    padding-inline-end: 60px;
-  }
-
-  .settings-window .settings-project-workers .mc-fleet-review-menu {
-    position: absolute;
-    inset-inline-end: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 48px;
-  }
-
-  .settings-window .settings-project-workers .mc-fleet-reviewer-btn {
-    width: 100%;
-    margin-inline-start: 0;
-  }
 
   .settings-window .settings-project-footer {
     display: flex;

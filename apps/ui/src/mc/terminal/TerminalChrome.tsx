@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
-import { WorkerActivityFrame } from "../WorkerActivityBadge";
 import { createMatchScanner, stepMatchIndex, type TerminalSearchMatch, type TerminalTextBuffer } from "../terminalSearch";
 import type { OwnershipRole } from "../viewerOwnership";
-import type { WorkerActivitySnapshot } from "../workerActivity";
-import { useDisplayedPhase } from "../observedActivity";
 
 /** A terminal plus the geometry its current scan results belong to. */
 export interface TerminalScanTarget {
@@ -285,11 +282,9 @@ function TerminalSearchBar({
 }
 
 export function TerminalChrome({
-  id, activity, ownership, hostRef, searchOpen, getScanTarget, scanEpoch, revealSearchMatch,
+  ownership, hostRef, searchOpen, getScanTarget, scanEpoch, revealSearchMatch,
   exportTranscript, closeSearch, onTileKeyDown, takeOver, retryOwnership, dead, deadLabel, onRespawn,
 }: {
-  id: string;
-  activity: WorkerActivitySnapshot;
   ownership: { role: OwnershipRole; holder: string | null; reason: string | null };
   hostRef: RefObject<HTMLDivElement | null>;
   searchOpen: boolean;
@@ -305,13 +300,10 @@ export function TerminalChrome({
   deadLabel: string;
   onRespawn?: () => void;
 }) {
-  const phase = useDisplayedPhase(id, activity.phase);
   return (
     <div
       className="mc-terminal-tile"
-      data-worker-activity={phase}
       data-ownership={ownership.role}
-      aria-description={[activity.reason, activity.taskId && `Task ${activity.taskId}`, activity.executionId && `Execution ${activity.executionId}`, activity.readyEvidence, activity.confidence && `Confidence ${activity.confidence}`].filter(Boolean).join(" · ") || undefined}
       style={{ position: "relative", width: "100%", height: "100%" }}
       onKeyDown={onTileKeyDown}
     >
@@ -343,7 +335,6 @@ export function TerminalChrome({
           </button>
         </div>
       )}
-      <WorkerActivityFrame phase={phase} />
       {dead && (
         <div className="mc-tile-dead">
           <span>{deadLabel}</span>

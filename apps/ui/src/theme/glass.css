@@ -137,8 +137,7 @@
 }
 
 /* The heading is typed in capitals in the markup; show it in sentence case. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-eyebrow {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title {
   display: inline-block;
   font-family: var(--font);
   font-size: 11.5px;
@@ -147,8 +146,7 @@
   text-transform: lowercase;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title::first-letter,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-eyebrow::first-letter {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-projects-title::first-letter {
   text-transform: uppercase;
 }
 
@@ -202,16 +200,14 @@
 }
 
 /* Small in-row triggers ("More actions") stay available but stop shouting. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger {
   border-color: transparent;
   border-radius: 6px;
   background: transparent;
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger[aria-expanded="true"],
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn:hover {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-overflow-trigger[aria-expanded="true"] {
   border-color: transparent;
   background: var(--glass-active);
   color: var(--text);
@@ -245,23 +241,6 @@
   opacity: 1;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-reviewer-btn.is-active {
-  border-color: transparent;
-  background: var(--glass-selected);
-}
-
-/* Rail cards: a wash of glass with a hairline, instead of a drawn box. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs {
-  border-color: var(--line);
-  border-radius: 12px;
-  background: var(--glass);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention-section + .mc-attention-section {
-  border-top-color: var(--line);
-}
-
 /* The Apps row sits under the same hairline as the cards. */
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-apps-group {
   border-top-color: var(--line);
@@ -269,32 +248,6 @@
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-app-button:hover {
   background: var(--glass-hover);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row {
-  background: transparent;
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row:hover {
-  border-color: transparent;
-  background: var(--glass-hover);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.reviewer,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.backup-reviewer {
-  /* The reviewer is marked by its tint and its badge. No bar down the left
-     edge: on a rounded row that reads as a stuck-on tab. */
-  border: 1px solid transparent;
-  background: var(--glass-selected);
-  box-shadow: none;
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-prefs-row.backup-reviewer {
-  background: color-mix(in srgb, var(--glass-selected) 55%, transparent);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-switch-thumb {
-  box-shadow: none;
 }
 
 /* ---------- Buttons and fields ---------- */
@@ -343,11 +296,6 @@
 }
 
 /* ---------- Strips above and below the stage ---------- */
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-seat-tools {
-  border-bottom: 0;
-  background: transparent;
-}
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-strip,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-usage-detail {
@@ -460,57 +408,8 @@
   font-weight: 500;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-slice-strip {
-  border-bottom: 0;
-  background: transparent;
-  color: var(--text-dim);
-}
-
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .term-popout-bar {
   border-bottom-color: var(--line);
-}
-
-/* Worker state stays a coloured edge on the terminal, drawn as a hairline
-   with a soft inner glow instead of a 3px box. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame {
-  border-radius: 9px;
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--working {
-  box-shadow: inset 0 0 0 1px var(--glass-frame-working), inset 0 0 14px -6px var(--glass-frame-working);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--working::before {
-  height: 1px;
-  background: var(--glass-frame-spark);
-  box-shadow: 0 0 6px var(--glass-frame-working);
-}
-
-/* Finished is the resting state, and the pill in the heading already says so:
-   its edge is the faintest of the set. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--ready,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--done {
-  box-shadow: inset 0 0 0 1px var(--glass-frame-done);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--needs-input {
-  box-shadow: inset 0 0 0 1px var(--glass-frame-needs), inset 0 0 14px -6px var(--glass-frame-needs);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--fixing {
-  box-shadow: inset 0 0 0 1px var(--glass-frame-fixing);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--reviewing {
-  box-shadow: inset 0 0 0 1px var(--glass-frame-reviewing);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-frame--unknown {
-  box-shadow: inset 0 0 0 1px var(--dt-border-strong);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-tile-attention::after {
-  box-shadow: inset 0 0 0 1.5px var(--warn), inset 0 0 18px -6px var(--warn);
 }
 
 /* ---------- Things that float: menus and dialogs ---------- */
@@ -1157,14 +1056,9 @@
 
 /* ---------- Panels: Insights, Diagnostics, Changes, Fleet, Accounts ---------- */
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-attention-wrap {
-  border-bottom-color: var(--line);
-}
-
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-header,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-header,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-header,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-header {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-header {
   border-bottom-color: var(--line);
 }
 
@@ -1177,12 +1071,9 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-close-button,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-error button,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-load-error button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-remove-confirm button {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-load-error button {
   border-color: transparent;
   border-radius: 8px;
   background: var(--glass-hover);
@@ -1195,9 +1086,7 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button:hover:not(:disabled),
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button:hover:not(:disabled),
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row button:hover:not(:disabled),
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-remove-confirm button:hover:not(:disabled) {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button:hover:not(:disabled) {
   border-color: transparent;
   background: var(--glass-active);
   color: var(--ink);
@@ -1217,8 +1106,7 @@
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field input,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field select,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-terminal-field select,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-field select {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-terminal-field select {
   border-color: var(--panel-border);
   border-radius: 8px;
   background: var(--glass);
@@ -1233,11 +1121,7 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .cli-updates-row,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-provider,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-account-row,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-files,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-overlaps-list,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mpk-group,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-row,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-setup {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .mpk-group {
   border-color: var(--line);
   border-radius: 12px;
   background: var(--glass);
@@ -1248,24 +1132,12 @@
   border-radius: 10px;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-diff-code {
-  border-color: var(--line);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-file.is-selected {
-  background: var(--glass-selected);
-  box-shadow: none;
-}
-
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-eyebrow,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-origin,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .seat-changes-file-status,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details h3 {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-origin {
   letter-spacing: 0.01em;
   text-transform: none;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-search-bar {
   border-color: var(--glass-hairline-strong);
   border-radius: 12px;
@@ -1290,20 +1162,6 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .settings-nav-item.is-selected {
   background: var(--glass-selected);
   box-shadow: var(--g-selected-shadow);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-worker-details section + section {
-  border-top-color: var(--line);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail-fast-badge,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-fleet-review-badge {
-  border: 0;
-  border-radius: 999px;
-  background: var(--glass-selected);
-  color: var(--chrome-active-text);
-  letter-spacing: 0.02em;
-  text-transform: none;
 }
 
 /* ---------- Top deploy banner ---------- */

@@ -3,7 +3,7 @@ import { type WorkspaceState, isActive } from "./workspaces";
 import { HOME_BASE_FOLDER } from "./homeBase";
 
 /** One live session under a project row. Identity is painted at render from
- *  harness/model + workers + the live roster — `label` is a last-resort
+ *  harness/model + the live roster — `label` is a last-resort
  *  fallback for rows that still have none of those. */
 export type ProjectSessionRow = {
   id: string;

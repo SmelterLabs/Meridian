@@ -60,17 +60,17 @@ function byTestId(tree: ReactNode, id: string, throughPortals = true) {
 
 const noopEvent = { stopPropagation() {}, preventDefault() {} };
 
-const ID = "mc-seat-actions-claude";
+const ID = "mc-row-actions-claude";
 const ACTIONS: OverflowAction[] = [
   {
     key: "close",
-    label: "Close — keeps the worktree",
+    label: "Close — keeps the files",
     hint: "Ends this terminal and removes the tile.",
     onSelect: vi.fn(),
   },
   {
-    key: "retire",
-    label: "Retire worker — deletes the seat",
+    key: "delete",
+    label: "Delete — erases the files",
     danger: true,
     onSelect: vi.fn(),
   },
@@ -120,7 +120,7 @@ describe("overflowMenu trigger", () => {
     expect(trigger.props.title).toBe("More actions for Claude");
     // Closed: no item is rendered anywhere.
     expect(byTestId(tree, `${ID}-menu`)).toBeFalsy();
-    expect(byTestId(tree, `${ID}-retire`)).toBeFalsy();
+    expect(byTestId(tree, `${ID}-delete`)).toBeFalsy();
 
     trigger.props.onClick(noopEvent);
     const opened = renderMenu(state);
@@ -130,38 +130,15 @@ describe("overflowMenu trigger", () => {
     const menu = byTestId(opened, `${ID}-menu`);
     expect(menu.props.role).toBe("menu");
     expect(menu.props["aria-label"]).toBe("More actions for Claude");
-    const labels = ["close", "retire"].map((key) =>
+    const labels = ["close", "delete"].map((key) =>
       textContent(findNode(byTestId(opened, `${ID}-${key}`), (n) => n.props?.className === "mc-overflow-item-label")),
     );
-    expect(labels).toEqual(["Close — keeps the worktree", "Retire worker — deletes the seat"]);
-    expect(byTestId(opened, `${ID}-retire`).props.className).toContain("danger");
+    expect(labels).toEqual(["Close — keeps the files", "Delete — erases the files"]);
+    expect(byTestId(opened, `${ID}-delete`).props.className).toContain("danger");
 
     // The trigger toggles: a second click closes.
     openTrigger.props.onClick(noopEvent);
     expect(byTestId(renderMenu(state), `${ID}-menu`)).toBeFalsy();
-  });
-
-  it("takes a custom trigger (label, class, title) and keeps every menu-button behaviour", () => {
-    const state: MenuState = { open: false, activeIndex: -1 };
-    const custom = { trigger: { label: "✕", className: "mc-tab-close", title: "Close or retire this worker" } };
-    const tree = renderMenu(state, custom);
-    const trigger = byTestId(tree, `${ID}-trigger`);
-    expect(trigger.props.className).toBe("mc-tab-close");
-    expect(textContent(trigger)).toBe("✕");
-    expect(trigger.props.title).toBe("Close or retire this worker");
-    expect(trigger.props["aria-haspopup"]).toBe("menu");
-    expect(trigger.props["aria-label"]).toBe("More actions for Claude");
-
-    // ArrowDown opens focused on the first item, exactly as the default trigger does.
-    trigger.props.onKeyDown({ key: "ArrowDown", ...noopEvent });
-    expect(state).toEqual({ open: true, activeIndex: 0 });
-    expect(byTestId(renderMenu(state, custom), `${ID}-close`).props.tabIndex).toBe(0);
-
-    // `menuClassName` lands on the menu box itself, not the wrapper: the
-    // tile's ✕ list needs its own layer number above Dockview's floating tiles.
-    const menu = byTestId(renderMenu(state, { ...custom, menuClassName: "mc-tab-close-list" }), `${ID}-menu`);
-    expect(menu.props.className).toBe("mc-overflow-menu mc-tab-close-list");
-    expect(byTestId(renderMenu(state, custom), `${ID}-menu`).props.className).toBe("mc-overflow-menu");
   });
 
   it("a click on an item closes the menu and runs the action; a refused item stays inert but announced", () => {
@@ -339,7 +316,7 @@ describe("overflowMenu stays inside the viewport and dismisses on an outside pre
       ),
     ).toEqual({ left: 77.47, top: 140 + OVERFLOW_MENU_GAP, side: "below" });
 
-    // The roster dialog's wider menu against the right edge clamps inward
+    // A wider menu against the right edge clamps inward
     // instead of hanging off it.
     expect(
       placeOverflowMenu(
@@ -528,7 +505,7 @@ describe("overflowMenu stays inside the viewport and dismisses on an outside pre
 
   it("keeps Escape, Tab order and focus exactly as they were", () => {
     const mounted = mountMenu(VIEWPORTS[0]);
-    const items = ["close", "retire"].map((key) => byTestId(mounted.tree, `${ID}-${key}`)!);
+    const items = ["close", "delete"].map((key) => byTestId(mounted.tree, `${ID}-${key}`)!);
     // Opened by pointer: one tab stop, the first item, the rest roving.
     expect(items.map((item) => item.props.tabIndex)).toEqual([0, -1]);
 
@@ -553,10 +530,10 @@ describe("overflowMenu stays inside the viewport and dismisses on an outside pre
     press("ArrowDown");
     let moved = mounted.rerender();
     expect(byTestId(moved, `${ID}-close`).props.tabIndex).toBe(0);
-    expect(byTestId(moved, `${ID}-retire`).props.tabIndex).toBe(-1);
+    expect(byTestId(moved, `${ID}-delete`).props.tabIndex).toBe(-1);
     press("ArrowDown");
     moved = mounted.rerender();
-    expect(byTestId(moved, `${ID}-retire`).props.tabIndex).toBe(0);
+    expect(byTestId(moved, `${ID}-delete`).props.tabIndex).toBe(0);
     expect(byTestId(moved, `${ID}-close`).props.tabIndex).toBe(-1);
 
     // Tab is still not swallowed, and it still closes the menu behind it.

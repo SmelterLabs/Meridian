@@ -166,20 +166,6 @@ export function staticOptionsForCatalog(options: ModelOption[], catalog: Catalog
   });
 }
 
-export function catalogSelectionStatus(
-  id: string,
-  catalog: Catalog | null,
-  selectedAsFree: boolean,
-): "available" | "removed" | "repriced" {
-  const provider = catalogProviderForModel(id, catalog);
-  if (!provider || provider.status !== "live") return "available";
-  if (provider.free.some((model) => model.id === id)) return "available";
-  if (provider.paid.some((model) => model.id === id)) {
-    return selectedAsFree ? "repriced" : "available";
-  }
-  return "removed";
-}
-
 interface GroupRender {
   key: string;
   testid: string;

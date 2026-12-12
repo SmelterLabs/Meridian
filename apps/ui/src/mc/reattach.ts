@@ -1,10 +1,8 @@
 import { getTransport } from "../transport";
 import type { TerminalStageHandle } from "./TerminalStage";
-import { normPath, type Project } from "./projectModel";
-import { resolveSessionProject, sessionMatchesIntent } from "./attentionNavigation";
-import type { WorkerSeatLite } from "./builderFolders";
+import { normPath, projectForCwd, type Project } from "./projectModel";
 import { HOME_BASE_FOLDER } from "./homeBase";
-import { readRememberedAccountId } from "./accountChoice";
+import { terminalPlaceFor } from "./terminalPlaces";
 import {
   type RegisteredSeatIdentity,
   type TerminalKind,
@@ -37,60 +35,24 @@ export function reattachPlan(live: SessionInfo[], existingIds: Set<string>): Ses
 }
 
 /**
- * Reconcile registered worker seats against live sessions.
- *
- * Seats with a live session reattach via reattachPlan / reattachOnMount;
- * registered seats WITHOUT a live session form the reopen set so the rail
- * can offer them back after refresh without minting a new seat/worktree.
+ * The project whose screen owns one session, by folder. A terminal opened in a
+ * task's copy belongs to the project it was opened from (terminalPlaces).
  */
-export function reopenPlan(
-  registered: WorkerSeatLite[],
-  live: SessionInfo[],
-  existingIds?: Set<string>,
-): WorkerSeatLite[] {
-  const liveFolders = new Set(live.filter((s) => s.alive !== false).map((s) => normPath(s.folder)));
-  const liveIds = new Set(live.filter((s) => s.alive !== false).map((s) => s.id));
-  const seen = new Set<string>();
-  const reopen: WorkerSeatLite[] = [];
-
-  for (const worker of registered) {
-    if (!worker || worker.retiring) continue;
-    const folder = worker.folder ? normPath(worker.folder) : "";
-    const id = worker.id ?? "";
-    const key = id || folder;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-
-    const isLive =
-      (folder && liveFolders.has(folder)) ||
-      (id && liveIds.has(id));
-    const isExisting =
-      existingIds &&
-      ((id && existingIds.has(id)) || (folder && existingIds.has(folder)));
-
-    if (!isLive && !isExisting) {
-      reopen.push(worker);
-    }
-  }
-
-  return reopen;
+export function resolveSessionProject(
+  session: { folder?: string | null },
+  projects?: readonly Project[] | null,
+): Project | null {
+  const folder = typeof session.folder === "string" ? session.folder : "";
+  if (!folder.trim()) return null;
+  const owner = projectForCwd(folder, [...(projects ?? [])]);
+  if (owner) return owner;
+  const place = terminalPlaceFor(folder);
+  if (!place) return null;
+  const target = normPath(place.projectFolder);
+  return (projects ?? []).find((project) => project && normPath(project.folder) === target) ?? null;
 }
 
 export type StaggerHandle = { cancel: () => void };
-
-/**
- * Attention-originated cold bootstrap guard: mount ONLY the exact intended
- * process (id + incarnation when known), and only while the caller's
- * `stillWanted` says the intent is still current. No arbitrary same-folder
- * replacement may be mounted — let alone implicitly focused — for an
- * attention navigation.
- */
-export type ReattachOnlyTarget = {
-  readonly sessionId: string;
-  readonly generation?: string;
-  readonly registeredSeat?: RegisteredSeatIdentity | null;
-  readonly stillWanted?: () => boolean;
-};
 
 type IdleRequester = (cb: () => void, opts?: { timeout: number }) => number;
 
@@ -173,60 +135,39 @@ export async function reattachOnMount(
   isCurrent: () => boolean,
   projects: Project[],
   workspaceFolder: string,
-  attachmentIntent?: "normal" | "observe",
-  only?: ReattachOnlyTarget,
 ): Promise<SessionInfo[]> {
   const listed = (await transport.call<SessionInfo[]>("pty_list_sessions").catch(() => [])) ?? [];
   const live = listed.filter((session) => session.alive !== false);
   // A StrictMode/HMR remount may have superseded this pass while we awaited the
   // session list. Adding now would double every still-live tile, so bail.
   if (!isCurrent()) return live;
-  // Attention-originated cold bootstrap: validate cancellation after the
-  // awaits too — a cleared intent mounts nothing, not even its own target.
-  if (only && only.stillWanted && !only.stillWanted()) return live;
 
   // Plan synchronously, then stagger the tile mounts across idle slices so a
-  // cold switch with many live seats does not
-  // block paint. Each mount is idempotent (addTerminal's attach-guard focuses an
+  // cold switch with many live terminals does not block paint. Each mount is idempotent (addTerminal's attach-guard focuses an
   // already-staged session) and gated on isCurrent, so a superseding remount
   // cancels the not-yet-mounted remainder.
   const mounts: Array<() => void> = [];
   for (const session of reattachPlan(live, existingIds)) {
-    // Attention guard/filter BEFORE any addTerminal: only the exact intended
-    // incarnation may mount, so no same-folder replacement can be mounted —
-    // let alone implicitly focused — for an attention navigation.
-    if (only && !sessionMatchesIntent(only, session)) continue;
-
-    // Registered sessions route by their exact registeredSeat project folder
-    // (nested/sibling worktrees included); freeform sessions keep the
-    // established folder/Home Base policy. An explicit registered identity
-    // whose project is not in the registry never enters the freeform Home
-    // Base fallback — it simply does not mount here.
+    // Sessions route to their project's screen by folder, else to Home Base.
+    // One started under a registered identity by another client is shown the
+    // same way, with that identity carried so the tile adopts it.
     const targetProject = resolveSessionProject(session, projects);
     const intent = parseSeatIntent(session as Record<string, unknown>);
     const isHomeBaseWorkspace = normPath(workspaceFolder) === normPath(HOME_BASE_FOLDER);
     const shouldReattach = targetProject
       ? normPath(targetProject.folder) === normPath(workspaceFolder)
-      : !intent.registeredSeat && isHomeBaseWorkspace;
+      : isHomeBaseWorkspace;
 
     if (!shouldReattach) continue;
 
     mounts.push(() => {
-      // Validate cancellation INSIDE every scheduled mount: clearing the
-      // intent must stop late staggered work from attaching anything.
-      if (only?.stillWanted && !only.stillWanted()) return;
       const profileId = session.profileId ?? session.profile_id;
-      // The runtime reports the account the pty runs under; an older runtime
-      // does not, so the remembered choice for the seat folder stands in.
-      // Titles read this, so a reattached tile still says "· Work".
-      const accountId =
-        session.accountId ??
-        session.account_id ??
-        readRememberedAccountId(session.folder, session.harness);
+      // The Runtime reports the account the pty runs under; titles read it,
+      // so a reattached tile still says "· Work".
+      const accountId = session.accountId ?? session.account_id;
       stage.addTerminal(session.harness, session.folder, session.model, {
         sessionId: session.id,
         attach: true,
-        ...(attachmentIntent ? { attachmentIntent } : {}),
         ...(profileId ? { profileId } : {}),
         ...(accountId ? { accountId } : {}),
         seatRole: session.seatRole ?? undefined,

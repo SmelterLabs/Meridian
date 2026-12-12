@@ -38,8 +38,6 @@ export interface ModelChangeReport {
   readonly reason: "superseded" | "default-changed";
   /** Saved profiles rewritten from `from` to `to`. */
   readonly profiles: number;
-  /** Worker seats rewritten from `from` to `to`, across every project. */
-  readonly workers: number;
   readonly at: string;
 }
 
@@ -95,7 +93,7 @@ function validSelection(value: unknown): boolean {
 
 function validChange(value: unknown): boolean {
   return record(value) && isModelFleetHarness(value.harness) && nonEmptyString(value.from) && nonEmptyString(value.to) &&
-    (value.reason === "superseded" || value.reason === "default-changed") && count(value.profiles) && count(value.workers) &&
+    (value.reason === "superseded" || value.reason === "default-changed") && count(value.profiles) &&
     typeof value.at === "string";
 }
 

@@ -55,7 +55,7 @@
        --dt-tint-edge    identity hairlines: the tab's top rule, the user
                          bubble's left rule, a streamed block's spine.
        --dt-tint-live    the ONE loud share, and only for an operational state:
-                         a running worker's tile edge, and composer focus.
+                         composer focus.
 
      Reading < chrome is the whole contract: provider tint can never dominate a
      conversation surface, because the surface reads the smallest share there is.
@@ -88,7 +88,7 @@
   --dt-space-5: 24px;
 
   /* Modal layer for every full-screen panel the title bar opens (Insights,
-     Diagnostics, Fleet, seat changes, account settings). It must stay above
+     Diagnostics, Updates, account settings). It must stay above
      Dockview's floating tiles, which stack at --dv-overlay-z-index (999) + 2
      per tile, and above the usage strip (5000); it must stay below the tile
      close menu (20000). Same value in theme/nightCircuit.css;

@@ -152,11 +152,5 @@
   --glass-on-fill: #fffdf6;
   --glass-glow: rgba(176, 134, 58, 0.13);
   --glass-glow-soft: rgba(176, 134, 58, 0.07);
-  --glass-frame-working: #2f6fed;
-  --glass-frame-spark: #9dbcff;
-  --glass-frame-done: rgba(63, 125, 82, 0.4);
-  --glass-frame-needs: #ca651d;
-  --glass-frame-fixing: #c89b24;
-  --glass-frame-reviewing: #8561bc;
 }
 

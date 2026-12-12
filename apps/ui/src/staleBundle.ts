@@ -4,7 +4,7 @@ import { meridianPath } from "./appPath";
 export const STALE_BUNDLE_POLL_MS = 30_000;
 
 export const STALE_BUNDLE_MESSAGE =
-  "This window is running an older Meridian UI. Reload to show the live worker tiles.";
+  "This window is running an older Meridian UI. Reload to show the live terminal tiles.";
 
 const SCRIPT_SRC_RE =
   /<script\b[^>]*\bsrc\s*=\s*(["'])([^"']+)\1[^>]*>/gi;

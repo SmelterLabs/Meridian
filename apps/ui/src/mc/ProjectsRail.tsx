@@ -17,24 +17,12 @@ import {
   normPath,
 } from "./projectModel";
 import { type WorkspaceState } from "./workspaces";
-import { workersFromProject } from "./builderFolders";
-import {
-  railLabel,
-  runningProfileId,
-  seatDisplay,
-  type McSession,
-} from "./railLabel";
-import {
-  getCachedSeatRoster,
-  subscribeSeatRoster,
-  type SeatRosterSnapshot,
-} from "./seatPresentation";
+import { railLabel, type McSession } from "./railLabel";
 import {
   getCachedUsageRoster,
   subscribeUsageRoster,
 } from "./UsageStrip";
 import { tileAccountForProfile } from "./usageRoster";
-import { fleetEligibilityDetails } from "./fleetEligibilityLabels";
 import {
   OVERFLOW_MENU_LABEL,
   overflowMenu,
@@ -79,75 +67,22 @@ function toMcSession(row: ProjectSessionRow): McSession {
   };
 }
 
-/** Shared seat identity at paint time. Ignores a frozen `label` whenever
- *  workers or a harness are present so the primary rail cannot drift from
- *  the tab / fallback rows. */
+/** A live terminal's row: the tile's own title, with its account's usage
+ *  title in the tooltip when the row does not already say it. */
 function projectSessionIdentity(
   session: ProjectSessionRow,
   siblings: ProjectSessionRow[],
-  project: Project | undefined,
-  roster: SeatRosterSnapshot,
   usageRoster: ReturnType<typeof getCachedUsageRoster>,
-): { label: string; primary: string; secondary: string; details: string } {
-  const workers = workersFromProject(project);
+): { label: string; details: string } {
   const mc = toMcSession(session);
-  const ctx = {
-    workers,
-    profiles: roster.profiles,
-  };
-  const label =
-    workers.length > 0 || mc.harness
-      ? railLabel(mc, siblings.map(toMcSession), ctx)
-      : session.label;
-  const worker = workers.find(
-    (seat) =>
-      typeof seat.folder === "string" &&
-      seat.folder.length > 0 &&
-      normPath(seat.folder) === normPath(session.folder),
-  );
-  const display =
-    typeof worker?.id === "string" && worker.id.length > 0
-      ? seatDisplay(
-          {
-            id: worker.id,
-            number: typeof worker.number === "number" ? worker.number : null,
-            label: typeof worker.label === "string" ? worker.label : null,
-            lastProfileId:
-              typeof worker.lastProfileId === "string"
-                ? worker.lastProfileId
-                : null,
-            harness:
-              typeof worker.harness === "string" ? worker.harness : null,
-            model: typeof worker.model === "string" ? worker.model : null,
-          },
-          ctx,
-          {
-            profileId: mc.profileId ?? null,
-            harness: mc.harness,
-            model: mc.model,
-          },
-        )
-      : null;
-  let details = display ? fleetEligibilityDetails(display) : label;
-  const profileId =
-    runningProfileId(mc, ctx) ??
-    (typeof worker?.lastProfileId === "string" ? worker.lastProfileId : null);
+  const label = mc.harness ? railLabel(mc, siblings.map(toMcSession)) : session.label;
   const account =
-    usageRoster && profileId
-      ? tileAccountForProfile(usageRoster, profileId, Date.now())
-      : null;
-  if (
-    account?.title &&
-    !details.toLowerCase().includes(account.title.toLowerCase())
-  ) {
-    details = `${details} · ${account.title}`;
-  }
-  return {
-    label,
-    primary: display?.primary ?? label,
-    secondary: display?.secondary ?? "",
-    details,
-  };
+    usageRoster && mc.profileId ? tileAccountForProfile(usageRoster, mc.profileId, Date.now()) : null;
+  const details =
+    account?.title && !label.toLowerCase().includes(account.title.toLowerCase())
+      ? `${label} · ${account.title}`
+      : label;
+  return { label, details };
 }
 
 export function ProjectsRail({
@@ -189,7 +124,6 @@ export function ProjectsRail({
   const [rowMenu, setRowMenu] = useState<{ folder: string; index: number } | null>(
     null,
   );
-  const [seatRoster, setSeatRoster] = useState(getCachedSeatRoster);
   const [usageRoster, setUsageRoster] = useState(getCachedUsageRoster);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
@@ -206,10 +140,6 @@ export function ProjectsRail({
   const projectRows = projectRowsOnly(rows);
   const currentProject = projectRows.find((row) => row.isActive);
 
-  useEffect(
-    () => subscribeSeatRoster(() => setSeatRoster(getCachedSeatRoster())),
-    [],
-  );
   useEffect(
     () => subscribeUsageRoster(() => setUsageRoster(getCachedUsageRoster())),
     [],
@@ -303,16 +233,7 @@ export function ProjectsRail({
   };
 
   const renderLiveSessionRow = (s: ProjectSessionRow, row: ProjectRow) => {
-    const project = visibleProjects.find(
-      (candidate) => normPath(candidate.folder) === normPath(row.folder),
-    );
-    const identity = projectSessionIdentity(
-      s,
-      row.sessions,
-      project,
-      seatRoster,
-      usageRoster,
-    );
+    const identity = projectSessionIdentity(s, row.sessions, usageRoster);
     return (
       <div
         key={s.id}
@@ -329,11 +250,8 @@ export function ProjectsRail({
           aria-label={identity.details}
         >
           <span className="mc-project-subprimary">
-            {identity.primary}
+            {identity.label}
           </span>
-          {identity.secondary ? (
-            <span className="mc-project-subsecondary">{identity.secondary}</span>
-          ) : null}
         </span>
         <button
           className="mc-project-subclose"

@@ -5,8 +5,6 @@ import { formatModelDisplayName } from "../mc/modelDisplayName";
 import { harnessDisplayName } from "../settings/harnessDisplayName";
 import { chatEffortOptions, type EffortOption } from "../settings/effortOptions";
 import { fleetController, type FleetViewState } from "./controller";
-import { olderModelTilesFromRoster } from "./openTiles";
-import { getCachedSeatRoster, subscribeSeatRoster } from "../mc/seatPresentation";
 import {
   isModelFleetHarness,
   type HarnessInventory,
@@ -66,7 +64,7 @@ function countLabel(count: number, singular: string, plural: string): string {
 function changeSentence(change: ModelChangeReport): string {
   const fromLabel = formatModelDisplayName(change.from, { provider: change.harness, includeFamilyPrefix: false });
   const toLabel = formatModelDisplayName(change.to, { provider: change.harness, includeFamilyPrefix: false });
-  return `${harnessDisplayName(change.harness)}: ${fromLabel} replaced by ${toLabel} (${countLabel(change.profiles, "profile", "profiles")}, ${countLabel(change.workers, "worker", "workers")})`;
+  return `${harnessDisplayName(change.harness)}: ${fromLabel} replaced by ${toLabel} (${countLabel(change.profiles, "profile", "profiles")})`;
 }
 
 function formatRefreshedAt(value: string): string {
@@ -128,12 +126,11 @@ function DefaultRow({
 }
 
 function FleetWindow({
-  state, controller, cliUpdates, olderTiles,
+  state, controller, cliUpdates,
 }: {
   state: FleetViewState;
   controller: FleetControllerApi;
   cliUpdates: CliUpdatesController;
-  olderTiles: readonly string[];
 }) {
   const data = state.data;
   const changes = data?.lastChanges ?? [];
@@ -192,8 +189,6 @@ function FleetWindow({
             />
           )) : null}
         </ul>
-        <p className="cli-updates-scope">Workers on a harness's default follow it the next time their tile starts; workers set to another model keep it.</p>
-        {olderTiles.map((line, index) => <p key={`${line}-${index}`} className="cli-updates-secondary">{line}</p>)}
       </section>
     </div>
   );
@@ -208,8 +203,6 @@ export function FleetSection({
   cliUpdates?: CliUpdatesController;
 } = {}) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-  const roster = useSyncExternalStore(subscribeSeatRoster, getCachedSeatRoster, getCachedSeatRoster);
-  const olderTiles = olderModelTilesFromRoster(roster);
   useEffect(() => {
     controller.open();
     return () => {
@@ -217,5 +210,5 @@ export function FleetSection({
       cliUpdates.close();
     };
   }, [controller, cliUpdates]);
-  return <FleetWindow state={state} controller={controller} cliUpdates={cliUpdates} olderTiles={olderTiles} />;
+  return <FleetWindow state={state} controller={controller} cliUpdates={cliUpdates} />;
 }

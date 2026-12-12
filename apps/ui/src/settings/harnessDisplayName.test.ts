@@ -35,7 +35,7 @@ describe("harnessDisplayName", () => {
 
   it("claims nothing when nothing was set", () => {
     // Empty/undefined is not Claude either — the rail already refused to call an
-    // unset seat "Claude"; that rule now lives here, once, for every caller.
+    // unset harness "Claude"; that rule now lives here, once, for every caller.
     expect(harnessDisplayName(undefined)).toBe("");
     expect(harnessDisplayName("")).toBe("");
     expect(harnessDisplayName("   ")).toBe("");

@@ -72,10 +72,6 @@ interface RouteSpec {
   void?: boolean;
   /** If set, return only body[unwrap] from the JSON response (daemon envelope → bare payload). */
   unwrap?: string;
-  /** Keep GET query keys in the caller's casing (A1 worker routes use camelCase). */
-  queryCamel?: boolean;
-  /** Keep POST body keys in the caller's casing (A1 worker routes use frozen camelCase). */
-  bodyCamel?: boolean;
 }
 
 const HTTP_ROUTES: Record<string, RouteSpec> = {
@@ -94,44 +90,7 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_list: { method: "GET", path: "/projects" },
 
   project_scaffold: { method: "POST", path: "/projects/scaffold" },
-  // A1 list-workers contract. Query key is `projectFolder` (frozen HTTP shape).
-  list_workers: {
-    method: "GET",
-    path: "/projects/workers",
-    unwrap: "result",
-    queryCamel: true,
-  },
-  add_worker: {
-    method: "POST",
-    path: "/projects/workers/add",
-    unwrap: "result",
-    bodyCamel: true,
-  },
-  cancel_worker: {
-    method: "POST",
-    path: "/projects/workers/cancel",
-    unwrap: "result",
-    bodyCamel: true,
-  },
-  remove_worker: {
-    method: "POST",
-    path: "/projects/workers/remove",
-    unwrap: "result",
-    bodyCamel: true,
-  },
-  prepare_worker: {
-    method: "POST",
-    path: "/projects/workers/prepare",
-    bodyCamel: true,
-  },
-  // Project-registry mutations — HTTP twins of the Tauri commands the rail calls.
-  // Browser-only IS production, so every rail button needs one of these.
-  // Frozen Bridge body is `{ projectFolder, seats }` — `folder` is 400.
-  projects_set_seat_eligibility: {
-    method: "POST",
-    path: "/projects/seat-eligibility",
-    bodyCamel: true,
-  },
+  // Project-registry mutations: every rail button needs one of these.
   projects_set_pinned: { method: "POST", path: "/projects/pinned", void: true },
   projects_set_order: { method: "POST", path: "/projects/order", void: true },
   // Mission Control rail app-launcher buttons — the daemon launches the local app.
@@ -139,15 +98,9 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },
-  // ── Seats + recents + fleet ──
+  // ── Resume ids + recents + restore ──
   seats_get_resume: { method: "GET", path: "/seats/resume" },
   seats_set_resume: { method: "POST", path: "/seats/resume", void: true },
-  // Bridge-native seat launch (UI-9): the server resolves profile, model,
-  // effort, account and fast lane for a registered seat; `dryRun` starts nothing.
-  seats_open: { method: "POST", path: "/seats/open", bodyCamel: true },
-  // The per-seat launch choices the Bridge keeps in seat-launch-prefs.json.
-  seats_launch_prefs_get: { method: "GET", path: "/seats/launch-prefs" },
-  seats_launch_prefs_put: { method: "PUT", path: "/seats/launch-prefs", bodyCamel: true },
   fleet_manifest: { method: "GET", path: "/fleet/manifest" },
   // Native folder picker — the browser tab cannot reach the filesystem, so the
   // daemon (same machine) pops a native Windows chooser and returns the path.
@@ -1176,9 +1129,7 @@ export class HttpTransport implements Transport {
             body: JSON.stringify(
               name === "pty_start"
                 ? serializePtyStartArgs(effectiveArgs)
-                : route.bodyCamel
-                  ? effectiveArgs
-                  : snakeArgs(effectiveArgs),
+                : snakeArgs(effectiveArgs),
             ),
           }
         : {}),
@@ -1228,7 +1179,7 @@ export class HttpTransport implements Transport {
   private buildUrl(route: RouteSpec, args: Record<string, unknown>): string {
     const base = `${this.endpoints.httpBase}${route.path}`;
     if (route.method === "GET") {
-      return `${base}${queryString(route.queryCamel ? args : snakeArgs(args))}`;
+      return `${base}${queryString(snakeArgs(args))}`;
     }
     return base;
   }

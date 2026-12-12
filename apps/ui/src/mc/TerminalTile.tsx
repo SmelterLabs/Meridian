@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Terminal } from "@xterm/xterm";
-import { IDLE_WORKER_ACTIVITY, type WorkerActivitySnapshot } from "./workerActivity";
 import type { TerminalSearchMatch } from "./terminalSearch";
 import { exportLines, type TerminalExportPayload } from "./terminalExport";
 import { claimFailureReason, fetchOwner, isOwnerConflictError, ownerStateFromPayload, type OwnershipRole } from "./viewerOwnership";
@@ -44,7 +43,6 @@ export type TerminalTileProps = {
   onAutoClose?: (termination: Promise<void>, exitSessionId?: string, exitGeneration?: string) => void;
   onStatusChange?: (status: "live" | "dead") => void;
   /** Tile edge + badge. Defaults quiet so a tile with no report stays idle. */
-  activity?: WorkerActivitySnapshot;
   /** Receives the sanitized transcript payload; the tile never copies or downloads itself. */
   onExport?: (payload: TerminalExportPayload) => void;
   registeredSeat?: RegisteredSeatIdentity;
@@ -81,7 +79,6 @@ export function TerminalTile({
   onRespawn,
   onAutoClose,
   onStatusChange,
-  activity = IDLE_WORKER_ACTIVITY,
   onExport,
   registeredSeat,
   terminalKind,
@@ -277,8 +274,6 @@ export function TerminalTile({
 
   return (
     <TerminalChrome
-      id={id}
-      activity={activity}
       ownership={ownership}
       hostRef={hostRef}
       searchOpen={searchOpen}
