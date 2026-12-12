@@ -17,7 +17,7 @@ import { getTransport } from "../transport";
 import { requestBridge } from "../transport/http";
 import { onPageResume } from "../visibility";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
-import { markTaskReviewSentBack } from "../transport/review";
+import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
   isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
@@ -58,7 +58,7 @@ export {
   type ShownImage, type TranscriptItem,
 };
 
-const lastReviewInsertByDraft = new Map<string, string>();
+const lastReviewInsertByDraft = new Map<string, { text: string; reviewId?: string }>();
 
 export function mergeComposerInsert(
   prev: string,
@@ -1545,7 +1545,6 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
   const lastComposerInsertSeq = useRef(0);
-  const pendingReviewSendBackRef = useRef<string | null>(null);
 
   const clearReconcileTimer = useCallback(() => {
     if (reconcileTimer.current !== null) {
@@ -1877,14 +1876,11 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     lastComposerInsertSeq.current = composerInsert.seq;
     onComposerInsertConsumed?.(composerInsert.seq);
     if (readOnly) return;
-    if (composerInsert.reviewId) {
-      pendingReviewSendBackRef.current = composerInsert.reviewId;
-    }
     const isReviewSendBack = Boolean(composerInsert.reviewId) || composerInsert.text.trimStart().startsWith(REVIEW_SEND_BACK_PREFIX);
-    const prevInserted = isReviewSendBack ? (lastReviewInsertByDraft.get(draftKey) ?? null) : null;
+    const prevInserted = isReviewSendBack ? (lastReviewInsertByDraft.get(draftKey)?.text ?? null) : null;
     setDraft((prev) => mergeComposerInsert(prev, composerInsert.text, isReviewSendBack, prevInserted));
     if (isReviewSendBack) {
-      lastReviewInsertByDraft.set(draftKey, composerInsert.text);
+      lastReviewInsertByDraft.set(draftKey, composerInsert);
     }
     const focusComposer = () => {
       const el = textareaRef.current;
@@ -1907,7 +1903,6 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
 
   useEffect(() => {
     if (!draft.trim()) {
-      pendingReviewSendBackRef.current = null;
       lastReviewInsertByDraft.delete(draftKey);
     }
   }, [draft, draftKey]);
@@ -1931,10 +1926,17 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
       setFileError("Attachments can be sent once this turn ends. Remove them to steer with text now.");
       return;
     }
+    const text = draft;
+    const insert = lastReviewInsertByDraft.get(draftKey);
+    const reviewId = insert?.reviewId && sessionId !== MAIN_SESSION &&
+      sentReviewHeader(text) === sentReviewHeader(insert.text) ? insert.reviewId : undefined;
+    if (reviewId && turnId !== null) {
+      setFileError("Wait for the task to finish before sending review findings.");
+      return;
+    }
     snapToBottom();
     setReading(true);
     setFileError(null);
-    const text = draft;
     const selectedFiles = files;
     let attachments: ProjectChatAttachment[];
     try {
@@ -1948,28 +1950,22 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     }
     if (!mounted.current) return;
     snapToBottom();
-    const pendingReviewId = pendingReviewSendBackRef.current;
-    const prevLastReviewInsert = lastReviewInsertByDraft.get(draftKey);
-    pendingReviewSendBackRef.current = null;
     drafts.delete(draftKey);
     draftFiles.delete(draftKey);
     lastReviewInsertByDraft.delete(draftKey);
     setDraft("");
     setFiles([]);
     setReading(false);
-    if (!(await session.act({ route: "send", body: { text, attachments } }))) {
+    if (!(await session.act({ route: "send", body: { text, attachments, ...(reviewId ? { reviewId } : {}) } }))) {
       // A rejected send restores its draft — even if the user switched tasks while the POST was in flight.
-      if (prevLastReviewInsert) lastReviewInsertByDraft.set(draftKey, prevLastReviewInsert);
+      if (insert && !drafts.get(draftKey)) lastReviewInsertByDraft.set(draftKey, insert);
       if (mounted.current) {
-        if (pendingReviewId) pendingReviewSendBackRef.current = pendingReviewId;
         setDraft((current) => current || text);
         setFiles((current) => current.length ? current : selectedFiles);
       } else {
         if (!drafts.get(draftKey) && text) drafts.set(draftKey, text);
         if (!draftFiles.get(draftKey)?.length && selectedFiles.length) draftFiles.set(draftKey, selectedFiles);
       }
-    } else if (pendingReviewId && sessionId !== MAIN_SESSION) {
-      void markTaskReviewSentBack({ project: project.key, session: sessionId, reviewId: pendingReviewId }).catch(() => {});
     }
   }
 

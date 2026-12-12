@@ -54,6 +54,8 @@ export interface TaskReviewRun {
   sentBackMessageId?: string;
   /** Bounded reply to the preceding handoff, captured when this review started. */
   coderReply?: string;
+  /** Unavailable history and a known prompt without a finished reply are different states. */
+  coderReplyStatus?: "answered" | "unanswered" | "unavailable";
   /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap). */
   round?: number;
   commitSha: string;

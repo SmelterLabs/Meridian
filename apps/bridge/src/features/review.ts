@@ -28,6 +28,9 @@ export function createReviewFeature(
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
   });
+  chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
+    runner.prepareHandoff(project, session, reviewId, text, head),
+  );
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
   );

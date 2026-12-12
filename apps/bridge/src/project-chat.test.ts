@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
+import type { TaskReviewSnapshot } from "../../../shared/contracts/review.js";
+import { reviewSendBackHeader } from "../../../shared/review-recommendation.js";
+import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
@@ -39,6 +41,7 @@ let codexHome: string;
 let bridge: BridgeServer;
 let base: string;
 let spawns: Array<{ provider: string; modelId: string; resumeId?: string | undefined; cwd: string }>;
+let syntheticSpawn: ChatSpawnFn | undefined;
 const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 
 async function startBridge(taskHome = join(root, "task-home")) {
@@ -62,6 +65,7 @@ async function startBridge(taskHome = join(root, "task-home")) {
     uiDir: root,
     termhostOrigin: "http://127.0.0.1:1",
     projectChatSpawn(req) {
+      if (syntheticSpawn) return syntheticSpawn(req);
       spawns.push({ provider: req.provider, modelId: req.modelId, resumeId: req.resumeId, cwd: req.cwd });
       return spawn(process.execPath, [fixture, req.provider, req.modelId, req.resumeId ?? ""], {
         stdio: "pipe",
@@ -88,6 +92,7 @@ beforeEach(async () => {
   claudeHome = join(root, "claude-home");
   codexHome = join(root, "codex-home");
   await Promise.all([alpha, beta, claudeHome, codexHome].map((d) => mkdir(d, { recursive: true })));
+  syntheticSpawn = undefined;
   spawns = [];
   await startBridge();
 });
@@ -580,6 +585,86 @@ async function gitRepo(folder: string): Promise<void> {
 function sessionStream(session: string, project = "alpha") {
   return fetch(`${base}/stream?project=${project}&session=${session}`, { headers });
 }
+
+it("acknowledges the actual findings prompt and carries only its finished answer into the next review", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  const progress = "Checking the guard.";
+  const answers = ["Added an input guard.", "Fixed the retry limit.", progress];
+  let release!: () => void;
+  syntheticSpawn = (req) => fakeChild(({ type, id, method }, emit) => {
+    if (type === "user") {
+      const verdict = { verdict: "changes_requested", summary: "Check the guard.",
+        findings: [{ severity: "blocker", title: "Missing input guard", detail: "Guard empty input." }] };
+      const text = "Review\n\x60\x60\x60meridian-review\n" + JSON.stringify(verdict) + "\n\x60\x60\x60";
+      emit({ type: "system", subtype: "init", session_id: "reviewer", cwd: req.cwd });
+      emit({ type: "assistant", message: { id: "result", content: [{ type: "text", text }] } });
+      emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "reviewer" });
+    } else if (method === "session/prompt") {
+      if (!answers.length) {
+        // An ordinary steer arrives before the last findings prompt has finished.
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Both changes are done." },
+        } } });
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+      const answer = answers.shift()!;
+      emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer },
+      } } });
+      release = () => { void writeFile(join(req.cwd, "fix.txt"), answer).then(() =>
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } })); };
+    } else if (id !== undefined) {
+      emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1, sessionId: "author" } });
+    }
+  });
+  const created = await post("session/create", { title: "Guard", model: "grok:grok-4.7" });
+  const { session: { id: session, folder } } = await created.json();
+  await writeFile(join(folder, "fix.txt"), "initial");
+  await runGit(["add", "fix.txt"], folder);
+  await runGit(["commit", "-m", "initial change"], folder);
+  const snapshot = async (): Promise<TaskReviewSnapshot> =>
+    (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
+  const review = async () => {
+    expect((await post("review/start", { session, model: "claude:claude-opus-5-5" })).status).toBe(200);
+    await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
+    return (await snapshot()).latest!;
+  };
+  const chat = await connect("alpha&session=" + session);
+  const ids = new Set<string>();
+  let run = await review();
+  for (const answer of [...answers]) {
+    const text = "Please check this too.\n\n" + reviewSendBackHeader(run) + "\nSummary: Check the guard.";
+    const body = { session, reviewId: run.id, text, attachments: [] };
+    expect((await post("send", body)).status).toBe(200);
+    const sent = await snapshot();
+    expect(sent.repliedAfterSendBack).toBe(false);
+    expect((await post("send", body)).status).toBe(409);
+    const prompt = (await chat.until("message", (e) => e.message.role === "user")).message;
+    expect(prompt.text).toBe(text);
+    expect(sent.latest?.sentBackMessageId).toBe(prompt.id);
+    expect(ids.has(prompt.id)).toBe(false);
+    ids.add(prompt.id);
+    await chat.until("message", (e) => e.message.role === "assistant");
+    const steered = answer === progress;
+    if (steered) {
+      expect((await post("send", { session, text: "Also check retries.", attachments: [] })).status).toBe(200);
+      await chat.until("message", (e) => e.message.role === "user" && e.message.text === "Also check retries.");
+    }
+    release();
+    await chat.until("turn", (e) => e.state === "finished");
+    expect((await snapshot()).repliedAfterSendBack).toBe(!steered);
+    const messages = await readTranscript(root, "alpha\u0000" + session) as ProjectChatMessage[];
+    expect(messages.find((m) => m.id === prompt.id)).toMatchObject({ reviewId: run.id, status: steered ? "steered" : "completed" });
+    run = await review();
+    expect(run.coderReply).toBe(steered ? undefined : answer);
+    expect(run.coderReplyStatus).toBe(steered ? "unavailable" : "answered");
+    expect((await post("send", body)).status).toBe(409);
+    expect((await snapshot()).latest?.sentBackAt).toBeUndefined();
+  }
+}, 45000);
 
 it("runs task sessions side by side, each in its own worktree, and closes them", async () => {
   await gitRepo(alpha);
@@ -3688,8 +3773,6 @@ it("keeps the reply to a sent review separate from a later chat exchange on the 
     const info = chat.getTaskForReview("alpha", "t-review-ctx");
     expect(info?.latestAssistantReply).toBe("No other news.");
     expect(info?.requests).toEqual(["Implement auth fix.", "Any update?"]);
-    expect(info?.reviewHandoffId).toBeUndefined();
-    expect(info?.reviewReplies.get("m3")).toBe("Main intentionally removed X; waiting on user decision.");
     const snapshot = await runner.snapshot("alpha", "t-review-ctx");
     expect(snapshot.stale).toBe(false);
     expect(snapshot.repliedAfterSendBack).toBe(true);

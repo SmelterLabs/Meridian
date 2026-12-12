@@ -16,6 +16,10 @@ export type ReviewNextAction =
 
 export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
+export declare const REVIEW_SEND_BACK_PREFIX: string;
+export declare function verdictLabel(verdict: string | null): string;
+export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
+export declare function sentReviewHeader(text: string): string | undefined;
 
 /** What a reviewer suggested with its finished review, after validation. Persisted with the round. */
 export interface ReviewerRecommendation {
