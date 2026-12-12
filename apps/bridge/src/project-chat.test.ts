@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
@@ -2787,7 +2787,7 @@ it("keeps an ACP mid-turn steer reply in its own message below the user's follow
   }
 });
 
-it("auto-titles a task from its first reply, strips the tag across streamed chunks, and respects manual renames", async () => {
+it("auto-titles only unnamed tasks, preserving supplied names, draft titles and manual renames", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);
   await runGit(["config", "user.email", "t@t"], alpha);
@@ -2844,7 +2844,8 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
 
   try {
     // 1. First turn of a task: streams a split `[TITLE: ...]` tag, strips it from the reply, updates title & commit message.
-    const one = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Raw rambling prompt text", model: "grok:grok-4.7" });
+    const one = await chat.createSession({ key: "alpha", folder: alpha }, { title: "  ", model: "grok:grok-4.7" });
+    expect(one.title).toBe("New task");
     const inOne = { key: "alpha", folder: one.folder!, session: one.id };
     chunks = ["[", "TITLE: ", "\"Fix worker ", "eligibility bug.\"]", "\n", "\nHere is ", "the fix."];
     work = async (cwd) => { await writeFile(join(cwd, "fix.txt"), "fixed"); };
@@ -2866,16 +2867,16 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
     expect((await row(one.id)).title).toBe("Fix worker eligibility bug");
 
     // 3. Model omits the tag on a new task: original title stays and reply (even starting with `[1]`) streams intact.
-    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Keep this title", model: "grok:grok-4.7" });
+    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
     const inTwo = { key: "alpha", folder: two.folder!, session: two.id };
     chunks = ["[1]", " First item"];
     await turn(inTwo, () => chat.send(inTwo, "List items", []));
-    expect((await row(two.id)).title).toBe("Keep this title");
+    expect((await row(two.id)).title).toBe("New task");
     const stored2 = await readTranscript(data, `alpha\u0000${two.id}`);
     expect(stored2.find((m) => m.role === "assistant")!.text).toBe("[1] First item");
 
     // 4. Manually renamed before the first turn: never asks for a title and never overwrites it.
-    const three = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Draft", model: "grok:grok-4.7" });
+    const three = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
     chat.renameSession({ key: "alpha" }, three.id, "My chosen title");
     const inThree = { key: "alpha", folder: three.folder!, session: three.id };
     chunks = ["[TITLE: Should not apply]\n\nDone."];
@@ -2883,7 +2884,32 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
     expect((await row(three.id)).title).toBe("My chosen title");
 
-    // 5. Main project chat never receives the auto-title instruction.
+    // A supplied name wins even if the model volunteers a title, including on follow-ups.
+    const project = { key: "alpha", folder: alpha };
+    for (const title of ["Migration 3a/8: Move settings", "New task"]) {
+      const named = await chat.createSession(project, { title, model: "grok:grok-4.7" });
+      const target = { ...project, folder: named.folder!, session: named.id };
+      for (const prompt of ["Start", "Correct the previous change"]) {
+        const events = await turn(target, () => chat.send(target, prompt, []));
+        expect(prompts.at(-1)).toContain(prompt);
+        expect(prompts.at(-1)).not.toContain("[TITLE:");
+        expect(events.some((event) => event.type === "title")).toBe(false);
+        expect((await row(named.id)).title).toBe(title);
+      }
+    }
+
+    const draft = await chat.createSession(project, {
+      title: "Migration 3b/8: Move reports", model: "grok:grok-4.7", draft: true, prompt: "Update the reports",
+    });
+    await chat.startDraft(project, draft.id);
+    await vi.waitFor(async () => {
+      expect(prompts.at(-1)).toContain("Update the reports");
+      expect((await row(draft.id)).running).toBe(false);
+    }, { timeout: 10_000 });
+    expect(prompts.at(-1)).not.toContain("[TITLE:");
+    expect((await row(draft.id)).title).toBe(draft.title);
+
+    // Main project chat never receives the auto-title instruction.
     chunks = ["Main reply"];
     await turn({ key: "alpha", folder: alpha }, () => chat.send({ key: "alpha", folder: alpha }, "Hello main", []));
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");

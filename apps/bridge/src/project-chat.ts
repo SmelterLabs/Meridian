@@ -312,10 +312,16 @@ const told = (sessionId: string) => `3:${sessionId}`;
  *  multi-step work is numbered; a chat already running under the earlier wording has to hear it. */
 const toldProject = (sessionId: string) => `project-2:${sessionId}`;
 
+const NEW_TASK_TITLE = "New task";
 const AUTO_TITLE_PREFIX = "[TITLE:";
 const AUTO_TITLE_LINE = /^\s*(?:\*\*|`)?\[TITLE:\s*([^\r\n\]]+?)\s*\](?:\*\*|`)?(?:[ \t]*\r?\n)?(?:\r?\n)?/i;
 
-/** Added once on a task's first user turn so the model names the task from the prompt in the same turn. */
+// Older named tasks may have no flag. Conversely, even "New task" can be an explicitly chosen name.
+function needsTaskTitle(row: PersistedProject): boolean {
+  return row.title === NEW_TASK_TITLE && !row.autoTitled;
+}
+
+/** Added once on an unnamed task's first user turn. */
 function autoTitleInstruction(): string {
   return [
     "[Meridian] On the very first line of your text reply, output `[TITLE: <short 3-7 word title>]` summarizing what this task is about based on the user's request (plain text, no quotes, no trailing period), followed by a blank line, then your normal reply.",
@@ -1571,7 +1577,7 @@ export class ProjectChat {
       const files = attachments.filter(({ mediaType }) => !mediaType.startsWith("image/"))
         .map(({ name, mediaType }) => ({ name, mediaType }));
       const shouldAutoTitle = Boolean(
-        before && !turn.pr && !opts.notice && !before.task.autoTitled && !conversation.messages.some((m) => m.role === "user"),
+        before && !turn.pr && !opts.notice && needsTaskTitle(before.task) && !conversation.messages.some((m) => m.role === "user"),
       );
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
@@ -2158,7 +2164,7 @@ export class ProjectChat {
   private applyAutoTitle(state: ProjectState, key: string, title: string): void {
     if (this.closing.has(key)) return;
     const row = this.loadStore().get(key);
-    if (!row || row.autoTitled) return;
+    if (!row || !needsTaskTitle(row)) return;
     row.title = title;
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
@@ -3184,7 +3190,8 @@ export class ProjectChat {
       return this.summary(key, row, id, model);
     }
 
-    const title = opts.title.trim().slice(0, 120) || "New task";
+    const suppliedTitle = opts.title.trim().slice(0, 120);
+    const title = suppliedTitle || NEW_TASK_TITLE;
     const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), title, this.deps.git).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
     });
@@ -3198,7 +3205,8 @@ export class ProjectChat {
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
-      project: project.key, session: id, title, createdAt: now, updatedAt: now, lastTurnAt: now,
+      project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle),
+      createdAt: now, updatedAt: now, lastTurnAt: now,
       ...place, creating: true,
     };
     store.set(key, row);
@@ -3335,7 +3343,8 @@ export class ProjectChat {
       throw new ProjectChatError(400, "Unknown model.");
     }
 
-    const finalTitle = (opts.title !== undefined ? opts.title : row.title ?? "").trim().slice(0, 120) || "New task";
+    const suppliedTitle = (opts.title ?? row.title ?? "").trim().slice(0, 120);
+    const finalTitle = suppliedTitle || NEW_TASK_TITLE;
     const finalPrompt = (opts.prompt !== undefined ? opts.prompt : row.draftPrompt ?? "").slice(0, 32_768);
     const { id: _reservedId, ...names } = await reserveSessionNames(
       project.folder,
@@ -3358,6 +3367,7 @@ export class ProjectChat {
 
     const before = {
       title: row.title,
+      autoTitled: row.autoTitled,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
       model: row.model,
@@ -3367,6 +3377,7 @@ export class ProjectChat {
     };
     const place: TaskPlace = { root: project.folder, ...names };
     row.title = finalTitle;
+    if (suppliedTitle) row.autoTitled = true;
     row.model = model;
     row.provider = parsed.provider;
     row.root = place.root;
