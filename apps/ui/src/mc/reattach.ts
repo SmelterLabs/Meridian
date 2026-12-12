@@ -150,7 +150,8 @@ export async function reattachOnMount(
   for (const session of reattachPlan(live, existingIds)) {
     // Sessions route to their project's screen by folder, else to Home Base.
     // One started under a registered identity by another client is shown the
-    // same way, with that identity carried so the tile adopts it.
+    // same way, with that identity carried so the tile adopts it, and as an
+    // observer: this tab did not start it, so it controls it only on Take over.
     const targetProject = resolveSessionProject(session, projects);
     const intent = parseSeatIntent(session as Record<string, unknown>);
     const isHomeBaseWorkspace = normPath(workspaceFolder) === normPath(HOME_BASE_FOLDER);
@@ -171,7 +172,9 @@ export async function reattachOnMount(
         ...(profileId ? { profileId } : {}),
         ...(accountId ? { accountId } : {}),
         seatRole: session.seatRole ?? undefined,
-        ...(intent.registeredSeat ? { registeredSeat: intent.registeredSeat } : {}),
+        ...(intent.registeredSeat
+          ? { registeredSeat: intent.registeredSeat, attachmentIntent: "observe" as const }
+          : {}),
         ...(intent.terminalKind ? { terminalKind: intent.terminalKind } : {}),
         ...(session.generation ? { generation: session.generation } : {}),
       });

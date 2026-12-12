@@ -38,6 +38,9 @@ const primaries = [
   "Codex · GPT-6.1 Spark", "Opencode · Qwen3.8", "Muse · Muse Spark 1.3",
 ];
 
+// A terminal panel at three heights; the content inside each is 384px tall.
+const panelHeights = [680, 280, 810];
+
 const tones = ["ok", "near", "capped", "stale", "error", "login", "unknown"];
 
 const fixture = `
@@ -117,6 +120,16 @@ const fixture = `
   <span id="probe-surface" style="background:var(--dt-surface-0)"></span>
   <span id="probe-warn-soft" style="background:var(--warn-soft)"></span>
   <span id="probe-warn-text" style="color:var(--warn-text)"></span>
+  <div style="position:absolute;left:-5000px;top:0">
+    ${panelHeights.map((height) => `
+      <div class="panel-probe" style="width:400px;height:${height}px;overflow:hidden">
+        <div class="mc-panel-body"><div class="mc-panel-terminal">
+          <div class="mc-terminal-tile" style="position:relative;width:100%;height:100%">
+            <div class="panel-host" style="width:100%;height:100%"><div style="height:384px">rows</div></div>
+          </div>
+        </div></div>
+      </div>`).join("")}
+  </div>
 `;
 
 // This function is serialized into the fixture, so keep its dependencies
@@ -327,6 +340,11 @@ function measure() {
       row: style("#project-row").fontSize,
       count: style(".mc-project-count").fontSize,
     },
+    panelHosts: [...document.querySelectorAll<HTMLElement>(".panel-probe")].map((panel) => ({
+      panel: panel.getBoundingClientRect().height,
+      tile: panel.querySelector<HTMLElement>(".mc-terminal-tile")!.getBoundingClientRect().height,
+      host: panel.querySelector<HTMLElement>(".panel-host")!.getBoundingClientRect().height,
+    })),
     menuLayer: {
       menuZ: Number(style(".mc-overflow-menu").zIndex),
       overlayZ: Number(style("#modal-overlay").zIndex),
@@ -533,6 +551,15 @@ describe("cockpit styles in Chromium", () => {
     expect(wide.type).toMatchObject({
       header: "12px", row: "13.5px", count: "11.5px",
     });
+  });
+
+  it("sizes the terminal host from its panel, taller or shorter than the content inside it", () => {
+    expect(wide.panelHosts.map(({ panel }) => panel)).toEqual(panelHeights);
+    for (const { panel, tile, host } of wide.panelHosts) {
+      // The tile fills the panel; the host is the tile minus its 4px padding.
+      expect(tile).toBe(panel);
+      expect(host).toBe(panel - 8);
+    }
   });
 
   it("clicks a menu portaled into a modal", () => {
