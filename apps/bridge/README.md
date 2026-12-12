@@ -1,99 +1,44 @@
-# @meridian/bridge
+# Meridian Bridge
 
-The Node host on `127.0.0.1:8740`. It serves the built UI, proxies the runtime's HTTP routes and
-terminal WebSocket, and owns the pieces the runtime does not: profiles, accounts and their
-credential homes, usage meters, the worker add/prepare/cancel/remove flow and the seat-eligibility
-save. One new feature over the previous Bridge: account injection on `POST /pty/start`.
+The Bridge serves the web app and owns the long-running work that must survive a browser disconnect. The Rust Runtime owns terminal processes. Chat drivers are not terminal tiles. See [startup and environment](../../TECHNICAL-GUIDE.md#configuration-and-first-run) before launching either service.
 
-```
-pnpm --filter @meridian/bridge typecheck
-pnpm --filter @meridian/bridge test
-pnpm --filter @meridian/bridge build     # writes dist/
-pnpm --filter @meridian/bridge start     # node dist/index.js
-pnpm --filter @meridian/bridge dev       # tsx src/index.ts
-```
+From the repository root, `pnpm --filter @meridian/bridge typecheck` checks the package, `pnpm --filter @meridian/bridge test` runs Vitest, and `pnpm --filter @meridian/bridge build` compiles and stamps the artifact. `pnpm --filter @meridian/bridge start` runs that artifact. `dev` runs the source instead, on the same default port. Use a separate test environment for anything that may write state.
 
-## Routes
+## Request path
 
-Every route except `GET /health` and `GET /token-bootstrap` requires `Authorization: Bearer <daemon-token>`.
+[Startup](src/index.ts) loads the daemon credential, account bindings, profile and model services, usage roster and registry dependencies. [Server composition](src/server.ts) binds the feature handlers. Production startup also schedules Insights collection, seat restore and task reconciliation. Shutdown stops them, disposes stream handlers and stops review and chat processes. Test servers can suppress background start; a passing route test alone cannot prove an installed service launched its jobs.
 
-| Route | Owner | Notes |
-|---|---|---|
-| `GET /` and any non-API path | bridge | Static files from the UI dir with SPA fallback to `index.html`; 503 when the UI is not built |
-| `GET /health` | bridge | `{service, version, sha: null, ready, ui: {served, dir}, runtime}` |
-| `GET /token-bootstrap` | bridge | Hands the daemon token to a same-origin loopback page (loopback peer + loopback Host + allowlisted Origin or `Sec-Fetch-Site: same-origin`); 403 otherwise |
-| `GET /accounts` | bridge | `{policy, accounts}`; refreshes account identity (runs `claude auth status` / `codex login status` per home, 5-minute staleness) |
-| `PUT /accounts/policy` | bridge | Revisioned account policy save (`{expectedRevision, policy}`), 409 on conflict |
-| `GET /profiles`, `PUT /profiles` | bridge | `{revision, profiles, defaultFleet}`; PUT carries the current `revision`, 409 with the live document on conflict |
-| `GET /models/policy` | bridge | View derived from the profile document: `{state:"active", revision, harnesses, baseline}`; harness entries carry `worker`, `workerFallback`, `previousWorker` |
-| `PUT /models/policy` | bridge | Always 409 `policy is derived from profiles; PUT /profiles` |
-| `GET /models/catalog[?refresh=1]` | bridge | OpenCode Zen (via the runtime's `/opencode/models`), OpenRouter and Nous Portal model lists, cached 15 min |
-| `GET /models/inventory` | bridge | Stored live/static model inventory per harness, saved launch defaults, and recent model changes (`ModelFleetSnapshot`) |
-| `POST /models/inventory/refresh` | bridge | Re-reads live CLI/cache inventories, applies supersessions to profiles and worker rows, and returns the updated snapshot |
-| `PUT /models/defaults` | bridge | Sets a harness default (`{harness, model, effort}`), moves following worker seats, and returns the updated snapshot |
-| `GET /usage`, `POST /usage/refresh` | bridge | One meter per known account fetched with the credentials in its home, plus a near-cap reading per profile; cached 5 min |
-| `GET /projects` | bridge | The registry file's rows, shaped as the runtime shapes them; 503 with `code: project_registry_unavailable` when unreadable |
-| `POST /projects/reload` | bridge | `{ok: true, projects}` with the same rows (the file is re-read on every `GET`, so there is nothing to invalidate) |
-| `GET /projects/workers?projectFolder=` | bridge | Seats, fleet order and disabled list for one project |
-| `POST /projects/workers/add` | bridge | Reserve a number, create the `slot/wN` worktree, run seat seeding (`.seatinclude` copy, `meridian.yaml` links and `seat.setup`), write the row |
-| `POST /projects/workers/prepare` | bridge | Re-seed a seat for a profile's harness and record `lastProfileId` (the seat keeps its own model unless `adoptProfileModel`) |
-| `POST /projects/workers/cancel` | bridge | Abort an in-flight add by `operationId` |
-| `POST /projects/workers/remove` | bridge | Refuses dirty or unmerged seats; removes the worktree and slot branch, then the row |
-| `POST /projects/seat-eligibility` | bridge | Save `{projectFolder, seats:[{id, standby?, reviewer?}]}`. Allow one `"primary"` and one `"backup"` per project. Omission keeps a seat's role, `null` clears it, and an explicit assignment replaces a kept role. Store ordinary seats in request order, followed by the backup and then the primary. |
-| `POST /pty/start` | proxy + injection | See below |
-| `/pty/*`, `/tiles/*`, `/kanban/*`, `/desk/*`, `/dashboard/*`, `/seats/*`, `/artifacts/*`, `/vault/*`, `/mc/*`, `/dialog/*`, `/external-apps/*`, `/daemon/*`, `/gpus`, `/fleet/*`, `/opencode/*` | proxy | Forwarded verbatim to the runtime with the daemon token, `Origin: <runtime origin>` and `X-Meridian-Client: cockpit`; browser cookies stripped |
-| `/projects/upsert`, `/delete`, `/pinned`, `/order`, `/touch`, `/scaffold`, `/fleet`, `/recent-sessions` | proxy | Registry mutations the runtime owns |
-| `/termhost-ws?token=<daemon-token>` | proxy (WebSocket) | Byte pipe to the runtime's terminal WebSocket on `127.0.0.1:8850` |
+1. Normalize the mount (`/` or `/chat/`). Keep browser URLs mount-aware via [appPath](../ui/src/appPath.ts). The browser's token bootstrap has a stricter policy than ordinary requests.
+2. `GET /health` reports service and build identity, UI availability, configured Runtime origin and active work. `GET /token-bootstrap` requires a loopback peer and an admitted direct or served channel. See [auth](src/auth.ts) and [served-origin tests](src/tailnet-serve.test.ts). The served origin is an exact match; the proxy, not a forwarded user name, is the trust boundary.
+3. Protected APIs require the bearer and origin admission. [HTTP transport](../ui/src/transport/http.ts) can cache the credential in browser storage, share a refresh after a 401 and retry eligible requests. Never paste that storage into an issue. Privileged worker actions can also require a separate credential, not returned by bootstrap.
+4. [Route declarations](src/routes-table.ts) and [ownership](src/features/routing.ts) distinguish native paths from Runtime prefixes. A namespace match is not permission to forward every method. Native features run before Runtime forwarding. The project, launch and activity handlers also intercept selected proxy requests. [The proxy](src/termhost-proxy.ts) sets upstream authorization and origin, preserves query strings and bounds requests. Folder picking has a longer timeout than ordinary calls. [Terminal WebSocket](src/termhost-ws.ts) upgrades are separate from HTTP routing.
+5. [Static serving](src/static-ui.ts) handles non-API GETs, including SPA fallback. Keep assets in the expected build directory. Missing assets, missing UI and missing API routes are different failures. Never make a failed API return the HTML shell.
 
-Gone with the factory (never served): the build-ledger, admission, review, board, release-policy
-and shutdown routes, `/chat` and the turn routes, `/projects/profile-order`, and the two
-`/projects/*` routes that named the old planning roles (the runtime answers 404 for those).
+## Route families
 
-### Account injection on `POST /pty/start`
+Use the route table for exact methods, then the handler for field, size and error contracts. Do not infer a button exists from a route alone.
 
-The UI sends the runtime's usual body (`id`, `program`, `cwd`, `model`, `effort`, ...) plus an
-optional `profile_id`. When present, the Bridge loads that profile, takes its `accountRef`,
-resolves the account's credential home (validated against the allowlisted roots, never a symlink
-or junction) and forwards the body with an added `env` object:
+| Family | Contract and implementation |
+| --- | --- |
+| Projects | `GET /projects` rereads the registry. `POST /projects/reload` wraps fresh rows, not a cache flush. [Registry routes](src/registry-routes.ts) handle pinning, order, activity timestamps, scaffold, delete, seat eligibility and worker operations. |
+| GitHub | [Handlers](src/features/github.ts): GET status, repository list and remote details; POST clone and link-remote. The latter can create or link a remote and involves publication options; it is not a general remote editor in Settings. |
+| Conversations | [Project chat](src/features/project-chat.ts): GET sessions, status and stream. POST send, cancel, model, new, permission, session lifecycle and PR actions. Use the registered project key and the intended session; omitting a session selects the main conversation. |
+| Review | [Review](src/features/review.ts): GET/PUT settings, GET snapshot and stream, POST start, cancel, reply, post-pr and send-back. In the UI inserting findings is a draft edit, not proof of delivery. See [task lifecycle](../../docs/chat.md). |
+| Providers | [Accounts and usage](src/features/accounts.ts), [profiles and models](src/features/profiles.ts), [CLI updates](src/features/cli-updates.ts). Respect revisions on writes; re-read on conflict. The model policy is derived, not a second writable profile store. |
+| Terminals | [Launch](src/features/seat-launch.ts), [restore](src/features/seat-restore.ts), [worker reports](src/features/worker-activity.ts). The `/pty`, `/tiles`, `/fleet`, `/dialog`, `/external-apps`, `/opencode`, `/projects` and `/seats` prefixes have Runtime paths. See [terminal lifecycle](../../docs/terminals.md). |
+| Inspection | [Diagnostics](src/features/seat-diagnostics.ts) owns seat changes, overlaps, health, task disk and the mutating sweep. [Insights](src/features/insights.ts) separates reading reports from collection. |
+| Maintenance | [App update](src/features/app-update.ts) separates status, channel, check, apply and explicit switch-back. [Deploy](src/features/deploy.ts) tracks builds, UI acknowledgements, pending counts and restart requests. Neither is a CLI package update. |
 
-- `program: "claude"` → `env: { CLAUDE_CONFIG_DIR: <home> }`
-- `program: "codex"` → `env: { CODEX_HOME: <home> }`
+## Registry and project lifecycle
 
-Any other case (no `profile_id`, unknown profile, no `accountRef`, harness mismatch, unbound
-account, other programs) forwards the body unchanged and logs the reason at info level. Tokens
-and credential file contents are never read for this and never logged.
+[Registry reads](src/project-registry.ts) resolve `.meridian/projects.json` from `USERPROFILE` then `HOME`. Missing, unreadable, invalid JSON or malformed rows produce an unavailable error (HTTP 503 on list). An empty array is a valid, empty list. Do not turn corruption into a fresh registry. Runtime reads it for admission, while [RegistryWriter](src/registry-writer.ts) serializes writes in-process and takes a [file lock](src/registry-lock.ts) across writers. A lock owner is identified by metadata, not merely file age. Retry after contention. Writes run migrations and validation, back up the prior contents, then rename a temporary replacement. After-commit work can fail after the list changed.
 
-Account homes are discovered under `%USERPROFILE%`: `.claude`, `.claude-personal2`, `.claude-work`,
-`.claude-work2`, `.codex`, `.codex-work1` (the fixed account ids `claude_personal`, `claude_personal_2`,
-`claude_work`, `claude_work_2`, `codex_personal`, `codex_work_1`).
+[Scaffolding](src/projects.ts) checks normalized folder identity and project key before filesystem work and again under the writer lock. New directories must be direct children of the configured project root and match the name. Missing templates supply `AGENTS.md`, `TECHNICAL-GUIDE.md`, `USER-GUIDE.md`, `.gitignore` and a local `current-work.md`. No feature map or changelog is generated by this path. A new repository starts on `main`. An existing checkout keeps existing templates, can have an obsolete session-start watcher removed from clean settings, and may receive a scoped seed commit. A refused commit can leave seed files for manual review. New local work records in existing checkouts use Git's local exclude file.
 
-## Profile roles
+[GitHub integration](src/github.ts) checks the local CLI, validates names and destinations, and can use Git for a clone when appropriate. A clone also passes through `seedCheckout`. The local project and optional remote creation are not one transaction: a returned `githubWarning` can mean registration succeeded but publishing did not. Inspect the registered row, `git remote -v` locally and the remote repository before retrying; never include credential-bearing URLs in reports.
 
-Profiles no longer carry a `role`. Documents written before the planner tile was removed may
-still hold planner-role profiles: the store drops those on read, strips the field from the
-rest, nulls any fallback that pointed at a dropped profile, and writes the migrated document
-back. Fresh seeds create one `<harness>` profile per harness; existing ids on disk are never
-renamed.
+Do not conflate closing a workspace, removing a registry row and deleting the project. The Tasks sidebar requests `deleteFiles: false`. The destructive Settings path checks ownership of the main checkout and linked worktrees, protects overlapping projects and applies a grace check to recently registered folders. It can remove linked copies beyond the root. It commits the registry change before filesystem removal; a partial failure can leave folders after the row disappeared. These checks are **not** a backup or a guarantee that work is committed. See [registry route tests](src/registry-routes.test.ts), [scaffold tests](src/projects.scaffold.test.ts) and [GitHub tests](src/github.test.ts).
 
-## State
+## Diagnosing failures
 
-| State | Location |
-|---|---|
-| Bearer token | `%APPDATA%\com.smelterlabs.meridian\daemon-token` |
-| Profiles | `%APPDATA%\com.smelterlabs.meridian\profiles.json` |
-| Account policy and health | `%APPDATA%\com.smelterlabs.meridian\accounts\policy.json`, `health.json` |
-| Model catalog cache | `%APPDATA%\com.smelterlabs.meridian\models-catalog.json` |
-| Projects and seats | `%USERPROFILE%\.meridian\projects.json` (written under `projects.json.lock`, shared with the runtime) |
-
-## Environment variables
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `MERIDIAN_BRIDGE_HOST` | `127.0.0.1` | Bind address |
-| `MERIDIAN_BRIDGE_PORT` | `8740` | Bind port |
-| `MERIDIAN_APP_DATA` | `%APPDATA%\com.smelterlabs.meridian` | App-data directory (token, profiles, accounts) |
-| `MERIDIAN_BRIDGE_MAX_BODY_BYTES` | `65536` | JSON body limit on Bridge-owned routes |
-| `MERIDIAN_UI_DIR` | `<repo>/apps/ui/dist` | Directory served at `/` |
-| `MERIDIAN_TERMHOST_ORIGIN` | `http://127.0.0.1:8750` | Runtime HTTP origin; the WebSocket target is port 8850 on the same host |
-| `MERIDIAN_CLAUDE_CLI`, `MERIDIAN_CODEX_CLI` | npm shim, then `~/.local/bin`, then PATH | CLI used for the account identity probe |
-| `CODEX_ALLOWLISTED_ROOTS` | unset | Extra roots (`;`-separated) allowed to hold Codex homes |
+Use the [sanitized report](src/diagnostics.ts) to separate missing or different build stamps, stale sources, unsupported probes and service failures. A 403 on bootstrap usually points to an origin or proxy mismatch; a 401 on ordinary API traffic points to a rejected credential. A 409 may be a stale revision or a blocked operation: read the response and current state before trying again. Check a body-size refusal at the relevant handler rather than raising every limit. For a new feature, cover both accepted and refused requests, proxy isolation and shutdown in [routing tests](src/features/routing.test.ts) and [server tests](src/server.test.ts).

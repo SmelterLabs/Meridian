@@ -1,0 +1,493 @@
+# Task sessions, project chat and the review engine
+
+This chapter describes how the Bridge runs conversations with coding CLIs, turns them into isolated
+tasks, ships and lands their pull requests, reviews them with a second model, and rebuilds Meridian
+itself after a landing. See the [architecture overview](../TECHNICAL-GUIDE.md#architecture) for the
+service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for the workflow.
+
+
+
+## 1. Module map
+
+| Module | Owns |
+|---|---|
+| [`features/project-chat.ts`](../apps/bridge/src/features/project-chat.ts) | HTTP edge for `/project-chat/*` (except review): auth, method check, body size limits, registry-key lookup, request validation, error envelope. |
+| [`features/review.ts`](../apps/bridge/src/features/review.ts) | HTTP edge for `/review/settings` and `/project-chat/review*`; wires `TaskReviewRunner` to `ProjectChat` through five callbacks. |
+| [`features/deploy.ts`](../apps/bridge/src/features/deploy.ts) | HTTP edge for `/deploy/*`. |
+| [`routes-table.ts`](../apps/bridge/src/routes-table.ts) | `PROJECT_CHAT_PATHS`, `REVIEW_PATHS`, `DEPLOY_PATHS` and their methods. A path missing here answers 404 even if a handler exists. |
+| [`project-chat.ts`](../apps/bridge/src/project-chat.ts) | `ProjectChat`: conversations, turns, briefings, auto-titles, end-of-turn commit, pull requests, Ship & Merge, landing, task create/start/close, interrupted-state settlement, idle-driver eviction, idle build-cache pruning. |
+| [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
+| [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
+| [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
+| [`project-chat/review.ts`](../apps/bridge/src/project-chat/review.ts) | `TaskReviewRunner`: review runs, follow-up questions, prompt building, verdict parsing, integrity checks, per-task review files. |
+| [`review-settings.ts`](../apps/bridge/src/review-settings.ts) | Reviewer ranking, author exclusion, fallback ladder, `review-settings.json`. |
+| [`project-chat/draft-dependencies.ts`](../apps/bridge/src/project-chat/draft-dependencies.ts) | Draft prerequisites (`--after`, `--condition`, first-line dependency statements). |
+| [`project-chat/recover-titles.ts`](../apps/bridge/src/project-chat/recover-titles.ts) | One-time recovery of numbered task titles on a clean index load. |
+| [`project-chat/stream-heartbeat.ts`](../apps/bridge/src/project-chat/stream-heartbeat.ts) | Blank-line keep-alive on NDJSON streams. |
+| [`sessions/worktree.ts`](../apps/bridge/src/sessions/worktree.ts) | Every git, `gh` and filesystem operation on a task copy: naming, create, commit, push, PR, merge, sync, close checks, removal, cache pruning, process probes. |
+| [`sessions/sweep.ts`](../apps/bridge/src/sessions/sweep.ts) | `TaskWorktreeSweeper`: periodic reconciliation of the task home with the store and GitHub. |
+| [`task-disk.ts`](../apps/bridge/src/task-disk.ts) | `TaskDiskMonitor`: drive free space and cached per-project task-copy sizes. |
+| [`post-merge-deploy.ts`](../apps/bridge/src/post-merge-deploy.ts) | `PostMergeDeploy`: builds UI/Bridge after a landing in Meridian's own checkout, queues Bridge restarts, Runtime swap on request. |
+| [`../shared/contracts/project-chat.d.ts`](../shared/contracts/project-chat.d.ts), [`../shared/contracts/review.d.ts`](../shared/contracts/review.d.ts) | Wire types shared with the UI. |
+| [`../shared/task-preview.js`](../shared/task-preview.js), [`../shared/review-recommendation.js`](../shared/review-recommendation.js) | Title preview and numbered-step parsing; send-back header, reviewer recommendation guard and next-action rule. |
+
+Wiring is in [`server.ts`](../apps/bridge/src/server.ts): `activeWork = projectChat.activeTurns + review.activeRuns`
+feeds `/health.chatTurns`, `/deploy/status.chatTurns` and `PostMergeDeploy`; both `ProjectChat` and
+`TaskReviewRunner` call `deploy.onChatIdle` when their own counts reach zero; the sweeper and the manual
+cache sweep are exposed through [`features/seat-diagnostics.ts`](../apps/bridge/src/features/seat-diagnostics.ts).
+
+## 2. Session kinds and keys
+
+A session is one row in the index, keyed by `storeKey(project, session)`:
+
+| Kind | Key | Folder the CLI runs in | Worktree | Auto-commit / PR |
+|---|---|---|---|---|
+| Project chat (`session = "main"`) | `<project key>` | project folder | no | no |
+| Extra project-chat tab (`kind: "project-chat"`, id `chat-<8hex>`) | `<project>\u0000<id>` | project folder | no | no |
+| Draft (`draft: true`, id `draft-<8hex>`) | `<project>\u0000<id>` | none (no CLI) | no | no |
+| Task (`kind: "task"`, id = random UUID) | `<project>\u0000<id>` | `<task home>/<project>/<slug>-<id8>` | branch `task/<slug>-<id8>` | yes |
+
+`isTask`, `isDraftRow` and `isProjectChatRow` decide the kind from the row. A row with `creating` set, or
+with `closing` set by something other than a close running now, is none of them: it is hidden from
+lists and answers 404.
+
+The task home is `MERIDIAN_TASK_HOME` (absolute, else startup fails in
+[`config.ts`](../apps/bridge/src/config.ts)) or `tasks` inside the application data directory. Task creation is refused
+with 409 when `<task home>/<project>` would lie inside any registered project's folder
+(`assertTaskHomeOutsideProjects` in the feature).
+
+## 3. Storage
+
+### 3.1 Chat index and transcripts
+
+* `project-chat.json` (app data): `Record<storeKey, PersistedSessionMeta>`; never contains messages.
+  Capped at `MAX_INDEX_BYTES` (32 MiB); a save over the cap returns `false`.
+* `project-chat-messages/<transcriptFileName(key)>.json`: last `MAX_PERSISTED_MESSAGES` (200)
+  messages of one session. Ceiling `MAX_SESSION_TRANSCRIPT_BYTES` (16 MiB); images evicted oldest-first
+  (by `imageOrder`) past `MAX_SESSION_IMAGE_BYTES` (8 MiB).
+* All writes are temp-file-plus-rename. An empty transcript deletes its file.
+* `loadedCleanly` is true only when an existing index parsed with zero dropped rows; it is set once at
+  first load and never upgraded by later saves. The sweeper relies on that.
+* Legacy single-file stores with inline `messages` migrate on first load: every transcript file is
+  written first, the index is rewritten only if all succeeded.
+* `recoverOrphanedRunningTools` runs on every first read of a transcript: `running`/`pending` tool rows
+  become `interrupted`, a restart notice is appended once, and `reviewer-pending` notices become
+  `reviewer-error`.
+* `refreshDraftWaits` runs on every index save and delete, so draft prerequisite evidence is refreshed
+  in the same write that changes a PR state or removes a row.
+
+In memory, a live conversation holds up to `MAX_MESSAGES` (800) messages and `MAX_HISTORY` (2 MiB of
+text, counted in characters) plus 8 Mi characters of images; idle eviction keeps that longer transcript
+in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not truncate to 200.
+
+### 3.2 Review history
+
+* `task-reviews/<reviewFileName(key)>.json`: newest-first array of at most 5 `TaskReviewRun`s,
+  16 MiB cap. Over the cap, tool transcripts of older rounds go first, then oldest screenshots, then the
+  latest round's tool transcript; verdicts, findings and send-back fields are never dropped.
+* Caches: full histories (LRU 16), latest-run summaries (LRU 512), negative cache of unreadable files
+  keyed by `(mtimeMs, size)`, freshness cache (256).
+* A corrupt file is renamed to `<name>.corrupt-<ms>` before the first new write. An I/O read failure
+  skips that write. A later save can use the cached run instead of rereading the file; do not rely on the cache for recovery.
+* On load, a run left `running` becomes `failed` ("Interrupted by Bridge restart.") or, when it already
+  has a verdict, `completed` with an error; `followUpRunning` is cleared with an error.
+* Legacy `task-reviews.json` migrates per task and is removed only when every task migrated.
+* `review-settings.json`: `rankedModels`, `excludeAuthorProvider` (default true), `verifyUiByDefault`
+  (false), `uiVerifyMode` (`visible`), `instructions`.
+
+### 3.3 Other files
+
+* `deploy-pending.json`: UI and Runtime pending counts and the last built UI commit. The Bridge count
+  is never persisted.
+* `<task home>/.meridian-owner`: the data folder of the Bridge that owns the task home, written once on
+  the first task creation (`claimTaskHomeOwnership`, exclusive create). Never auto-claimed by a sweep.
+* `chat-uploads/turn-*`: per-turn temp folder for attachments that must be on disk (non-images, and
+  every attachment for Codex); removed when the turn ends.
+
+## 4. Streams and events
+
+`GET /project-chat/stream?project&session[&recover=1]` and `GET /project-chat/review/stream` are UTF-8
+NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
+earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
+
+Chat events (`ProjectChatEvent`): `snapshot`, `message` (`append` sends only the new suffix; `replace`
+the whole message), `model`, `title`, `turn` (`running` → `interrupting`? → `finished` | `interrupted` |
+`failed`), `permission`, `error`. A stream whose unsent buffer exceeds 16 MiB is destroyed
+(`publish`). At most 8 streams per session (`MAX_STREAMS`, 429).
+
+Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carries the run),
+`error`. At most 8 per task.
+
+A draft or a merged task gets a passive snapshot: no CLI is opened, the model list is the real catalog
+(the page takes new-task models from it), and a merged task shows its saved transcript.
+
+## 5. Turn lifecycle (`ProjectChat.send`)
+
+The POST returns as soon as the turn is reserved; everything below runs in a tracked operation and
+reports through the stream.
+
+1. **Gate.** Refused when the task is merged (409, landed or merged-unlanded text), a draft (409),
+   closing (409), being edited (409). A message while a turn runs is a *steer* (§5.1).
+2. **Reserve.** `state.turn` is set, `stampTurn` writes `lastTurnAt`, the idle-prune and idle-driver
+   timers are cancelled, `turn: running` is published.
+3. **Open.** Waits for any in-flight prune of this task, then `open()`: reuses the live driver unless
+   the folder, provider or bound account changed; otherwise spawns a new CLI, resuming the saved session
+   id when provider and account match. A saved model that is no longer offered falls back to another
+   model of the same CLI, then the default.
+4. **Stand.** For a task, `taskStand` records `HEAD`, the checked-out ref and the time; for an open PR
+   it also records the branch tip.
+5. **Attachments** are written under `chat-uploads`; Stop is honoured between each.
+6. **Append.** The user message (or a Meridian notice for conflict resolution) is pushed, published
+   and saved before the CLI is asked. A findings send (`reviewId`) calls the review handoff here, with no
+   await between the check and the append (§9.6).
+7. **Ask.** The prompt is `briefing? + handoff? + autoTitle? + text`:
+   * briefing: `taskBriefing` for a task, `projectChatBriefing` for a project chat; sent while the row's
+     `briefed` is not `told(id)` = `3:<cli session>` (task) or `project-3:<cli session>`; the mark is
+     set only after a turn that was not interrupted. Bump the number when existing sessions must hear a
+     changed briefing.
+   * handoff: `conversationHandoff` (≤16 000 chars, newest first, skips tools, model notices and
+     reviewer notices) while `needsHandoff` is set (provider or account switch, refused resume).
+   * auto-title instruction only on the first user turn of a task whose title is still the
+     placeholder and not `autoTitled`.
+8. **Refused resume.** If `ClaudeDriver` reports `resumeRefused` (Claude refused `--resume`, or exited
+   non-zero before saying anything), the id is dropped (`dropCliSession`), a new session is opened and
+   the same message is sent once more with the handoff; a notice says so. Only once per turn.
+9. **Stream.** Deltas update the reply in place; the leading `[TITLE: …]` line is buffered and stripped
+   (`extractLeadingTitle`); tool rows open on first sight and are diffed against the file before the
+   edit (`lineDiff`, files ≤512 KiB). A 2 s throttled save checkpoints the conversation.
+   Permission requests are answered at once with the CLI's `allow_always`, else `allow_once`; only a
+   request with neither reaches the browser.
+10. **End.** Steers are drained. If the task still has the placeholder title, the first line of the
+    prompt (or first attachment name, ≤72 chars) becomes the title. The conversation is saved.
+11. **Commit** (tasks only, §6). Then PR work (§7) or a cheap merged/closed check when the task has an
+    open PR or a tool in this turn mentioned `gh pr`.
+12. **Settle.** Notices are appended to whichever conversation is live now; commits, `lastCommitSha`,
+    `lastCommitModel`, `pr` (with `mergedAt` set once via `withMergeTime`) and `conflicted` are written to
+    the row held by the store now.
+13. **Release** (`finally`): `state.turn = null`, `stampTurn`, publish the terminal `turn` event, remove
+    uploads; then, if the PR merged, `landMergedTask` under the project merge lock; then `onChatIdle`
+    when no turn remains; schedule idle prune (tasks) and idle-driver eviction.
+
+### 5.1 Steering and Stop
+
+* A steer is text only (attachments: 409), pushed and saved immediately and sent with Claude's stdin
+  `user` frame, Codex `turn/steer` or a second ACP `session/prompt`. A refusal marks the message
+  `refused`, publishes "Could not send mid-turn message.", and is awaited before the turn ends.
+* `POST /project-chat/cancel {turnId}` sets `interrupting` and calls the driver's cancel. It is refused
+  once the PR push has begun (`publishing`). A reply that finished anyway publishes "The reply finished
+  before it was stopped."
+
+### 5.2 Idle drivers
+
+A non-running conversation's CLI is closed silently after `idleDriverTimeoutMs` (10 min) and at most
+`maxIdleDrivers` (4) idle drivers stay alive (LRU; sessions with no open stream go first). Closing
+detaches `state.conversation` before `driver.close()` so open streams get no error. `Reconnect`
+(`recover=1`) restarts only a driver whose last turn failed (`faulted`).
+
+## 6. End-of-turn commit (`commitTaskWork`)
+
+* Runs however the turn ended. Refuses when the folder is not the top of its own worktree (git would
+  otherwise walk up to an enclosing repository).
+* Unresolved merge entries (`u ` in porcelain v2) stop staging entirely; the conflict stays for the
+  next message.
+* `git add -A`; commit only when `diff --cached --quiet` exits 1; message `<title> (work in progress)`;
+  hooks run. Remaining changes afterwards are reported as a failure.
+* The file count covers commits made during the turn: when the copy stayed on the same ref and only
+  moved forward by commits no older than the turn, it is every file changed since the stand (so the
+  CLI's own commits count); otherwise only Meridian's commit.
+* `commits` on the row is `rev-list --count <base>..refs/heads/<branch>`; after a Bridge start each
+  task is recounted once on first list (`counted`).
+
+## 7. Pull requests
+
+### 7.1 Open PR / Ship & Merge with no PR yet
+
+`openPr` refuses a non-task, merged task, draft or busy chat; requires `origin` and at least one commit
+on the task branch; re-checks busy and existing PR after the git awaits; then starts a turn with
+`pr: true` (and `merge` for Ship & Merge). At turn end, only a finished, not-stopped, not-cut-short
+reply is used: its last reply text is split into title (first line, ≤200) and body (≤20 000), the
+branch is pushed (`pushTaskBranch`; a push that "failed" but left the remote at the same commit counts
+as success), and `gh pr create --repo <push remote> --head <branch>` runs in the copy. If creation is
+refused but the branch already has an open PR, that one is adopted.
+
+### 7.2 Merging
+
+Inside `withProjectMergeLock` (a per-project FIFO promise chain; different projects run in parallel):
+
+1. Read the PR (`pullRequestState`); if GitHub already says merged, land it.
+2. Push unpushed commits with normal hooks.
+3. Base branch = PR base, else `refs/remotes/origin/HEAD`, else skip sync (`resolveSyncBaseBranch`).
+4. `syncBranchWithBase`: on the task branch and clean only; `fetch origin <base>`; skip when
+   `FETCH_HEAD` is an ancestor; else `git -c core.hooksPath=/dev/null merge --no-edit FETCH_HEAD`;
+   a conflict is aborted and reported, other failures are reported as errors and the merge proceeds
+   unsynced. A clean sync commit is pushed with `--no-verify`.
+5. `gh pr merge <url> --squash` (no `--delete-branch`). After a clean sync a refusal that looks like a
+   conflict is retried once after `mergeRetryDelayMs` (1.5 s) and marked conflicted only if GitHub then
+   says `CONFLICTING`.
+6. Refusals set `pr.conflicted` / `pr.mergeError` on the row immediately (`markPullRequest`) and answer
+   409; a later push to the open PR clears them.
+
+Merge PR on an already-open PR runs these steps directly, without a chat turn and without a
+transcript message from the person.
+
+`{ resolveConflicts: true }` starts a turn whose visible line is a notice and whose prompt
+(`conflictBrief`) asks the CLI to merge `origin/<base>`; the end-of-turn commit and push update the PR.
+
+### 7.3 Landing (`landMergedTask`)
+
+Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
+the sweeper). Writes `pr.state = merged` with `mergedAt`, then `closeSession(..., { landing: true })`
+(§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
+also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves. `markLanded` makes
+the row read-only, drops seed/link records and compacts tool output. A blocked Git cleanup keeps
+the merge visible with a pending cleanup notice. A landed row can still point to residual files after
+Git released the worktree. Never infer a failed merge from an existing directory. The sweeper retries
+cleanup independently (`retryMergedTaskCleanup`), preserving the conversation and completion choice.
+
+## 8. Task create, draft start, close
+
+### 8.1 Create (`createSession`)
+
+1. `reserveSessionNames`: a slug-plus-id name that no folder, branch (by `for-each-ref`) or row has.
+   A non-repository or a git that cannot answer fails here (409) before any row exists.
+2. `requireOpenTaskSlot` (64 open tasks; drafts count; done or landed do not).
+3. Save the row with `folder`, `branch`, `creating: true`; failure → 507 and nothing on disk.
+4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; `prepare` (seat seeding) with
+   failure logged, not fatal; `recordSeeded` hashes what was copied before any CLI runs.
+5. Clear `creating`, save (or throw 507).
+6. Any failure after step 3 re-marks the row and calls `settleInterrupted`, which undoes the create
+   (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
+   drops the row only when git is seen to hold neither.
+
+The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
+
+### 8.2 Draft start (`startDraft`)
+
+Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
+are removed, `commits = 0`, and the saved prompt is sent as the first turn. On failure the row is put
+back as a draft. The failure path does not use `settleInterrupted`: inspect Git for a residual copy if the rollback was unable to finish.
+
+### 8.3 Close (`closeSession`)
+
+Project-chat tabs and drafts: delete the row and transcript (507 if the index cannot be saved), end
+streams, close any driver; no git.
+
+Landed tasks: delete the conversation and the task's review file.
+
+Live tasks, in order:
+
+1. Refuse while a turn, edit or open is in progress; fence with `closing` (in memory).
+2. Close the driver and wait for every child this chat ever spawned (`exits`), up to 20 s, else 409.
+3. Checks (`check`), repeated before every removal retry:
+   * folder missing and task home missing → 409 (drive away is not "nothing to lose");
+   * process probe (`findProcessesInFolder`, 10 s, fail-closed on `unknown`), overridable on manual
+     close with `ignoreProcesses: true` (409 carries `processCheckBlocked: true`);
+   * `checkSessionClose`: tracked or untracked changes always refuse; ignored entries refuse unless they
+     are seeded files with their recorded SHA-256, folders of only such files, paths behind a still-linked
+     shared folder, or recognized generated files during automatic cleanup. Manual refusals carry `ignored: [{path, stamp}]` (≤200
+     listed, stamp = 64 hex) which the client sends back as `discardIgnored`;
+   * `taskOnlyCommits`: commits reachable from the task branch or the copy's `HEAD` and from no other
+     local or remote-tracking branch; refused with `commitStamp` unless `discardCommits` equals it.
+   * landing (`landing: true`) uses `checkLandingCleanup` instead: unreachable, process probe (no
+     override), dirty, extra ignored, and no local-only commits beyond the merged head.
+4. Persist `closing: true` on the row (507 if it cannot be saved; nothing deleted).
+5. `removeSessionWorktree`: unlink shared-folder links, pre-clear disposable caches on landing, plain
+   `git worktree remove` (never forced), relink on refusal; up to 5 attempts with backoff when the
+   refusal looks like a lock.
+6. `settleClosedFolder` asks git what is left: `worktree` → task restored (`closing` removed);
+   `unknown` → mark stays, next read retries; `gone` → `forgetTask` (prune only if still registered,
+   `branch -D`, verify, remove empty sibling folders not held by a task).
+7. Landing keeps the row (read-only); a normal close deletes the remote branch, the row, the transcript
+   and the review file.
+
+### 8.4 Settling interrupted state
+
+`settleInterrupted` runs at the start of `listSessions`, `sessionFolder` (every routed request with a
+session) and each sweep:
+
+* `closing` row not owned by a running close: `worktree` → clear the mark and relink shared folders;
+  `gone` → finish a manual close, but leave a merged row for the guarded landing retry; `unknown` → leave it.
+* `creating` row not owned by a running create: undo; a draft row being started returns to a plain draft,
+  any other row is dropped. A row is settled by one read at a time (`settling`).
+
+## 9. Review engine (`TaskReviewRunner`)
+
+### 9.1 Start
+
+`POST /project-chat/review/start {project, session, model?, verifyUi?, uiVerifyMode?, effort?}`:
+
+* 404 unknown task; 409 merged or landed, author turn running, review already active, a PR post in
+  flight for this task, or zero commits since the diff base.
+* Waits for any in-flight cache prune (`beforeStart`).
+* Diff base (`resolveReviewDiffBase`): `origin/<pr.base>` if that ref exists, else `refs/heads/<pr.base>`,
+  else the same via `refs/remotes/origin/HEAD`, else `task.base`.
+* `diffHash`: SHA-256 of `git diff --full-index <base>...HEAD` with hunk offsets and blob `index` lines
+  removed (binary sections kept as is).
+* Model: the requested one (must be offered), else `pickReviewerModel` over `rankedModels` filtered to
+  offered models; with `excludeAuthorProvider` it prefers another provider than the author
+  (`lastCommitModel ?? model`), then another exact id, then the top candidate.
+* Incremental round: when the newest completed review covers another commit and used the same model,
+  `gatherReviewDiffContext` sends its findings and `git diff <reviewed> HEAD` if the reviewed commit is an
+  ancestor with no merges in between; otherwise the whole task diff.
+* The run is recorded (`round` = previous max + 1, `revision: 1`), `coderReply` evidence is frozen from
+  the previous round's handoff (§9.6), and execution continues asynchronously.
+
+### 9.2 Prompt
+
+`buildReviewPrompt`: preloaded diff (≤120 000 chars, lockfiles and minified assets excluded by pathspec
+but listed), the task's requests in the person's words (first ≤4 000 chars, the six latest later ones
+≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
+definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
+warnings, deep-mode directive when `effort: "deep"`, the global instructions and
+`.meridian/review-rules.md` (≤16 KiB), and the live UI check only when enabled and UI files changed
+(`review:ui` package script if present, else at most three improvised Playwright attempts).
+
+`assessSuggestedEffort`: `deep` when any changed path matches auth, billing, security, migrations or
+CI/hooks/gates, or when changed source lines (tests, docs, lockfiles and snapshots excluded) exceed 800.
+
+### 9.3 Running
+
+* `readOnly = !verifyUi`. Claude starts with `--permission-mode plan` when read-only; its permission
+  prompts that look mutating (`isMutatingPermissionRequest`) are rejected, others allowed once. Codex and
+  ACP reviewers start in their normal modes (Codex `sandbox: danger-full-access`).
+* Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
+  worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
+* `sendWithTimeout`: `DEFAULT_REVIEW_TIMEOUT_MS` (12 min; `MERIDIAN_REVIEW_TIMEOUT_MS` or
+  `deps.reviewTimeoutMs` override). On timeout the driver is cancelled and closed and teardown waits at
+  most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
+* `cancel()` escalates to driver close plus process-tree kill after 3 s.
+* Verdict: the last ```` ```meridian-review ```` JSON block in the last non-empty assistant message;
+  missing or malformed → `verdict: "comment"` with the text as summary; `approve` with any blocker or
+  warning becomes `changes_requested`; the reviewer's recommendation is kept only when
+  `reviewerRecommendationAllowed`.
+* After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
+  a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
+  only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets
+  `nextFallbackModel` (ranked ladder minus models tried for this commit). These are after-the-fact checks, not a sandbox. A missing Git snapshot limits detection, and concurrent author changes can also move the same refs.
+* `finally` always closes drivers, persists, publishes, calls `onReviewFinished` (schedules prune) and,
+  when no review remains, `onIdle` (deploy restart check).
+
+### 9.4 Follow-up questions (`reply`)
+
+Only on a completed round, never while a review, author turn or PR post runs. The question and a
+pending notice are mirrored into the task transcript (`recordReviewerMessages`, which does not move
+`lastTurnAt`). The reviewer resumes its CLI session when the id still matches after start-up
+(Codex/ACP may silently start a new one); a failed resume is retried once without it unless the error
+looks like quota or billing. A follow-up never changes the verdict; integrity violations become the
+answer's error. The pending notice is replaced by the answer or error by id.
+
+### 9.5 Freshness
+
+`latestSummary` (sidebar poll) and `snapshot` compare the latest run's `commitSha` with `HEAD`
+(`lastCommitSha` for the poll). A different `HEAD` is not stale when it equals `verifiedHeadSha`, or when
+a recomputed `diffHash` matches (persisted as `verifiedHeadSha`); the poll path only starts a deduplicated
+background check and reports stale until it lands. The tried-model set is pruned when the commit changes.
+
+### 9.6 Send-back handoff
+
+`POST /project-chat/send {reviewId}` waits for the actual append. `prepareHandoff` runs after the chat
+is open and immediately before the append: the latest run must be completed, not mid-question,
+actionable (changes requested or a blocker/warning), not already sent back, and its commit (or verified
+head) must equal the copy's `HEAD`; the text's first line must equal `reviewSendBackHeader(run)`.
+Then the message id, send time and commit are recorded on the run (`revision + 1`) and published. The
+prompt's status ends as `completed`, `interrupted` or `steered` (a user message arrived during the
+turn). `POST /project-chat/review/send-back` is the older path and records no message id.
+
+`replyToHandoff` finds the coder's answer to a sent round only by a unique matching header line (or the
+recorded message id plus `reviewId`), stops at the next user message, resets on tool rows, and treats
+interrupted, refused or steered prompts as unavailable or unanswered.
+
+### 9.7 Post to PR
+
+Completed round, open PR, not already posted, nothing active: `formatReviewPrComment` (mentions
+neutralised) is written to a temp file and posted with `gh pr comment --body-file` (≤60 000 chars);
+`postedAt`/`postedUrl` are persisted; duplicates answer 409.
+
+## 10. Build-cache pruning, sweeping, disk
+
+* **Idle prune.** After a task turn or review ends, a timer (2 min) prunes ignored build folders
+  (`target`, `target-staging`, `dist`, `.vite`, `.turbo`, `__pycache__`, `.next`, `.nuxt`,
+  `.svelte-kit`, `.parcel-cache`; `node_modules` and extra names only by `meridian.yaml` opt-in) in tasks
+  with commits or an open PR. Guards: inside the task home two levels deep, on a `task/` branch, own
+  worktree, no tracked file under the folder, no write within the grace window, no process referencing
+  the folder, and no turn/edit/merge/close/review (re-checked before each delete). Busy or in-use
+  reschedules up to 3 times. `send`, `openPr`, review start/reply, close and dispose wait for a running
+  prune.
+* **Manual sweep.** `POST /diagnostics/sweep-tasks [{project}]` prunes all idle tasks (including ones
+  without commits; 30 s write grace; one process snapshot) and, unscoped, also runs the reconciliation
+  sweep; returns counts, skipped entries, `freedBytes` (drive delta or cached size delta, never invented
+  from a stale cache) and a refreshed disk snapshot. One at a time (429).
+* **Reconciliation sweep** (`TaskWorktreeSweeper`, 15 s after start, then every 30 min): settles
+  interrupted rows; per project, clears stale `cleanupError` on rows whose folder is gone; removes
+  folders without `.git` only when what remains is empty or disposable; removes orphan worktrees (no row
+  or `landed`) only when the process probe is `ok` with no match, the tree is clean, no extra ignored
+  files exist, the branch is `task/…`, and (unlanded) no task-only commits exist. Rowless entries
+  require `loadedCleanly` and a matching `.meridian-owner`. Merged-unlanded rows get cleanup-only retries;
+  open PRs are checked with `gh pr view` (≤20 per pass, least recently checked first, stops when `gh`
+  looks unavailable) and externally merged ones are landed.
+* **Disk.** `GET /diagnostics/task-disk[?driveOnly=1|?refresh=1]` answers immediately from `statfs`
+  plus the cached per-project sizes (15 min TTL, one background walk at a time, generation counter so an
+  invalidation during a walk keeps the cache stale). `warning` when free space is below
+  `min(50 GiB, 10 % of the drive)`.
+
+### Generated files and partial cleanup
+
+[Worktree inspection](../apps/bridge/src/sessions/worktree.ts) checks ignored entries down to individual paths, including when Git reports a collapsed parent. Automatic cleanup rechecks at removal. Bulk rebuildable directories have a separate policy from [recognized tool files](../apps/bridge/src/sessions/generated-files.ts). That classifier accepts regular files no larger than 2 MiB, checks the schema of the supported Impeccable hook cache, fingerprints stock pytest and Ruff metadata and recognizes specific cache payloads. An accompanying project configuration, edited metadata, unknown file or unreadable entry is not exempt just because its parent is ignored. Links can be unlinked without walking their targets.
+
+`Files retained for review.` reports intentional preservation, not a Git operation failure. The sidebar and Details distinguish these states; the transcript directs you to Details. Save retained files before removing leftovers. Reconciliation can retry a merged Git copy or inspect loose remnants after Git released it; it must not delete a branch later created under the same name. Exercise both paths with [sweep tests](../apps/bridge/src/sessions/sweep.test.ts), including interrupted and checked-off rows.
+
+## 11. Builds after a landing (`PostMergeDeploy`)
+
+`onLanded` acts only for Meridian's own repository that this Bridge was built from, and only when
+`HEAD` moved. It classifies `git diff --name-only before..after`: `apps/ui/` or `shared/` → UI build,
+`apps/bridge/` or `shared/` → Bridge build, `apps/runtime/` → Runtime counted only. Builds run one at a
+time through one promise queue. A successful Bridge build auto-restarts the Bridge once the queue is
+empty and `chatTurns` is 0; a manual restart while turns run is queued; `restart-bridge` answers 409
+while any build runs. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
+target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
+the running build stamp with `apps/bridge/dist/build-info.json`.
+
+## 12. Invariants (check these when changing the code)
+
+1. Validation happens at the HTTP edge: project key must match exactly one registry row with an absolute
+   folder; session ids ≤64 chars; bodies ≤8 KiB (create/draft/start 64 KiB, send 8 MiB, review reply
+   140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited.
+2. One turn per session; a session's row moves in the list only when a turn starts or ends.
+3. Every task turn ends with the copy committed or with a notice saying why not.
+4. Only a finished, un-stopped, not-cut-short reply becomes a PR; Stop is refused once publishing starts.
+5. All merges and landings of one project are serialized by `withProjectMergeLock`.
+6. Separate user-confirmed close from automatic cleanup: stamps from the former cannot authorize the latter.
+   Recheck ignored leaves, links and merged commit identity at the removal boundary.
+7. A close is persisted (`closing`) before anything is deleted, and finished by asking git, not by
+   looking at the folder.
+8. Rowless cleanup requires a clean store load and task-home ownership.
+9. Process probes fail closed (`unknown` blocks) for close, landing and sweep; the boolean in-use check
+   used by pruning returns "in use" on failure.
+10. Treat newly dirty paths and moved refs as review failures when observed, not proof of who changed them.
+11. Verify the commit or diff hash before reusing an approval; background verification can lag a moving branch.
+12. Review history keeps verdicts and findings over transcripts and screenshots.
+
+## 13. Tests
+
+| Area | Tests |
+|---|---|
+| Turns, steering, attachments, persistence, task sessions, commit, PR, Ship & Merge, landing, status, tabs, drafts, merge lock, auto-title, dispose | [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
+| Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
+| Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |
+| Sync with base before merge | [`project-chat-autosync.test.ts`](../apps/bridge/src/project-chat-autosync.test.ts) |
+| `mergedAt` / `doneAt` | [`project-chat-completion-time.test.ts`](../apps/bridge/src/project-chat-completion-time.test.ts) |
+| Drafts | [`project-chat-drafts.test.ts`](../apps/bridge/src/project-chat-drafts.test.ts) |
+| Open-task limit | [`project-chat-open-task-limit.test.ts`](../apps/bridge/src/project-chat-open-task-limit.test.ts) |
+| Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
+| Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
+| Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
+| List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
+| Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
+| Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |
+| Draft prerequisites and title recovery | [`project-chat/draft-dependencies.test.ts`](../apps/bridge/src/project-chat/draft-dependencies.test.ts) |
+| Keep-alive | [`project-chat/stream-heartbeat.test.ts`](../apps/bridge/src/project-chat/stream-heartbeat.test.ts) |
+| Review engine | [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts), [`project-chat/review-recommendation.test.ts`](../apps/bridge/src/project-chat/review-recommendation.test.ts), [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts) |
+| Worktree primitives, pruning | [`sessions/worktree.test.ts`](../apps/bridge/src/sessions/worktree.test.ts), [`sessions/worktree.prune.test.ts`](../apps/bridge/src/sessions/worktree.prune.test.ts) |
+| Sweeper and sweep route | [`sessions/sweep.test.ts`](../apps/bridge/src/sessions/sweep.test.ts) |
+| Deploy | [`post-merge-deploy.test.ts`](../apps/bridge/src/post-merge-deploy.test.ts) |
+| Disk | [`task-disk.test.ts`](../apps/bridge/src/task-disk.test.ts) |

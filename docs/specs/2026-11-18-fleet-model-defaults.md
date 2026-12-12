@@ -1,6 +1,6 @@
 # Fleet model defaults: contract
 
-Frozen by the PM on 2026-11-18 for `docs/plans/2026-11-18-fleet-model-defaults-plan.md`. The TypeScript types are in `apps/bridge/src/model-fleet-types.ts`; the UI mirrors them in `apps/ui/src/transport/modelFleet.ts`.
+See the [Bridge contract](../../apps/bridge/src/model-fleet-types.ts), [UI transport](../../apps/ui/src/transport/modelFleet.ts) and [provider guide](../providers.md). Model IDs below illustrate parsing rules, not an availability list.
 
 ## Model families
 
@@ -61,30 +61,4 @@ No route accepts a command, a path or an environment value.
 | codex | the installed CLI's `model/list` over `codex app-server --stdio`, once per bound Codex home, through the `codex-models.ts` loader; an account whose probe fails falls back to its `models_cache.json`; visible models only; efforts from the list |
 | grok | `grok models`: lines `  * <id> (default)` and `  - <id>` under `Available models:` |
 | antigravity | `agy models`: lines `<id><TAB><label>` after `Fetching available models...` |
-| claude, opencode, muse | static (`SELECTABLE_MODELS`); no CLI list exists |
-
-Captured 2026-11-18 on the maintainer's PC, for test fixtures:
-
-```
-You are logged in with grok.com.
-
-Default model: grok-4.7
-
-Available models:
-  * grok-4.7 (default)
-  - grok-4.7-build-fast
-  - grok-4.6
-  - grok-4.5
-```
-
-```
-Fetching available models...
-gemini-4-neon-high	Gemini 4 Neon (High)
-gemini-4-argon-high	Gemini 4 Argon (High)
-gemini-4-hydrogen-high	Gemini 4 Hydrogen (High)
-gemini-4-hydrogen-xhigh	Gemini 4 Hydrogen (XHigh)
-gemini-pro-orchestrator-neon	Orchestrator (Neon)
-gemini-3.8-flash-high	Gemini 3.8 Flash (High)
-claude-opus-5-5-high	Claude Opus 5.5 (High)
-gpt-oss-120b-medium	GPT-OSS 120B (Medium)
-```
+| claude, opencode, muse | static inventory entries; the provider catalog and actual launched model are separate sources |
