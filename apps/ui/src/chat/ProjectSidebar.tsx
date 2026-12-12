@@ -799,6 +799,11 @@ export function ProjectSidebar({
                           >!</span>
                         )}
                       </span>
+                      {isDraft && row.draftDependency && (
+                        <span className="project-chat-draft-dependency" title={row.draftDependency}>
+                          {row.draftDependency}
+                        </span>
+                      )}
                       <span className="project-chat-row-line2">
                         {showProjectBadge && (
                           <span className="project-chat-project-badge" title={proj.name}>{proj.name}</span>

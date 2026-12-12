@@ -59,7 +59,9 @@ def read_prompt(args):
     return text
 
 
-def spawn_task(project_key, title, prompt, model=None, draft=False, call_fn=call):
+def spawn_task(project_key, title, prompt, model=None, draft=False, call_fn=call, *, after=None, condition=None):
+    if (after or condition) and not draft:
+        raise SystemExit("--after and --condition require --draft.")
     chosen_model = model or default_project_model(project_key, call_fn=call_fn)
     body = {"project": project_key, "title": title}
     if chosen_model:
@@ -67,6 +69,10 @@ def spawn_task(project_key, title, prompt, model=None, draft=False, call_fn=call
     if draft:
         body["draft"] = True
         body["prompt"] = prompt
+        if after:
+            body["after"] = after
+        if condition:
+            body["condition"] = condition
     created = call_fn("POST", "/project-chat/session/create", body, timeout=120)
     session = created.get("session") if isinstance(created, dict) else None
     if not isinstance(session, dict) or not session.get("id"):
@@ -96,6 +102,8 @@ def main(argv=None):
     group.add_argument("--prompt-file", help="Path to a UTF-8 file containing the opening task brief")
     parser.add_argument("--model", default="", help="Optional provider:model override (default: Project Chat's current model)")
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
+    parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
+    parser.add_argument("--condition", action="append", help="Additional requirement to check manually before starting")
     args = parser.parse_args(argv)
 
     title = args.title.strip()
@@ -103,7 +111,8 @@ def main(argv=None):
         raise SystemExit("A non-empty --title is required.")
     prompt = read_prompt(args)
     project_key = resolve_project_key(args.project.strip())
-    session = spawn_task(project_key, title, prompt, model=args.model.strip() or None, draft=args.draft)
+    session = spawn_task(project_key, title, prompt, model=args.model.strip() or None, draft=args.draft,
+                         after=args.after, condition=" and ".join(args.condition or []) or None)
     if args.draft:
         print(
             f'Created draft task "{session.get("title", title)}" '

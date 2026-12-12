@@ -1,13 +1,6 @@
 import { isProjectChatSession, type ChatSessionSummary } from "./chatClient";
-
-export function parseTaskStep(title: string) {
-  const match = /^(.+?)\s+((\d+)([a-z]?)\/\d+):\s+(.+)$/i.exec(title.trim());
-  if (!match) return null;
-  return {
-    name: match[1]!, label: match[2]!, number: Number(match[3]), letter: match[4]!.toLowerCase(),
-    description: match[5]!,
-  };
-}
+import { parseTaskStep } from "../../../../shared/task-preview.js";
+export { parseTaskStep };
 
 type Step = NonNullable<ReturnType<typeof parseTaskStep>>;
 export type SeriesMember = { row: ChatSessionSummary; step: Step };

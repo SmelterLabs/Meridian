@@ -1227,7 +1227,7 @@ it("groups visible steps at the latest member and opens the whole project series
   const alpha = [
     task("first", "Migration 1/10: Prepare", 1, { done: true }),
     task("second", "Migration 2/10: Index", 2, { landed: true, done: false }),
-    task("b", "Migration 3b/10: Export", 8, { draft: true }),
+    task("b", "Migration 3b/10: Export", 8, { draft: true, draftDependency: "Waiting for 2/10 to merge" }),
     task("a", "Migration 3a/10: Import", 3, { draft: true }),
     task("four", "Migration 4/10: Verify", 4, { running: true }),
     task("five", "Migration 5/10: Check", 7, { commits: 1 }),
@@ -1239,9 +1239,9 @@ it("groups visible steps at the latest member and opens the whole project series
     projects: [{ key: "alpha", name: "Alpha", folder: "/alpha" }, { key: "beta", name: "Beta", folder: "/beta" }],
     tasksByProject: { alpha, beta: [task("b", "Migration 1/10: Elsewhere", 9, { draft: true })] },
   });
-  const drafts = chat.find(byLabel("Drafts"))!;
-  expect(drafts.textContent).toMatch(/Migration: Elsewhere.*Migration: Import.*Migration: Export.*Independent draft/);
-  expect(drafts.textContent.match(/3b\/10/g)).toHaveLength(1);
+  const drafts = () => chat.find(byLabel("Drafts"))!;
+  expect(drafts().textContent).toMatch(/Migration: Elsewhere.*Migration: Import.*Migration: Export.*Independent draft/);
+  expect(drafts().textContent.match(/3b\/10/g)).toHaveLength(1);
 
   const pill = (label: string) => chat.findAll(byClass("project-chat-filter-pill")).find((node) => node.textContent.startsWith(label))!;
   const titles = () => chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent);
@@ -1279,11 +1279,15 @@ it("groups visible steps at the latest member and opens the whole project series
   await chat.changeInput(chat.find(byLabel("Filter projects or tasks"))!, "3b/10");
   expect(titles()).toEqual(["Migration: Export"]);
   expect(pill("Draft").textContent).toBe("Draft1");
+  expect(drafts().textContent).toContain("Waiting for 2/10 to merge");
   await chat.click(chip);
   expect(lines()).toHaveLength(7);
+  Object.assign(alpha[2]!, { draftDependency: "Ready to start" });
   alpha.splice(1, 1);
   await chat.tickPoll();
   expect(lines()).toHaveLength(6);
+  expect(drafts().textContent).toContain("Ready to start");
+  expect(drafts().textContent).not.toContain("Waiting for");
   expect(chat.dialog()!.textContent).not.toContain("Index");
   await chat.click(lines()[1]!);
   expect(chat.dialog()).toBeUndefined();

@@ -89,6 +89,22 @@ class SpawnTaskTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][2]["model"], "claude:opus[1m]")
 
+    def test_draft_passes_all_prerequisites_without_starting(self):
+        calls = []
+
+        def create(method, path, body, timeout):
+            calls.append((path, body))
+            return {"session": {"id": "draft-final"}}
+
+        spawn_task.spawn_task("alpha", "Verify", "Check both.", model="codex:gpt", draft=True,
+                              after=["first", "second"], condition="Confirm rollout", call_fn=create)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "/project-chat/session/create")
+        self.assertEqual(calls[0][1]["after"], ["first", "second"])
+        self.assertEqual(calls[0][1]["condition"], "Confirm rollout")
+        with self.assertRaises(SystemExit):
+            spawn_task.spawn_task("alpha", "Verify", "Check both.", after=["first"], call_fn=create)
+
     def test_spawn_task_draft_creates_without_sending(self):
         calls = []
 
