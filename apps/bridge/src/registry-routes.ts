@@ -1,6 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { type ProjectCommand, deleteProject, scaffoldProject, setProjectOrder, setProjectPinned, touchProject } from "./projects.js";
+import { validatePreviewCommand } from "./project-chat/preview.js";
+import {
+  type ProjectCommand, deleteProject, scaffoldProject, setProjectOrder, setProjectPinned, setProjectPreviewCommand, touchProject,
+} from "./projects.js";
 import { PROJECT_MUTATION_PATHS } from "./routes-table.js";
 import type { RegistryWriter } from "./registry-writer.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
@@ -54,7 +57,7 @@ async function handleProjectMutation(
     return;
   }
   const {
-    folder, name, order, pinned, create_folder, delete_files,
+    folder, name, order, pinned, create_folder, delete_files, preview_command,
     create_github_repo, createGithubRepo, github_visibility, githubVisibility,
   } = payload as Record<string, unknown>;
   const { writer, git, now } = deps;
@@ -93,6 +96,13 @@ async function handleProjectMutation(
         if (typeof folder !== "string" || typeof delete_files !== "boolean") throw new Error("bad json");
         await deleteProject(writer, folder, delete_files, git, now);
         break;
+      case "/projects/preview-command": {
+        if (typeof folder !== "string") throw new Error("bad json");
+        const checked = validatePreviewCommand(preview_command);
+        if (!checked.ok) throw new Error(checked.error);
+        await setProjectPreviewCommand(writer, folder, checked.command);
+        break;
+      }
       case "/projects/touch":
         if (typeof folder !== "string") throw new Error("bad json");
         await touchProject(writer, folder, now);

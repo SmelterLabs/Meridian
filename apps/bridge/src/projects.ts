@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { PREVIEW_COMMAND_FIELD } from "./project-registry.js";
 
 import {
   isValidProjectKey, normalizeFolder,
@@ -61,6 +62,16 @@ export function setProjectPinned(writer: RegistryWriter, folder: string, pinned:
     findProject(list, folder).pinned = pinned;
     return { list, result: undefined };
   }, { operation: "pin" });
+}
+
+/** Saves the project's preview command; an empty command removes the setting. */
+export function setProjectPreviewCommand(writer: RegistryWriter, folder: string, command: string) {
+  return writer.rmw((list) => {
+    const entry = findProject(list, folder);
+    if (command) entry[PREVIEW_COMMAND_FIELD] = command;
+    else delete entry[PREVIEW_COMMAND_FIELD];
+    return { list, result: undefined };
+  }, { operation: "preview command" });
 }
 
 export function setProjectOrder(writer: RegistryWriter, folders: string[]) {

@@ -170,6 +170,7 @@
 
 .settings-project-button,
 .settings-project-create input,
+.settings-project-preview-row input,
 .settings-project-select {
   min-height: 28px;
   padding: 4px 8px;
@@ -196,6 +197,20 @@
 }
 
 .settings-project-create input { width: 100%; box-sizing: border-box; }
+.settings-project-preview {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0;
+}
+.settings-project-preview label { font-size: 12px; font-weight: 600; }
+.settings-project-preview-row { display: flex; gap: 8px; }
+.settings-project-preview-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  font-family: var(--font-mono);
+}
+.settings-project-preview .settings-note { margin: 0; }
 .settings-project-row {
   display: flex;
   align-items: center;

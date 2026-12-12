@@ -14,11 +14,13 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`features/project-chat.ts`](../apps/bridge/src/features/project-chat.ts) | HTTP edge for `/project-chat/*` (except review): auth, method check, body size limits, registry-key lookup, request validation, error envelope. |
 | [`features/review.ts`](../apps/bridge/src/features/review.ts) | HTTP edge for `/review/settings` and `/project-chat/review*`; wires `TaskReviewRunner` to `ProjectChat` through five callbacks. |
 | [`features/deploy.ts`](../apps/bridge/src/features/deploy.ts) | HTTP edge for `/deploy/*`. |
-| [`routes-table.ts`](../apps/bridge/src/routes-table.ts) | `PROJECT_CHAT_PATHS`, `REVIEW_PATHS`, `DEPLOY_PATHS` and their methods. A path missing here answers 404 even if a handler exists. |
+| [`features/preview.ts`](../apps/bridge/src/features/preview.ts) | HTTP edge for `/project-chat/preview/*`; owns the `PreviewRunner` and registers it with `ProjectChat` as the task preview stopper. |
+| [`routes-table.ts`](../apps/bridge/src/routes-table.ts) | `PROJECT_CHAT_PATHS`, `REVIEW_PATHS`, `PREVIEW_PATHS`, `DEPLOY_PATHS` and their methods. A path missing here answers 404 even if a handler exists. |
 | [`project-chat.ts`](../apps/bridge/src/project-chat.ts) | `ProjectChat`: conversations, turns, briefings, auto-titles, end-of-turn commit, pull requests, Ship & Merge, landing, task create/start/close, interrupted-state settlement, idle-driver eviction, idle build-cache pruning. |
 | [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
 | [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
 | [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
+| [`project-chat/preview.ts`](../apps/bridge/src/project-chat/preview.ts) | `PreviewRunner`: preview command validation and detection, port selection, readiness, log tail, supervisor process, teardown. Rules and reasons are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
 | [`project-chat/review.ts`](../apps/bridge/src/project-chat/review.ts) | `TaskReviewRunner`: review runs, follow-up questions, prompt building, verdict parsing, integrity checks, per-task review files. |
 | [`review-settings.ts`](../apps/bridge/src/review-settings.ts) | Reviewer ranking, author exclusion, fallback ladder, `review-settings.json`. |
 | [`project-chat/draft-dependencies.ts`](../apps/bridge/src/project-chat/draft-dependencies.ts) | Draft prerequisites (`--after`, `--condition`, first-line dependency statements). |
@@ -239,7 +241,7 @@ transcript message from the person.
 ### 7.3 Landing (`landMergedTask`)
 
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
-the sweeper). Writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
+the sweeper). Stops the task's preview (reason `merge`), then writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
 HEAD SHA when available), then `closeSession(..., { landing: true })`
 (§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
 also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves. `markLanded` makes
@@ -291,7 +293,10 @@ Landed tasks: delete the conversation and the task's review file.
 
 Live tasks, in order:
 
-1. Refuse while a turn, edit or open is in progress; fence with `closing` (in memory).
+1. Refuse while a turn, edit or open is in progress; fence with `closing` (in memory). Then stop the
+   task's preview (reason `task-close`, or `merge` on landing) and wait for its process tree and port
+   to go. This comes before the checks because a running dev server would fail the process probe; a
+   close refused later has still ended the preview.
 2. Close the driver and wait for every child this chat ever spawned (`exits`), up to 20 s, else 409.
 3. Checks (`check`), repeated before every removal retry:
    * folder missing and task home missing → 409 (drive away is not "nothing to lose");
@@ -497,6 +502,9 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 10. Treat newly dirty paths and moved refs as review failures when observed, not proof of who changed them.
 11. Verify the commit or diff hash before reusing an approval; background verification can lag a moving branch.
 12. Review history keeps verdicts and findings over transcripts and screenshots.
+13. A preview starts only from `POST /project-chat/preview/start`. Every process tree is killed through
+    `killProcessTreeAndWait` (never a bare `taskkill`), and each preview runs under a detached
+    supervisor so a killed Bridge cannot leave a dev server behind.
 
 ## 13. Tests
 
@@ -520,5 +528,6 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Review engine | [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts), [`project-chat/review-recommendation.test.ts`](../apps/bridge/src/project-chat/review-recommendation.test.ts), [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts) |
 | Worktree primitives, pruning | [`sessions/worktree.test.ts`](../apps/bridge/src/sessions/worktree.test.ts), [`sessions/worktree.prune.test.ts`](../apps/bridge/src/sessions/worktree.prune.test.ts) |
 | Sweeper and sweep route | [`sessions/sweep.test.ts`](../apps/bridge/src/sessions/sweep.test.ts) |
+| Preview runner and routes | [`project-chat/preview.test.ts`](../apps/bridge/src/project-chat/preview.test.ts), [`features/preview.test.ts`](../apps/bridge/src/features/preview.test.ts); merge teardown in [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | Deploy | [`post-merge-deploy.test.ts`](../apps/bridge/src/post-merge-deploy.test.ts) |
 | Disk | [`task-disk.test.ts`](../apps/bridge/src/task-disk.test.ts) |

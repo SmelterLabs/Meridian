@@ -147,6 +147,64 @@ export function killProcessTree(
   }
 }
 
+const KILL_TREE_TIMEOUT_MS = 5_000;
+
+/**
+ * Kills a process tree and resolves once the kill has run (or could not): on
+ * Windows when the resolved `taskkill.exe /T /F` exits, elsewhere after a
+ * SIGKILL to the process group with a fallback to the process alone. Never
+ * rejects, and gives up waiting after `timeoutMs` so a stuck killer cannot
+ * hold a close or a shutdown.
+ */
+export function killProcessTreeAndWait(
+  pid: number,
+  options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly systemRoot?: string;
+    readonly timeoutMs?: number;
+  },
+): Promise<void> {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return Promise.resolve();
+  if ((options?.platform ?? process.platform) !== "win32") {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve();
+    };
+    try {
+      const killer = spawn(killTreeCommand(options?.systemRoot), ["/PID", String(pid), "/T", "/F"], {
+        shell: false,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      timer = setTimeout(() => {
+        try { killer.kill(); } catch { /* ignore */ }
+        finish();
+      }, options?.timeoutMs ?? KILL_TREE_TIMEOUT_MS);
+      timer.unref();
+      killer.once("error", () => {
+        try { process.kill(pid); } catch { /* already gone */ }
+        finish();
+      });
+      killer.once("close", finish);
+    } catch {
+      try { process.kill(pid); } catch { /* already gone */ }
+      finish();
+    }
+  });
+}
+
 /**
  * Production bounded process runner:
  * - shell: false, windowsHide: true, stdin: ignored

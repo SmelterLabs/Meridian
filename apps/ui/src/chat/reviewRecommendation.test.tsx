@@ -5,6 +5,7 @@ import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSt
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
+import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
@@ -114,6 +115,8 @@ let container: TestNode;
 let root: Root | null = null;
 
 beforeEach(() => {
+  // The rail's preview control reads its own status; keep it off the stubbed review stream.
+  vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue({ state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" });
   ({ container } = installTestDom(new Map()));
 });
 

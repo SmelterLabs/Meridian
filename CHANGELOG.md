@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **Preview a task's web app before you ship:** a **Preview** button in a task's Pull Request section starts the project's dev server from that task's copy on its own free port, shows **Starting…** and then a clickable address, and **Stop preview** ends it. Set the command per project in **Settings → Projects → Preview command** (use `{port}` for the port), or leave it empty to use the `dev`, `start` or `preview` script in `package.json`. Closing or merging the task, or restarting Meridian, stops the preview and every process it started.
 - **New terminal:** a **+ New terminal** button on the Terminals screen opens a tile wherever you want one: in the selected project's folder or in one of its open tasks, running Claude Code, Codex, OpenCode, Grok, Antigravity, Muse or a plain shell, on the model and account you pick. It creates no folder and no branch, and Restart keeps what you picked.
 - **GPT-6.3 Astra:** `GPT-6.3 Astra` and `GPT-6.3 Astra · 900K` lead the Codex model pickers, with every effort level from Low to Ultra. The default Codex model is unchanged.
 - **Fold the lists in a task's Pull Request section:** **Commits (N)**, **Changed files (N)** and **Uncommitted in copy (N)** are now buttons that fold their lists, each with a clear arrow and a hover highlight across the whole heading row. Long lists (more than 8 items) start folded so they no longer push the rest of the panel down, and your choice is remembered per list and per task.

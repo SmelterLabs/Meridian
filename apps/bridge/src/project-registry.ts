@@ -145,6 +145,15 @@ async function loadRows(registryPath: string) {
   return { raw, rows, changed };
 }
 
+/** The row field holding a project's saved preview command. Absent means "detect it from `package.json`". */
+export const PREVIEW_COMMAND_FIELD = "preview_command";
+
+/** A project's saved preview command, or undefined when none is set. */
+export function projectPreviewCommand(row: ProjectRegistryRow): string | undefined {
+  const value = row[PREVIEW_COMMAND_FIELD];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
 /**
  * The two optional booleans the runtime materialises via serde struct
  * defaults when the registry omits them.

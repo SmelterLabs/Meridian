@@ -80,6 +80,33 @@ it("lists projects in rail order and shows the picked project's page", () => {
   expect(props.activeFolder).toBe(atlas.folder);
 });
 
+it("shows the project's preview command and saves an edited or cleared one through the registry command", async () => {
+  const { render, props } = fixture();
+  props.projects = [{ ...atlas, preview_command: "pnpm dev --port {port}" }, bolt];
+  const field = (tree: ReactNode) => all(tree, (node) => node.props.id === "settings-project-preview-command")[0];
+  const form = (tree: ReactNode) => all(tree, (node) => node.props["data-testid"] === "settings-project-preview")[0];
+  const save = (tree: ReactNode) => all(form(tree), (node) => node.type === "button")[0];
+
+  const first = render();
+  expect(field(first.tree).props.value).toBe("pnpm dev --port {port}");
+  expect(save(first.tree).props.disabled).toBe(true);
+
+  field(first.tree).props.onChange({ currentTarget: { value: "  npm start  " } });
+  const edited = render();
+  expect(field(edited.tree).props.value).toBe("  npm start  ");
+  expect(save(edited.tree).props.disabled).toBe(false);
+  form(edited.tree).props.onSubmit({ preventDefault: vi.fn() });
+  await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith(
+    "projects_set_preview_command", { folder: atlas.folder, previewCommand: "npm start" }));
+  await vi.waitFor(() => expect(props.onRefreshProjects).toHaveBeenCalled());
+  const status = all(render().tree, (node) => node.props["data-testid"] === "settings-project-preview-status")[0];
+  expect(status.props.children).toContain("Saved.");
+
+  // Another project's page shows its own (empty) command, not the draft.
+  render().picks[1].props.onClick();
+  expect(field(render().tree).props.value).toBe("");
+});
+
 it("explains registry read failures and hides the Add control", () => {
   const { render, props } = fixture();
   render().button("Add project").props.onClick();

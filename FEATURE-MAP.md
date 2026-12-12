@@ -33,6 +33,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Remove a project from the list without erasing its checkout.
 - Separately confirm deletion of a project and its verified linked worktrees.
 - Serialize project registry changes, back up the prior list and report invalid state.
+- Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
 
 ## Chat and steer work
 
@@ -106,6 +107,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 
 - Attempt a task commit at turn end and report uncommitted work.
 - Inspect the branch, copy, commits, changed paths and outstanding edits inside a collapsible Git details section (collapsed by default behind a compact summary line).
+- [Preview a task's web app](TECHNICAL-GUIDE.md#architecture) before shipping: one click runs the project's preview command (or a detected `dev`, `start` or `preview` script) in the task copy on its own free port, with a status pill, a clickable address and the startup output on failure. Verify: [runner tests](apps/bridge/src/project-chat/preview.test.ts), [route tests](apps/bridge/src/features/preview.test.ts), [rail control](apps/ui/src/chat/TaskPreview.test.tsx).
+- Stop a preview by hand; closing or merging the task and stopping the Bridge also end it with its whole process tree. Verify: after each, `tasklist` shows none of the preview's process ids.
 - Push and open a PR without merging, then view it on GitHub.
 - Ship and squash-merge directly or merge an existing PR.
 - Undo a shipped PR in one click (with confirmation) via a clean revert PR, or open a conflict-resolution task on a `revert/*` branch when newer commits conflict.

@@ -21,6 +21,7 @@ import {
   type RightRailSectionConfig,
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
+import { TaskPreviewControl } from "./TaskPreview";
 import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
 import {
   TaskReviewPanel,
@@ -859,6 +860,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     </div>
                   </div>
                 </div>
+              )}
+              {isWorktreeTask && !isMerged && !status.task.landed && (
+                <TaskPreviewControl projectKey={project.key} sessionId={sessionId} />
               )}
               <div className="project-chat-git-details">
                 <button

@@ -9,6 +9,7 @@ import type {
   TaskReviewStreamEvent,
 } from "../../../../shared/contracts/review";
 import * as httpTransport from "../transport/http";
+import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
 import { drafts } from "./chatShared";
@@ -228,6 +229,8 @@ let root: Root | null = null;
 const storageMap = new Map<string, string>();
 
 beforeEach(() => {
+  // The rail's preview control reads its own status; keep it off the stubbed review stream.
+  vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue({ state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" });
   storageMap.clear();
   ({ doc, container } = installTestDom(storageMap));
 });
