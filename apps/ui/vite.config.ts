@@ -13,7 +13,6 @@ const WS_PATH = "/termhost-ws";
 // way.
 const BRIDGE_HTTP_PREFIXES = [
   "/pty",
-  "/tiles",
   "/kanban",
   "/desk",
   "/dashboard",
@@ -22,7 +21,6 @@ const BRIDGE_HTTP_PREFIXES = [
   "/accounts",
   "/models",
   "/usage",
-  "/seats",
   "/artifacts",
   "/vault",
   "/mc",

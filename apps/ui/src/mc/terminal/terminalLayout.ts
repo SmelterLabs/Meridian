@@ -91,7 +91,7 @@ export function createTerminalLayout({
       // for the initial buffer paint (see reconcilePtySize below).
       repaintNudge.ptySized({ cols, rows });
       transport().call("pty_resize", { id, rows, cols }).catch((e) => {
-        // A lost race demotes instead of retrying: another tab owns the seat.
+        // A lost race demotes instead of retrying: another tab owns the terminal.
         if (demoteOnConflict(e)) return;
         // Resize can fail transiently during boot / reattach warmup (pty not
         // fully started yet) — it is NOT a reliable backend-death signal.

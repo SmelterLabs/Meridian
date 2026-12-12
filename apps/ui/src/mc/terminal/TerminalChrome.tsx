@@ -320,7 +320,7 @@ export function TerminalChrome({
       {ownership.role === "observer" && (
         <div className="mc-observer-banner" role="status">
           <span>
-            {ownership.holder ? `Read-only — owned by ${ownership.holder}` : "Read-only — seat is free"}
+            {ownership.holder ? `Read-only — owned by ${ownership.holder}` : "Read-only — terminal is free"}
           </span>
           <button type="button" className="mc-observer-takeover" onClick={takeOver}>
             Take over

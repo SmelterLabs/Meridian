@@ -95,7 +95,7 @@ function belongsToWorkspace(
   return pathKey(workspaceFolder) === pathKey(HOME_BASE_FOLDER);
 }
 
-/** Home Base seats have their own ensure/dedup machinery — never resurrect them. */
+/** Home Base terminals have their own ensure/dedup machinery — never resurrect them. */
 function isHomeBaseEntry(entry: ManifestEntry, projects: Project[]): boolean {
   if (pathKey(entry.folder) === pathKey(HOME_BASE_FOLDER)) return true;
   const proj = projectForCwd(entry.folder, projects);

@@ -133,7 +133,7 @@ export function TerminalTile({
       else if (term.options.disableStdin) term.options.disableStdin = false;
     }
     setOwnership({ role: effectiveRole, holder, epoch, reason });
-    // Another viewer holds the seat: its terminal answers the CLI, not ours.
+    // Another viewer holds the terminal: its terminal answers the CLI, not ours.
     if (effectiveRole === "observer") heldRepliesRef.current.clear();
     else if (effectiveRole === "owner" || effectiveRole === "legacy") sendHeldRepliesRef.current?.();
     // A promoted tab re-syncs its grid: the owner may have resized the PTY

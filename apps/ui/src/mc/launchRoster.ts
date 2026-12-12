@@ -1,6 +1,5 @@
 import type { AccountOption } from "./accountChoice";
 import type { RailProfile } from "./railLabel";
-import { policyPrimaryFor as sharedPolicyPrimaryFor } from "../../../../shared/seat-launch.js";
 
 /** One provider row of the GET /accounts policy, reduced to what launches need. */
 export type AccountPolicyRow = {
@@ -98,5 +97,9 @@ export function resetLaunchRosterForTesting(): void {
  * policy has loaded, or when account routing is switched off.
  */
 export function policyPrimaryFor(harness: string | null | undefined): string | null {
-  return sharedPolicyPrimaryFor(getCachedLaunchRoster().accountPolicy, harness);
+  const accountPolicy = getCachedLaunchRoster().accountPolicy;
+  if (!accountPolicy?.enabled) return null;
+  const provider = typeof harness === "string" ? harness.trim().toLowerCase() : "";
+  if (!provider) return null;
+  return accountPolicy.policies.find((row) => row.provider === provider)?.primary ?? null;
 }

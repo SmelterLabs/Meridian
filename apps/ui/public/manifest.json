@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Meridian",
   "short_name": "Meridian",
-  "description": "Meridian coding cockpit: terminal tiles for worker seats under chosen accounts.",
+  "description": "Meridian coding cockpit: tasks, project chat, and terminal tiles under chosen accounts.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
