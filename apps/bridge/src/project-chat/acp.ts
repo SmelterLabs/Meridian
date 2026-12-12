@@ -273,18 +273,14 @@ export function spawnClaude(
   return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
-/** `prefer` picks which Codex install is tried first: chat keeps the managed copy, the model probe asks
- *  the npm install (the one the terminal tiles launch and the CLI updater keeps current). */
-export function spawnCodex(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  prefer: "managed" | "npm" = "managed",
-): ChildProcessWithoutNullStreams {
-  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
+/** Every Codex launch (chat, PR review, model probe) uses the npm install: the one the terminal tiles launch
+ *  and the CLI updater keeps current. A second copy elsewhere on the PC (a user's own, updated on its own
+ *  schedule) is never used, so the models Meridian lists are always the models the running CLI accepts. */
+export function spawnCodex(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
   const appData = env.APPDATA || process.env.APPDATA || "";
-  const managed = localAppData ? join(localAppData, "CodexCLI", "node_modules", "@openai", "codex", "bin", "codex.js") : null;
-  const npm = appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null;
-  const script = firstExisting(prefer === "npm" ? [npm, managed] : [managed, npm]);
+  const script = firstExisting([
+    appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
+  ]);
   const options = { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" } as const;
   return script
     ? spawn(process.execPath, [script, "app-server", "--stdio"], options)
