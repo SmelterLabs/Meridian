@@ -44,11 +44,13 @@ export function TaskPreviewControl({ projectKey, sessionId }: { projectKey: stri
     return () => controller.abort();
   }, [projectKey, sessionId, taskKey, tick]);
 
+  // `tick` is a dependency so that a read that failed (and so changed nothing else) is still followed
+  // by another one: a Bridge that was briefly away must not leave the pill frozen.
   useEffect(() => {
     if (!running) return;
     const timer = setTimeout(() => setTick((n) => n + 1), state === "starting" ? STARTING_POLL_MS : READY_POLL_MS);
     return () => clearTimeout(timer);
-  }, [running, state, read]);
+  }, [running, state, read, tick]);
 
   useEffect(() => onPageResume(() => setTick((n) => n + 1)), []);
 

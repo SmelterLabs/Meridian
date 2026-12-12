@@ -83,6 +83,22 @@ it("shows the port while starting and follows the server until it is up", async 
   expect(maybe("task-preview-log")).toBeUndefined();
 });
 
+it("keeps polling after a status read fails, so a brief outage does not freeze the pill", async () => {
+  vi.useFakeTimers();
+  const read = vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue(STARTING);
+  mount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(byTestId("task-preview-pill").textContent).toContain("Starting on port 41000");
+
+  read.mockRejectedValueOnce(new Error("Bridge away"));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(byTestId("task-preview-pill").textContent).toContain("Starting on port 41000");
+
+  read.mockResolvedValue(READY);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(byTestId("task-preview-pill").textContent).toContain("localhost:41000");
+});
+
 it("stops on click and says why a preview failed, with its output", async () => {
   const read = vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue(READY);
   const stop = vi.spyOn(previewTransport, "stopTaskPreview").mockResolvedValue({ ...STARTING, state: "stopped" });
