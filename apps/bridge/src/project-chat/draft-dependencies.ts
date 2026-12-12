@@ -64,8 +64,13 @@ function statement(draft: Row): Statement | undefined {
     return { labels: [], independent: true };
   }
   const lead = /^(?:do not start until|wait(?:ing)? (?:for|on)|start (?:when|after)|depends on|requires?|after(?= steps? ))\s+/i.exec(text);
-  if (!lead && !/^(?:dependency|dependencies|no dependenc(?:y|ies))\b/i.test(text)) return;
-  if (!prefix && !step && !/\b(?:step|steps|merge|merged|dependency|dependencies|depends|until)\b/i.test(text)) return;
+  const declaration = /^(?:dependenc(?:y|ies)\s*:|depends on\b|no dependenc(?:y|ies)\b)/i.test(text);
+  if (!lead && !declaration) return;
+  // Outside a series, ordinary instructions like "Wait for the page to load" are not prerequisites.
+  if (!step && !prefix && !declaration) {
+    const reference = /\b(?:steps?\s+\d+[a-z]?|tasks?|PR\s*#?\d+|\d+[a-z]?\/\d+)\b/i;
+    if (!reference.test(text) || !/\bmerg(?:e[sd]?|ing)\b/i.test(text)) return;
+  }
   if (!lead || !step) return unknown;
 
   const total = step.label.split("/")[1]!;
@@ -138,10 +143,11 @@ export function refreshDraftWaits(index: Index): boolean {
     } else if (parsed?.labels.length) {
       const name = parseTaskStep(draft.title!)!.name;
       wait.links = parsed.labels.map(label => {
-        const old = wait.series === name && previous.find(link => link.label === label);
+        // Once bound, the ID survives number reuse and clearing. Only unresolved labels need a fresh lookup.
+        const old = wait.series === name ? previous.find(link => link.label === label) : undefined;
+        if (old?.session) return { label, session: old.session, ...(old.merged ? { merged: true } : {}) };
         const matches = matchingSessions(project, name, label);
-        if ((old && old.ambiguous) || matches.length > 1) return { label, ambiguous: true };
-        if (old && old.session) return { ...old };
+        if (matches.length > 1) return { label, ambiguous: true };
         return matches[0] ? { label, session: matches[0] } : { label };
       });
       wait.series = name;

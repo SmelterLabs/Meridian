@@ -114,7 +114,7 @@ it("honors parallel siblings, multiple merges and unverified conditions", async 
   expect((await reload())("c").draftDependency).toBe("Ready to start");
 });
 
-it("never substitutes a different project, a replacement session, or an ambiguous match", async () => {
+it("never substitutes a different project or a replacement for a missing bound session", async () => {
   task("x", "Series 1/2: First", { project: "beta", pr: pr("merged") });
   task("y", "Series 2/2: Verify", { draft: true, draftPrompt: "Wait for step 1 to merge." });
   expect((await reload())("y").draftDependency).toContain("Cannot find");
@@ -124,7 +124,49 @@ it("never substitutes a different project, a replacement session, or an ambiguou
   task("replacement", "Series 1/2: New", { pr: pr("merged") });
   expect((await reload())("y").draftDependency).toContain("Cannot find");
   task("duplicate", "Series 1/2: Duplicate", { pr: pr("merged") });
-  expect((await reload())("y").draftDependency).toContain("Ambiguous");
+  expect((await reload())("y").draftDependency).toContain("Cannot find");
+});
+
+it("keeps the bound session and its merge evidence through duplicate numbers, clearing and reloads", async () => {
+  task("first", "Series 1/2: First", { pr: pr("merged") });
+  task("next", "Series 2/2: Verify", { draft: true, draftPrompt: "Wait for step 1 to merge." });
+  expect((await reload())("next").draftDependency).toBe("Ready to start");
+  task("duplicate", "Series 1/2: Duplicate", { pr: pr("open") });
+  expect((await reload())("next").draftDependency).toBe("Ready to start");
+  expect(store.deleteSession(key("duplicate"))).toBe(true);
+  expect((await reload())("next").draftDependency).toBe("Ready to start");
+  expect(store.deleteSession(key("first"))).toBe(true);
+  expect((await reload())("next").draftDependency).toBe("Ready to start");
+  expect(store.load().get(key("next"))?.draftWait?.links).toEqual([{ label: "1/2", session: "first", merged: true }]);
+});
+
+it("rechecks unbound ambiguous steps and follows the remaining session once unique", async () => {
+  task("first", "Series 1/2: First", { pr: pr("open") });
+  task("duplicate", "Series 1/2: Duplicate", { pr: pr("merged") });
+  task("next", "Series 2/2: Verify", { draft: true, draftPrompt: "Wait for step 1 to merge." });
+  expect((await reload())("next").draftDependency).toBe("Ambiguous step 1/2");
+  expect(store.deleteSession(key("duplicate"))).toBe(true);
+  expect((await reload())("next").draftDependency).toBe("Waiting for 1/2 to merge");
+  store.load().get(key("first"))!.pr = pr("merged");
+  expect((await reload())("next").draftDependency).toBe("Ready to start");
+});
+
+it.each([
+  "Wait for the page to load until the spinner disappears, then click Save.",
+  "After step 2 of the wizard, verify the summary.",
+  "Requires a merge of the imported lists.",
+  "Start when the input appears and wait until it clears.",
+  "Dependency injection should use the new adapter.",
+])("keeps ordinary instructions off unnumbered drafts: %s", async draftPrompt => {
+  task("login", "Fix login", { draft: true, draftPrompt });
+  expect((await reload())("login").draftDependency).toBeUndefined();
+});
+
+it("shows unverified merge references and explicit requirements outside numbered series", async () => {
+  const prompts = ["Wait for step 2 to merge.", "Do not start until the import task merges.", "Dependency: Confirm rollout."];
+  prompts.forEach((draftPrompt, i) => task(String(i), "Verify", { draft: true, draftPrompt }));
+  const rows = await reload();
+  prompts.forEach((prompt, i) => expect(rows(String(i)).draftDependency).toBe("Check: " + prompt));
 });
 
 it("binds explicit IDs even outside the series and keeps a manual condition after every merge", async () => {
