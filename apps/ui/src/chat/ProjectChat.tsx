@@ -145,6 +145,11 @@ export function ProjectChat({ onClose, mode = "docked" }: { onClose: () => void;
   );
 }
 
+function taskPreview(trimmedPrompt: string, fallback: string) {
+  const firstLine = trimmedPrompt.split(/\r?\n/, 1)[0]?.trim() || fallback;
+  return firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
+}
+
 function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void }) {
   const [projects, setProjects] = useState<RegisteredProject[] | null>(null);
   const [projectsError, setProjectsError] = useState(false);
@@ -500,12 +505,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if ((!trimmed && !attachments.length) || !chosenModel || !targetProjectKey || busy) return;
     setBusy("create");
     setError(null);
-    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-      ?? attachments[0]?.name
-      ?? "New task";
-    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
     try {
-      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel);
+      // The preview names the branch. Leave the title blank so the first reply can name the task.
+      const created = await createChatSession(targetProjectKey, "", chosenModel, {
+        prompt: taskPreview(trimmed, attachments[0]?.name ?? "New task"),
+      });
       const proj = projects?.find((p) => p.key === targetProjectKey);
       setSessionsByProject((prev) => {
         const rows = prev[targetProjectKey];
@@ -530,10 +534,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if (!trimmed || !chosenModel || !targetProjectKey || busy) return;
     setBusy("create");
     setError(null);
-    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "Draft task";
-    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
     try {
-      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel, {
+      const created = await createChatSession(targetProjectKey, taskPreview(trimmed, "Draft task"), chosenModel, {
         draft: true,
         prompt: trimmed,
       });

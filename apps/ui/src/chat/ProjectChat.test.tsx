@@ -1097,7 +1097,7 @@ async function mountMainWorkspace(opts: {
             draft: true, draftPrompt: req.prompt ?? "",
             messageCount: 0, createdAt: "2026-12-06T00:03:00.000Z", updatedAt: "2026-12-06T00:03:00.000Z",
           }
-          : { ...createdSession, title: req?.title ?? "shot.png" };
+          : { ...createdSession, title: req?.title?.trim() || "New task" };
       liveSessions = [...liveSessions, made];
       return Response.json({ ok: true, session: made });
     }
@@ -1260,6 +1260,21 @@ it("groups visible steps at the latest member and opens the whole project series
   expect(chat.requests.some(({ url }) => url.endsWith("/session/start"))).toBe(false);
 });
 
+it("leaves a live task unnamed when Enter submits a prompt, preserving its first line for the branch", async () => {
+  const chat = await mountMainWorkspace();
+  await chat.click(chat.find(byLabel("New task"))!);
+  const input = chat.find(byLabel("Task prompt"))!;
+  const text = "Fix the export dialog\nKeep the existing keyboard shortcuts.";
+  await chat.changeInput(input, text);
+  await chat.fire(input, "onKeyDown", { key: "Enter", nativeEvent: { isComposing: false } });
+  expect(chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"))?.body).toEqual({
+    project: "project-a", title: "", model: "codex:gpt", prompt: "Fix the export dialog",
+  });
+  const sends = chat.requests.filter((r) => r.url.endsWith("/project-chat/send"));
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.body).toMatchObject({ project: "project-a", session: "task-1", text });
+});
+
 it("pastes a screenshot into a new task, previews it, and sends it with the first message", async () => {
   let made = 0;
   vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:new-shot-${++made}`);
@@ -1287,12 +1302,12 @@ it("pastes a screenshot into a new task, previews it, and sends it with the firs
   expect(chat.find(byClass("project-chat-composer-thumb"))).toBeUndefined();
   expect(revoked).toHaveBeenCalledWith("blob:new-shot-1");
 
-  // Paste again and submit without text: title derives from the filename and the attachment is sent.
+  // An attachment name can seed the branch without locking the task title.
   await chat.paste(new File(["pngbytes"], "bug.png", { type: "image/png" }));
   await chat.submit(chat.find(byClass("project-chat-composer"))!);
 
   const createCall = chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"));
-  expect(createCall?.body).toMatchObject({ project: "project-a", title: "bug.png", model: "codex:gpt" });
+  expect(createCall?.body).toMatchObject({ project: "project-a", title: "", prompt: "bug.png", model: "codex:gpt" });
   const sendCall = chat.requests.find((r) => r.url.endsWith("/project-chat/send"));
   expect(sendCall?.body).toMatchObject({
     project: "project-a",

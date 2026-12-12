@@ -3192,7 +3192,9 @@ export class ProjectChat {
 
     const suppliedTitle = opts.title.trim().slice(0, 120);
     const title = suppliedTitle || NEW_TASK_TITLE;
-    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), title, this.deps.git).catch((error: unknown) => {
+    // Live creation can carry a short prompt preview for the worktree only. The opening turn still comes via send.
+    const worktreeTitle = suppliedTitle || opts.prompt?.trim() || NEW_TASK_TITLE;
+    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), worktreeTitle, this.deps.git).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
     });
     // Nothing awaits between here and the row going into the store, so creates in flight are counted, and

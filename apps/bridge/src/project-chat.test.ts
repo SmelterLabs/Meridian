@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
@@ -2844,27 +2844,31 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
 
   try {
     // 1. First turn of a task: streams a split `[TITLE: ...]` tag, strips it from the reply, updates title & commit message.
-    const one = await chat.createSession({ key: "alpha", folder: alpha }, { title: "  ", model: "grok:grok-4.7" });
+    const one = await chat.createSession({ key: "alpha", folder: alpha }, {
+      title: "", prompt: "Fix the export dialog", model: "grok:grok-4.7",
+    });
     expect(one.title).toBe("New task");
+    expect(one.branch).toMatch(/^task\/fix-the-export-dialog-[a-f0-9]{8}$/);
+    expect(basename(one.folder!)).toBe(one.branch!.slice("task/".length));
     const inOne = { key: "alpha", folder: one.folder!, session: one.id };
-    chunks = ["[", "TITLE: ", "\"Fix worker ", "eligibility bug.\"]", "\n", "\nHere is ", "the fix."];
+    chunks = ["[", "TITLE: ", "\"Restore export ", "dialog shortcuts.\"]", "\n", "\nHere is ", "the fix."];
     work = async (cwd) => { await writeFile(join(cwd, "fix.txt"), "fixed"); };
-    const events1 = await turn(inOne, () => chat.send(inOne, "Please figure out why worker eligibility is wrong", []));
+    const events1 = await turn(inOne, () => chat.send(inOne, "Fix the export dialog\nKeep the existing keyboard shortcuts.", []));
     work = async () => {};
     expect(prompts.at(-1)).toContain("[TITLE: <short 3-7 word title>]");
-    expect(events1.some((e) => e.type === "title" && e.title === "Fix worker eligibility bug")).toBe(true);
-    expect((await row(one.id)).title).toBe("Fix worker eligibility bug");
+    expect(events1.some((e) => e.type === "title" && e.title === "Restore export dialog shortcuts")).toBe(true);
+    expect((await row(one.id)).title).toBe("Restore export dialog shortcuts");
     const stored1 = await readTranscript(data, `alpha\u0000${one.id}`);
     const reply1 = stored1.find((m) => m.role === "assistant")!.text;
     expect(reply1).toBe("Here is the fix.");
     const commitSubject = (await runGit(["log", "-1", "--format=%s"], one.folder!)).stdout.trim();
-    expect(commitSubject).toBe("Fix worker eligibility bug (work in progress)");
+    expect(commitSubject).toBe("Restore export dialog shortcuts (work in progress)");
 
     // 2. Second turn on the same task: no title instruction, and `[TITLE: ...]` is left alone.
     chunks = ["[TITLE: Ignored]\n\nSecond reply."];
     await turn(inOne, () => chat.send(inOne, "Follow up", []));
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
-    expect((await row(one.id)).title).toBe("Fix worker eligibility bug");
+    expect((await row(one.id)).title).toBe("Restore export dialog shortcuts");
 
     // 3. Model omits the tag on a new task: original title stays and reply (even starting with `[1]`) streams intact.
     const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
