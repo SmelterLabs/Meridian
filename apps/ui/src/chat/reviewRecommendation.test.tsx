@@ -7,7 +7,7 @@ import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
 import * as reviewTransport from "../transport/review";
 import * as chatClient from "./chatClient";
-import { TaskDetailsDrawer } from "./DetailsRail";
+import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
 
@@ -776,5 +776,50 @@ describe("recommended next action in the task rail", () => {
     const revertLink = byTestId(container, "pr-revert-link");
     expect(revertLink.textContent).toBe("Revert PR #43");
     expect(revertLink.getAttribute("href")).toBe("https://example.test/o/r/pull/43");
+  });
+
+  it("collapses Git details by default behind a one-line summary and persists user toggle state", async () => {
+    localStorage.removeItem(GIT_DETAILS_EXPANDED_KEY);
+    const openPr: ProjectChatPullRequest = {
+      number: 18,
+      url: "https://example.test/o/r/pull/18",
+      state: "open",
+      base: "main",
+    };
+    const status = makeStatus({
+      branch: "task/compact-git",
+      pr: openPr,
+      commits: [{ sha: "abc1234", subject: "Compact details" }],
+      changedFiles: [{ status: "M", path: "apps/ui/src/chat/DetailsRail.tsx" }],
+      uncommitted: [],
+    });
+    await mountRail({ task: makeTask({ branch: "task/compact-git", commits: 1, pr: openPr }), status });
+
+    const toggle = byTestId(container, "git-details-toggle");
+    const body = byTestId(container, "git-details-body");
+    const summary = byTestId(container, "git-details-summary");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(body.hasAttribute("hidden")).toBe(true);
+    expect(summary.textContent).toContain("#18 (open)");
+    expect(summary.textContent).toContain("task/compact-git");
+    expect(summary.textContent).toContain("1 commit");
+    expect(summary.textContent).toContain("1 file");
+
+    await act(async () => click(toggle));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(body.hasAttribute("hidden")).toBe(false);
+    expect(localStorage.getItem(GIT_DETAILS_EXPANDED_KEY)).toBe("true");
+
+    // Remounting preserves the user's expanded preference.
+    await act(async () => { root?.unmount(); });
+    root = createRoot(container as unknown as Element);
+    await mountRail({ task: makeTask({ branch: "task/compact-git", commits: 1, pr: openPr }), status });
+    expect(byTestId(container, "git-details-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(byTestId(container, "git-details-body").hasAttribute("hidden")).toBe(false);
+
+    await act(async () => click(byTestId(container, "git-details-toggle")));
+    expect(byTestId(container, "git-details-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(byTestId(container, "git-details-body").hasAttribute("hidden")).toBe(true);
+    expect(localStorage.getItem(GIT_DETAILS_EXPANDED_KEY)).toBe("false");
   });
 });

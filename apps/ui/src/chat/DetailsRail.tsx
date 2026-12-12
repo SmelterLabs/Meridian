@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
@@ -84,6 +84,53 @@ function readStoredDetailsWidth(sidebarWidth = 272): number {
   return clampDetailsWidth(DETAILS_DEFAULT_WIDTH, sidebarWidth);
 }
 
+export const GIT_DETAILS_EXPANDED_KEY = "meridian.gitDetailsExpanded";
+
+function readStoredGitDetailsExpanded(): boolean {
+  try {
+    return localStorage.getItem(GIT_DETAILS_EXPANDED_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function persistGitDetailsExpanded(expanded: boolean): void {
+  try {
+    localStorage.setItem(GIT_DETAILS_EXPANDED_KEY, expanded ? "true" : "false");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatGitDetailsSummary(
+  taskStatus: NonNullable<ProjectChatStatus["task"]>,
+  pr: ProjectChatStatus["task"] extends infer T ? (T extends { pr: infer P } ? P : never) : never,
+  isMerged: boolean,
+): string {
+  const parts: string[] = [];
+  if (pr) {
+    const prState = pr.state === "open" && pr.conflicted
+      ? "conflict"
+      : pr.state === "merged" && pr.revertedAt
+        ? "reverted"
+        : pr.state;
+    parts.push(`#${pr.number} (${prState})`);
+  }
+  if (taskStatus.branch) {
+    parts.push(taskStatus.branch);
+  }
+  if (!isMerged) {
+    parts.push(`${taskStatus.commits.length} ${taskStatus.commits.length === 1 ? "commit" : "commits"}`);
+    if (taskStatus.changedFiles.length > 0) {
+      parts.push(`${taskStatus.changedFiles.length} ${taskStatus.changedFiles.length === 1 ? "file" : "files"}`);
+    }
+    if (taskStatus.uncommitted.length > 0) {
+      parts.push(`${taskStatus.uncommitted.length} uncommitted`);
+    }
+  }
+  return parts.join(" · ") || "No Git details";
+}
+
 function persistDetailsWidth(width: number): void {
   try {
     localStorage.setItem(DETAILS_WIDTH_KEY, String(Math.round(width)));
@@ -131,6 +178,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const [switchingModelSession, setSwitchingModelSession] = useState<string | null>(null);
   const [decisionErrorBySession, setDecisionErrorBySession] = useState<Record<string, string>>({});
   const [detailsWidth, setDetailsWidth] = useState(() => readStoredDetailsWidth(sidebarWidth));
+  const [gitDetailsExpanded, setGitDetailsExpanded] = useState(() => readStoredGitDetailsExpanded());
+  const gitDetailsId = useId();
   const [resizing, setResizing] = useState(false);
   const [, setViewportTick] = useState(0);
   const actionSeqRef = useRef(0);
@@ -169,6 +218,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       applyWidth(expandedTarget);
     }
   }, [applyWidth, effectiveWidth, expandedTarget, isExpanded]);
+
+  const toggleGitDetails = useCallback(() => {
+    setGitDetailsExpanded((prev) => {
+      const next = !prev;
+      persistGitDetailsExpanded(next);
+      return next;
+    });
+  }, []);
 
   const resetWidth = useCallback(() => {
     compactWidthRef.current = DETAILS_DEFAULT_WIDTH;
@@ -788,26 +845,6 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               )}
               {revertNotice && <p className="project-chat-details-muted" role="status" data-testid="pr-revert-notice">{revertNotice}</p>}
               {actionError && <p className="project-chat-sessions-error" role="alert">{actionError}</p>}
-              <dl className="project-chat-details-kv">
-                <dt>Branch</dt>
-                <dd title={status.task.branch ?? ""}>{status.task.branch ?? "—"}</dd>
-                {status.task.folder && (
-                  <>
-                    <dt>Copy</dt>
-                    <dd title={status.task.folder}>
-                      {status.task.landed && !cleanupError ? "Deleted (merged)" : status.task.folder}
-                    </dd>
-                  </>
-                )}
-                <dt>PR</dt>
-                <dd>
-                  {pr ? (
-                    <a className="project-chat-details-link" href={pr.url} target="_blank" rel="noreferrer">
-                      #{pr.number} ({pr.state === "open" && pr.conflicted ? "conflict" : pr.state === "merged" && pr.revertedAt ? "reverted" : pr.state})
-                    </a>
-                  ) : "None yet"}
-                </dd>
-              </dl>
               {cleanupError && (
                 <div className="project-chat-pr-conflict" role="alert" data-testid="task-cleanup-error">
                   <div className="project-chat-pr-conflict-head">
@@ -823,50 +860,98 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   </div>
                 </div>
               )}
+              <div className="project-chat-git-details">
+                <button
+                  type="button"
+                  className="project-chat-details-disclosure project-chat-git-details-toggle"
+                  aria-expanded={gitDetailsExpanded}
+                  aria-controls={gitDetailsId}
+                  data-testid="git-details-toggle"
+                  title={gitDetailsExpanded ? "Collapse Git details" : "Expand Git details"}
+                  onClick={toggleGitDetails}
+                >
+                  <IconChevron />
+                  <span className="project-chat-git-details-label">Git details</span>
+                  <span
+                    className="project-chat-git-details-summary"
+                    data-testid="git-details-summary"
+                    title={formatGitDetailsSummary(status.task, pr, isMerged)}
+                  >
+                    {formatGitDetailsSummary(status.task, pr, isMerged)}
+                  </span>
+                </button>
+                <div
+                  id={gitDetailsId}
+                  className="project-chat-git-details-body"
+                  data-testid="git-details-body"
+                  hidden={!gitDetailsExpanded}
+                >
+                  <dl className="project-chat-details-kv">
+                    <dt>Branch</dt>
+                    <dd title={status.task.branch ?? ""}>{status.task.branch ?? "—"}</dd>
+                    {status.task.folder && (
+                      <>
+                        <dt>Copy</dt>
+                        <dd title={status.task.folder}>
+                          {status.task.landed && !cleanupError ? "Deleted (merged)" : status.task.folder}
+                        </dd>
+                      </>
+                    )}
+                    <dt>PR</dt>
+                    <dd>
+                      {pr ? (
+                        <a className="project-chat-details-link" href={pr.url} target="_blank" rel="noreferrer">
+                          #{pr.number} ({pr.state === "open" && pr.conflicted ? "conflict" : pr.state === "merged" && pr.revertedAt ? "reverted" : pr.state})
+                        </a>
+                      ) : "None yet"}
+                    </dd>
+                  </dl>
 
-              <DetailsDisclosureList
-                taskId={status.task.id}
-                storageKey={COMMITS_EXPANDED_KEY}
-                title="Commits"
-                count={status.task.commits.length}
-                emptyText={isMerged ? "Merged." : "No commits yet."}
-                testId="commits"
-              >
-                {status.task.commits.map((c) => (
-                  <li key={c.sha}>
-                    <span className="project-chat-details-sha">{c.sha}</span>
-                    <span className="project-chat-details-item-text" title={c.subject}>{c.subject}</span>
-                  </li>
-                ))}
-              </DetailsDisclosureList>
+                  <DetailsDisclosureList
+                    taskId={status.task.id}
+                    storageKey={COMMITS_EXPANDED_KEY}
+                    title="Commits"
+                    count={status.task.commits.length}
+                    emptyText={isMerged ? "Merged." : "No commits yet."}
+                    testId="commits"
+                  >
+                    {status.task.commits.map((c) => (
+                      <li key={c.sha}>
+                        <span className="project-chat-details-sha">{c.sha}</span>
+                        <span className="project-chat-details-item-text" title={c.subject}>{c.subject}</span>
+                      </li>
+                    ))}
+                  </DetailsDisclosureList>
 
-              <DetailsDisclosureList
-                taskId={status.task.id}
-                storageKey={CHANGED_FILES_EXPANDED_KEY}
-                title="Changed files"
-                count={status.task.changedFiles.length}
-                emptyText={isMerged ? "—" : "None yet."}
-                testId="changed-files"
-              >
-                {status.task.changedFiles.map((f, idx) => (
-                  <li key={`${f.path}-${idx}`}>
-                    <span className="project-chat-details-file-st" data-st={f.status}>{f.status}</span>
-                    <span className="project-chat-details-item-text" title={f.path}>{f.path}</span>
-                  </li>
-                ))}
-              </DetailsDisclosureList>
+                  <DetailsDisclosureList
+                    taskId={status.task.id}
+                    storageKey={CHANGED_FILES_EXPANDED_KEY}
+                    title="Changed files"
+                    count={status.task.changedFiles.length}
+                    emptyText={isMerged ? "—" : "None yet."}
+                    testId="changed-files"
+                  >
+                    {status.task.changedFiles.map((f, idx) => (
+                      <li key={`${f.path}-${idx}`}>
+                        <span className="project-chat-details-file-st" data-st={f.status}>{f.status}</span>
+                        <span className="project-chat-details-item-text" title={f.path}>{f.path}</span>
+                      </li>
+                    ))}
+                  </DetailsDisclosureList>
 
-              <DetailsDisclosureList
-                taskId={status.task.id}
-                storageKey={UNCOMMITTED_EXPANDED_KEY}
-                title="Uncommitted in copy"
-                count={status.task.uncommitted.length}
-                testId="uncommitted"
-              >
-                {status.task.uncommitted.map((line, idx) => (
-                  <li key={idx}><span className="project-chat-details-item-text" title={line}>{line}</span></li>
-                ))}
-              </DetailsDisclosureList>
+                  <DetailsDisclosureList
+                    taskId={status.task.id}
+                    storageKey={UNCOMMITTED_EXPANDED_KEY}
+                    title="Uncommitted in copy"
+                    count={status.task.uncommitted.length}
+                    testId="uncommitted"
+                  >
+                    {status.task.uncommitted.map((line, idx) => (
+                      <li key={idx}><span className="project-chat-details-item-text" title={line}>{line}</span></li>
+                    ))}
+                  </DetailsDisclosureList>
+                </div>
+              </div>
             </>
           ) : loading ? (
             <p className="project-chat-details-muted" role="status">Loading…</p>

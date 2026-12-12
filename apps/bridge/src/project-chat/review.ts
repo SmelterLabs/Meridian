@@ -2542,6 +2542,42 @@ export class TaskReviewRunner {
     };
   }
 
+  /** Compact structured review context for task model-switch handoffs: latest completed round's
+   *  verdict, summary, and open blockers (bounded so handoff prompts stay small). */
+  handoffReviewContext(projectKey: string, sessionId: string): {
+    round: number;
+    verdict: TaskReviewVerdict | null;
+    summary: string;
+    blockers: Array<{ title: string; file?: string | undefined; line?: number | undefined; detail: string }>;
+    warningCount: number;
+    nitCount: number;
+  } | null {
+    const key = taskKey(projectKey, sessionId);
+    this.ensureLegacyMigrated();
+    const history = this.historyFor(key);
+    const latest = history.find((run) => run.status === "completed");
+    if (!latest) return null;
+    const blockers = latest.findings
+      .filter((f) => f.severity === "blocker")
+      .slice(0, 8)
+      .map((f) => ({
+        title: f.title,
+        ...(f.file ? { file: f.file } : {}),
+        ...(typeof f.line === "number" ? { line: f.line } : {}),
+        detail: f.detail,
+      }));
+    const warningCount = latest.findings.filter((f) => f.severity === "warning").length;
+    const nitCount = latest.findings.filter((f) => f.severity === "nit").length;
+    return {
+      round: latest.round ?? history.filter((r) => r.status === "completed").length,
+      verdict: latest.verdict,
+      summary: latest.summary,
+      blockers,
+      warningCount,
+      nitCount,
+    };
+  }
+
   /** Checked after the asynchronous chat open and immediately before append. There
    * is no await between this check, the append and stamping its actual message ID. */
   prepareHandoff(project: string, session: string, reviewId: string, text: string, head: string) {

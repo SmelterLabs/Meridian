@@ -41,7 +41,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Discuss a repository in its main folder and hand work off to tasks.
 - Create, select and close additional project chat tabs; start a new conversation.
 - Select a coding tool, model and available effort or context variants.
-- Change model or account with resume or conversation handoff when needed.
+- Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
 - Stream replies, render formatted messages and expand grouped tool activity.
@@ -105,7 +105,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 [Git lifecycle](docs/chat.md) · [Worktree implementation](apps/bridge/src/sessions/worktree.ts) · [Details rail](apps/ui/src/chat/DetailsRail.tsx)
 
 - Attempt a task commit at turn end and report uncommitted work.
-- Inspect the branch, copy, commits, changed paths and outstanding edits.
+- Inspect the branch, copy, commits, changed paths and outstanding edits inside a collapsible Git details section (collapsed by default behind a compact summary line).
 - Push and open a PR without merging, then view it on GitHub.
 - Ship and squash-merge directly or merge an existing PR.
 - Undo a shipped PR in one click (with confirmation) via a clean revert PR, or open a conflict-resolution task on a `revert/*` branch when newer commits conflict.

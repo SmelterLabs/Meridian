@@ -3920,6 +3920,45 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-details-list[hidden] { display: none; }
 
+.project-chat-git-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.project-chat-git-details-toggle {
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.project-chat-git-details-label {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.project-chat-git-details-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.project-chat-git-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.project-chat-git-details-body[hidden] { display: none; }
+
 .project-chat-details-kv {
   margin: 0;
   display: grid;
