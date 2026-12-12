@@ -3953,3 +3953,91 @@ it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution 
     await chat.dispose();
   }
 }, 90_000);
+
+it("includes a structured Handoff Brief with commits, changed files, and open review blockers when switching models on a task", async () => {
+  const repoDir = join(root, "repo-handoff-brief");
+  await mkdir(repoDir, { recursive: true });
+  await runGit(["init", "-q", "-b", "main"], repoDir);
+  await runGit(["config", "user.name", "t"], repoDir);
+  await runGit(["config", "user.email", "t@t"], repoDir);
+  await writeFile(join(repoDir, "README.md"), "# repo\n");
+  await runGit(["add", "-A"], repoDir);
+  await runGit(["commit", "-q", "-m", "init"], repoDir);
+
+  const data = join(root, "store-handoff-brief");
+  const sentPrompts: Array<{ provider: string; text: string }> = [];
+  let makeEdit = true;
+  const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
+    const { id, method } = frame;
+    if (method === "initialize") { emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }); return; }
+    if (method === "session/new" || method === "session/load") { emit({ jsonrpc: "2.0", id, result: { sessionId: `cli-${req.provider}` } }); return; }
+    if (method === "session/prompt") {
+      const params = frame.params as { sessionId: string; prompt?: Array<{ type: string; text?: string }> };
+      const text = (params.prompt ?? []).map((p) => p.text ?? "").join("");
+      sentPrompts.push({ provider: req.provider, text });
+      const doWork = makeEdit
+        ? (makeEdit = false, writeFile(join(req.cwd, "handoff-work.ts"), "export const ok = true;\n"))
+        : Promise.resolve();
+      void doWork.then(() => {
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Handled by ${req.provider}.` } } } });
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      });
+      return;
+    }
+    if (id !== undefined) emit({ jsonrpc: "2.0", id, result: {} });
+  });
+
+  const chat = new ProjectChat(data, { spawnCli });
+  chat.setReviewHandoffContextProvider(() => ({
+    round: 2,
+    verdict: "changes_requested",
+    summary: "Missing validation on empty payload.",
+    blockers: [{
+      title: "Empty payload crashes handler",
+      file: "handoff-work.ts",
+      line: 1,
+      detail: "Reject empty payloads with 400.",
+    }],
+    warningCount: 0,
+    nitCount: 1,
+  }));
+
+  type Target = { key: string; folder: string; session?: string };
+  const streams = new Map<string, string[]>();
+  const turn = async (project: Target, start: () => void | Promise<void>) => {
+    let chunks = streams.get(project.session!);
+    if (!chunks) {
+      chunks = [];
+      streams.set(project.session!, chunks);
+      await chat.stream(project, mockStreamRes(chunks) as never);
+    }
+    const from = chunks.length;
+    await start();
+    for (let attempt = 0; !/"state":"(finished|interrupted|failed)"/.test(chunks.slice(from).join("")); attempt++) {
+      if (attempt > 800) throw new Error("The turn did not end.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  try {
+    const created = await chat.createSession({ key: "handoff", folder: repoDir }, { title: "Handoff brief task", model: "grok:grok-4.7" });
+    const inTask = { key: "handoff", folder: created.folder!, session: created.id };
+
+    await turn(inTask, () => chat.send(inTask, "Add handoff work module", []));
+    const snapRaw = streams.get(created.id)!.join("");
+    const agyMatch = snapRaw.match(/"id":"(antigravity:[^"]+)"/);
+    expect(agyMatch?.[1]).toBeTruthy();
+    await chat.edit(inTask, agyMatch![1]!);
+    await turn(inTask, () => chat.send(inTask, "Fix the remaining blocker", []));
+
+    const switchedPrompt = sentPrompts.find((p) => p.provider === "antigravity")?.text ?? "";
+    expect(switchedPrompt).toContain("## Handoff Brief");
+    expect(switchedPrompt).toContain("- Goal: Add handoff work module");
+    expect(switchedPrompt).toContain("handoff-work.ts");
+    expect(switchedPrompt).toContain("- Open review blockers (Round 2):");
+    expect(switchedPrompt).toContain("[handoff-work.ts:1] Empty payload crashes handler");
+    expect(switchedPrompt.endsWith("Fix the remaining blocker")).toBe(true);
+  } finally {
+    await chat.dispose();
+  }
+}, 30_000);

@@ -34,6 +34,9 @@ export function createReviewFeature(
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
   );
+  chat.setReviewHandoffContextProvider((projectKey, sessionId) =>
+    runner.handoffReviewContext(projectKey, sessionId),
+  );
   chat.setTaskClosedReviewCleanup((projectKey, sessionId) =>
     runner.deleteTaskReviews(projectKey, sessionId),
   );

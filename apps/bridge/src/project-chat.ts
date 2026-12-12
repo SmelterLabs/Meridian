@@ -10,7 +10,7 @@ import type {
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
   ProjectChatSessionSummary, ProjectChatStatus,
 } from "../../../shared/contracts/project-chat.js";
-import type { TaskReviewLane, TaskReviewSummary } from "../../../shared/contracts/review.js";
+import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
@@ -270,25 +270,132 @@ function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): 
   ].filter(Boolean).join("\n") + "\n\n";
 }
 
-/** Compact transcript handoff prepended once when the CLI session being prompted has not seen the
- *  conversation (another provider or account, or a session that could not be resumed), so the model
- *  continues the same conversation without losing context. */
-function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
+export interface TaskHandoffReviewContext {
+  round: number;
+  verdict: TaskReviewVerdict | null;
+  summary: string;
+  blockers: Array<{ title: string; file?: string | undefined; line?: number | undefined; detail: string }>;
+  warningCount: number;
+  nitCount: number;
+}
+
+export interface TaskHandoffGitContext {
+  commits: Array<{ sha: string; subject: string }>;
+  changedFiles: Array<{ status: string; path: string }>;
+  uncommitted: string[];
+}
+
+export interface TaskHandoffContext {
+  title?: string | undefined;
+  branch?: string | undefined;
+  base?: string | undefined;
+  pr?: TaskPullRequest | null | undefined;
+  git?: TaskHandoffGitContext | undefined;
+  review?: TaskHandoffReviewContext | null | undefined;
+}
+
+function compactExcerpt(text: string, maxChars: number): string {
+  const collapsed = text.trim().replace(/\s+/g, " ");
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/** Structured, bounded handoff prepended once when the CLI session being prompted has not seen the
+ *  conversation (another model/provider, another account, or a session that could not be resumed).
+ *  For task sessions, includes a structured Handoff Brief (goal, git commits/files, open review blockers,
+ *  and key decisions) ahead of a bounded recent transcript excerpt. */
+export function conversationHandoff(
+  messages: readonly ProjectChatMessage[],
+  context?: TaskHandoffContext,
+): string {
   const MAX_CHARS = 16_000;
+  const usable = messages.filter(
+    (msg) => !(msg.role === "tool" || (msg.role === "notice" && (msg.status === "model" || msg.status?.startsWith("reviewer-"))) || !msg.text.trim()),
+  );
+
+  const briefParts: string[] = [];
+  if (context) {
+    const headerBits: string[] = [];
+    if (context.title) headerBits.push(context.title);
+    if (context.branch) headerBits.push(`branch \`${context.branch}\`${context.base ? ` (base \`${context.base}\`)` : ""}`);
+    if (headerBits.length) briefParts.push(`- Task: ${headerBits.join(" · ")}`);
+
+    const firstUser = usable.find((m) => m.role === "user" && !m.text.trim().startsWith(REVIEW_SEND_BACK_PREFIX))
+      ?? usable.find((m) => m.role === "user");
+    if (firstUser) {
+      briefParts.push(`- Goal: ${compactExcerpt(firstUser.text, 500)}`);
+    }
+
+    if (context.pr) {
+      const prState = context.pr.state === "open" && context.pr.conflicted
+        ? "open, merge conflicts"
+        : context.pr.state === "merged" && context.pr.revertedAt
+          ? "reverted"
+          : context.pr.state;
+      briefParts.push(`- PR: #${context.pr.number} (${prState})`);
+    }
+
+    if (context.git) {
+      if (context.git.commits.length > 0) {
+        briefParts.push(`- Commits (${context.git.commits.length}):`);
+        for (const c of context.git.commits.slice(0, 10)) {
+          briefParts.push(`  - ${c.sha} ${compactExcerpt(c.subject, 140)}`);
+        }
+      } else {
+        briefParts.push("- Commits: none yet");
+      }
+      if (context.git.changedFiles.length > 0) {
+        const shown = context.git.changedFiles.slice(0, 25);
+        briefParts.push(`- Changed files (${context.git.changedFiles.length}): ${shown.map((f) => `${f.status} ${f.path}`).join(", ").slice(0, 1200)}`);
+      }
+      if (context.git.uncommitted.length > 0) {
+        const shown = context.git.uncommitted.slice(0, 10);
+        briefParts.push(`- Uncommitted (${context.git.uncommitted.length}): ${shown.join(", ").slice(0, 600)}`);
+      }
+    }
+
+    if (context.review) {
+      const { round, verdict, summary, blockers, warningCount, nitCount } = context.review;
+      if (blockers.length > 0) {
+        briefParts.push(`- Open review blockers (Round ${round}):`);
+        for (const b of blockers.slice(0, 8)) {
+          const loc = b.file ? `[${b.file}${typeof b.line === "number" ? `:${b.line}` : ""}] ` : "";
+          briefParts.push(`  - ${loc}${compactExcerpt(b.title, 140)}: ${compactExcerpt(b.detail, 260)}`);
+        }
+      } else if (verdict || summary) {
+        const advisory = warningCount + nitCount > 0 ? ` (${warningCount} warnings, ${nitCount} nits)` : "";
+        briefParts.push(`- Latest review (Round ${round}, ${verdict ?? "completed"}${advisory}): ${compactExcerpt(summary, 280)}`);
+      }
+    }
+
+    const assistantReplies = usable.filter((m) => m.role === "assistant").slice(-4);
+    if (assistantReplies.length > 0) {
+      briefParts.push("- Key decisions & progress:");
+      for (const reply of assistantReplies) {
+        briefParts.push(`  - ${compactExcerpt(reply.text, 240)}`);
+      }
+    }
+  }
+
+  const briefBlock = briefParts.length > 0 ? `## Handoff Brief\n${briefParts.join("\n")}` : "";
+  const transcriptBudget = briefBlock ? Math.max(2_000, MAX_CHARS - briefBlock.length - 400) : MAX_CHARS;
   const lines: string[] = [];
   let total = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]!;
-    if (msg.role === "tool" || (msg.role === "notice" && (msg.status === "model" || msg.status?.startsWith("reviewer-"))) || !msg.text.trim()) continue;
+  for (let i = usable.length - 1; i >= 0; i--) {
+    const msg = usable[i]!;
     const who = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : "Note";
     const entry = `${who}: ${msg.text.trim().slice(0, 3000)}`;
-    if (total + entry.length > MAX_CHARS && lines.length > 0) break;
+    if (total + entry.length > transcriptBudget && lines.length > 0) break;
     lines.push(entry);
     total += entry.length;
   }
-  if (!lines.length) return "";
+  if (!briefBlock && !lines.length) return "";
   lines.reverse();
-  return `[Meridian] Continuing this conversation in a new CLI session. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
+  if (!briefBlock) {
+    return `[Meridian] Continuing this conversation in a new CLI session. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
+  }
+  const priorSection = lines.length > 0 ? `\n\nPrior messages:\n\n${lines.join("\n\n")}` : "";
+  return `[Meridian] Continuing this conversation in a new CLI session.\n\n${briefBlock}${priorSection}\n\n[Meridian] New message follows.\n\n`;
 }
 
 function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string): string {
@@ -598,6 +705,7 @@ export class ProjectChat {
   private readonly pruneOperations = new Map<string, Promise<unknown>>();
   private disposed = false;
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
+  private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
 
   private prepareHandoff?: (project: string, session: string, reviewId: string, text: string, head: string) => (id: string) => void;
@@ -610,6 +718,65 @@ export class ProjectChat {
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
   ): void {
     this.latestReviewProvider = provider;
+  }
+
+  setReviewHandoffContextProvider(
+    provider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined,
+  ): void {
+    this.reviewHandoffContextProvider = provider;
+  }
+
+  private async gatherTaskHandoffContext(
+    projectKey: string,
+    sessionId: string,
+    task: PersistedProject & TaskPlace,
+  ): Promise<TaskHandoffContext> {
+    const git = this.deps.git ?? runGit;
+    const commits: Array<{ sha: string; subject: string }> = [];
+    const changedFiles: Array<{ status: string; path: string }> = [];
+    let uncommitted: string[] = [];
+    const baseRef = task.base || task.pr?.base;
+    if (!task.landed && existsSync(task.folder)) {
+      try {
+        if (baseRef) {
+          const logRes = await git(["log", "--max-count=10", "--format=%h%x00%s", `${baseRef}..refs/heads/${task.branch}`], task.folder);
+          if (logRes.code === 0) {
+            for (const line of logRes.stdout.split(/\r?\n/).filter(Boolean)) {
+              const sepIdx = line.indexOf("\0");
+              if (sepIdx > 0) commits.push({ sha: line.slice(0, sepIdx), subject: line.slice(sepIdx + 1) });
+            }
+          }
+          const diffRes = await git(["diff", "--name-status", `${baseRef}..refs/heads/${task.branch}`], task.folder);
+          if (diffRes.code === 0) {
+            for (const line of diffRes.stdout.split(/\r?\n/).filter(Boolean).slice(0, 25)) {
+              const [st = "M", ...rest] = line.split("\t");
+              const filePath = rest.join(" → ");
+              if (filePath) changedFiles.push({ status: st.slice(0, 1), path: filePath });
+            }
+          }
+        }
+        const statusRes = await git(["status", "--porcelain", "--untracked-files=normal"], task.folder, 15_000);
+        if (statusRes.code === 0) {
+          uncommitted = statusRes.stdout.split(/\r?\n/).filter(Boolean).slice(0, 15);
+        }
+      } catch {
+        // Best-effort git summary; handoff still proceeds with transcript and review blockers.
+      }
+    }
+    let review: TaskHandoffReviewContext | null = null;
+    try {
+      review = this.reviewHandoffContextProvider?.(projectKey, sessionId) ?? null;
+    } catch {
+      review = null;
+    }
+    return {
+      title: task.title,
+      branch: task.branch,
+      base: baseRef,
+      pr: task.pr ?? null,
+      git: { commits, changedFiles, uncommitted },
+      review,
+    };
   }
 
   setTaskClosedReviewCleanup(
@@ -1674,7 +1841,10 @@ export class ProjectChat {
       const ask = async (live: Conversation) => {
         turn.driver = live.driver;
         const brief = live.briefed !== mark(live.id);
-        const handoff = live.needsHandoff ? conversationHandoff(live.messages.filter(({ id }) => id !== message.id)) : "";
+        const handoffContext = live.needsHandoff && before && project.session
+          ? await this.gatherTaskHandoffContext(project.key, project.session, before.task)
+          : undefined;
+        const handoff = live.needsHandoff ? conversationHandoff(live.messages.filter(({ id }) => id !== message.id), handoffContext) : "";
         const opening = brief ? (before ? taskBriefing(project.key, before.task) : projectChatBriefing(project.key, project.folder)) : "";
         const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
         const ended = await live.driver.send(prefix + asked, prepared);

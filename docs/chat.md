@@ -146,7 +146,10 @@ reports through the stream.
      set only after a turn that was not interrupted. Bump the number when existing sessions must hear a
      changed briefing.
    * handoff: `conversationHandoff` (≤16 000 chars, newest first, skips tools, model notices and
-     reviewer notices) while `needsHandoff` is set (provider or account switch, refused resume).
+     reviewer notices) while `needsHandoff` is set (provider or account switch, refused resume). For
+     task sessions it prepends a structured `## Handoff Brief` with the task goal, branch/PR state,
+     commits, changed files, uncommitted edits, open review blockers (or latest completed review
+     summary), and recent key decisions ahead of the bounded transcript excerpt.
    * auto-title instruction only on the first user turn of a task whose title is still the
      placeholder and not `autoTitled`.
 8. **Refused resume.** If `ClaudeDriver` reports `resumeRefused` (Claude refused `--resume`, or exited

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
-import { ProjectChat } from "./project-chat.js";
+import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
+import { conversationHandoff, ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 
 const tempDirs: string[] = [];
@@ -292,5 +292,80 @@ describe("ProjectChat: failed turns say why, and Reconnect restarts the CLI", ()
     await chat.stream(project, mockStreamRes([]) as never, { recover: true });
     expect((await turn("once more")).state).toBe("finished");
     expect(starts).toHaveLength(2);
+  });
+});
+
+describe("conversationHandoff structured task brief", () => {
+  const baseMessages: ProjectChatMessage[] = [
+    { id: "m1", role: "user", text: "Implement the new retry limiter for API calls" },
+    { id: "m2", role: "assistant", text: "Added retryLimiter.ts with exponential backoff and unit tests." },
+    { id: "m3", role: "tool", text: "ignored tool output" },
+    { id: "m4", role: "notice", status: "model", text: "Switched to GPT-5.4" },
+  ];
+
+  it("prepends a structured Handoff Brief with git state, PR status, open review blockers, and recent decisions for tasks", () => {
+    const out = conversationHandoff(baseMessages, {
+      title: "Retry limiter",
+      branch: "task/retry-limiter",
+      base: "main",
+      pr: { number: 19, url: "https://example.test/pr/19", state: "open", base: "main" },
+      git: {
+        commits: [{ sha: "abc1234", subject: "Add retry limiter" }],
+        changedFiles: [{ status: "A", path: "src/retryLimiter.ts" }],
+        uncommitted: [" M src/retryLimiter.test.ts"],
+      },
+      review: {
+        round: 2,
+        verdict: "changes_requested",
+        summary: "One blocker remains on max delay cap.",
+        blockers: [{
+          title: "Unbounded backoff delay",
+          file: "src/retryLimiter.ts",
+          line: 42,
+          detail: "Cap the delay at 30s so retries cannot stall indefinitely.",
+        }],
+        warningCount: 1,
+        nitCount: 2,
+      },
+    });
+
+    expect(out).toContain("[Meridian] Continuing this conversation in a new CLI session.");
+    expect(out).toContain("## Handoff Brief");
+    expect(out).toContain("- Task: Retry limiter · branch `task/retry-limiter` (base `main`)");
+    expect(out).toContain("- Goal: Implement the new retry limiter for API calls");
+    expect(out).toContain("- PR: #19 (open)");
+    expect(out).toContain("- Commits (1):");
+    expect(out).toContain("abc1234 Add retry limiter");
+    expect(out).toContain("- Changed files (1): A src/retryLimiter.ts");
+    expect(out).toContain("- Uncommitted (1):  M src/retryLimiter.test.ts");
+    expect(out).toContain("- Open review blockers (Round 2):");
+    expect(out).toContain("[src/retryLimiter.ts:42] Unbounded backoff delay: Cap the delay at 30s");
+    expect(out).toContain("- Key decisions & progress:");
+    expect(out).toContain("Added retryLimiter.ts with exponential backoff");
+    expect(out).toContain("Prior messages:");
+    expect(out).not.toContain("ignored tool output");
+    expect(out).not.toContain("Switched to GPT-5.4");
+    expect(out.length).toBeLessThanOrEqual(16_500);
+  });
+
+  it("summarizes the latest completed review when no blockers remain and keeps project chat handoffs plain", () => {
+    const withCleanReview = conversationHandoff(baseMessages, {
+      title: "Retry limiter",
+      branch: "task/retry-limiter",
+      review: {
+        round: 1,
+        verdict: "approve",
+        summary: "Clean implementation and tests.",
+        blockers: [],
+        warningCount: 1,
+        nitCount: 0,
+      },
+    });
+    expect(withCleanReview).toContain("- Latest review (Round 1, approve (1 warnings, 0 nits)): Clean implementation and tests.");
+    expect(withCleanReview).not.toContain("Open review blockers");
+
+    const plain = conversationHandoff(baseMessages);
+    expect(plain).toContain("[Meridian] Continuing this conversation in a new CLI session. Prior messages:");
+    expect(plain).not.toContain("## Handoff Brief");
   });
 });
