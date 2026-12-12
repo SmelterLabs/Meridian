@@ -2960,11 +2960,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     let currentHead = "aaa111122223333";
     let taskRunning = false;
-    let reviewExchange: TaskReviewInfo["reviewExchange"];
+    let reviewHandoffId: string | undefined;
+    const reviewReplies = new Map<string, string>();
     const taskInfo = (): TaskReviewInfo => ({
       root: taskDir,
       folder: taskDir,
-      reviewExchange,
+      reviewHandoffId,
+      reviewReplies,
       branch: "task/fix-sendback",
       base: "main",
       title: "Fix send-back persistence",
@@ -3015,7 +3017,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
 
     // 2. Mark sent back
-    reviewExchange = { id: "handoff", reply: "" };
+    reviewHandoffId = "handoff";
     const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
     expect(sent.sentBackAt).toBeTruthy();
     expect(sent.sentBackMessageId).toBe("handoff");
@@ -3038,12 +3040,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo() : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
       git,
     });
 
-    reviewExchange = { id: "another-turn", reply: "Unrelated reply" };
+    reviewHandoffId = undefined;
+    reviewReplies.set("another-turn", "Unrelated reply");
     expect((await runner2.snapshot("proj", "sess-1")).repliedAfterSendBack).toBe(false);
-    reviewExchange = { id: "handoff", reply: "The empty case now returns an error." };
+    const answer = "The empty case now returns an error.";
+    reviewReplies.set("handoff", answer);
     const afterRestart = await runner2.snapshot("proj", "sess-1");
     expect(afterRestart.repliedAfterSendBack).toBe(true);
     expect(afterRestart.latest?.id).toBe(started.reviewId);
@@ -3062,7 +3067,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     await runner2.start("proj", "sess-1");
-    expect((await runner2.snapshot("proj", "sess-1")).latest?.coderReply).toBe(reviewExchange.reply);
+    expect((await runner2.snapshot("proj", "sess-1")).latest?.coderReply).toBe(answer);
     await runner2.dispose();
   });
 

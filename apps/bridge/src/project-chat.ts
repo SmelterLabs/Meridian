@@ -609,7 +609,8 @@ export class ProjectChat {
     running: boolean;
     requests: string[];
     latestAssistantReply?: string | undefined;
-    reviewExchange?: { id: string; reply: string } | undefined;
+    reviewHandoffId?: string | undefined;
+    reviewReplies: ReadonlyMap<string, string>;
   } | null {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
@@ -617,26 +618,24 @@ export class ProjectChat {
     const live = this.projects.get(key);
     const messages: readonly { id: string; role: string; text: string }[] =
       live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    const requests: string[] = [];
+    const reviewReplies = new Map<string, string>();
+    let reviewHandoffId: string | undefined;
     let latestAssistantReply: string | undefined;
-    let user: (typeof messages)[number] | undefined;
-    let answer = "";
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i]!;
-      // The reviewer prompt can include an earlier reply, but only the answer after
-      // the last user message can be evidence about that handoff.
-      if (!user && msg.role === "user") user = msg;
-      if (!latestAssistantReply && msg.role === "assistant" && msg.text.trim()) {
+    for (const msg of messages) {
+      if (msg.role === "user") {
+        // A new prompt ends the previous exchange, but its answer remains available by ID.
+        reviewHandoffId = msg.text.includes(REVIEW_SEND_BACK_PREFIX) ? msg.id : undefined;
+        if (!msg.text.startsWith(REVIEW_SEND_BACK_PREFIX)) requests.push(msg.text);
+      } else if (msg.role === "assistant" && msg.text.trim()) {
         latestAssistantReply = msg.text.trim();
-        if (!user) answer = latestAssistantReply;
+        if (reviewHandoffId) reviewReplies.set(reviewHandoffId, latestAssistantReply);
       }
-      if (user && latestAssistantReply) break;
     }
     return {
-      ...(user?.text.includes(REVIEW_SEND_BACK_PREFIX)
-        ? { reviewExchange: { id: user.id, reply: answer } } : {}),
-      requests: messages
-        .filter((message) => message.role === "user" && !message.text.startsWith(REVIEW_SEND_BACK_PREFIX))
-        .map((message) => message.text),
+      reviewHandoffId,
+      reviewReplies,
+      requests,
       ...(latestAssistantReply ? { latestAssistantReply } : {}),
       root: row.root,
       folder: row.folder,

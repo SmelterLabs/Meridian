@@ -1597,13 +1597,15 @@ export interface TaskReviewInfo {
   readonly requests?: readonly string[] | undefined;
   /** The task author's latest assistant reply, for context on decisions, main-branch changes, or deferrals. */
   readonly latestAssistantReply?: string | undefined;
-  readonly reviewExchange?: { id: string; reply: string } | undefined;
+  /** Only the most recent user message can be stamped as a new handoff. */
+  readonly reviewHandoffId?: string | undefined;
+  /** Final non-empty reply per handoff, even after another turn or a restart. */
+  readonly reviewReplies?: ReadonlyMap<string, string>;
 }
 
 function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined | null): string | undefined {
-  const exchange = task.reviewExchange;
-  if (task.running || !exchange?.reply || !run?.sentBackAt || exchange.id !== run.sentBackMessageId) return;
-  return exchange.reply.slice(0, MAX_LATEST_ASSISTANT_REPLY_CHARS);
+  if (task.running || !run?.sentBackAt || !run.sentBackMessageId) return;
+  return task.reviewReplies?.get(run.sentBackMessageId)?.slice(0, MAX_LATEST_ASSISTANT_REPLY_CHARS);
 }
 
 export interface TaskReviewRunnerDeps {
@@ -2304,7 +2306,7 @@ export class TaskReviewRunner {
     const updated: TaskReviewRun = {
       ...current,
       revision: (current.revision ?? 0) + 1,
-      ...(task.reviewExchange ? { sentBackMessageId: task.reviewExchange.id } : {}),
+      ...(task.reviewHandoffId ? { sentBackMessageId: task.reviewHandoffId } : {}),
       sentBackAt: new Date().toISOString(),
       sentBackCommit: gitState.headSha ?? target.commitSha,
     };

@@ -1237,10 +1237,12 @@ export function TaskReviewPanel({
     (snapshot?.repliedAfterSendBack ?? (turnFinishedAfterSendBackForId === latestRun.id ||
       Date.parse(task.lastTurnAt ?? "") > Date.parse(latestRun.sentBackAt))));
   const evidence = useMemo(() => snapshot ? reviewEvidence(snapshot) : {}, [snapshot]);
+  // Completed runs retain diagnostic notes. Live worktree status and review freshness
+  // determine whether those changes still need attention.
   const uncertain = Boolean(loadError || snapshot?.historyUnavailable || headMismatch || pollAhead || !snapshot?.headSha ||
     (latestRun && !latestRun.commitSha) ||
-    (latestRun?.status === "completed" && (latestRun.error || latestRun.dirtyWarning ||
-      (latestRun.verdict === "changes_requested" && !evidence.issue && !evidence.decision && !latestRun.sentBackAt && !snapshot.stale))));
+    (latestRun?.status === "completed" && latestRun.verdict === "changes_requested" &&
+      !evidence.issue && !evidence.decision && !latestRun.sentBackAt && !snapshot.stale));
   const busy = Boolean(loading || starting || sendingReply || sendingBack || isRunning || refreshPending);
   useLayoutEffect(() => {
     onLiveChange?.({

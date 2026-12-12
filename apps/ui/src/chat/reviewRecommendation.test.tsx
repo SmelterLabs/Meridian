@@ -493,6 +493,44 @@ describe("recommended next action in the task rail", () => {
     expect(recommended()).toHaveLength(0);
   });
 
+  it("uses live edits and HEAD after a completed review recorded leftover files", async () => {
+    const task = makeTask();
+    const reviewed = makeRun({ dirtyWarning: "Reviewer left uncommitted changes in the worktree (?? notes.txt)." });
+    const snapshot = makeSnapshot(reviewed);
+    const dirty = makeStatus({ headSha: HEAD, uncommitted: ["?? notes.txt"] });
+    const rail = await mountRail({ task, snapshot, status: dirty });
+    const advice = () => lines()[0]?.textContent;
+    expect(advice()).toContain("commit or discard");
+    expect(recommended()).toHaveLength(0);
+
+    await rail.show({ task, status: makeStatus({ headSha: HEAD }) });
+    expect(advice()).toContain("Ship & Merge. The review approved");
+    expect(byTestId(container, "review-dirty-warning").textContent).toContain("notes.txt");
+    await rail.show({ task, status: dirty });
+    const headSha = "bbbb222";
+    await rail.show({
+      task: makeTask({ commits: 3 }), status: makeStatus({ headSha }),
+      snapshot: makeSnapshot(reviewed, { headSha, stale: true }),
+    });
+    expect(advice()).toContain("Review updates. The code changed since the last approved review.");
+    expect(recommended()[0]?.textContent).toBe("Review updates");
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("keeps an answered handoff actionable after another turn without commits", async () => {
+    const sent = makeRun({ verdict: "changes_requested", findings: [blocker], sentBackAt: "2026-12-08T10:10:00Z", sentBackMessageId: "handoff" });
+    const snapshot = makeSnapshot(sent, { repliedAfterSendBack: true });
+    const rail = await mountRail({ task: makeTask(), snapshot });
+    const advice = "Review updates. The task answered without a new commit.";
+    expect(lines()[0]?.textContent).toContain(advice);
+    await rail.show({ task: makeTask({ running: true }) });
+    expect(lines()).toHaveLength(0);
+    await rail.show({ task: makeTask({ lastTurnAt: "2026-12-08T10:15:00Z" }) });
+    expect(lines()[0]?.textContent).toContain(advice);
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Task replied (no new commits)");
+    expect(recommended()[0]?.textContent).toBe("Review updates");
+  });
+
   it("refreshes missed follow-ups from the session poll and rechecks a changed HEAD with the same commit count", async () => {
     const task = makeTask();
     const first = makeRun({ revision: 2 });
