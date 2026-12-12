@@ -1,35 +1,19 @@
-# R-H1 isolated acceptance
+# Isolated terminal rendering workload
 
-Baseline: task-dispatched main `f372ba2`. No origin, auth policy, rewrite, websocket behavior or production component
-is changed.
+This fixture measures browser rendering and interaction under generated terminal output. It does not verify live PTYs, provider behavior or Bridge authentication. Use it separately from the [main verification gate](../../../../../TECHNICAL-GUIDE.md#build-and-verification).
 
-## Reproduce from the worktree root
+## Run from the repository root
 
 ```powershell
 pnpm --filter @meridian/ui exec vitest run vite.proxy.test.ts tools/acceptance/rh1/boundaries.test.ts --maxWorkers=2
-node apps/ui/tools/acceptance/rh1/run.mjs apps/ui/tools/acceptance/rh1/results.json
-pnpm --filter @meridian/ui exec vitest run --maxWorkers=2
-pnpm run typecheck
-git diff --check
+node apps/ui/tools/acceptance/rh1/run.mjs
 ```
 
-Requires installed Node (with built-in WebSocket), workspace Vite/React/xterm,
-and installed Chrome. Optional `RH1_CHROME` selects another installed Chromium
-executable. Nothing is installed. Python Playwright was unavailable in the
-verified interpreter; the runner reuses the existing local CDP client instead.
-
-The runner creates an ephemeral loopback Vite server with **no production
-proxy/config/app entrypoint**, a Hermes scratch cache and disposable browser
-profile. It navigates only to this fixture, runs headless with GPU disabled,
-records unexpected page exceptions/nonfixture network requests as failures,
-and closes browser/server and deletes its own scratch directory in `finally`.
-A 90-second watchdog also invokes cleanup and fails. It does not serve/build
-dist, contact Bridge/Runtime, read accounts, or create PTYs. The adjacent proxy
-test likewise uses ephemeral loopback ports and removes its scratch root.
+Use a Node version with WebSocket support, installed workspace dependencies and Chrome. `RH1_CHROME` can select a different Chromium executable. A positional output path writes the report; keep it outside tracked files. The [runner](run.mjs) starts a temporary loopback Vite fixture and disposable headless browser, not the production workspace. Check its cleanup after an interrupted run.
 
 ## What is measured
 
-Real React effects mount actual browser xterm terminals. The accepted
+Real React effects mount actual browser xterm terminals. The
 `createPtyWriteCoalescer` receives synthetic UTF-8 output every 40ms (eight
 lines per tile per tick), for two seconds at 1/4/8 tiles. CDP sends eight
 trusted mouse clicks per case during output; React layout effects measure
@@ -46,7 +30,7 @@ plus ten rows. Actual resize coalescing switches 60→70→60 columns, scroll-to
 and scroll-to-bottom are asserted, and the accepted chunked search reads actual
 xterm cells and verifies `界 é` spans four cells including wide/combining text.
 
-`results.json` records the completed run, browser version, raw summaries, heap
+An optional output file records the completed run, browser version, raw summaries, heap
 snapshots and boundary observations. JS heap is browser-reported, not total
 memory, a leak test, or an independently collected GC-normalized measurement.
 This small harness is not the full Dockview cockpit/TerminalTile and omits live
@@ -54,47 +38,6 @@ PTY backpressure, real harness TUIs, WebGL/GPU rendering, full default history,
 many-minute workloads, polling traffic and device/tailnet behavior. Synthetic
 results establish a reproducible active baseline only.
 
-## Proxy inventory
+## Boundaries
 
-The adjacent test checks the actual retained `httpRouteTable` plus the separate
-token-bootstrap and health routes, and the websocket proxy option. Its loopback
-fixture checks GET/POST, absent-token denial, synthetic Bearer and custom
-headers, POST body, response headers, encoded Unicode query preservation and
-upstream Host rewriting. These are forwarding checks, not a replacement for
-production Bridge auth/bootstrap-origin policy tests.
-
-## R-H3 follow-up repairs and limits
-
-The strict expected failures are now ordinary passing regressions in
-`boundaries.test.ts`.
-
-`createSequencedTick` now holds one actual active operation plus at most one
-latest pending refresh. Every on-demand request invalidates the old generation
-immediately. The pending refresh runs once after actual settlement; scheduled
-ticks do not grow concurrency. Rejection releases the slot; dispose invalidates
-late results and drops the queue. McRail invokes dispose during effect cleanup.
-A never-settling operation continues to occupy its slot, so the latest refresh
-waits indefinitely rather than inventing network cancellation or overlapping
-requests. Unmount drops the queue but cannot cancel the actual transport.
-
-R-H3 focused tests add burst/settlement/disposal and timer lifecycle coverage. These use
-an in-memory DOM host and synthetic service promises, not live cockpit/PTY
-acceptance or a new active-output measurement. No new performance claim is made.
-The R-H1 results and browser runner/workload are frozen historical evidence,
-not updated R-H3 artifacts: that legacy browser boundary routine assumes the
-old immediate-overlap order and needs a separately authorized update before
-rerunning against the new coalescing contract. Use the ordinary Vitest boundary
-regressions for R-H3. The historical receipt below remains an R-H1 receipt.
-
-## Candidate validation receipt
-
-Focused Vitest command above: 5 passed, 2 expected failures (7 total).
-Browser invocation above: exit 0 at 1/4/8 tiles; queued/parsed byte totals
-7,520 / 31,104 / 63,040; eight trusted-click React commits per case; 210
-buffer lines per tile; no page exceptions or nonfixture HTTP requests.
-Observed interaction commit maxima: 1.30 / 0.50 / 0.50ms. Timer-delay maxima:
-12.10 / 10.00 / 11.80ms. See the raw run for all samples/counts and caveats.
-Full UI Vitest: 138 files; 1,556 passed, 2 expected failures, 3 skipped
-(1,561 total). Workspace typecheck and `git diff --check`: exit 0.
-No Chrome process using a `meridian-rh1-*` profile remained after cleanup.
-Observed model identity is unknown; no profile-based inference or self-grade.
+[The workload](workload.tsx) renders synthetic terminal activity. [Boundary tests](boundaries.test.ts) check async ordering. [Proxy tests](../../../vite.proxy.test.ts) cover declared routes, not full feature parity. Compare runs on the same hardware, browser and workload.

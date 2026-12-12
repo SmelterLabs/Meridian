@@ -1,33 +1,180 @@
 # Meridian feature map
 
-## [Projects and settings](TECHNICAL-GUIDE.md#architecture)
+Each entry describes one capability. Follow the links under a heading to trace that workflow and its checks. “API” and “tool” identify functions outside the normal screen flow. For instructions see the [user guide](USER-GUIDE.md); for setup and verification see the [technical guide](TECHNICAL-GUIDE.md).
 
-- Create a project, clone a GitHub repository, or open a local folder.
-- Connect GitHub, inspect a remote, or link an existing checkout.
-- Pin, reorder, switch, or remove projects. Reload to verify the saved list.
-- Choose a theme and open project apps from the rail.
-- Manage CLI accounts, primary accounts, model defaults and usage meters.
+## Connect and navigate
 
-## [Tasks and chat](TECHNICAL-GUIDE.md#project-chat)
+[Architecture](TECHNICAL-GUIDE.md#architecture) · [Browser behavior](TECHNICAL-GUIDE.md#browser-behavior) · [Shell](apps/ui/src/Shell.tsx)
 
-- Open project chats and switch between conversations.
-- Choose a model and effort, attach files or screenshots, send follow-ups, stop and reconnect.
-- Search, filter, group and sort tasks. Check numbered steps and draft prerequisites.
-- Start a task or draft in a dedicated Git worktree. Verify copied files and links with [task preparation tests](apps/bridge/src/sessions/prepare-task.test.ts).
-- Inspect commits, changes, subagent activity and project status in Details.
-- Configure review, review a revision, ask follow-ups, send findings back or post them to a pull request.
-- Open a pull request, check conflicts, Ship & Merge, mark done and close a task.
+- Open the local workspace or a trusted private origin at root or `/chat/`.
+- Bootstrap a browser session and refresh an expired service credential on eligible requests.
+- Install the responsive web app; load fresh pages rather than an offline workspace.
+- Switch between Tasks and Terminals without ending host processes.
+- Delay loading terminal workspaces on small or touch screens.
+- Recover visible conversations after backgrounding, sleep or a network interruption.
+- Restore browser-local selections, drafts and panel choices across reloads.
+- Choose Celestial Light, Night Circuit or Dusk to Morning Glass.
+- Navigate modal dialogs with focus containment, Escape and focus return.
+- Check build identity, stale page notices and the UTC and Central clocks.
 
-## [Terminals](TECHNICAL-GUIDE.md#architecture)
+## Register and organize projects
 
-- Open a CLI or shell in a project or task folder. Select an account, model and Fast mode where supported.
-- Arrange the grid, resize panels, search scrollback, take over input, restart or close a terminal.
-- Toggle Terminals and reconnect to running sessions. A PC restart leaves the grid empty.
+[Project lifecycle](apps/bridge/README.md#registry-and-project-lifecycle) · [Add project](apps/ui/src/chat/AddProjectDialog.tsx) · [GitHub](apps/bridge/src/github.ts)
 
-## [Maintenance](TECHNICAL-GUIDE.md#meridian-app-self-updater--private-terms-guard)
+- Scaffold a named local repository and starter documents.
+- Optionally create and push a private or public GitHub repository.
+- Inspect host GitHub CLI connection and rescan after sign-in.
+- Search repositories or supply a clone target, parent and destination name.
+- Register a host folder and fill missing project files, including Git initialization when needed.
+- Inspect or link a remote, or create one for an existing folder (API).
+- Select, pin, reorder, fold and reopen projects.
+- Copy a project path or jump to its settings or terminals.
+- Close a workspace and its terminals without deleting the folder.
+- Remove a project from the list without erasing its checkout.
+- Separately confirm deletion of a project and its verified linked worktrees.
+- Serialize project registry changes, back up the prior list and report invalid state.
 
-- Switch between Stable and Main, check for updates and apply a build.
-- [Update CLIs and refresh model lists](TECHNICAL-GUIDE.md#architecture).
-- [Inspect service health and export diagnostics](apps/bridge/src/features/diagnostics.ts).
-- [Inspect task storage and sweep unused caches](TECHNICAL-GUIDE.md#project-chat).
-- [Explore historical assessments and usage in Insights](apps/ui/src/insights/InsightsView.tsx).
+## Chat and steer work
+
+[Conversations](docs/chat.md) · [Composer](apps/ui/src/chat/ChatComposer.tsx) · [Session tests](apps/ui/src/chat/chatClient.test.ts)
+
+- Discuss a repository in its main folder and hand work off to tasks.
+- Create, select and close additional project chat tabs; start a new conversation.
+- Select a coding tool, model and available effort or context variants.
+- Change model or account with resume or conversation handoff when needed.
+- Send with Enter and add lines with Shift+Enter.
+- Attach, drop, paste, preview or remove files and images.
+- Stream replies, render formatted messages and expand grouped tool activity.
+- Copy text, code or tool output and enlarge conversation images.
+- Read earlier messages without forced scrolling and jump to the latest reply.
+- Steer a running turn with text and surface refused delivery.
+- Respond to exceptional permission requests; ordinary tool access may be automatic.
+- Stop a turn with Stop or Escape and resume interrupted work explicitly.
+- Reconnect a failed session and recover from an unusable provider resume.
+- Persist conversation metadata and transcripts; retire idle processes separately.
+
+## Create and track tasks
+
+[Task lifecycle](docs/chat.md) · [Sidebar](apps/ui/src/chat/ProjectSidebar.tsx) · [Task helper](scripts/pm/spawn_task.py)
+
+- Create a task with its own branch and Git working copy.
+- [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
+- Save a lightweight draft without a checkout or running process.
+- Edit a draft's title, prompt and model with autosave.
+- Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
+- Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
+- Display prerequisite waits, ambiguous checks and confirmed merges without auto-starting.
+- Group numbered steps and jump between siblings, including hidden ones.
+- Preserve supplied titles, name untitled tasks and recover verifiable numbered titles.
+- Rename tasks by double-clicking their rows.
+- Enforce a per-project open-task limit separate from finished work and chats.
+- Search across projects and tasks; filter active, waiting, draft or idle work.
+- Group by project, status, date or none; order independently and reset defaults.
+- Track unread replies, approval requests, activity, review outcome and merge status.
+- Keep recent rows stable during turns and show finished work by completion time.
+- Inspect detected subagent activity separately from the parent conversation.
+- Resize and fold panels; remember expansion of long file and commit lists per task.
+- Inspect project health, main-folder edits and leftover task folders.
+- Check off tasks, undo check-off and clear merged items into Done without deleting them.
+
+## Review and revise
+
+[Review engine](docs/chat.md) · [Review UI](apps/ui/src/chat/TaskReviewPanel.tsx) · [Decision rules](shared/review-recommendation.js)
+
+- Request a review of a committed task diff before or after opening a PR.
+- Rank reviewers, prefer a different provider and override the model for a run.
+- Combine shared review instructions with repository-specific rules.
+- Choose Standard or Deep effort and see risk or scope suggestions.
+- Request a headless or visible UI check for frontend work; inspect verification evidence.
+- Follow live review activity, cancel runs and surface timeouts or provider failures.
+- Retry eligible failures with an alternative reviewer.
+- Read grouped changes, test-integrity warnings, verdicts, findings and folded nits.
+- Compare rounds against the relevant task replies and commits.
+- Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
+- Insert actionable findings into the task draft, edit them and send once.
+- Track a send-back through working, fixes ready or a reply without new commits.
+- Re-review changed work, using an incremental diff when eligible.
+- Detect outdated results, unchanged work and recurring disagreements.
+- Recommend a next action using current review, task and conflict evidence.
+- Post a completed review to an open GitHub PR by explicit choice.
+
+## Publish and finish
+
+[Git lifecycle](docs/chat.md) · [Worktree implementation](apps/bridge/src/sessions/worktree.ts) · [Details rail](apps/ui/src/chat/DetailsRail.tsx)
+
+- Attempt a task commit at turn end and report uncommitted work.
+- Inspect the branch, copy, commits, changed paths and outstanding edits.
+- Push and open a PR without merging, then view it on GitHub.
+- Ship and squash-merge directly or merge an existing PR.
+- Queue overlapping merges and warn when a review is still running.
+- Synchronize with the base and identify conflicts and remaining files.
+- Request conflict resolution and monitor verification and push progress.
+- Reconcile an externally completed merge with task state.
+- Advance a clean main checkout when possible; report partial landing or cleanup.
+- Clean up merged working copies and branches while keeping read-only task history.
+- Recognize generated cache files, explain retained paths and retry cleanup after interruptions.
+- Close a task with checks for outstanding work, unique commits, processes and ignored files.
+
+## Operate terminals
+
+[Terminal architecture](docs/terminals.md) · [New terminal](apps/ui/src/mc/NewTerminalDialog.tsx) · [Terminal controls](apps/ui/src/mc/terminal/TerminalChrome.tsx)
+
+- Start a shell or one of six coding tools in a project or live task without another branch.
+- Select supported models, accounts and remembered Fast preferences at launch.
+- Open several tiles in one folder and arrange them into a responsive grid.
+- Switch workspaces and return to existing terminals or recent conversations.
+- Open supported host desktop tools from Apps.
+- Observe another terminal read-only, then explicitly take over input.
+- Copy selections, interrupt with no selection, paste text or supported images and use right-click.
+- Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.
+- Export available scrollback as text.
+- Reattach after stream disruption and distinguish a dead process from a lost connection.
+- Restart with launch choices, retry or respawn a failed tile, or close its process.
+- Reconnect to running terminals on reload. After a host restart, open new terminals explicitly.
+- Resume a saved Claude conversation on manual restart when available.
+
+## Manage providers and usage
+
+[Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
+
+- Discover recognized local sign-ins and toggle account routing.
+- Choose primary Claude and Codex accounts manually and handle conflicting saves.
+- Inspect quota windows, reset times, unknown values and refreshed usage.
+- Read and update revisioned launch profiles and derived policy (API).
+- Discover tool models and provider catalogs with stale and unavailable states.
+- Refresh Codex inventory by account and choose supported model variants.
+- Change model and effort defaults while preserving independent overrides.
+- Reconcile superseded models and inspect recent changes.
+- Check installed CLI versions, update one or all and reconcile uncertain results.
+- Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
+
+## Analyze results
+
+[Insights](docs/providers.md) · [Report UI](apps/ui/src/insights/) · [Collectors and aggregation](apps/bridge/src/insights/)
+
+- Collect local usage at startup or on request, separately from refreshing a report.
+- Browse Overview, Models, Work, Usage and Quality views.
+- Scope reports by project, time, seat, harness, model, role and evaluation filters.
+- Inspect attempts, evidence, attribution, sample size, incomplete sources and stale data.
+- Compare usage by day, model and project without treating requested identity as observed.
+- Page through matching results and export CSV or JSON.
+- Validate and summarize local assessment records (tool).
+- Preview and publish historical attribution repair separately (tool).
+- Recover or roll back a repair with its preserved inputs and backup (tool).
+
+## Diagnose, maintain and update
+
+[Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)
+
+- Inspect service health, provenance, lifecycle, freshness and sanitized support information.
+- Measure task storage by project and warn on low free space with remembered dismissal.
+- Sweep all tasks or one project and inspect reclaimed space and skipped work.
+- Reconcile task folders on startup and periodically, retaining uncertain work.
+- Prune eligible idle build caches and opt into additional directory names per project.
+- Opt into shared Rust compilation caching for supported child launches.
+- Select Stable or Main and compare checkout position against both channels.
+- Check for Meridian updates and inspect target, notes, restarts and work in flight.
+- Apply a rechecked update or explicitly switch back to a release when eligible.
+- Identify changed layers after a landing and coordinate builds and pending actions.
+- Reload the UI, defer Bridge restart for active work or separately confirm Runtime replacement.
+- Inspect, retry or dismiss build errors and recheck running versions.
