@@ -164,58 +164,19 @@ describe("restartSpecForSession", () => {
 });
 
 describe("resolveRestartResume", () => {
-  it("re-resolves the Home Base desk pin instead of reusing a stale resume param", async () => {
-    const invokeFn = async (cmd: string, args?: Record<string, unknown>) => {
-      expect(cmd).toBe("seats_get_resume");
-      expect(args).toEqual({ folder: HOME_BASE_FOLDER, role: "desk" });
-      return "desk-pin";
-    };
-
-    await expect(resolveRestartResume({
-      panel: panel(),
-      sessionId: "dead-desk",
-      harness: "claude",
-      folder: HOME_BASE_FOLDER,
-      resume: "latest",
-      seatRole: "desk",
-    }, invokeFn)).resolves.toBe("desk-pin");
-  });
-
-  it("re-resolves the Home Base router pin by router role", async () => {
-    const calls: Array<Record<string, unknown> | undefined> = [];
-    const invokeFn = async (_cmd: string, args?: Record<string, unknown>) => {
-      calls.push(args);
-      return "router-pin";
-    };
-
-    await expect(resolveRestartResume({
-      panel: panel(),
-      sessionId: "dead-router",
-      harness: "claude",
-      folder: HOME_BASE_FOLDER,
-      resume: "desk-pin",
-      seatRole: "router",
-    }, invokeFn)).resolves.toBe("router-pin");
-    expect(calls).toEqual([{ folder: HOME_BASE_FOLDER, role: "router" }]);
-  });
-
-  it("returns fresh for the Home Base desk with no valid pin", async () => {
-    const invokeFn = async () => null;
-
-    await expect(resolveRestartResume({
-      panel: panel(),
-      sessionId: "dead-desk",
-      harness: "claude",
-      folder: HOME_BASE_FOLDER,
-      resume: "latest",
-      seatRole: "desk",
-    }, invokeFn)).resolves.toBe("");
-  });
-
-  it("keeps non-Home-Base restart resume unchanged", async () => {
+  it("preserves the tile's resume parameter without calling the retired resume pin route", async () => {
     const invokeFn = async () => {
       throw new Error("should not read a resume pin");
     };
+
+    await expect(resolveRestartResume({
+      panel: panel(),
+      sessionId: "dead-desk",
+      harness: "claude",
+      folder: HOME_BASE_FOLDER,
+      resume: "latest",
+      seatRole: "desk",
+    }, invokeFn)).resolves.toBe("latest");
 
     await expect(resolveRestartResume({
       panel: panel(),

@@ -98,9 +98,6 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },
-  // ── Resume ids + recents + restore ──
-  seats_get_resume: { method: "GET", path: "/seats/resume" },
-  seats_set_resume: { method: "POST", path: "/seats/resume", void: true },
   fleet_manifest: { method: "GET", path: "/fleet/manifest" },
   // Native folder picker — the browser tab cannot reach the filesystem, so the
   // daemon (same machine) pops a native Windows chooser and returns the path.

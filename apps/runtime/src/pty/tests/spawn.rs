@@ -54,16 +54,6 @@ fn spawn_manifest_upsert_replaces_only_stale_same_folder_harness_entry() {
     });
 }
 
-/// RT-9: a registered start whose row was closed before the reply is a typed
-/// error, and answering it leaves the sessions mutex healthy.
-#[test]
-fn registered_start_reply_is_a_typed_error_when_the_row_is_gone() {
-    let sup = PtySupervisor::default();
-    let err = sup.registered_start_reply("closed-before-reply").unwrap_err();
-    assert_eq!((err.status, err.code), (409, CODE_SEAT_CLOSING));
-    assert!(!sup.sessions.is_poisoned());
-}
-
 #[test]
 fn resolve_cmd_and_claude_and_literal() {
     let (cmd, a) = crate::harness::adapter_for("cmd").resolve_program();
@@ -523,13 +513,13 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             seat_role: None,
             profile_id: None,
             account_id: None,
+            terminal_kind: None,
             kickoff: String::new(),
             fast: false,
             env: std::collections::HashMap::new(),
-            intent: SpawnIntent::Legacy,
         })
         .expect_err("duplicate id must be refused before a process is spawned");
-    assert!(err.reason.contains("already in use"), "{}", err.reason);
+    assert!(err.contains("already in use"), "{err}");
     assert_eq!(
         sup.get_buffer_bytes("same").as_deref(),
         Some(b"original".as_slice())
@@ -549,15 +539,13 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             seat_role: None,
             profile_id: None,
             account_id: None,
+            terminal_kind: None,
             kickoff: String::new(),
             fast: false,
             env: std::collections::HashMap::new(),
-            intent: SpawnIntent::Legacy,
         })
         .expect_err("unknown harness fails after the id is reserved");
-    assert!(err.reason.contains("unknown harness"), "{}", err.reason);
-    assert_eq!(err.status, 500);
-    assert_eq!(err.code, "");
+    assert!(err.contains("unknown harness"), "{err}");
     let held = sup
         .reserve_session_id("fresh")
         .expect("failed spawn must roll the reservation back");
@@ -761,194 +749,10 @@ fn caller_env_cannot_reintroduce_keys_the_codex_policy_strips() {
 }
 
 #[test]
-fn concurrent_registered_starts_admit_one_process_and_share_the_committed_id() {
+fn pty_factory_failures_roll_back_the_reservation_without_orphans() {
     with_temp_data_dir(|_| {
-        let root = temp_seat_root("concurrent");
+        let root = temp_test_root("factory-fault");
         let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let sup_a = sup.clone();
-        let sup_b = sup.clone();
-        let adm_a = admission.clone();
-        let adm_b = admission.clone();
-        let cwd_a = cwd.clone();
-        let cwd_b = cwd.clone();
-        let barrier_a = std::sync::Arc::clone(&barrier);
-        let barrier_b = std::sync::Arc::clone(&barrier);
-        let handle_a = std::thread::spawn(move || {
-            barrier_a.wait();
-            spawn_registered(&sup_a, "seat-first", &cwd_a, "model-a", &adm_a)
-        });
-        let handle_b = std::thread::spawn(move || {
-            barrier_b.wait();
-            spawn_registered(&sup_b, "seat-second", &cwd_b, "model-b", &adm_b)
-        });
-        let a = registered(handle_a.join().expect("thread a"));
-        let b = registered(handle_b.join().expect("thread b"));
-
-        assert_eq!(live_session_count(&sup), 1, "exactly one process was admitted");
-        let (winner, loser) = if a.reused { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
-        assert!(!winner.reused, "one start created the process");
-        assert!(loser.reused, "the concurrent loser reused the winner");
-        assert_eq!(loser.id, winner.id, "both answers name the committed session");
-        assert_eq!(loser.generation, winner.generation);
-        assert_eq!(loser.registered_seat, winner.registered_seat);
-
-        // A follow-up request returns the committed winner untouched.
-        let follow = registered(spawn_registered(&sup, "seat-third", &cwd, "model-c", &admission));
-        assert!(follow.reused);
-        assert_eq!(follow.id, winner.id);
-        sup.close_session(&winner.id).expect("close the winner");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn registered_reuse_echoes_the_winner_launch_and_ownership_not_the_loser() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("reuse-echo");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        let created = registered(spawn_registered(&sup, "seat-a", &cwd, "model-winner", &admission));
-        assert!(!created.reused);
-        assert_eq!(created.launch.model, "model-winner");
-        assert_eq!(created.launch.effort, "high");
-        assert_eq!(created.launch.harness, "cmd");
-        assert_eq!(created.launch.folder, cwd);
-        assert_eq!(created.registered_seat.seat_id, "atlas-w1");
-
-        claim(&sup, &created.id, "viewer-a").expect("viewer-a owns the created seat");
-        let owner_before = sup.owner_of(&created.id);
-        let generation_before = sup.session_generation_wire(&created.id);
-
-        // A losing request with a different model, effort and identity.
-        let losing = sup.spawn_session(SpawnSessionRequest {
-            id: "seat-b".to_string(),
-            program: "cmd".to_string(),
-            cwd: cwd.clone(),
-            model: "model-loser".to_string(),
-            effort: "low".to_string(),
-            permission_mode: "plan".to_string(),
-            resume: String::new(),
-            rows: 30,
-            cols: 100,
-            seat_role: Some("coder".to_string()),
-            profile_id: Some("profile-loser".to_string()),
-            account_id: Some("account-loser".to_string()),
-            kickoff: String::new(),
-            fast: true,
-            env: std::collections::HashMap::new(),
-            intent: SpawnIntent::Registered(admission.clone()),
-        });
-        let reused = registered(losing);
-        assert!(reused.reused);
-        assert_eq!(reused.id, created.id);
-        assert_eq!(reused.generation, created.generation);
-        // The winner's stored launch wins on every field.
-        assert_eq!(reused.launch.model, "model-winner");
-        assert_eq!(reused.launch.effort, "high");
-        assert_eq!(reused.launch.permission_mode, "default");
-        assert!(!reused.launch.fast);
-        assert_eq!(reused.launch.profile_id, None);
-        assert_eq!(reused.launch.account_id, None);
-        assert_eq!(reused.launch.seat_role, None);
-        assert_eq!(reused.launch, created.launch);
-        // Ownership and generation are untouched by reuse, and no second
-        // resurrection row appears for the losing id.
-        assert_eq!(sup.owner_of(&created.id), owner_before);
-        assert_eq!(sup.session_generation_wire(&created.id), generation_before);
-        assert_eq!(live_session_count(&sup), 1);
-        assert_eq!(manifest_ids(), vec![created.id.clone()]);
-        sup.close_session(&created.id).expect("close");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn registered_seat_key_uses_the_registry_folder_component() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("key-forms");
-        let cwd = root.to_string_lossy().into_owned();
-        // Equivalent slash/uppercased spellings of the same registered
-        // project folder resolve to one seat key (same seat id).
-        let plain = seat_admission(&cwd, "atlas-w1", &cwd);
-        let equivalent = seat_admission(
-            &cwd.replace('\\', "/").to_uppercase(),
-            "atlas-w1",
-            &cwd.replace('\\', "/"),
-        );
-        let sup = PtySupervisor::default();
-        let first = registered(spawn_registered(&sup, "k-a", &cwd, "m", &plain));
-        let second = registered(spawn_registered(&sup, "k-b", &cwd, "m", &equivalent));
-        assert_eq!(second.id, first.id);
-        assert!(second.reused);
-        // The wire carries the registered spelling of the winning row.
-        assert_eq!(second.registered_seat.project_folder, cwd);
-        // A different project folder with the same seat id is a different
-        // seat (the registry keeps worker ids globally unique, so a valid
-        // registry never exercises this — the key must still discriminate).
-        let other_project = seat_admission(
-            &root.parent().unwrap().to_string_lossy(),
-            "atlas-w1",
-            &cwd,
-        );
-        let third = registered(spawn_registered(&sup, "k-c", &cwd, "m", &other_project));
-        assert_ne!(third.id, first.id);
-        assert!(!third.reused);
-        assert_eq!(live_session_count(&sup), 2);
-        sup.close_session(&first.id).expect("close first");
-        sup.close_session(&third.id).expect("close third");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn exited_generation_in_the_finisher_gap_is_not_a_successful_reuse() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("finisher-gap");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        let created = registered(spawn_registered(&sup, "gap-seat", &cwd, "m", &admission));
-
-        // Reproduce the finisher gap exactly: the generation is sealed and
-        // marked exited, while the manifest pruning and claim release that
-        // `finish_generation` performs afterwards have not run yet.
-        let generation = lookup_generation(sup.sessions.as_ref(), &created.id)
-            .expect("the winning session is live");
-        assert!(seal_and_finish(&generation, &created.id, &NoopEventSink));
-
-        let err = spawn_registered(&sup, "gap-loser", &cwd, "m", &admission)
-            .expect_err("an exited generation is never a successful live reuse");
-        assert_eq!((err.status, err.code), (409, CODE_SEAT_CLOSING));
-        let tracked = sup
-            .sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .live
-            .len();
-        assert_eq!(tracked, 1, "no second process admitted");
-
-        // The finisher's continuation (claim release) makes the seat
-        // admissible again, exactly as production does microseconds later.
-        release_seat_claim_if_matching(sup.sessions.as_ref(), &created.id, &generation);
-        let fresh = registered(spawn_registered(&sup, "gap-fresh", &cwd, "m", &admission));
-        assert!(!fresh.reused, "the freed seat starts a new generation");
-        assert_ne!(fresh.id, created.id);
-        sup.close_session(&fresh.id).expect("close");
-        sup.close_session(&created.id).expect("close the gap session's real child");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn pty_factory_failures_roll_back_the_reservation_and_seat_claim_without_orphans() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("factory-fault");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
         let sup = PtySupervisor::default();
         let faults = [
             (PTY_FAULT_OPENPTY, "openpty"),
@@ -958,22 +762,18 @@ fn pty_factory_failures_roll_back_the_reservation_and_seat_claim_without_orphans
         ];
         for (step, label) in faults {
             let _fault = PtyFactoryFaultGuard::arm(step);
-            let err = spawn_registered(&sup, &format!("fault-{step}"), &cwd, "m", &admission)
+            let err = spawn_freeform(&sup, &format!("fault-{step}"), &cwd, "m")
                 .expect_err("the injected factory fault fails the start");
-            assert_eq!(err.status, 500, "{label}");
-            assert!(err.code.is_empty(), "{label}");
-            assert!(err.reason.contains(label), "{}: {}", label, err.reason);
+            assert!(err.contains(label), "{label}: {err}");
             assert_eq!(live_session_count(&sup), 0, "{label}: no session survived");
             assert!(
                 sup.reserve_session_id(&format!("fault-{step}")).is_ok(),
                 "{label}: the reservation rolled back"
             );
-            // The guard's drop disarms the fault; the seat claim rolled
-            // back with it and the same seat starts cleanly.
             drop(_fault);
-            let fresh = registered(spawn_registered(&sup, &format!("after-{step}"), &cwd, "m", &admission));
-            assert!(!fresh.reused, "{label}: the seat was free again");
-            sup.close_session(&fresh.id).expect("close");
+            let fresh = spawn_freeform(&sup, &format!("after-{step}"), &cwd, "m")
+                .expect("start succeeds after fault disarms");
+            sup.close_session(&fresh).expect("close");
         }
         let _ = std::fs::remove_dir_all(&root);
     });
@@ -982,34 +782,30 @@ fn pty_factory_failures_roll_back_the_reservation_and_seat_claim_without_orphans
 #[test]
 fn factory_faults_never_cross_threads() {
     with_temp_data_dir(|_| {
-        let root = temp_seat_root("fault-isolation");
+        let root = temp_test_root("fault-isolation");
         let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
         let sup = PtySupervisor::default();
-        // Armed on this thread for this caller only.
         let _fault = PtyFactoryFaultGuard::arm(PTY_FAULT_OPENPTY);
-        let err = spawn_registered(&sup, "local-blocked", &cwd, "m", &admission)
+        let err = spawn_freeform(&sup, "local-blocked", &cwd, "m")
             .expect_err("the fault applies to starts on the arming thread");
-        assert!(err.reason.contains("openpty"), "{}", err.reason);
+        assert!(err.contains("openpty"), "{err}");
 
-        // A start on another thread must not observe the fault.
         let sup_other = sup.clone();
-        let adm_other = admission.clone();
         let cwd_other = cwd.clone();
         let other = std::thread::spawn(move || {
-            let created = registered(spawn_registered(&sup_other, "other-thread", &cwd_other, "m", &adm_other));
-            sup_other.close_session(&created.id).expect("close on the other thread");
+            let created = spawn_freeform(&sup_other, "other-thread", &cwd_other, "m")
+                .expect("start on another thread succeeds");
+            sup_other.close_session(&created).expect("close on the other thread");
         });
         other.join().expect("the other thread's start succeeded");
 
-        // Still armed here until the guard drops, then this thread too.
-        let err = spawn_registered(&sup, "local-blocked-2", &cwd, "m", &admission)
+        let err = spawn_freeform(&sup, "local-blocked-2", &cwd, "m")
             .expect_err("the fault persists on the arming thread");
-        assert!(err.reason.contains("openpty"), "{}", err.reason);
+        assert!(err.contains("openpty"), "{err}");
         drop(_fault);
-        let fresh = registered(spawn_registered(&sup, "local-after", &cwd, "m", &admission));
-        assert!(!fresh.reused);
-        sup.close_session(&fresh.id).expect("close");
+        let fresh = spawn_freeform(&sup, "local-after", &cwd, "m")
+            .expect("start succeeds after guard drops");
+        sup.close_session(&fresh).expect("close");
         let _ = std::fs::remove_dir_all(&root);
     });
 }
@@ -1017,9 +813,8 @@ fn factory_faults_never_cross_threads() {
 #[test]
 fn factory_fault_guard_restores_on_unwind() {
     with_temp_data_dir(|_| {
-        let root = temp_seat_root("fault-unwind");
+        let root = temp_test_root("fault-unwind");
         let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
         let sup = PtySupervisor::default();
         let previous_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
@@ -1030,234 +825,41 @@ fn factory_fault_guard_restores_on_unwind() {
         std::panic::set_hook(previous_hook);
         assert!(unwound.is_err(), "the closure unwound");
 
-        // The guard's Drop ran during the unwind: this thread's next
-        // start reaches the real factory boundary and succeeds.
-        let fresh = registered(spawn_registered(&sup, "after-unwind", &cwd, "m", &admission));
-        assert!(!fresh.reused, "the fault was restored on unwind");
-        sup.close_session(&fresh.id).expect("close");
+        let fresh = spawn_freeform(&sup, "after-unwind", &cwd, "m")
+            .expect("the fault was restored on unwind");
+        sup.close_session(&fresh).expect("close");
         let _ = std::fs::remove_dir_all(&root);
     });
 }
 
 #[test]
-fn seat_start_in_progress_is_typed_when_a_pending_reservation_holds_the_seat() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("in-progress");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        let _held = match sup
-            .admit_registered_seat("inprogress-holder", &admission)
-            .expect("reserve the seat")
-        {
-            SeatAdmission::Reserved(reservation) => reservation,
-            SeatAdmission::Reuse(_) => panic!("nothing is live yet"),
-        };
-        // The bounded wait expires and the caller gets the typed conflict.
-        let err = spawn_registered(&sup, "inprogress-loser", &cwd, "m", &admission)
-            .expect_err("a pending reservation does not admit a second spawn");
-        assert_eq!(err.status, 409);
-        assert_eq!(err.code, CODE_SEAT_START_IN_PROGRESS);
-        assert_eq!(live_session_count(&sup), 0, "no process was spawned");
-        drop(_held);
-        let created = registered(spawn_registered(&sup, "inprogress-after", &cwd, "m", &admission));
-        assert!(!created.reused);
-        sup.close_session(&created.id).expect("close");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn live_legacy_session_conflicts_but_freeform_and_dead_legacy_do_not() {
-    with_temp_data_dir(|_| {
-        let sup = PtySupervisor::default();
-        let legacy_root = temp_seat_root("legacy-live");
-        let legacy_cwd = legacy_root.to_string_lossy().into_owned();
-        let admission = seat_admission(&legacy_cwd, "atlas-w1", &legacy_cwd);
-
-        insert_meta_session(&sup, "old-tile", "cmd", &legacy_cwd, "", None);
-        let err = spawn_registered(&sup, "seat-x", &legacy_cwd, "m", &admission)
-            .expect_err("a live legacy session at the worker folder blocks the seat");
-        assert_eq!((err.status, err.code), (409, CODE_SEAT_LEGACY_CONFLICT));
-        assert_eq!(live_session_count(&sup), 1, "no spawn happened");
-
-        // Once the legacy session is finished, the seat is startable.
-        #[derive(Debug)]
-        struct ExitedChild;
-        impl portable_pty::ChildKiller for ExitedChild {
-            fn kill(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-                Box::new(Self)
-            }
-        }
-        impl Child for ExitedChild {
-            fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
-                Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
-            }
-            fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
-                Ok(portable_pty::ExitStatus::with_exit_code(0))
-            }
-            fn process_id(&self) -> Option<u32> {
-                None
-            }
-            #[cfg(windows)]
-            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
-                None
-            }
-        }
-        sup.replace_child_for_test("old-tile", Box::new(ExitedChild));
-        handle_session_exit("old-tile", sup.sessions.as_ref(), &NoopEventSink);
-        let created = registered(spawn_registered(&sup, "seat-y", &legacy_cwd, "m", &admission));
-        assert!(!created.reused);
-        sup.close_session(&created.id).expect("close");
-
-        // An explicit freeform terminal in the same cwd never conflicts.
-        let free_root = temp_seat_root("freeform-coexist");
-        let free_cwd = free_root.to_string_lossy().into_owned();
-        let free_admission = seat_admission(&free_cwd, "atlas-w1", &free_cwd);
-        let freeform = sup
-            .spawn_session(SpawnSessionRequest {
-                id: "free-1".to_string(),
-                program: "cmd".to_string(),
-                cwd: free_cwd.clone(),
-                model: String::new(),
-                effort: String::new(),
-                permission_mode: String::new(),
-                resume: String::new(),
-                rows: 24,
-                cols: 80,
-                seat_role: None,
-                profile_id: None,
-                account_id: None,
-                kickoff: String::new(),
-                fast: false,
-                env: std::collections::HashMap::new(),
-                intent: SpawnIntent::Freeform,
-            })
-            .expect("freeform start");
-        assert_eq!(freeform, StartOutcome::Plain("free-1".to_string()));
-        let seat = registered(spawn_registered(&sup, "seat-z", &free_cwd, "m", &free_admission));
-        assert!(!seat.reused, "explicit freeform never conflicts with the seat");
-        assert_eq!(live_session_count(&sup), 2);
-        sup.close_session("free-1").expect("close freeform");
-        sup.close_session(&seat.id).expect("close seat");
-        let _ = std::fs::remove_dir_all(&legacy_root);
-        let _ = std::fs::remove_dir_all(&free_root);
-    });
-}
-
-#[test]
-fn spawn_failure_releases_the_seat_claim() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("spawn-fail");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        // An invalid program fails after the id and the seat key are
-        // reserved; the RAII reservation must roll both back. (A failing
-        // openpty/spawn takes the identical `?` path out of spawn.)
-        let err = sup
-            .spawn_session(SpawnSessionRequest {
-                id: "doomed".to_string(),
-                program: "not-a-harness".to_string(),
-                cwd: cwd.clone(),
-                model: "m".to_string(),
-                effort: "high".to_string(),
-                permission_mode: "default".to_string(),
-                resume: String::new(),
-                rows: 24,
-                cols: 80,
-                seat_role: None,
-                profile_id: None,
-                account_id: None,
-                kickoff: String::new(),
-                fast: false,
-                env: std::collections::HashMap::new(),
-                intent: SpawnIntent::Registered(admission.clone()),
-            })
-            .expect_err("the reservation rolls back on spawn failure");
-        assert_eq!(err.status, 500, "spawn failures keep the plain envelope");
-        assert!(err.code.is_empty());
-        assert_eq!(live_session_count(&sup), 0);
-        assert!(
-            sup.reserve_session_id("doomed").is_ok(),
-            "the reservation rolled back with the claim"
-        );
-
-        // The seat is immediately startable again in the same folder.
-        let fresh = registered(spawn_registered(&sup, "retry", &cwd, "m", &admission));
-        assert!(!fresh.reused);
-        sup.close_session(&fresh.id).expect("close");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn registered_and_freeform_metadata_round_trip_and_legacy_rows_stay_legacy() {
+fn freeform_metadata_round_trips_and_multiple_terminals_share_a_folder() {
     with_temp_data_dir(|dir| {
-        let root = temp_seat_root("metadata");
-        let project = root.join("Atlas");
-        let seat_folder = root.join("Atlas-w1");
-        std::fs::create_dir_all(&seat_folder).unwrap();
-        let project_str = project.to_string_lossy().into_owned();
-        let seat_cwd = seat_folder.to_string_lossy().into_owned();
-        let admission = seat_admission(&project_str, "atlas-w1", &seat_cwd);
+        let root = temp_test_root("metadata");
+        let cwd = root.to_string_lossy().into_owned();
         let sup = PtySupervisor::default();
 
-        let created = registered(spawn_registered(&sup, "meta-seat", &seat_cwd, "m1", &admission));
-        let freeform = sup
-            .spawn_session(SpawnSessionRequest {
-                id: "meta-free".to_string(),
-                program: "cmd".to_string(),
-                cwd: seat_cwd.clone(),
-                model: String::new(),
-                effort: String::new(),
-                permission_mode: String::new(),
-                resume: String::new(),
-                rows: 24,
-                cols: 80,
-                seat_role: None,
-                profile_id: None,
-                account_id: None,
-                kickoff: String::new(),
-                fast: false,
-                env: std::collections::HashMap::new(),
-                intent: SpawnIntent::Freeform,
-            })
-            .expect("freeform start")
-            .into_id();
+        let first = spawn_freeform(&sup, "meta-free-1", &cwd, "m1").expect("first freeform");
+        let second = spawn_freeform(&sup, "meta-free-2", &cwd, "m2").expect("second freeform");
+        assert_eq!(live_session_count(&sup), 2);
 
         let manifest = read_sessions_manifest();
-        let seat_row = manifest.iter().find(|e| e.id == created.id).expect("seat row");
-        assert_eq!(
-            seat_row.registered_seat,
-            Some(RegisteredSeatWire {
-                project_folder: project_str.clone(),
-                seat_id: "atlas-w1".to_string()
-            })
-        );
-        assert_eq!(seat_row.terminal_kind, None);
-        assert!(seat_row.generation.as_deref().is_some_and(|g| !g.is_empty()));
-        assert_eq!(seat_row.launch.as_ref().unwrap().model, "m1");
-        assert_eq!(seat_row.launch.as_ref().unwrap().effort, "high");
-        let free_row = manifest.iter().find(|e| e.id == freeform).expect("freeform row");
-        assert_eq!(free_row.registered_seat, None);
-        assert_eq!(free_row.terminal_kind.as_deref(), Some("freeform"));
+        let row = manifest.iter().find(|e| e.id == first).expect("freeform row");
+        assert_eq!(row.terminal_kind.as_deref(), Some("freeform"));
+        assert!(row.generation.as_deref().is_some_and(|g| !g.is_empty()));
+        assert_eq!(row.launch.as_ref().unwrap().model, "m1");
+        assert_eq!(row.launch.as_ref().unwrap().effort, "high");
 
-        // A restoration request (new id, same seat) cannot create a second
-        // process: it reuses the committed winner.
-        let restored = registered(spawn_registered(&sup, "meta-restore", &seat_cwd, "m2", &admission));
-        assert!(restored.reused);
-        assert_eq!(restored.id, created.id);
-        assert_eq!(live_session_count(&sup), 2, "the seat plus one freeform");
+        let list = sup.list_sessions().unwrap();
+        let info = list.iter().find(|s| s.id == first).unwrap();
+        assert_eq!(info.terminal_kind.as_deref(), Some("freeform"));
+        assert_eq!(info.launch.as_ref().unwrap().model, "m1");
 
-        // Old-format rows (no new fields) still load and stay ambiguous.
+        // Old-format rows without optional fields still load cleanly.
         std::fs::write(
             dir.join(SESSIONS_MANIFEST_FILE),
             serde_json::to_string(&vec![serde_json::json!({
-                "id": "old-row", "harness": "claude", "folder": seat_cwd,
+                "id": "old-row", "harness": "claude", "folder": cwd,
                 "model": "opus", "seat_role": null, "profile_id": null, "account_id": null
             })])
             .unwrap(),
@@ -1265,30 +867,12 @@ fn registered_and_freeform_metadata_round_trip_and_legacy_rows_stay_legacy() {
         .unwrap();
         let rows = read_sessions_manifest();
         let old = rows.iter().find(|e| e.id == "old-row").expect("old row loads");
-        assert_eq!(old.registered_seat, None, "legacy rows stay ambiguous");
         assert_eq!(old.terminal_kind, None);
         assert_eq!(old.generation, None);
         assert_eq!(old.launch, None);
 
-        // The live list carries camelCase identity + generation + launch.
-        let list = sup.list_sessions().unwrap();
-        let seat_info = list.iter().find(|s| s.id == created.id).unwrap();
-        assert_eq!(
-            seat_info.registered_seat,
-            Some(RegisteredSeatInfo {
-                project_folder: project_str.clone(),
-                seat_id: "atlas-w1".to_string()
-            })
-        );
-        assert_eq!(seat_info.terminal_kind, None);
-        assert_eq!(seat_info.generation.as_deref(), Some(created.generation.as_str()));
-        assert_eq!(seat_info.launch.as_ref().unwrap().model, "m1");
-        let free_info = list.iter().find(|s| s.id == freeform).unwrap();
-        assert_eq!(free_info.terminal_kind.as_deref(), Some("freeform"));
-        assert_eq!(free_info.registered_seat, None);
-
-        sup.close_session(&created.id).expect("close seat");
-        sup.close_session(&freeform).expect("close freeform");
+        sup.close_session(&first).expect("close first");
+        sup.close_session(&second).expect("close second");
         let _ = std::fs::remove_dir_all(&root);
     });
 }

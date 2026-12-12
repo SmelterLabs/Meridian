@@ -1,6 +1,4 @@
 use std::io::Write;
-#[cfg(test)]
-use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,9 +21,8 @@ pub(super) fn validate_write_lease(
             current: Some(ownership.snapshot()),
         });
     }
-    if lease.viewer == PM_AUTOMATION_VIEWER
-        || (ownership.owner.as_deref() == Some(lease.viewer.as_str())
-            && ownership.epoch == lease.epoch)
+    if ownership.owner.as_deref() == Some(lease.viewer.as_str())
+        && ownership.epoch == lease.epoch
     {
         return Ok(());
     }
@@ -126,16 +123,6 @@ impl PtySupervisor {
                 status: 400,
                 code: "missing_viewer",
                 reason: "claim needs a non-empty viewer id".to_string(),
-                current: self.owner_of(id),
-            });
-        }
-        if viewer == PM_AUTOMATION_VIEWER {
-            return Err(OwnerReject {
-                status: 400,
-                code: "reserved_viewer",
-                reason: format!(
-                    "viewer id {PM_AUTOMATION_VIEWER:?} is reserved for PM automation and cannot claim ownership"
-                ),
                 current: self.owner_of(id),
             });
         }
@@ -252,14 +239,6 @@ impl PtySupervisor {
                 current: Some(ownership.snapshot()),
             });
         };
-        if viewer == PM_AUTOMATION_VIEWER {
-            let ownership = ownership.lock().unwrap_or_else(|p| p.into_inner());
-            return Ok(WriteLease {
-                viewer: viewer.to_string(),
-                epoch: ownership.epoch,
-                generation,
-            });
-        }
         {
             let ownership = ownership.lock().unwrap_or_else(|p| p.into_inner());
             match &ownership.owner {
@@ -437,13 +416,6 @@ impl PtySupervisor {
             .authorize_write(id, viewer)
             .map_err(GatedWriteError::Rejected)?;
         self.resize_leased(id, rows, cols, &lease)
-    }
-
-    /// Test-only: replace a writer so route tests can inspect PTY input bytes.
-    #[cfg(test)]
-    pub(crate) fn replace_writer_for_test(&self, id: &str, writer: Box<dyn Write + Send>) {
-        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        sessions.get_mut(id).expect("test session").writer = Arc::new(Mutex::new(writer));
     }
 
     pub fn send_text(&self, id: &str, text: &str) -> Result<(), String> {

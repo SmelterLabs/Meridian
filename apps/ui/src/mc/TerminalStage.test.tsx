@@ -35,7 +35,6 @@ vi.mock("react", async (importOriginal) => {
 import { TerminalStage, restartAnnounceLine, type TerminalStageHandle } from "./TerminalStage";
 import { CHAT_HARNESS_IDS, isChatHarness } from "../settings/harnessTypes";
 import { railLabel, type McSession } from "./railLabel";
-import { HOME_BASE_FOLDER } from "./homeBase";
 import { buildProjectRows } from "./projectRows";
 import { publishLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
 import {
@@ -436,28 +435,6 @@ describe("TerminalStage tiles", () => {
     expect(refusedApi.panels).toHaveLength(1);
     expect(refusedApi.panels[0].params.sessionId).toBe("kept");
     expect(errors[0]).toMatch(/left the original terminal in place/);
-  });
-
-  it("does not close a panel that disappeared while resume was resolving", async () => {
-    const { dockviewProps, stage } = renderStage();
-    const api = fakeApi();
-    (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("claude", HOME_BASE_FOLDER, "opus[1m]", { sessionId: "desk", seatRole: "desk" });
-    let release: (value: unknown) => void = () => {};
-    stageHooks.transportCall.mockImplementation((cmd: string) => {
-      if (cmd === "seats_get_resume") {
-        return new Promise((resolve) => {
-          release = resolve;
-        });
-      }
-      return Promise.resolve({});
-    });
-    const pending = stage.restartTerminal("desk");
-    api.removePanel(api.panels[0]);
-    release("");
-    await pending;
-    expect(stageHooks.transportCall.mock.calls.some((call) => call[0] === "pty_close")).toBe(false);
-    expect(api.panels).toHaveLength(0);
   });
 
   it("a close that reports the pty is already gone can still respawn", async () => {

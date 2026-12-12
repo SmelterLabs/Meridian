@@ -131,7 +131,6 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Reattach after stream disruption and distinguish a dead process from a lost connection.
 - Restart with launch choices, retry or respawn a failed tile, or close its process.
 - Reconnect to running terminals on reload. After a host restart, open new terminals explicitly.
-- Resume a saved Claude conversation on manual restart when available.
 
 ## Manage providers and usage
 

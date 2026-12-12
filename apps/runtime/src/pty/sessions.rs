@@ -33,31 +33,11 @@ pub(super) fn generation_of(session: &PtySession) -> Generation {
     }
 }
 
-/// Build the structured registered result from the stored session row, so a
-/// created response and a reuse answer with the same single source: the
-/// winning session's own values, never the losing request.
-pub(super) fn registered_result_from(id: &str, reused: bool, session: &PtySession) -> RegisteredStartResult {
-    let registered_seat = session
-        .identity
-        .registered_seat_wire()
-        .cloned()
-        .unwrap_or(RegisteredSeatWire { project_folder: String::new(), seat_id: String::new() });
-    RegisteredStartResult {
-        id: id.to_string(),
-        reused,
-        generation: crate::termhost::format_generation(session.lifecycle.generation_id),
-        registered_seat,
-        launch: session.launch.clone(),
-    }
-}
-
 #[cfg(test)]
 pub(super) fn lookup_generation(sessions: &Mutex<SessionTable>, id: &str) -> Option<Generation> {
     let table = sessions.lock().unwrap_or_else(|p| p.into_inner());
     table.get(id).map(generation_of)
 }
-
-
 
 /// Holds one admission attempt until spawn commits it or the reservation is dropped.
 pub(super) struct SessionReservation {
@@ -65,20 +45,6 @@ pub(super) struct SessionReservation {
     pub(super) generation: u64,
     pub(super) sessions: Arc<Mutex<SessionTable>>,
     pub(super) armed: bool,
-    /// The registered seat this reservation also holds, if any.
-    pub(super) seat: Option<SeatKey>,
-}
-
-/// Remove `seat`'s claim only while it still names exactly this reservation
-/// (`id` + reservation `generation`); a newer claim is left in place.
-pub(super) fn drop_seat_claim(table: &mut SessionTable, seat: &SeatKey, id: &str, generation: u64) {
-    let mine = table
-        .seat_claims
-        .get(seat)
-        .is_some_and(|claim| claim.id == id && claim.generation == generation);
-    if mine {
-        table.seat_claims.remove(seat);
-    }
 }
 
 impl SessionReservation {
@@ -89,24 +55,10 @@ impl SessionReservation {
         let mut table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         if table.reserved.get(&self.id).copied() != Some(self.generation) {
             self.armed = false;
-            if let Some(seat) = &self.seat {
-                drop_seat_claim(&mut table, seat, &self.id, self.generation);
-            }
             return Err(Box::new(session));
         }
         table.reserved.remove(&self.id);
-        let gate = Arc::clone(&session.lifecycle.gate);
         table.live.insert(self.id.clone(), session);
-        if let Some(seat) = &self.seat {
-            let mine = table.seat_claims.get_mut(seat).is_some_and(|claim| {
-                claim.id == self.id && claim.generation == self.generation && !claim.retained
-            });
-            if mine {
-                if let Some(claim) = table.seat_claims.get_mut(seat) {
-                    claim.gate = Some(gate);
-                }
-            }
-        }
         self.armed = false;
         Ok(())
     }
@@ -121,18 +73,7 @@ impl Drop for SessionReservation {
         if table.reserved.get(&self.id).copied() == Some(self.generation) {
             table.reserved.remove(&self.id);
         }
-        if let Some(seat) = self.seat.clone() {
-            drop_seat_claim(&mut table, &seat, &self.id, self.generation);
-        }
     }
-}
-
-/// One registered start's admission decision: the id and seat key are
-/// reserved together (spawn may proceed), or a live matching generation is
-/// reused untouched.
-pub(super) enum SeatAdmission {
-    Reserved(SessionReservation),
-    Reuse(Box<RegisteredStartResult>),
 }
 
 /// Atomic write: temp file + rename so a crash mid-write cannot corrupt the target.
@@ -372,8 +313,7 @@ impl PtySupervisor {
             seat_role: None,
             profile_id: None,
             account_id: None,
-            folder_key: crate::projects::comparable_folder_key("dummy"),
-            identity: SessionIdentity::Legacy,
+            terminal_kind: None,
             launch: SafeWinningLaunch {
                 harness: "dummy".to_string(),
                 folder: "dummy".to_string(),
@@ -457,8 +397,7 @@ impl PtySupervisor {
             seat_role: None,
             profile_id: None,
             account_id: None,
-            folder_key: crate::projects::comparable_folder_key("dummy"),
-            identity: SessionIdentity::Legacy,
+            terminal_kind: None,
             launch: SafeWinningLaunch {
                 harness: "dummy".to_string(),
                 folder: "dummy".to_string(),
@@ -490,28 +429,22 @@ impl PtySupervisor {
 
 
 
-    /// Live session rows without replay buffers (the rail, Bridge and PM polls).
+    /// Live session rows without replay buffers (replay reaches the UI over WebSocket).
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, String> {
-        self.list_sessions_inner(false)
-    }
-
-    /// Live session rows with each replay buffer base64-encoded (`?buffers=1`).
-    pub fn list_sessions_with_buffers(&self) -> Result<Vec<SessionInfo>, String> {
-        self.list_sessions_inner(true)
-    }
-
-    /// Rows are copied under the sessions lock; buffers are copied under their
-    /// own lock and encoded after both are released, so a listing never holds
-    /// the global sessions mutex while encoding up to 256 KiB per tile.
-    fn list_sessions_inner(&self, include_buffers: bool) -> Result<Vec<SessionInfo>, String> {
-        let live_ids: std::collections::HashSet<String> = self.tile_infos()
-            .into_iter().filter(|tile| tile.alive).map(|tile| tile.id).collect();
-        let mut rows: Vec<(SessionInfo, Option<SharedBuffer>)> = {
+        let live_ids: std::collections::HashSet<String> = self
+            .tile_infos()
+            .into_iter()
+            .filter(|tile| tile.alive)
+            .map(|tile| tile.id)
+            .collect();
+        let mut infos: Vec<SessionInfo> = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let mut rows = Vec::with_capacity(sessions.len());
             for (id, session) in sessions.iter() {
-                if !live_ids.contains(id) { continue; }
-                let info = SessionInfo {
+                if !live_ids.contains(id) {
+                    continue;
+                }
+                rows.push(SessionInfo {
                     id: id.to_string(),
                     harness: session.harness.clone(),
                     folder: session.folder.clone(),
@@ -519,26 +452,16 @@ impl PtySupervisor {
                     seat_role: session.seat_role.clone(),
                     profile_id: session.profile_id.clone(),
                     account_id: session.account_id.clone(),
-                    registered_seat: session.identity.registered_seat_info(),
-                    terminal_kind: session.identity.freeform_terminal_kind(),
+                    terminal_kind: session.terminal_kind.clone(),
                     generation: Some(crate::termhost::format_generation(
                         session.lifecycle.generation_id,
                     )),
                     launch: Some(session.launch.clone()),
-                    buffer_b64: None,
                     alive: true,
-                };
-                rows.push((info, include_buffers.then(|| Arc::clone(&session.buffer))));
+                });
             }
             rows
         };
-        for (info, buffer) in rows.iter_mut() {
-            if let Some(buffer) = buffer {
-                let bytes = buffer.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                info.buffer_b64 = Some(encode_buffer(&bytes));
-            }
-        }
-        let mut infos: Vec<SessionInfo> = rows.into_iter().map(|(info, _)| info).collect();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(infos)
     }

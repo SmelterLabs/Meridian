@@ -108,14 +108,13 @@ describe("termhost-proxy: isTermhostProxyPath", () => {
   it("matches exact prefix", () => {
     expect(isTermhostProxyPath("/projects")).toBe(true);
     expect(isTermhostProxyPath("/pty")).toBe(true);
-    expect(isTermhostProxyPath("/tiles")).toBe(true);
     expect(isTermhostProxyPath("/opencode")).toBe(true);
     expect(isTermhostProxyPath("/dialog")).toBe(true);
     expect(isTermhostProxyPath("/external-apps")).toBe(true);
   });
 
   it("rejects retired proxy prefixes", () => {
-    for (const retired of ["/kanban", "/desk", "/dashboard", "/mc", "/artifacts", "/vault", "/daemon", "/gpus"]) {
+    for (const retired of ["/kanban", "/desk", "/dashboard", "/mc", "/artifacts", "/vault", "/daemon", "/gpus", "/tiles", "/seats"]) {
       expect(isTermhostProxyPath(retired), retired).toBe(false);
       expect(isTermhostProxyPath(`${retired}/sub`), `${retired}/sub`).toBe(false);
     }
@@ -366,7 +365,7 @@ describe("termhost-proxy: auth", () => {
       cookie: "session=hijack",
     });
     const res = new FakeRes() as any;
-    await proxy(req, res, "/pty/list_tiles?projectFolder=test");
+    await proxy(req, res, "/pty/list_sessions?projectFolder=test");
     expect(res.status).toBe(200);
     expect(receivedHeaders["origin"]).toBe(`http://127.0.0.1:${upstreamPort}`);
     expect(receivedHeaders["x-meridian-client"]).toBe("cockpit");

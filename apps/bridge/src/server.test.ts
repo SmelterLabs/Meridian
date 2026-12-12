@@ -50,8 +50,6 @@ async function startFakeRuntime(): Promise<{
         const scripted = scriptedStart.shift()!;
         status = scripted.status;
         payload = JSON.stringify(scripted.body);
-      } else if (req.url?.startsWith("/seats/resume?")) {
-        payload = JSON.stringify("saved-conversation");
       } else {
         payload = JSON.stringify(req.url === "/pty/list_sessions" ? [{ id: "fixture-terminal" }] : { ok: true, echoed: req.url });
       }
@@ -225,7 +223,7 @@ describe("Bridge server", () => {
   });
 
   it("requires the bearer token on every other route", async () => {
-    for (const path of ["/profiles", "/usage", "/projects", "/pty/list_tiles", "/models/policy", "/accounts"]) {
+    for (const path of ["/profiles", "/usage", "/projects", "/pty/list_sessions", "/models/policy", "/accounts"]) {
       const res = await fetch(`${base}${path}`);
       expect(res.status, path).toBe(401);
     }
@@ -319,23 +317,11 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
   });
 
-  it("proxies only the authenticated terminal resume route, preserving the query and save body", async () => {
-    const path = "/seats/resume";
-    const query = "?folder=Example%20Project&role=desk";
-    expect((await fetch(base + path + query)).status).toBe(401);
-    const response = await fetch(base + path + query, { headers: auth });
-    expect(await response.json()).toBe("saved-conversation");
-
-    const body = JSON.stringify({ folder: "Example Project", role: "desk", resume_id: "saved-conversation" });
-    const saved = await fetch(base + path, { method: "POST", headers: auth, body });
-    expect(saved.status).toBe(200);
-    for (const other of ["/seats/open", path + "/extra"]) {
-      expect((await fetch(base + other, { method: "POST", headers: auth })).status).toBe(404);
+  it("does not proxy retired seat or tiles routes to the Runtime", async () => {
+    for (const path of ["/seats/resume", "/seats/open", "/tiles/send", "/tiles/read"]) {
+      expect((await fetch(base + path, { method: "POST", headers: auth })).status).toBe(404);
     }
-    expect(runtime.captured.filter((row) => row.path.startsWith("/seats/"))).toMatchObject([
-      { method: "GET", path: path + query },
-      { method: "POST", path, body },
-    ]);
+    expect(runtime.captured.some((row) => row.path.startsWith("/seats/") || row.path.startsWith("/tiles/"))).toBe(false);
   });
 
   it("keeps unknown project routes away from the Runtime", async () => {
@@ -345,8 +331,8 @@ describe("Bridge server", () => {
   });
 
   it("proxies runtime prefixes with the query intact and serves GET /projects itself", async () => {
-    const res = await fetch(`${base}/tiles/folder-status?folder=C%3A%5Cdev`, { headers: auth });
-    expect(await res.json()).toEqual({ ok: true, echoed: "/tiles/folder-status?folder=C%3A%5Cdev" });
+    const res = await fetch(`${base}/pty/size?id=tile-1`, { headers: auth });
+    expect(await res.json()).toEqual({ ok: true, echoed: "/pty/size?id=tile-1" });
     const projects = await fetch(`${base}/projects`, { headers: auth });
     expect(projects.status).toBe(200);
     expect(await projects.json()).toEqual([

@@ -24,7 +24,7 @@ import { tileColumns } from "./tileColumns";
 import { findPanelBySessionId } from "./panelLookup";
 import { accountLabel, type AccountOption } from "./accountChoice";
 import { getCachedLaunchRoster } from "./launchRoster";
-import { resolveHomeBaseSeatResume, resolveRestartResume, restartSpecForSession } from "./restartTile";
+import { resolveRestartResume, restartSpecForSession } from "./restartTile";
 import { refreshStageTiles } from "./refreshSeam";
 import { MIN_TILE_LAYOUT_WIDTH, type LayoutSize } from "./reflowGuard";
 import {
@@ -352,12 +352,7 @@ export function TerminalStage(props: {
       const panel = api?.getPanel(id);
       if (panel) api?.removePanel(panel);
       const currentParams = panel?.params as TermParams | undefined;
-      const resume = await resolveHomeBaseSeatResume({
-        harness: currentParams?.harness ?? harness,
-        folder: currentParams?.folder ?? folder,
-        resume: currentParams?.resume ?? opts?.resume,
-        seatRole: currentParams?.seatRole ?? opts?.seatRole,
-      }, transportInvoke);
+      const resume = currentParams?.resume ?? opts?.resume;
       addTerminal(
         currentParams?.harness ?? harness,
         currentParams?.folder ?? folder,
@@ -441,14 +436,6 @@ export function TerminalStage(props: {
       renderer: "always",
       floating: { position: { left, top }, width, height },
     });
-    // Home Base desk/router seats record their resume id.
-    if (opts?.seatRole && !opts.attach) {
-      void transport.call("seats_set_resume", {
-        folder,
-        role: opts.seatRole,
-        resumeId: sessionId,
-      }).catch(() => {});
-    }
     positions.current.set(sessionId, { left, top });
     scheduleTidy(50);
   }

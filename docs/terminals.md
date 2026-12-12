@@ -1,6 +1,6 @@
 # Terminals: architecture, lifecycle and limits
 
-A tile is a browser view of a host process. A panel, a pseudoterminal (PTY), its input owner and its manifest record can have different lifetimes. See [registered-seat compatibility](#registered-seat-compatibility) for the separate API path.
+A tile is a browser view of a host process. A panel, a pseudoterminal (PTY), its input owner and its manifest record can have different lifetimes.
 
 ## The three processes
 
@@ -41,9 +41,7 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 2. `addTerminal` ([`TerminalStage.tsx`](../apps/ui/src/mc/TerminalStage.tsx)) mints the session id (a UUID) in the browser, refuses a second panel for an id already on stage (it focuses the existing one), and adds a floating Dockview panel. The New terminal route sets `terminalKind: "freeform"`.
 3. [`mountTerminalTile.ts`](../apps/ui/src/mc/terminal/mountTerminalTile.ts) creates xterm (2,000 lines of scrollback, WebGL when available), subscribes `pty:data:<id>` and `pty:exit:<id>` **before** starting, waits up to 150 ms for a first layout to learn the grid, then calls `pty_start` with that grid (80×24 if none).
 4. The Bridge ([`features/terminal-launch.ts`](../apps/bridge/src/features/terminal-launch.ts)) refuses with 503 `cli_update_in_progress` while a CLI update runs, injects the account home for Claude and Codex ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)), writes OpenCode's provider file into its private home ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)), and forwards.
-5. The Runtime ([`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) → [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs)) decides the start's intent, reserves the id, builds the argv through the harness adapter ([`harness/`](../apps/runtime/src/harness)), filters the environment, spawns the child, commits the session, writes its manifest row, starts a reader thread and an exit watcher, and makes the requesting viewer the owner.
-
-**Start intent** is parsed from the raw body before the typed decode. At most one of `terminal_kind: "freeform"` or `registered_seat: {project_folder, seat_id}` may be present; both, null, partial or a wrong type is 400 `invalid_seat_intent`. With neither (legacy), a start whose folder is a registered worker folder is 409 `registered_seat_identity_required`, and an unreadable registry is 503. Freeform starts skip all of that: two terminals may share a folder.
+5. The Runtime ([`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) → [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs)) reserves the id, builds the argv through the harness adapter ([`harness/`](../apps/runtime/src/harness)), filters the environment, spawns the child, commits the session, writes its manifest row, starts a reader thread and an exit watcher, and makes the requesting viewer the owner. Two terminals may share a folder.
 
 **Launch arguments** come from one function, `spawn_command`: base program, Fast-lane args, model, effort, permission, resume, then id-dependent args (Claude and Grok get `--session-id <tile id>`). A Claude kickoff up to 25,000 characters is appended to argv; a longer one is logged and dropped, and the caller must deliver it.
 
@@ -68,10 +66,9 @@ Frames go out through one tokio broadcast channel of 1,024 frames ([`termhost/fr
 
 One viewer per PTY may write and resize ([`pty/input.rs`](../apps/runtime/src/pty/input.rs)). A viewer id is minted per browser document and is never persisted ([`viewerOwnership.ts`](../apps/ui/src/mc/viewerOwnership.ts)), so a reload is a new viewer.
 
-- `POST /pty/claim {id, viewer, version: 1, takeover}`: the first claim on a free seat wins, a repeat by the holder is a no-op, anyone else gets 409 `owner_conflict` unless `takeover` is set. Every change bumps `epoch` and broadcasts a `pty:owner` event.
-- Every write and resize carries `viewer` and `viewer_version: 1` (the transport stamps them, [`transport/http.ts`](../apps/ui/src/transport/http.ts)). A write without a viewer is 409 `viewer_required`; an unnegotiated version is 409 `viewer_version_required` or 400 `version_mismatch`. The first identified writer on a free seat becomes its owner.
-- Each write is fenced: the lease (viewer, epoch, PTY generation) is re-checked under the writer lock immediately before the bytes go out, so a takeover mid-sequence stops the rest of a multi-write submit, and a write aimed at a restarted PTY is 409 `stale_session_generation`.
-- The reserved viewer `pm-automation` may write without owning and never changes ownership. Every local caller shares the daemon token, so this is cooperation, not security.
+- `POST /pty/claim {id, viewer, version: 1, takeover}`: the first claim on an unowned terminal wins, a repeat by the holder is a no-op, anyone else gets 409 `owner_conflict` unless `takeover` is set. Every change bumps `epoch` and broadcasts a `pty:owner` event.
+- Every write and resize carries `viewer` and `viewer_version: 1` (the transport stamps them, [`transport/http.ts`](../apps/ui/src/transport/http.ts)). A write without a viewer is 409 `viewer_required`; an unnegotiated version is 409 `viewer_version_required` or 400 `version_mismatch`. The first identified writer on an unowned terminal becomes its owner.
+- Each write is fenced: the lease (viewer, epoch, PTY generation) is re-checked under the writer lock immediately before the bytes go out, so a write aimed at a restarted PTY is 409 `stale_session_generation`.
 - An ownership change waits at most 2 s for a write in progress, then answers 409 `write_in_progress`.
 
 The tile ([`TerminalTile.tsx`](../apps/ui/src/mc/TerminalTile.tsx), [`terminal/terminalConnection.ts`](../apps/ui/src/mc/terminal/terminalConnection.ts)) only becomes owner on a confirmed claim. A conflict makes it an observer (read-only, adopts the owner's grid, never pushes a size); any other failure makes it *blocked* with the reason shown. Ownership state is applied in epoch order, so a late snapshot never overwrites a newer one. On `pagehide` and unmount the owner releases its seat (`keepalive` fetch).
@@ -85,9 +82,8 @@ The tile ([`TerminalTile.tsx`](../apps/ui/src/mc/TerminalTile.tsx), [`terminal/t
 | Outcome | Status | Code | What it means |
 |---|---|---|---|
 | Child gone | 200 | — | Id released, manifest row pruned, generation sealed without an `exit` frame |
-| Child still running | 500 | `close_failed` | Session stays tracked and live, id stays taken, a registered seat stays unavailable; retry |
+| Child still running | 500 | `close_failed` | Session stays tracked and live, id stays taken; retry |
 | Deadline passed | 503 | `close_in_progress` | Teardown continues; a retry joins it |
-| A registered start for the id is still spawning | 409 | `close_in_progress` | Nothing touched; retry |
 | Teardown thread could not start | 503 | `close_unavailable` | Nothing touched |
 | Id unknown | 200 | — | Already closed |
 
@@ -113,7 +109,6 @@ The cockpit closes a tile only after a successful close ([`terminalClose.ts`](..
 
 ## Non-obvious features
 
-- **Submit timing** ([`fleet_bus/mod.rs`](../apps/runtime/src/fleet_bus/mod.rs), automation only). `POST /pty/send_submit` on an idle tile writes the text, `ESC`, waits 450 ms, `\r`, waits 600 ms, `\r`; 3 s later it sends one more `\r` if the tile produced no output. A tile that produced output in the last 2 s counts as busy and gets text, 400 ms, one `\r`, with no `ESC`, because `ESC` cancels a running turn.
 - **Claude cost picker.** A Claude start with a non-empty `resume` watches the buffer for up to 60 s and answers the "Resuming this conversation will cost … Answer (1-3):" prompt with `1`.
 - **Resume flags.** Claude: `latest` → `--continue --fork-session`; an id → `--resume <id> --fork-session`.
 - **Codex `-900k` models** are a Meridian suffix: the provider model is passed without it, plus `-c model_context_window=872000`.
@@ -122,18 +117,7 @@ The cockpit closes a tile only after a successful close ([`terminalClose.ts`](..
 - **Copy and paste.** Selecting text copies it. `Ctrl+C` copies when there is a selection and interrupts otherwise. `Ctrl+V` lets the browser paste text; an image on the clipboard is sent to the CLI as `Alt+V`. Right-click copies a selection or pastes.
 - **Search and export.** `Ctrl+Shift+F` opens the tile's search bar; the scan runs in chunks between frames and restarts when output or the grid changes. **Export** downloads the scrollback as `terminal-<id>-L<from>-<to>.txt`.
 - **Current launch choices.** [The roster](../apps/ui/src/mc/launchRoster.ts) retains known account data across failed reads, distinguishes a successful empty result and notifies subscribers. A live tile title can update after account discovery without replacing the process.
-- **Manual restart.** [Restart](../apps/ui/src/mc/restartTile.ts) normally preserves an explicit freeform model and effort. A missing model can fall back to current policy. The Bridge proxies authenticated GET and POST on the exact `/seats/resume` path for saved Claude conversations. A tile title is not a transcript backup.
-
-## Registered-seat compatibility
-
-The cockpit creates freeform terminals and can reattach to existing live sessions. The following compatibility paths are confined to the Runtime and its existing clients.
-
-| Path | Where | State |
-|---|---|---|
-| Registered-seat admission: seat claims, `registered_seat` intent, `reused` starts, `seat_start_in_progress`/`seat_closing`/`seat_legacy_conflict`, the read-only registry reader | [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs), [`pty/types.rs`](../apps/runtime/src/pty/types.rs), [`projects/mod.rs`](../apps/runtime/src/projects/mod.rs) | Registered starts from compatible API callers |
-| Legacy starts at a registered folder refused (409) | [`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) | Every legacy `/pty/start` reads `projects.json` |
-| Live session adoption | [TerminalStage](../apps/ui/src/mc/TerminalStage.tsx) | For an existing session, not a worker launch control |
-| PM automation: `pm-automation` writes, `/pty/send_submit`, `/pty/read_tail`, `/pty/list_tiles` | No caller in this repository | Script callers only |
+- **Manual restart.** [Restart](../apps/ui/src/mc/restartTile.ts) preserves the tile's launch parameters (model, effort, resume). A missing model falls back to current policy. A tile title is not a transcript backup.
 
 The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only routes such as `/daemon/shutdown` are not exposed by the usual Bridge proxy prefixes.
 
@@ -154,14 +138,11 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Exit drain | 400 ms | `EXIT_DRAIN_GRACE` |
 | Exited sessions kept | 16 | `MAX_RETAINED_EXITED_SESSIONS` |
 | Manifest row after a natural exit | 60 s | `EXIT_RECORD_GRACE` |
-| Concurrent registered start wait | 2 s, then 409 `seat_start_in_progress` | `SEAT_PENDING_WAIT` |
 | Ownership change behind a write | 2 s, then 409 `write_in_progress` | `OWNERSHIP_CHANGE_LOCK_TIMEOUT` |
 | Claude kickoff in argv | 25,000 characters | `spawn_session` |
 | Held terminal replies | 16, 15 s each | [`heldTerminalReplies.ts`](../apps/ui/src/mc/heldTerminalReplies.ts) |
 | Remembered task places | 200 folders per browser | [`terminalPlaces.ts`](../apps/ui/src/mc/terminalPlaces.ts) |
 | Cockpit reconnect | 1 s → 30 s, reset after 5 s open | `WsHub` |
-
-`GET /tiles/read?render=screen` replays the whole ring through a vt100 parser with 10,000 lines of history and walks the scrollback row by row. This is an on-demand diagnostic, not the normal browser rendering path.
 
 ## Tests
 
@@ -170,12 +151,11 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Area | Source |
 |---|---|
 | Subscriptions, replay, gaps, resync, acks, truncation, body limits, health, single instance | [`termhost/tests.rs`](../apps/runtime/src/termhost/tests.rs) |
-| Routes, auth, ownership over HTTP, submit fencing, start intent and seat admission | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
+| Routes, auth, ownership over HTTP, freeform start | [`fleet_bus/tests.rs`](../apps/runtime/src/fleet_bus/tests.rs) |
 | Spawn, argv, env policy, reservations, factory faults | [`pty/tests/spawn.rs`](../apps/runtime/src/pty/tests/spawn.rs) |
 | Close outcomes, retries, manifest pruning | [`pty/tests/close.rs`](../apps/runtime/src/pty/tests/close.rs) |
 | Reader, drain, sealing | [`pty/tests/reader.rs`](../apps/runtime/src/pty/tests/reader.rs) |
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
-| Registry reader | [`projects/tests.rs`](../apps/runtime/src/projects/tests.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
 
 Not covered by a Rust test: the `serve_ws` loop itself (its grace, legacy and `sub` branches are tested through helper functions and one copied condition), `run_blocking`, and the real `taskkill` path. [`apps/runtime/tests/smoke.py`](../apps/runtime/tests/smoke.py) predates bearer auth and the removed registry routes and does not pass against this Runtime; the gate does not run it.
