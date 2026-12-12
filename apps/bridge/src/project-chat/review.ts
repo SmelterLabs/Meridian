@@ -823,7 +823,7 @@ function normalizeFinding(raw: unknown): TaskReviewFinding | null {
 
 /**
  * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present.
- * Returns `null` when no valid block is found (used by follow-up replies to detect verdict revisions).
+ * Returns `null` when no valid block is found.
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
   const pattern = /```meridian-review[ \t]*\r?\n([\s\S]*?)```/gi;
@@ -1427,7 +1427,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
     opts.userText.trim(),
     "",
     "Answer the user's question directly and concisely (inspecting files/diff read-only as needed).",
-    "If this discussion changes your verdict, summary, or findings list, end your reply with an updated fenced `meridian-review` JSON block using the same schema; otherwise omit the block.",
+    "This is a question only. Do not run a new review, revise the recorded decision, or emit a meridian-review block.",
   );
 
   return sections.join("\n");
@@ -1622,6 +1622,7 @@ export interface TaskReviewRunnerDeps {
   readonly onIdle?: (() => void) | undefined;
   /** Called before a review or follow-up touches the worktree (e.g. waits for any in-flight build-cache prune). */
   readonly beforeStart?: ((projectKey: string, sessionId: string) => Promise<void>) | undefined;
+  readonly onFollowUpMessages?: (project: string, session: string, messages: ProjectChatMessage[]) => Promise<void>;
   /** Called when a review or follow-up finishes so idle build-cache pruning can be scheduled. */
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
   /** Optional hard timeout per review / follow-up run in ms (defaults to `DEFAULT_REVIEW_TIMEOUT_MS`). */
@@ -1676,6 +1677,11 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
       screenshots: Array.isArray(run.screenshots) ? run.screenshots : [],
       messages: Array.isArray(run.messages) ? run.messages : [],
     };
+    if (normalized.followUpRunning) {
+      recovered = true;
+      delete normalized.followUpRunning;
+      normalized.error = "Follow-up interrupted by Bridge restart.";
+    }
     if (normalized.status === "running") {
       recovered = true;
       if (normalized.verdict !== null) {
@@ -2222,13 +2228,8 @@ export class TaskReviewRunner {
     let latest: CachedReviewSummary | null = null;
     const active = this.active.get(key);
     if (active) {
-      const cachedHist = this.getCachedHistory(key);
-      const merged = cachedHist
-        ? (cachedHist.some((e) => e.id === active.run.id)
-          ? cachedHist.map((e) => (e.id === active.run.id ? active.run : e))
-          : [active.run, ...cachedHist].slice(0, MAX_HISTORY_PER_TASK))
-        : [active.run];
-      latest = summarizeLatestRun(merged);
+      // A question can target an older round, even after its history was evicted.
+      latest = summarizeLatestRun(this.historyFor(key));
     } else {
       const cachedHist = this.getCachedHistory(key);
       if (cachedHist) {
@@ -2272,6 +2273,7 @@ export class TaskReviewRunner {
       commitSha: latest.commitSha,
       model: latest.model,
       status: latest.status,
+      ...(active?.run.followUpRunning ? { followUpRunning: true } : {}),
       verdict: latest.verdict,
       findingCount: latest.blockerCount + latest.warningCount,
       blockerCount: latest.blockerCount,
@@ -2295,7 +2297,7 @@ export class TaskReviewRunner {
     const history = this.historyFor(key);
     const target = reviewId ? history.find((run) => run.id === reviewId) : history[0];
     if (!target) throw new ProjectChatError(404, "Review run not found.");
-    if (target.status === "running") {
+    if (target.status === "running" || target.followUpRunning) {
       throw new ProjectChatError(409, "Cannot mark a running review as sent back.");
     }
     const gitState = await this.readGitState(task);
@@ -2692,44 +2694,50 @@ export class TaskReviewRunner {
     sessionId: string,
     opts: { reviewId: string; text: string },
   ): Promise<{ ok: true; reviewId: string }> {
-    if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
-    const task = this.deps.getTask(projectKey, sessionId);
-    if (!task) throw new ProjectChatError(404, "Unknown task session.");
-    if (isTaskMerged(task)) {
-      throw new ProjectChatError(
-        409,
-        task.landed
-          ? "Cannot send follow-up to a merged task whose worktree has been removed."
-          : "Cannot send follow-up to a task whose pull request has already merged.",
-      );
-    }
-    if (task.running) throw new ProjectChatError(409, "Cannot send a review follow-up while the task is actively running.");
     const key = taskKey(projectKey, sessionId);
-    if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
-    for (const postKey of this.postingPr) {
-      if (postKey.startsWith(`${key}\u0000`)) {
-        throw new ProjectChatError(409, "Cannot send a follow-up while posting a review to a pull request.");
-      }
-    }
-
     const text = opts.text.trim();
     if (!text) throw new ProjectChatError(400, "Follow-up text cannot be empty.");
 
-    const existing = this.historyFor(key).find((entry) => entry.id === opts.reviewId);
-    if (!existing) throw new ProjectChatError(404, "Unknown review run.");
-    if (existing.status !== "completed") {
-      throw new ProjectChatError(409, "Follow-up steering is only available on completed reviews.");
-    }
-    const parsedModel = parseProviderModel(existing.model);
-    if (!parsedModel) throw new ProjectChatError(409, "Reviewer model is no longer valid.");
-
-    await this.deps.beforeStart?.(projectKey, sessionId);
-    if (this.active.has(key)) {
-      if (!this.disposed && this.deps.onReviewFinished) {
-        try { this.deps.onReviewFinished(projectKey, sessionId); } catch { /* ignore */ }
+    const checkAvailable = () => {
+      if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
+      const task = this.deps.getTask(projectKey, sessionId);
+      if (!task) throw new ProjectChatError(404, "Unknown task session.");
+      if (isTaskMerged(task)) {
+        throw new ProjectChatError(
+          409,
+          task.landed
+            ? "Cannot send follow-up to a merged task whose worktree has been removed."
+            : "Cannot send follow-up to a task whose pull request has already merged.",
+        );
       }
-      throw new ProjectChatError(409, "A review is already running for this task.");
+      if (task.running) throw new ProjectChatError(409, "Cannot send a review follow-up while the task is actively running.");
+      if (this.active.has(key)) throw new ProjectChatError(409, "A review is already running for this task.");
+      for (const postKey of this.postingPr) {
+        if (postKey.startsWith(`${key}\u0000`)) {
+          throw new ProjectChatError(409, "Cannot send a follow-up while posting a review to a pull request.");
+        }
+      }
+
+      const existing = this.historyFor(key).find((entry) => entry.id === opts.reviewId);
+      if (!existing) throw new ProjectChatError(404, "Unknown review run.");
+      if (existing.status !== "completed") {
+        throw new ProjectChatError(409, "Follow-up steering is only available on completed reviews.");
+      }
+      const parsedModel = parseProviderModel(existing.model);
+      if (!parsedModel) throw new ProjectChatError(409, "Reviewer model is no longer valid.");
+      return { task, existing, parsedModel };
+    };
+    checkAvailable();
+    await this.deps.beforeStart?.(projectKey, sessionId);
+    // A coding turn, PR post or second question can win the race while pruning finishes.
+    let available;
+    try {
+      available = checkAvailable();
+    } catch (error) {
+      if (!this.disposed) this.deps.onReviewFinished?.(projectKey, sessionId);
+      throw error;
     }
+    const { task, existing, parsedModel } = available;
 
     const userMessage: ProjectChatMessage = {
       id: randomUUID(),
@@ -2739,7 +2747,7 @@ export class TaskReviewRunner {
     const run: TaskReviewRun = {
       ...existing,
       revision: (existing.revision ?? 0) + 1,
-      status: "running",
+      followUpRunning: true,
       error: null,
       messages: [...existing.messages, userMessage].slice(-MAX_MESSAGES),
     };
@@ -2757,12 +2765,10 @@ export class TaskReviewRunner {
     };
     this.active.set(key, activeReview);
     this.persistRun(key, run);
-    this.publish(key, { type: "status", reviewId: run.id, status: "running", run });
+    this.publish(key, { type: "status", reviewId: run.id, status: run.status, run });
 
-    const diffBase = (await resolveReviewDiffBase(task, this.deps.git ?? runGit)) ?? task.base ?? "HEAD";
     activeReview.done = this.executeFollowUp(key, activeReview, {
-      task,
-      baseRef: diffBase,
+      task, projectKey, sessionId, userMessage,
       provider: parsedModel.provider,
       modelId: parsedModel.modelId,
       userText: text,
@@ -2831,7 +2837,7 @@ export class TaskReviewRunner {
     const { run } = active;
     return {
       onMessageDelta: (replyKey, chunk, mode) => {
-        if (run.status !== "running") return;
+        if (this.active.get(key) !== active) return;
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
         if (!reply) {
@@ -2864,7 +2870,7 @@ export class TaskReviewRunner {
         }
       },
       onToolCall: (toolId, title, status, text, toolOpts) => {
-        if (run.status !== "running") return;
+        if (this.active.get(key) !== active) return;
         const existing = active.tools.get(toolId);
         if (existing) {
           if (title) existing.title = title;
@@ -3128,24 +3134,38 @@ export class TaskReviewRunner {
     active: ActiveReview,
     ctx: {
       task: TaskReviewInfo;
-      baseRef: string;
+      projectKey: string;
+      sessionId: string;
+      userMessage: ProjectChatMessage;
       provider: ChatProvider;
       modelId: string;
       userText: string;
     },
   ): Promise<void> {
     const { run } = active;
-    run.dirtyWarning = null;
+    const pendingId = randomUUID();
+    const record = async (messages: ProjectChatMessage[]) => {
+      try {
+        await this.deps.onFollowUpMessages?.(ctx.projectKey, ctx.sessionId, messages);
+      } catch {
+        this.deps.log?.("[review] could not copy reviewer messages to the task transcript");
+      }
+    };
+    await record([
+      { ...ctx.userMessage, role: "notice", status: "reviewer-question" },
+      { id: pendingId, role: "notice", status: "reviewer-pending", model: run.model, text: "Answering…" },
+    ]);
     const messageCountBeforeTurn = run.messages.length;
     const git = this.deps.git ?? runGit;
-    const [headRes, initialDirty, beforeRefs] = await Promise.all([
+    const [diffBase, headRes, initialDirty, beforeRefs] = await Promise.all([
+      resolveReviewDiffBase(ctx.task, git),
       git(["rev-parse", "HEAD"], ctx.task.folder).catch(() => null),
       readPorcelainLines(ctx.task.folder, git),
       readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
     ]);
     const staleHeadSha = headRes && headRes.code === 0 ? headRes.stdout.trim() || null : null;
     const beforeDirty = initialDirty ? new Set(initialDirty) : null;
-    let revised: ParsedReviewVerdict | null = null;
+    let interrupted = false;
 
     const closeActiveDriver = async (bounded = false): Promise<void> => {
       await this.closeActiveReviewDrivers(active, bounded);
@@ -3177,7 +3197,7 @@ export class TaskReviewRunner {
 
       const prompt = buildReviewFollowUpPrompt({
         run,
-        baseRef: ctx.baseRef,
+        baseRef: diffBase ?? ctx.task.base ?? "HEAD",
         branch: ctx.task.branch,
         title: ctx.task.title,
         userText: ctx.userText,
@@ -3212,14 +3232,8 @@ export class TaskReviewRunner {
         outcome = await runAttempt(undefined);
       }
 
-      if (!active.canceling && !active.timedOut && !this.disposed && outcome !== "interrupted") {
-        const newMessages = run.messages.slice(messageCountBeforeTurn);
-        const finalAssistantText = [...newMessages]
-          .reverse()
-          .find((m) => m.role === "assistant" && m.text.trim())
-          ?.text ?? "";
-        revised = extractReviewVerdictBlock(finalAssistantText);
-      }
+      interrupted = outcome === "interrupted";
+      if (outcome === "cut-short") run.error = "The reviewer stopped before finishing the answer.";
     } catch (error) {
       if ((!active.canceling && !this.disposed) || active.timedOut) {
         const msg = error instanceof ChatBackendError && error.said
@@ -3244,34 +3258,24 @@ export class TaskReviewRunner {
             run.error = run.dirtyWarning;
             this.publish(key, { type: "error", reviewId: run.id, message: run.error });
           }
-          revised = null;
         }
       }
-      if (revised) {
-        // The handoff covered only the findings that were actually sent.
-        if (run.verdict !== revised.verdict || JSON.stringify(run.findings) !== JSON.stringify(revised.findings)
-          || (!run.findings.length && run.summary !== revised.summary)) {
-          delete run.sentBackAt;
-          delete run.sentBackCommit;
-          delete run.sentBackMessageId;
-        }
-        run.verdict = revised.verdict;
-        run.summary = revised.summary;
-        run.findings = revised.findings;
-        if (revised.riskLevel !== undefined) run.riskLevel = revised.riskLevel;
-        // A revised verdict carries its own suggestion, or none: the earlier one no longer applies.
-        if (revised.recommendation !== undefined) run.recommendation = revised.recommendation;
-        else delete run.recommendation;
-        if (revised.changeGroups !== undefined) run.changeGroups = revised.changeGroups;
-        if (revised.uiVerified !== undefined) run.uiVerified = revised.uiVerified;
-        if (revised.uiChecks !== undefined) run.uiChecks = revised.uiChecks;
-        // Allow re-posting to the PR if the verdict/findings were revised after a prior post.
-        run.postedAt = null;
-        run.postedUrl = null;
+      // Never apply a verdict block from a discussion, even if the reviewer emits one.
+      const answers = run.messages.slice(messageCountBeforeTurn)
+        .filter((message) => message.role === "assistant" && message.text.trim());
+      if (!run.error && (interrupted || active.canceling || this.disposed)) run.error = "Question canceled.";
+      if (!run.error && !answers.length) run.error = "The reviewer returned no answer.";
+      // A canceled or failed attempt may contain only preliminary progress. The Review panel
+      // retains its partial stream, but it must not look like a finished answer in the chat.
+      if (run.error) {
+        await record([{ id: pendingId, role: "notice", model: run.model, status: "reviewer-error", text: run.error }]);
+      } else {
+        await record(answers.map((answer, index) => ({
+          ...answer, id: index === 0 ? pendingId : answer.id, role: "notice", status: "reviewer-answer",
+        })));
       }
-      run.status = "completed";
+      delete run.followUpRunning;
       run.revision = (run.revision ?? 0) + 1;
-      run.finishedAt = new Date().toISOString();
       this.active.delete(key);
       this.persistRun(key, run);
       this.publish(key, { type: "status", reviewId: run.id, status: run.status, run });

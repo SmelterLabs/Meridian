@@ -289,8 +289,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const showRecommendationAtRailTop = Boolean(recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
-    if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" ||
-      (task?.latestReview?.status === "running" && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
+    if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
+      ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
         title: "Review is still running",
         detail: "A review is currently in progress for this task. Continuing now will merge before the reviewer finishes. Do you want to continue?",

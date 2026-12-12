@@ -29,6 +29,8 @@ export interface ProjectChatMessage {
   role: "user" | "assistant" | "tool" | "notice";
   text: string;
   title?: string;
+  /** Reviewer notices use reviewer-question, reviewer-pending, reviewer-answer or reviewer-error.
+   * They belong to this transcript but are never coding requests or author replies. */
   status?: string;
   /** Model id (`<provider>:<modelId>`) that produced an assistant message or was switched to in a model-switch notice. */
   model?: string;

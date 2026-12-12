@@ -24,6 +24,7 @@ export function createReviewFeature(
     spawnCli: options.projectChatSpawn,
     log,
     onIdle,
+    onFollowUpMessages: (project, session, messages) => chat.recordReviewerMessages(project, session, messages),
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
   });

@@ -385,7 +385,10 @@ export const MessageRow = memo(function MessageRow({
   openImage: (image: ShownImage) => void;
   onResume?: (() => void) | undefined;
 }) {
-  const { role, text, images, files, status } = message;
+  const { text, images, files, status } = message;
+  const reviewer = message.role === "notice" && status?.startsWith("reviewer-");
+  const role = reviewer && status === "reviewer-question" ? "user"
+    : reviewer && status === "reviewer-answer" ? "assistant" : message.role;
   const [reveal, setReveal] = useState<{ stream: Streaming; length: number; target: number; minimumStep: number }>();
   const previous = reveal?.stream === streaming ? reveal : undefined;
   const length = streaming && !reducedMotion
@@ -422,6 +425,15 @@ export const MessageRow = memo(function MessageRow({
   ), [role, visibleText]);
 
   if (role === "notice") {
+    if (reviewer) {
+      const pending = status === "reviewer-pending";
+      return (
+        <p className="project-chat-record" role="status" data-status={pending ? "pending" : "failed"}>
+          {pending && <span className="project-chat-task-spinner" aria-hidden="true" />}
+          <strong>Reviewer</strong> · {text}
+        </p>
+      );
+    }
     if (status === "model") {
       const displayText = message.model && /^Switched to /i.test(text)
         ? `Switched to ${formatProviderModelLabel(message.model, { preferredLabel: text.replace(/^Switched to /i, "") })}`
@@ -462,6 +474,7 @@ export const MessageRow = memo(function MessageRow({
   if (role === "user") {
     return (
       <article className="project-chat-message" data-role="user">
+        {reviewer && <strong>To reviewer</strong>}
         <UserAttachments images={images} files={files} openImage={openImage} />
         {text && <div className="project-chat-plain">{text}</div>}
         {status === "refused" && (
@@ -473,9 +486,9 @@ export const MessageRow = memo(function MessageRow({
 
   return (
     <article className="project-chat-message" data-role="assistant" data-streaming={streaming ? "true" : undefined}>
-      {(showProvider || streaming) && (
+      {(reviewer || showProvider || streaming) && (
         <div className="project-chat-assistant-head">
-          <h4>{provider}</h4>
+          <h4>{reviewer ? "Reviewer" : provider}</h4>
           {!streaming && text && <CopyButton text={text} label="Copy message" />}
         </div>
       )}

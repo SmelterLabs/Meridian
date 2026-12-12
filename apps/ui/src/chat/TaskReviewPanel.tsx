@@ -128,6 +128,7 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
     commitSha: latest.commitSha,
     model: latest.model,
     status: latest.status,
+    ...(snapshot.history.some((run) => run.followUpRunning) ? { followUpRunning: true } : {}),
     verdict: latest.verdict,
     findingCount: counts.actionableCount,
     blockerCount: counts.blockerCount,
@@ -1002,7 +1003,7 @@ export function TaskReviewPanel({
         setLoadError(null);
         setStreamError(null);
       }
-      if (event.type === "status" && event.status === "running") {
+      if (event.type === "status" && (event.status === "running" || event.run?.followUpRunning)) {
         if (!event.run || !latestRunRef.current || !olderReview(event.run, latestRunRef.current)) setSelectedRunId(event.reviewId);
         setStreamError(null);
         setActionError(null);
@@ -1056,9 +1057,9 @@ export function TaskReviewPanel({
   const latestRun = snapshot?.latest ?? history[0] ?? null;
   latestRunRef.current = latestRun;
   const selectedRun = (selectedRunId ? history.find((run) => run.id === selectedRunId) : null) ?? latestRun;
-  const isRunning = history.some((run) => run.status === "running");
+  const isRunning = history.some((run) => run.status === "running" || run.followUpRunning);
   const isViewingLatest = Boolean(selectedRun && latestRun && selectedRun.id === latestRun.id);
-  const isFollowUpRunning = Boolean(selectedRun && selectedRun.status === "running" && selectedRun.verdict !== null);
+  const isFollowUpRunning = Boolean(selectedRun?.followUpRunning);
 
   // The stream owns live review data. A session poll can announce a missed run, follow-up
   // or send-back, but its compact summary cannot replace the full round and its evidence.
@@ -1066,6 +1067,7 @@ export function TaskReviewPanel({
   const pollAhead = Boolean(polled && (!latestSummary || (!olderReview(polled, latestSummary) && (
     polled.id !== latestSummary.id || polled.revision !== latestSummary.revision ||
     polled.status !== latestSummary.status || polled.finishedAt !== latestSummary.finishedAt ||
+    Boolean(polled.followUpRunning) !== Boolean(latestSummary.followUpRunning) ||
     (polled.sentBackAt ?? null) !== (latestSummary.sentBackAt ?? null) || polled.verdict !== latestSummary.verdict ||
     polled.findingCount !== latestSummary.findingCount ||
     (polled.recommendation && !latestSummary.stale && !polled.stale && !polled.sentBackAt &&
@@ -1353,7 +1355,7 @@ export function TaskReviewPanel({
   const canSendRunFindings = useCallback(
     (run: TaskReviewRun | null): boolean => Boolean(
       run &&
-      run.status === "completed" &&
+      run.status === "completed" && !run.followUpRunning &&
       (countActionableFindings(run.findings).actionableCount > 0 || run.verdict === "changes_requested") &&
       !isMerged &&
       onSendFindings,
@@ -1751,7 +1753,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Live running stream (fresh review only; follow-ups stream below the verdict card) */}
-      {selectedRun && selectedRun.status === "running" && !isFollowUpRunning && (
+      {selectedRun && selectedRun.status === "running" && (
         <section className="task-review-live" data-testid="review-live-stream" aria-label="Live review activity">
           <div className="task-review-live-head" role="status">
             <span className="project-chat-task-spinner" aria-hidden="true" />
@@ -1786,7 +1788,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Completed / failed / canceled (or in-flight follow-up) verdict & findings card (collapsed & dimmed when superseded) */}
-      {selectedRun && (selectedRun.status !== "running" || isFollowUpRunning) && (() => {
+      {selectedRun && selectedRun.status !== "running" && (() => {
         const verdictCard = (
           <section
             className={`task-review-verdict-card${isSupersededRun ? " is-superseded" : ""}`}
@@ -1798,11 +1800,11 @@ export function TaskReviewPanel({
               <div className="task-review-verdict-pills">
                 <span
                   className="task-review-verdict-pill"
-                  data-verdict={(selectedRun.status === "completed" || isFollowUpRunning) ? (selectedRun.verdict ?? "comment") : selectedRun.status}
+                  data-verdict={selectedRun.status === "completed" ? (selectedRun.verdict ?? "comment") : selectedRun.status}
                   data-tone={selectedVerdictTone}
                   data-testid="review-verdict-pill"
                 >
-                  {(selectedRun.status === "completed" || isFollowUpRunning)
+                  {selectedRun.status === "completed"
                     ? verdictLabel(selectedRun.verdict)
                     : selectedRun.status === "failed"
                       ? "Failed"
@@ -2166,7 +2168,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Visible follow-up thread + composer directly below the verdict card */}
-      {selectedRun && selectedRun.status === "completed" && followUpItems.length > 0 && (
+      {selectedRun && selectedRun.status === "completed" && !isFollowUpRunning && followUpItems.length > 0 && (
         <section className="task-review-followup-thread" data-testid="review-followup-thread" aria-label="Review follow-up">
           <h5 className="task-review-subheading">Follow-up</h5>
           <div className="task-review-feed">
@@ -2229,7 +2231,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Collapsible full transcript for completed / finished runs */}
-      {selectedRun && selectedRun.status !== "running" && selectedRun.messages.length > 0 && (
+      {selectedRun && selectedRun.status !== "running" && !isFollowUpRunning && selectedRun.messages.length > 0 && (
         <section className="task-review-transcript" data-testid="review-transcript-section">
           <button
             type="button"
