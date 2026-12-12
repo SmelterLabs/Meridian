@@ -1727,8 +1727,15 @@ export class ProjectChat {
         if (conversation) {
           const key = storeKey(project.key, project.session);
           if (opts.handoff) {
-            const prompt = conversation.messages.find((message) => message.id === turn.id);
-            if (prompt) prompt.status = terminal === "finished" && !cutShort && !turn.interrupting ? "completed" : "interrupted";
+            const index = conversation.messages.findIndex((message) => message.id === turn.id);
+            const prompt = conversation.messages[index];
+            if (prompt) {
+              // The turn still owns the chat. Any user text after its prompt is a steer,
+              // which cannot be distinguished from a separate turn once we release it.
+              const steered = conversation.messages.slice(index + 1).some((message) => message.role === "user");
+              const finished = terminal === "finished" && !cutShort && !turn.interrupting;
+              prompt.status = steered ? "steered" : finished ? "completed" : "interrupted";
+            }
           }
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
           // before a failure, outlive a restart, and a chat reopened meanwhile starts from this turn.

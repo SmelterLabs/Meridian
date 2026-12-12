@@ -590,7 +590,8 @@ it("acknowledges the actual findings prompt and carries only its finished answer
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);
   await runGit(["config", "user.email", "t@t"], alpha);
-  const answers = ["Added an input guard.", "Fixed the retry limit."];
+  const progress = "Checking the guard.";
+  const answers = ["Added an input guard.", "Fixed the retry limit.", progress];
   let release!: () => void;
   syntheticSpawn = (req) => fakeChild(({ type, id, method }, emit) => {
     if (type === "user") {
@@ -601,6 +602,14 @@ it("acknowledges the actual findings prompt and carries only its finished answer
       emit({ type: "assistant", message: { id: "result", content: [{ type: "text", text }] } });
       emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "reviewer" });
     } else if (method === "session/prompt") {
+      if (!answers.length) {
+        // An ordinary steer arrives before the last findings prompt has finished.
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Both changes are done." },
+        } } });
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
       const answer = answers.shift()!;
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
         sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer },
@@ -639,13 +648,19 @@ it("acknowledges the actual findings prompt and carries only its finished answer
     expect(ids.has(prompt.id)).toBe(false);
     ids.add(prompt.id);
     await chat.until("message", (e) => e.message.role === "assistant");
+    const steered = answer === progress;
+    if (steered) {
+      expect((await post("send", { session, text: "Also check retries.", attachments: [] })).status).toBe(200);
+      await chat.until("message", (e) => e.message.role === "user" && e.message.text === "Also check retries.");
+    }
     release();
     await chat.until("turn", (e) => e.state === "finished");
-    expect((await snapshot()).repliedAfterSendBack).toBe(true);
+    expect((await snapshot()).repliedAfterSendBack).toBe(!steered);
     const messages = await readTranscript(root, "alpha\u0000" + session) as ProjectChatMessage[];
-    expect(messages.find((m) => m.id === prompt.id)).toMatchObject({ reviewId: run.id, status: "completed" });
+    expect(messages.find((m) => m.id === prompt.id)).toMatchObject({ reviewId: run.id, status: steered ? "steered" : "completed" });
     run = await review();
-    expect(run.coderReply).toBe(answer);
+    expect(run.coderReply).toBe(steered ? undefined : answer);
+    expect(run.coderReplyStatus).toBe(steered ? "unavailable" : "answered");
     expect((await post("send", body)).status).toBe(409);
     expect((await snapshot()).latest?.sentBackAt).toBeUndefined();
   }

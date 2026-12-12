@@ -1635,7 +1635,7 @@ function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined, hi
           (i > position ? p.index > index : p.index < index))) return unavailable;
     }
   }
-  if (prompt.status === "refused") return unavailable;
+  if (prompt.status === "refused" || prompt.status === "steered") return unavailable;
   if (task.running || (prompt.status && prompt.status !== "completed") || (prompt.reviewId && !prompt.status)) return unanswered;
   let reply = "";
   for (const message of messages.slice(index + 1)) {

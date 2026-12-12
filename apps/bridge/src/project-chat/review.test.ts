@@ -3047,15 +3047,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
-  it.each(["missing link", "wrong link", "ambiguous", "trimmed", "interrupted", "pending", "unanswered", "out of order"])(
+  it.each(["missing link", "wrong link", "ambiguous", "trimmed", "interrupted", "pending", "unanswered", "out of order",
+    "steer after progress", "steer after tool", "later turn"])(
     "resolves only the preceding round on refresh without rewriting legacy history (%s)", async (variant) => {
       const dir = makeTempDir();
       const key = "proj\u0000session";
       const common = { model: "claude:test", status: "completed", verdict: "changes_requested", findings: [],
         summary: "Guard empty input.", screenshots: [], messages: [] };
       const first = { ...common, id: "a", round: 4, commitSha: "aaaa1111", sentBackAt: "2026-01-01T10:01:00Z" };
+      const steered = variant === "steer after progress" || variant === "steer after tool";
       const prior = { ...common, id: "b", round: 5, commitSha: "bbbb2222", sentBackAt: "2026-01-01T10:03:00Z",
-        ...(variant === "missing link" ? {} : { sentBackMessageId: "old" }) };
+        ...(variant === "missing link" ? {} : { sentBackMessageId: steered || variant === "later turn" ? "right" : "old" }) };
       const current = { ...common, id: "c", round: 6, commitSha: "cccc3333", startedAt: "2026-01-01T10:05:00Z",
         ...(variant === "missing link" ? {} : { coderReply: "Wrong cached reply." }) };
       mkdirSync(join(dir, REVIEWS_DIR_NAME));
@@ -3076,6 +3078,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         { id: "answer", role: "assistant", text: "Added the guard." },
         { id: "reviewer", role: "notice", status: "reviewer-answer", text: "Unrelated review answer." },
       );
+      if (variant === "later turn") Object.assign(prompt, { status: "completed", reviewId: prior.id });
+      if (steered) {
+        Object.assign(prompt, { status: "steered", reviewId: prior.id });
+        const before = variant === "steer after progress" ? "tool" : "answer";
+        reviewMessages.splice(reviewMessages.findIndex((m) => m.id === before), 0,
+          { id: "steer", role: "user", text: "Also check the retry limit." });
+      }
       if (variant === "ambiguous") reviewMessages.push({ ...prompt, id: "duplicate" });
       if (variant === "interrupted") reviewMessages.push({ id: "stop", role: "notice", status: "interrupted", text: "Stopped" });
       if (variant === "out of order") reviewMessages.push(...reviewMessages.splice(0, 2));
@@ -3090,7 +3099,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       try {
         const snap = await runner.snapshot("proj", "session");
-        const answered = variant === "missing link" || variant === "wrong link";
+        const answered = variant === "missing link" || variant === "wrong link" || variant === "later turn";
         expect(snap.latest?.coderReply).toBe(answered ? "Added the guard." : undefined);
         expect(snap.latest?.coderReplyStatus).toBe(answered ? "answered" :
           ["interrupted", "pending", "unanswered"].includes(variant) ? "unanswered" : "unavailable");
