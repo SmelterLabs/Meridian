@@ -15,6 +15,7 @@ import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry 
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
@@ -205,9 +206,6 @@ const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGES = 800;
-/** How a message that sends review findings back to the task's author begins (the review panel writes it).
- *  Such a message is the reviewer's words, so a later review does not read it as a request. */
-const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 const IN_FLIGHT_SAVE_MS = 2_000;
 /** Wait 2 minutes of idle time before auto-pruning so rapid follow-ups and background post-commit autopush finish first. */
 const DEFAULT_IDLE_PRUNE_DELAY_MS = 2 * 60_000;
@@ -593,6 +591,12 @@ export class ProjectChat {
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
 
+  private prepareHandoff?: (project: string, session: string, reviewId: string, text: string, head: string) => (id: string) => void;
+
+  setReviewHandoffHandler(handler: NonNullable<ProjectChat["prepareHandoff"]>): void {
+    this.prepareHandoff = handler;
+  }
+
   setLatestReviewProvider(
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
   ): void {
@@ -618,32 +622,24 @@ export class ProjectChat {
     running: boolean;
     requests: string[];
     latestAssistantReply?: string | undefined;
-    reviewHandoffId?: string | undefined;
-    reviewReplies: ReadonlyMap<string, string>;
+    reviewMessages: readonly ProjectChatMessage[];
   } | null {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
     if (!this.isTask(key, row, projectKey)) return null;
     const live = this.projects.get(key);
-    const messages: readonly { id: string; role: string; text: string }[] =
-      live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    const messages = live?.conversation?.messages ?? this.chatStore.getMessages(key);
     const requests: string[] = [];
-    const reviewReplies = new Map<string, string>();
-    let reviewHandoffId: string | undefined;
     let latestAssistantReply: string | undefined;
     for (const msg of messages) {
-      if (msg.role === "user") {
-        // A new prompt ends the previous exchange, but its answer remains available by ID.
-        reviewHandoffId = msg.text.includes(REVIEW_SEND_BACK_PREFIX) ? msg.id : undefined;
-        if (!msg.text.startsWith(REVIEW_SEND_BACK_PREFIX)) requests.push(msg.text);
+      if (msg.role === "user" && !sentReviewHeader(msg.text) && !msg.text.startsWith(REVIEW_SEND_BACK_PREFIX)) {
+        requests.push(msg.text);
       } else if (msg.role === "assistant" && msg.text.trim()) {
         latestAssistantReply = msg.text.trim();
-        if (reviewHandoffId) reviewReplies.set(reviewHandoffId, latestAssistantReply);
       }
     }
     return {
-      reviewHandoffId,
-      reviewReplies,
+      reviewMessages: messages,
       requests,
       ...(latestAssistantReply ? { latestAssistantReply } : {}),
       root: row.root,
@@ -1530,11 +1526,23 @@ export class ProjectChat {
     res.write(JSON.stringify(shown) + "\n");
   }
 
+  /** A findings POST acknowledges the append, not just the reservation of a turn.
+   * A steer shares another prompt's reply and cannot establish an independent handoff. */
+  sendReviewFindings(project: Project, text: string, attachments: ProjectChatAttachment[], reviewId: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.state(project).turn) throw new ProjectChatError(409, "Wait for the current task reply before sending findings.");
+      this.send(project, text, attachments, { handoff: { reviewId, resolve, reject } });
+    });
+  }
+
   /** `instruction` is what the CLI is asked instead of `text`, which is then only what the transcript shows;
    *  `notice` shows `text` as Meridian's own line rather than as the person's message. */
   send(
     project: Project, text: string, attachments: ProjectChatAttachment[],
-    opts: { pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string } = {},
+    opts: {
+      pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string;
+      handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
+    } = {},
   ): void {
     this.assertNotMerged(project);
     if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
@@ -1584,6 +1592,8 @@ export class ProjectChat {
     let before: { task: PersistedProject & TaskPlace; stand: TaskStand; tip: string } | undefined;
     /** The CLI ended the reply before the model was done. */
     let cutShort = false;
+    let pendingHandoff = opts.handoff;
+    let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
     const operation = (async () => {
       await this.waitForPendingPrune(turnKey);
@@ -1625,8 +1635,13 @@ export class ProjectChat {
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
       }
+      const { handoff } = opts;
+      const commitHandoff = handoff && before && project.session
+        ? this.prepareHandoff?.(project.key, project.session, handoff.reviewId, text, before.stand.head) : undefined;
+      if (handoff && !commitHandoff) throw new ProjectChatError(409, "Review handoff unavailable.");
       const message: ProjectChatMessage = {
         id: turn.id,
+        ...(handoff ? { reviewId: handoff.reviewId, status: "pending" } : {}),
         role: opts.notice ? "notice" : "user",
         text,
         ...(images.length ? { images } : {}),
@@ -1636,6 +1651,9 @@ export class ProjectChat {
       conversation.messages.push(message);
       publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
+      commitHandoff?.(message.id);
+      handoff?.resolve();
+      pendingHandoff = undefined;
       // Both task sessions and Project Chat get their opening briefing once per CLI session. A session that
       // was not resumed (a new CLI, a reset, a resume the CLI refused) has another id and is briefed again.
       const mark = (id: string) => before ? told(id) : toldProject(id);
@@ -1692,6 +1710,10 @@ export class ProjectChat {
         publish(state, { type: "error", message: "The reply finished before it was stopped." });
       }
     })().catch((error: unknown) => {
+      if (pendingHandoff) {
+        handoffError = error;
+        return;
+      }
       // The reason is said, whatever it is: what the CLI answered, how its process ended, or why the Bridge
       // could not start the turn. "Could not complete the turn." alone tells the person nothing to act on.
       if (conversation) conversation.faulted = true;
@@ -1704,6 +1726,11 @@ export class ProjectChat {
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
         while (turn.steers.size) await Promise.all(turn.steers);
         turn.driver = null;
+        if (pendingHandoff) {
+          // No user message was appended. In particular, do not commit pre-existing changes.
+          pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
+          return;
+        }
         // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
         // name before committing, but never replace a streamed title or a rename made during the turn.
         const rowAtEnd = this.loadStore().get(turnKey);
@@ -1714,6 +1741,17 @@ export class ProjectChat {
         }
         if (conversation) {
           const key = storeKey(project.key, project.session);
+          if (opts.handoff) {
+            const index = conversation.messages.findIndex((message) => message.id === turn.id);
+            const prompt = conversation.messages[index];
+            if (prompt) {
+              // The turn still owns the chat. Any user text after its prompt is a steer,
+              // which cannot be distinguished from a separate turn once we release it.
+              const steered = conversation.messages.slice(index + 1).some((message) => message.role === "user");
+              const finished = terminal === "finished" && !cutShort && !turn.interrupting;
+              prompt.status = steered ? "steered" : finished ? "completed" : "interrupted";
+            }
+          }
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
           // before a failure, outlive a restart, and a chat reopened meanwhile starts from this turn.
           this.persistConversation(key, conversation);

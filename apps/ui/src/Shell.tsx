@@ -15,7 +15,7 @@ import { isSmallOrTouchScreen } from "./smallScreen";
 export const BUILDER_STAGE_SHOWN_EVENT = "meridian:builder-shown";
 const TERMINALS_OPEN_KEY = "meridian.terminalsOpen";
 
-/** Tasks & Chat are the main screen; the worker terminal cockpit lives behind
+/** Tasks & Chat are the main screen; the terminal cockpit lives behind
  *  the Terminals toggle in the title bar. */
 export function Shell() {
   const insights = useSyncExternalStore(subscribeInsights, getInsightsState, getInsightsState);

@@ -12,12 +12,12 @@ const stageWith = (addTerminal: Stage["addTerminal"]): Stage =>
  * exactly once and dropped even when delivery throws, so a stage remount
  * can never re-add it forever. (The companion `useMemo` source guard had
  * no behaviour to assert: sessionsByWorkspace correctness is covered by
- * MissionControl.test.ts and MissionControl.attention.test.tsx.)
+ * MissionControl.test.ts.)
  */
 describe("MissionControl pending-seed flush", () => {
   const seed = (folderNorm: string): PendingSeedEntry => ({
     folderNorm,
-    launch: { harness: "claude", folder: "C:\\dev\\Atlas-w1", model: "sonnet" },
+    launch: { harness: "claude", folder: "C:\\dev\\Atlas", model: "sonnet" },
   });
 
   it("delivers each seed for the folder once and drops it; other folders wait", () => {
@@ -30,7 +30,7 @@ describe("MissionControl pending-seed flush", () => {
 
     flushPendingSeeds(pending, "c:\\dev\\atlas", stage);
     expect(addTerminal).toHaveBeenCalledTimes(1);
-    expect(addTerminal).toHaveBeenCalledWith("claude", "C:\\dev\\Atlas-w1", "sonnet", undefined);
+    expect(addTerminal).toHaveBeenCalledWith("claude", "C:\\dev\\Atlas", "sonnet", undefined);
     expect([...pending.keys()]).toEqual(["s2"]);
 
     // A remount flush finds nothing left to deliver.

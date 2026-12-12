@@ -166,10 +166,9 @@ describe("SettingsWindow", () => {
     closeSettings();
   });
 
-  it("has no Workers section: the Fast switches are in the New terminal dialog", () => {
+  it("has no switches of its own: the Fast switches are in the New terminal dialog", () => {
     openSettings("accounts");
     const tree = renderWindow();
-    expect(findAll(tree, (node) => node.props?.["data-settings-section"] === "workers")).toHaveLength(0);
     expect(findAll(tree, (node) => node.type === "input" && node.props?.role === "switch")).toHaveLength(0);
     closeSettings();
   });

@@ -21,6 +21,8 @@ export interface ReviewEvidence {
   issue?: string;
   decision?: RecommendationReviewState["decision"];
   coder?: string;
+  priorOnly?: boolean;
+  unanswered?: boolean;
   reviewer?: string;
   needsVerification?: boolean;
 }
@@ -160,8 +162,14 @@ export function RecommendationLine({
       <span className="project-chat-recommendation-reason">{recommendation.reason}</span>
       {recommendation.action === "decide" && (
         <div className="task-review-deadlock" data-testid="review-deadlock-callout">
-          <p className="task-review-deadlock-body"><strong>Coder</strong> · {evidence?.coder || "Verify the task’s response. No matching reply is available."}</p>
-          <p className="task-review-deadlock-body"><strong>Reviewer</strong> · {evidence?.reviewer || "Verify the requested change. No specific finding is available."}</p>
+          {evidence?.coder ? (
+            <p className="task-review-deadlock-body"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
+          ) : (
+            <p className="task-review-deadlock-body"><strong>Reply history</strong> · {evidence?.unanswered
+              ? "No finished reply to the prior findings yet."
+              : "Missing or ambiguous history for the prior findings."}</p>
+          )}
+          <p className="task-review-deadlock-body"><strong>{evidence?.decision === "changed" ? "Reviewer · New finding this round" : "Reviewer"}</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
         </div>
       )}
     </div>

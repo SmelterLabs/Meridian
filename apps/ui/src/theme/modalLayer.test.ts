@@ -38,7 +38,7 @@ describe("modal layer", () => {
   });
 
   it.each([
-    ["../mc/seatChangesPanel.css", ".mc-insight-backdrop"],
+    ["../components/dismissiblePanel.css", ".mc-insight-backdrop"],
     ["../InsightsWorkspace.css", ".insights-workspace-backdrop"],
     ["../settings/account-settings.css", ".account-settings-overlay"],
     ["../settings/settings-window.css", ".settings-overlay"],

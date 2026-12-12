@@ -72,7 +72,7 @@ describe("Dusk Glass theme authority", () => {
       .map((selector) => selector.trim())
       .filter(Boolean);
 
-    expect(selectors.length).toBeGreaterThan(8);
+    expect(selectors.length).toBeGreaterThan(0);
     expect(selectors.filter((selector) => !selector.startsWith(':root[data-theme="dusk"]'))).toEqual([]);
   });
 

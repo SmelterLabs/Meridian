@@ -12,7 +12,6 @@ vi.mock("./TerminalTile", () => ({
 }));
 
 import { TerminalPanel, transcriptFilename, type TermParams } from "./TerminalPanel";
-import { _resetWorkerActivityForTests } from "./workerActivity";
 
 class FakeNode {
   nodeType = 0;
@@ -207,7 +206,6 @@ describe("TerminalPanel export download", () => {
       root = null;
     }
     container?.parentNode?.removeChild(container);
-    _resetWorkerActivityForTests();
     vi.restoreAllMocks();
   });
 
@@ -243,7 +241,7 @@ describe("TerminalPanel export download", () => {
   it("bounds and sanitizes the download filename", () => {
     expect(transcriptFilename("w3", 0, 1999)).toBe("terminal-w3-L0-1999.txt");
     expect(transcriptFilename("../../etc/passwd", 1, 2)).toBe("terminal-etc_passwd-L1-2.txt");
-    expect(transcriptFilename("", 0, 0)).toBe("terminal-seat-L0-0.txt");
+    expect(transcriptFilename("", 0, 0)).toBe("terminal-tile-L0-0.txt");
     const long = transcriptFilename("w".repeat(100), 0, 1);
     expect(long).toBe(`terminal-${"w".repeat(32)}-L0-1.txt`);
   });

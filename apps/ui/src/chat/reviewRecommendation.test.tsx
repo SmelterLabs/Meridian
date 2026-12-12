@@ -442,9 +442,21 @@ describe("recommended next action in the task rail", () => {
     expect(advice()).toContain("raised a different issue");
     expect(advice()).toContain("Lost preferences");
     expect(advice()).not.toContain("still flags");
-    await rail.push({ ...revised, revision: 4, status: "running" });
+    expect(advice()).toContain("New finding this round");
+    expect(advice()).toContain("Coder on prior findings");
+    expect(advice()).not.toContain("disputed behavior");
+    await rail.push({ ...revised, revision: 4, coderReply: "Summary\nDone. Added retry limits. Tests passed." });
+    expect(advice()).toContain("Coder on prior findings · Added retry limits.");
+    expect(advice()).not.toContain("I disagree");
+    await rail.push({ ...revised, revision: 5, coderReply: undefined, coderReplyStatus: "unanswered" });
+    expect(advice()).toContain("No finished reply to the prior findings yet.");
+    expect(advice()).not.toContain("Coder");
+    await rail.push({ ...revised, revision: 6, coderReply: undefined, coderReplyStatus: "unavailable" });
+    expect(advice()).toContain("Missing or ambiguous history");
+    expect(advice()).not.toContain("Verify the task");
+    await rail.push({ ...revised, revision: 7, status: "running" });
     expect(lines()).toHaveLength(0);
-    const approved = { ...revised, revision: 5, verdict: "approve" as const, findings: [], recommendation: undefined };
+    const approved = { ...revised, revision: 8, verdict: "approve" as const, findings: [], recommendation: undefined };
     await rail.push(approved);
     expect(advice()).toContain("Ship & Merge. The review approved");
     expect(advice()).not.toContain("Coder");
@@ -458,6 +470,28 @@ describe("recommended next action in the task rail", () => {
     expect(advice()).toContain("Merge PR. The review approved. Merging brings in newer work");
     await rail.show({ task: next, status: makeStatus({ pr: { ...pr, state: "merged" } }) });
     expect(lines()).toHaveLength(0);
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("replaces the prior fix on consecutive decisions without treating unrelated work as a dispute", async () => {
+    const round = (n: number, coderReply: string) => makeRun({
+      id: "run-" + n, round: n, commitSha: "commit-" + n, verdict: "changes_requested",
+      findings: [blocker], coderReply, coderReplyStatus: "answered",
+    });
+    const r4 = round(4, "Earlier reply.");
+    const r5 = round(5, "Added a null guard.");
+    const r6 = round(6, "I disagree about the docs, but fixed the crash on empty input.");
+    const rail = await mountRail({ task: makeTask({ commits: 5 }), status: makeStatus({ headSha: r5.commitSha }),
+      snapshot: makeSnapshot(r5, { headSha: r5.commitSha, history: [r5, r4] }) });
+    const text = () => lines()[0]?.textContent;
+    expect(text()).toContain("Added a null guard.");
+    await rail.show({ task: makeTask({ commits: 6 }), status: makeStatus({ headSha: r6.commitSha }),
+      snapshot: makeSnapshot(r6, { headSha: r6.commitSha, history: [r6, r5, r4] }) });
+    expect(text()).toContain("Round 6 still flags");
+    expect(text()).toContain("fixed the crash on empty input.");
+    expect(text()).not.toContain("null guard");
+    expect(text()).not.toContain("disputed behavior");
+    expect(text()).not.toContain("docs");
     expect(rail.pressed()).toEqual([]);
   });
 

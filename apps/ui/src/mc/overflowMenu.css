@@ -1,8 +1,7 @@
 /* Labeled overflow menu for destructive row actions.
  *
  * Deliberately its own file rather than an addition to missionControl.css:
- * several slices in this arc edit that file at once, and the menu has to be
- * importable from the rail, the projects list and the worker roster dialog
+ * the menu has to be importable from the rail and the projects list
  * independently of which of them mounts first.
  */
 
@@ -51,7 +50,7 @@
  * z-index 70 is deliberately NOT a global layer number: it is resolved inside
  * whichever stacking context the menu is portaled into (see
  * overflowPortalTarget). Opened from the rail that context is the root, where
- * 70 clears the sticky Add worker pin at 5 and every row. Opened from inside a
+ * 70 clears every row. Opened from inside a
  * modal the menu is portaled into that modal's own overlay — a fixed,
  * z-index: 10000 stacking context — so the same 70 clears the modal's content
  * instead, and the overlay can no longer paint over it or take its pointer.
@@ -81,9 +80,6 @@
    tiles and their render overlays carry their own large z-index values. A
    body-level 70 painted BEHIND them (the maintainer, 2026-09-23: "clicking the X does
    nothing"), so this one menu takes a layer number above every tile. */
-.mc-overflow-menu.mc-tab-close-list {
-  z-index: 20000;
-}
 
 .mc-overflow-item {
   display: flex;
@@ -113,7 +109,7 @@
 }
 
 /* The clarifying sentence is visible, not a tooltip: the difference between
- * closing a view, stopping a turn and retiring a seat has to be readable
+ * closing a project and deleting it has to be readable
  * before the click, not discovered after it. */
 .mc-overflow-item-hint {
   color: var(--text-dim);
@@ -146,16 +142,15 @@
 
 /* The open menu portals to its owning overflow layer, or to its owning
  * document's <body> when there is none (see overflowPortalTarget in
- * overflowMenu.tsx), so it is never a descendant of a seat row: no row's
+ * overflowMenu.tsx), so it is never a descendant of a rail row: no row's
  * :hover transform can become its containing block and no row's stacking
  * context can trap its paint order. There is deliberately no transform
  * mitigation here any more — the row keeps its 1px hover shift and the menu
  * never notices. */
 
 /* A modal that owns its menus is a wide surface, not the 228px rail. Keyed off
- * the layer the menu is actually portaled into: the old `.mc-worker-row
- * .mc-overflow-menu` never matched anything, because the menu has not been a
- * descendant of a row since it started portaling out of one. */
+ * the layer the menu is actually portaled into, because the menu is not a
+ * descendant of a row. */
 [data-overflow-menu-layer] > .mc-overflow-menu {
   max-width: 320px;
 }

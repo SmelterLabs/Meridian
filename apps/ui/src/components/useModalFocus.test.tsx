@@ -2,9 +2,6 @@ import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { overflowMenu, overflowMenuLayer } from "../mc/overflowMenu";
-import { ProjectsSettings } from "../settings/ProjectsSettings";
-import { SettingsWindow } from "../settings/SettingsWindow";
-import { openSettings, settingsStoreForTests } from "../settings/settingsStore";
 
 import {
   getFocusableElements,
@@ -476,7 +473,6 @@ afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = null;
   resetModalFocusState();
-  settingsStoreForTests.reset();
   vi.restoreAllMocks();
 });
 
@@ -490,30 +486,6 @@ async function mountOpener() {
   doc.body.appendChild(container);
   root = createRoot(container as unknown as HTMLElement);
   return { doc, docListeners, opener, container };
-}
-
-async function mountProjectSettings() {
-  const { doc } = await mountOpener();
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ profiles: [] }));
-  const folder = "C:/dev/Atlas";
-  const noop = () => {};
-  await act(async () => {
-    openSettings("projects");
-    root?.render(<SettingsWindow projects={<ProjectsSettings
-      projects={[{ name: "Atlas", folder, createdAt: "", lastActiveAt: "",
-        workers: [{ id: "w1", label: "Worker 1", folder: "C:/dev/Atlas-w1", harness: "codex" }] }]}
-      activeFolder={folder}
-      sessionsByWorkspace={new Map()}
-      onRefreshProjects={noop}
-      onCloseProject={noop}
-      onDeleteProject={noop}
-      onSaveEligibility={async () => {}}
-      onOpenWorker={noop}
-      onWorkerRemoved={noop}
-      onSeatAccountChange={noop}
-    />} />);
-  });
-  return doc;
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -676,11 +648,11 @@ describe("useModalFocus", () => {
       const [activeIndex, setActiveIndex] = useState<number | null>(null);
       const ref = useModalFocus({ active: open, onClose: () => setOpen(false) });
       return open && (
-        <div ref={ref} role="dialog" aria-label="Worker roles" {...overflowMenuLayer("test")}>
+        <div ref={ref} role="dialog" aria-label="Roles" {...overflowMenuLayer("test")}>
           {overflowMenu({
             id: "modal-role", ariaLabel: "Role",
             open: activeIndex !== null, activeIndex: activeIndex ?? -1,
-            actions: [{ key: "reviewer", label: "Reviewer", onSelect: () => {} }],
+            actions: [{ key: "owner", label: "Owner", onSelect: () => {} }],
             onOpen: setActiveIndex, onClose: () => setActiveIndex(null), onActiveIndex: setActiveIndex,
           })}
         </div>
@@ -699,55 +671,12 @@ describe("useModalFocus", () => {
     expect(doc.activeElement).toBe(target);
 
     await pressEscape(target);
-    expect(dialogIn(doc, "Worker roles")).toBeDefined();
+    expect(dialogIn(doc, "Roles")).toBeDefined();
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(doc.activeElement).toBe(trigger);
     expect(buttonsIn(doc).some((button) => button.getAttribute("role") === "menuitem")).toBe(false);
 
     await pressEscape(trigger);
-    expect(findAll(doc.body, (element) => element.getAttribute("role") === "dialog")).toHaveLength(0);
-  });
-
-  it("keeps Settings → Projects open on the first Escape from a worker's Role menu", async () => {
-    const doc = await mountProjectSettings();
-    const trigger = buttonsIn(doc).find((button) => button.getAttribute("aria-label") === "Review role for Worker 1")!;
-    trigger.focus();
-    await act(async () => { trigger.dispatchEvent(keyEvent({ type: "click" })); });
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(findAll(dialogIn(doc), (element) => element.getAttribute("role") === "menu")).toHaveLength(1);
-
-    await pressEscape(trigger);
-    expect(dialogIn(doc).className).toBe("settings-window");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(doc.activeElement).toBe(trigger);
-
-    await pressEscape(trigger);
-    expect(findAll(doc.body, (element) => element.className === "settings-window")).toHaveLength(0);
-  });
-
-  it("closes the roster's menu, roster dialog, and Settings on separate Escape presses", async () => {
-    const doc = await mountProjectSettings();
-    const addWorkers = buttonsIn(doc).find((button) => button.textContent === "Add or remove workers")!;
-    addWorkers.focus();
-    await act(async () => { addWorkers.dispatchEvent(keyEvent({ type: "click" })); });
-    const roster = dialogIn(doc, "Workers");
-    const trigger = findAll(roster, (element) => element.getAttribute("aria-haspopup") === "menu")[0]!;
-    trigger.focus();
-    await act(async () => { trigger.dispatchEvent(keyEvent({ type: "click" })); });
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(findAll(roster, (element) => element.getAttribute("role") === "menu")).toHaveLength(1);
-
-    await pressEscape(trigger);
-    expect(dialogIn(doc, "Workers")).toBe(roster);
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(doc.activeElement).toBe(trigger);
-
-    await pressEscape(trigger);
-    expect(findAll(doc.body, (element) => element.getAttribute("role") === "dialog")).toHaveLength(1);
-    expect(dialogIn(doc).className).toBe("settings-window");
-    expect(doc.activeElement).toBe(addWorkers);
-
-    await pressEscape(addWorkers);
     expect(findAll(doc.body, (element) => element.getAttribute("role") === "dialog")).toHaveLength(0);
   });
 

@@ -255,7 +255,14 @@ export function createProjectChatFeature(
             if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
             attachments.push({ name, mediaType, base64 });
           }
-          chat.send(project, body.text, attachments);
+          if (body.reviewId !== undefined) {
+            if (!limitedString(body.reviewId, 128) || !body.reviewId || session === MAIN_SESSION) {
+              throw new ProjectChatError(400, "A task review id is required.");
+            }
+            await chat.sendReviewFindings(project, body.text, attachments, body.reviewId);
+          } else {
+            chat.send(project, body.text, attachments);
+          }
           break;
         }
         case "/project-chat/cancel":

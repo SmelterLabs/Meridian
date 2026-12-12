@@ -28,7 +28,7 @@
 }
 
 /* Usage strip — the one home for account quota: a compact chip row above the
-   Jobs strip, with the full per-account detail behind its own toggle. Worker
+   Jobs strip, with the full per-account detail behind its own toggle. Terminal
    tiles carry only the compact indicator, built from the same model. */
 .mc-usage-strip {
   /* Above Dockview's floating tiles: each floating group stacks at

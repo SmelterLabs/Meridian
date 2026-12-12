@@ -6,7 +6,6 @@ import { modelDisplayName } from "../mc/modelDisplayName";
 import { CLI_IDS, type CliUpdatesSnapshot } from "../transport/cliUpdates";
 import type { CliUpdatesController } from "../cliUpdates/controller";
 import type { FleetViewState } from "./controller";
-import { publishSeatRoster, resetSeatRosterForTesting, type PtySessionLite } from "../mc/seatPresentation";
 import { FleetSection, type FleetControllerApi } from "./FleetPanel";
 import type { ModelDefaultsHarness, ModelFleetSnapshot, ModelSelectionInput } from "../transport/modelFleet";
 
@@ -278,9 +277,9 @@ function fleetSnapshot(): ModelFleetSnapshot {
     harnesses,
     defaults,
     lastChanges: [
-      { harness: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", reason: "superseded", profiles: 1, workers: 9, at: "2026-11-18T15:04:00.000Z" },
-      { harness: "claude", from: "opus[1m]", to: "claude-opus-5-5", reason: "default-changed", profiles: 2, workers: 1, at: "2026-11-18T15:05:00.000Z" },
-      { harness: "grok", from: "grok-4.6", to: "grok-4.7", reason: "superseded", profiles: 1, workers: 2, at: "2026-11-18T15:06:00.000Z" },
+      { harness: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", reason: "superseded", profiles: 1, at: "2026-11-18T15:04:00.000Z" },
+      { harness: "claude", from: "opus[1m]", to: "claude-opus-5-5", reason: "default-changed", profiles: 2, at: "2026-11-18T15:05:00.000Z" },
+      { harness: "grok", from: "grok-4.6", to: "grok-4.7", reason: "superseded", profiles: 1, at: "2026-11-18T15:06:00.000Z" },
     ],
   };
 }
@@ -334,7 +333,6 @@ describe("Fleet panel", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     resetModalFocusState();
-    resetSeatRosterForTesting();
   });
 
   async function render(ui: ReturnType<typeof harness>, patch?: Partial<FleetViewState>) {
@@ -356,10 +354,9 @@ describe("Fleet panel", () => {
     expect(bodyText()).toContain("grok models failed");
     expect(bodyText()).toContain("3 models");
     expect(bodyText()).toContain("1 model");
-    expect(bodyText()).toContain("Codex: GPT-6.1 Sol replaced by GPT-6.2 Sol (1 profile, 9 workers)");
-    expect(bodyText()).toContain("Claude: Opus 5 · 1M replaced by Opus 5.5 (2 profiles, 1 worker)");
-    expect(bodyText()).toContain("Grok: Grok 4.6 replaced by Grok 4.7 (1 profile, 2 workers)");
-    expect(bodyText()).toContain("Workers on a harness's default follow it the next time their tile starts; workers set to another model keep it.");
+    expect(bodyText()).toContain("Codex: GPT-6.1 Sol replaced by GPT-6.2 Sol (1 profile)");
+    expect(bodyText()).toContain("Claude: Opus 5 · 1M replaced by Opus 5.5 (2 profiles)");
+    expect(bodyText()).toContain("Grok: Grok 4.6 replaced by Grok 4.7 (1 profile)");
     const models = findAll(document.body as unknown as FakeNode, (el) => el.getAttribute("data-section") === "models")[0];
     expect(findAll(models, (el) => el.tagName === "STRONG").map((el) => el.textContent)).toEqual(["Muse", "Codex", "Claude", "Grok", "Antigravity", "Opencode"]);
     const time = findAll(models, (el) => el.tagName === "TIME")[0];
@@ -410,31 +407,6 @@ describe("Fleet panel", () => {
     select.value = "gpt-6.2-sol";
     await fire(select, "change");
     expect(ui.controller.setDefault).toHaveBeenCalledWith({ harness: "codex", model: "gpt-6.2-sol", effort: "low" });
-  });
-
-  it("lists an open tile whose session model differs from its seat", async () => {
-    publishSeatRoster({
-      workers: [{
-        id: "meridian-w8",
-        number: 8,
-        label: "w8",
-        folder: "C:\\dev\\Meridian\\w8",
-        harness: "codex",
-        model: "gpt-6.2-sol",
-      }],
-      profiles: [],
-      ptySessions: [{
-        id: "pty-1",
-        folder: "C:\\dev\\Meridian\\w8",
-        alive: true,
-        registeredSeat: { projectFolder: "C:\\dev\\Meridian", seatId: "meridian-w8" },
-        harness: "codex",
-        model: "gpt-6.1-sol",
-      } as PtySessionLite],
-    });
-    const ui = harness(closedState());
-    await render(ui);
-    expect(bodyText()).toContain("Meridian Worker 8: running GPT-6.1 Sol, will start on GPT-6.2 Sol");
   });
 
   it("disables the pending row and marks the busy sections", async () => {

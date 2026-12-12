@@ -4,6 +4,7 @@ import { resolveBridgeUrl } from "./settings/bridgeClient";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
 import "./InsightsWorkspace.css";
+import "./components/dismissiblePanel.css";
 
 // ---------------------------------------------------------------------------
 // Bridge sha store (86akk10pm).
@@ -175,7 +176,7 @@ export function SettingsEntry() {
       className="atlas-titlebar-diagnostics atlas-titlebar-settings"
       aria-haspopup="dialog"
       aria-expanded={state.open}
-      title="Settings: projects, accounts, workers, appearance, updates and diagnostics"
+      title="Settings: projects, accounts, appearance, updates and diagnostics"
       onClick={() => (state.open ? closeSettings() : openSettings())}
     >
       <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -245,7 +246,7 @@ export function Titlebar({
         type="button"
         className="atlas-titlebar-chat"
         aria-expanded={terminalsOpen}
-        title={terminalsOpen ? "Return to Tasks & Chat" : "Open worker terminals for the current project"}
+        title={terminalsOpen ? "Return to Tasks & Chat" : "Open terminals for the current project"}
         onClick={onToggleTerminals}
       >
         {terminalsOpen ? "Tasks" : "Terminals"}

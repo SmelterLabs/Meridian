@@ -739,7 +739,6 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           showRecommendation={showRecommendationInReview}
           availableModels={models}
           onSendFindings={onInsertComposerText}
-          deferSendBackUntilSent={Boolean(onInsertComposerText)}
           onLiveChange={handleLiveChange}
           statusHead={status?.task?.headSha}
           refreshTick={tick}

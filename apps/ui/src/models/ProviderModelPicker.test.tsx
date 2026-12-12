@@ -235,8 +235,8 @@ describe("ProviderModelPicker structure (renderToString)", () => {
   });
 
   it("renders the optional label and marks the selected option", () => {
-    const html = render({ label: "Worker model" });
-    expect(html).toContain("Worker model");
+    const html = render({ label: "Terminal model" });
+    expect(html).toContain("Terminal model");
     expect(html).toContain('aria-checked="true"');
   });
 });

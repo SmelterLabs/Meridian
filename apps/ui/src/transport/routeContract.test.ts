@@ -43,7 +43,7 @@ export interface DaemonRoute {
 
 /**
  * Exact dispatcher arms: `(Method::Post, "/projects/delete") => {`
- * and gated twins `(Method::Get, "/projects/workers") if worker_routes_enabled => {`.
+ * and gated twins `(Method::Get, "/some/path") if some_flag => {`.
  * Anchored to line start with the `=>` tail so the test module's own
  * `route(&Method::Get, "/tiles", …)` calls — which take `&Method` and have no
  * fat arrow — can never be mistaken for served routes.
@@ -142,9 +142,8 @@ describe("route contract — HTTP_ROUTES matches the daemon dispatcher", () => {
           "fix the regex, do not lower the floor.",
       ).toBeGreaterThanOrEqual(MIN_DAEMON_ROUTES);
       // Pin a couple of arms by hand so a regex that matches the wrong thing fails here.
-      expect(isServed(routes, "POST", "/projects/workers/add")).toBe(true);
+      expect(isServed(routes, "POST", "/projects/delete")).toBe(true);
       expect(isServed(routes, "POST", "/pty/start")).toBe(true);
-      expect(isServed(routes, "GET", "/projects/workers")).toBe(true);
     });
 
     it("every HTTP_ROUTES entry resolves to a real daemon route", () => {

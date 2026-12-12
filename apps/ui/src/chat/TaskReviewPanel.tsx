@@ -8,8 +8,9 @@ import type {
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
   TaskReviewSummary,
-  TaskReviewVerdict,
 } from "../../../../shared/contracts/review";
+import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
 import { requestBridge } from "../transport/http";
@@ -20,7 +21,6 @@ import {
   cancelTaskReview,
   getReviewSettings,
   getTaskReview,
-  markTaskReviewSentBack,
   postTaskReviewToPr,
   replyTaskReview,
   resolveUiVerifyMode,
@@ -401,15 +401,6 @@ export function buildRoundTrail(history: readonly TaskReviewRun[]): string[] {
   return steps;
 }
 
-export function verdictLabel(verdict: TaskReviewVerdict | null): string {
-  switch (verdict) {
-    case "approve": return "Approved";
-    case "changes_requested": return "Changes requested";
-    case "comment": return "Comment";
-    default: return "Completed";
-  }
-}
-
 export function formatModelDisplay(modelId: string, modelLabelMap: ReadonlyMap<string, string>): string {
   return formatProviderModelLabel(modelId, { preferredLabel: modelLabelMap.get(modelId) });
 }
@@ -417,8 +408,6 @@ export function formatModelDisplay(modelId: string, modelLabelMap: ReadonlyMap<s
 export function actionableFindings(findings: readonly TaskReviewFinding[]): TaskReviewFinding[] {
   return findings.filter((finding) => finding.severity === "blocker" || finding.severity === "warning");
 }
-
-export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 
 export interface ReviewDeadlockInfo {
   readonly round: number;
@@ -580,25 +569,31 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
   if (!deadlock) return { issue };
   const tokens = normalizeFindingTokens(finding?.title ?? "");
-  const sentences = run.coderReply?.split(/(?<=[.!?])\s+|\n+/).filter((s) => s.trim()) ?? [];
-  const matches = sentences.filter((line) => {
+  const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
+    .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
+    .filter(Boolean);
+  const result = (line: string) => /\b(fixed|changed|added|updated|removed|resolved|prevented|implemented|now|already|kept|deferred|unable|cannot|failed|couldn't|didn't)\b/i.test(line);
+  const matches = repeated ? sentences.filter((line) => {
     const words = normalizeFindingTokens(line);
-    return tokens.size > 0 && [...tokens].filter((word) => words.has(word)).length >= Math.min(2, tokens.size);
-  });
-  const dispute = repeated && matches.find((line) =>
+    return tokens.size >= 2 && [...tokens].every((word) => words.has(word));
+  }) : [];
+  const dispute = matches.find((line) =>
     /\b(?:i disagree|false positive|by design|working as intended|not a (?:bug|defect)|cannot reproduce)\b/i.test(line));
+  const matched = dispute || matches.find(result) || matches[0];
+  const details = sentences.filter((line) => !/^(?:summary|changes|result|done|fixed|verification|tests)[:.!]?$/i.test(line));
+  const summary = matched || details.find(result) || details[0] || sentences[0];
   return {
     issue,
     decision: dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify",
-    coder: excerpt(dispute || matches[0] || (sentences[0] ? "On the prior findings — " + sentences[0] : ""), 160),
+    coder: excerpt(summary, 160),
+    priorOnly: !matched,
+    unanswered: run.coderReplyStatus === "unanswered",
     reviewer: excerpt(finding ? [finding.title, finding.detail].filter(Boolean).join(" — ") : run.summary, 160),
   };
 }
 
 export function formatFindingsForTask(run: TaskReviewRun): string {
-  const lines: string[] = [
-    `${REVIEW_SEND_BACK_PREFIX} (${verdictLabel(run.verdict)}, commit ${run.commitSha.slice(0, 7)}):`,
-  ];
+  const lines = [reviewSendBackHeader(run)];
   if (run.summary.trim()) {
     lines.push("", `Summary: ${run.summary.trim()}`);
   }
@@ -870,8 +865,6 @@ export interface TaskReviewPanelProps {
   readonly showRecommendation?: boolean | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
   readonly onSendFindings?: ((formattedText: string, reviewId?: string) => void) | undefined;
-  /** When true, the host composer calls `/project-chat/review/send-back` only when the message is actually sent. */
-  readonly deferSendBackUntilSent?: boolean;
 }
 
 export function TaskReviewPanel({
@@ -884,7 +877,6 @@ export function TaskReviewPanel({
   showRecommendation = true,
   availableModels = [],
   onSendFindings,
-  deferSendBackUntilSent = false,
   statusHead,
   refreshTick,
   retryTick,
@@ -903,7 +895,6 @@ export function TaskReviewPanel({
   const [sendingReply, setSendingReply] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
   const [postingPr, setPostingPr] = useState(false);
-  const [sendingBack, setSendingBack] = useState(false);
   const [turnFinishedAfterSendBackForId, setTurnFinishedAfterSendBackForId] = useState<string | null>(null);
   const [selectedModelOverride, setSelectedModelOverride] = useState<string | null>(null);
   const [effortOverride, setEffortOverride] = useState<TaskReviewEffort | null>(null);
@@ -936,7 +927,6 @@ export function TaskReviewPanel({
     setSendingReply(false);
     setFollowUpText("");
     setPostingPr(false);
-    setSendingBack(false);
     setTurnFinishedAfterSendBackForId(null);
     setSelectedModelOverride(null);
     setEffortOverride(null);
@@ -1245,7 +1235,7 @@ export function TaskReviewPanel({
     (latestRun && !latestRun.commitSha) ||
     (latestRun?.status === "completed" && latestRun.verdict === "changes_requested" &&
       !evidence.issue && !evidence.decision && !latestRun.sentBackAt && !snapshot.stale));
-  const busy = Boolean(loading || starting || sendingReply || sendingBack || isRunning || refreshPending);
+  const busy = Boolean(loading || starting || sendingReply || isRunning || refreshPending);
   useLayoutEffect(() => {
     onLiveChange?.({
       summary: latestSummary,
@@ -1365,32 +1355,12 @@ export function TaskReviewPanel({
   const canSendFindings = canSendRunFindings(selectedRun);
   const canSendLatestFindings = canSendRunFindings(latestRun);
 
-  const handleSendBack = useCallback(async (targetRun: TaskReviewRun) => {
-    const isTargetLatest = Boolean(latestRun && targetRun.id === latestRun.id);
-    const isTargetSuperseded = !isTargetLatest || Boolean(snapshot?.stale) || Boolean(lifecycle?.superseded);
-    if (!onSendFindings || sendingBack || targetRun.sentBackAt || isTargetSuperseded) return;
-    onSendFindings(formatFindingsForTask(targetRun), targetRun.id);
-    if (deferSendBackUntilSent) return;
-    setSendingBack(true);
-    setActionError(null);
-    try {
-      const res = await markTaskReviewSentBack({
-        project,
-        session,
-        reviewId: targetRun.id,
-      });
-      setSnapshot((prev) => applyReviewStreamEvent(prev, {
-        type: "status",
-        reviewId: res.run.id,
-        status: res.run.status,
-        run: res.run,
-      }));
-    } catch {
-      // Composer already received the findings; leave UI responsive if bridge persistence fails.
-    } finally {
-      setSendingBack(false);
-    }
-  }, [onSendFindings, deferSendBackUntilSent, sendingBack, project, session, latestRun, snapshot?.stale, lifecycle?.superseded]);
+  // Insertion only edits the draft. The committed chat message owns the handoff.
+  const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
+    if (!canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
+        targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
+    onSendFindings?.(formatFindingsForTask(targetRun), targetRun.id);
+  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
 
@@ -1477,7 +1447,6 @@ export function TaskReviewPanel({
                 data-testid="review-lifecycle-send-back-btn"
                 data-prominence={demoteSend ? "secondary" : "primary"}
                 data-recommended={recommendsSend ? "true" : undefined}
-                disabled={sendingBack}
                 onClick={() => void handleSendBack(latestRun)}
               >
                 Send findings to task
@@ -2078,7 +2047,7 @@ export function TaskReviewPanel({
                       data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !selectedRun.sentBackAt && !sendSuperseded ? "true" : undefined}
                       data-sent-back={selectedRun.sentBackAt ? "true" : undefined}
                       data-superseded-send={sendSuperseded ? "true" : undefined}
-                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded || sendingBack}
+                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded}
                       title={sendTitle}
                       onClick={() => void handleSendBack(selectedRun)}
                     >
