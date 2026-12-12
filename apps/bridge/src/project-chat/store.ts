@@ -71,7 +71,7 @@ export interface PersistedSessionMeta {
   /** Set on disk before git makes the task's worktree, cleared when the task is ready. A marked row that
    *  no create still owns is an unfinished create: it is undone and the row dropped. */
   creating?: boolean;
-  /** True once the task's title has been auto-generated from the first prompt or edited manually. */
+  /** True once the title is settled by creation, draft start, manual rename or the first reply. */
   autoTitled?: boolean;
   /** Model id (`<provider>:<modelId>`) that authored the task's latest committed changes. */
   lastCommitModel?: string;

@@ -2773,6 +2773,69 @@ a.project-chat-pill-btn { text-decoration: none; }
   line-height: 1.3;
 }
 
+/* Reserve the chip's exact width in line one. Like the draft pencil, its button is a sibling of the row button. */
+.project-chat-step-space,
+.project-chat-step-chip {
+  box-sizing: border-box;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  font: 600 12px/1 var(--font-mono);
+  white-space: nowrap;
+}
+
+.project-chat-step-space { visibility: hidden; }
+.project-chat-step-space::before { content: attr(data-step); }
+
+.project-chat-step-chip {
+  position: absolute;
+  left: 29px;
+  top: 2px;
+  height: 24px;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--panel-subtle);
+}
+
+.project-chat-step-chip:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--control-hover);
+  border-color: var(--accent);
+}
+
+.project-chat-step-list {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font: 13px/1.35 var(--font);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.project-chat-step-list strong { padding: 6px 9px; }
+.project-chat-step-list button {
+  flex: none;
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.project-chat-step-list b { font-family: var(--font-mono); }
+.project-chat-step-list button span:last-child { color: var(--text-dim); }
+.project-chat-step-list button[aria-current="step"] {
+  background: var(--panel-subtle);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .project-chat-step-list button { min-height: 44px; font-size: 13px; }
+  .project-chat-step-chip::after { content: ""; position: absolute; inset: -3px -2px -8px; }
+}
+
 .project-chat-task-status {
   flex: 0 0 auto;
   width: 14px;

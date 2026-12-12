@@ -15,6 +15,7 @@ import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry 
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
@@ -312,10 +313,16 @@ const told = (sessionId: string) => `3:${sessionId}`;
  *  multi-step work is numbered; a chat already running under the earlier wording has to hear it. */
 const toldProject = (sessionId: string) => `project-2:${sessionId}`;
 
+const NEW_TASK_TITLE = "New task";
 const AUTO_TITLE_PREFIX = "[TITLE:";
 const AUTO_TITLE_LINE = /^\s*(?:\*\*|`)?\[TITLE:\s*([^\r\n\]]+?)\s*\](?:\*\*|`)?(?:[ \t]*\r?\n)?(?:\r?\n)?/i;
 
-/** Added once on a task's first user turn so the model names the task from the prompt in the same turn. */
+// Older named tasks may have no flag. Conversely, even "New task" can be an explicitly chosen name.
+function needsTaskTitle(row: PersistedProject): boolean {
+  return row.title === NEW_TASK_TITLE && !row.autoTitled;
+}
+
+/** Added once on an unnamed task's first user turn. */
 function autoTitleInstruction(): string {
   return [
     "[Meridian] On the very first line of your text reply, output `[TITLE: <short 3-7 word title>]` summarizing what this task is about based on the user's request (plain text, no quotes, no trailing period), followed by a blank line, then your normal reply.",
@@ -1571,7 +1578,7 @@ export class ProjectChat {
       const files = attachments.filter(({ mediaType }) => !mediaType.startsWith("image/"))
         .map(({ name, mediaType }) => ({ name, mediaType }));
       const shouldAutoTitle = Boolean(
-        before && !turn.pr && !opts.notice && !before.task.autoTitled && !conversation.messages.some((m) => m.role === "user"),
+        before && !turn.pr && !opts.notice && needsTaskTitle(before.task) && !conversation.messages.some((m) => m.role === "user"),
       );
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
@@ -1655,6 +1662,14 @@ export class ProjectChat {
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
         while (turn.steers.size) await Promise.all(turn.steers);
         turn.driver = null;
+        // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
+        // name before committing, but never replace a streamed title or a rename made during the turn.
+        const rowAtEnd = this.loadStore().get(turnKey);
+        if (!turn.pr && !opts.notice && this.isTask(turnKey, rowAtEnd, project.key) && needsTaskTitle(rowAtEnd)
+            && (turn.autoTitle || rowAtEnd.messageCount === 0)) {
+          const preview = taskPreview(text, attachments[0]?.name ?? "");
+          if (preview) this.applyAutoTitle(state, turnKey, preview);
+        }
         if (conversation) {
           const key = storeKey(project.key, project.session);
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
@@ -2158,7 +2173,7 @@ export class ProjectChat {
   private applyAutoTitle(state: ProjectState, key: string, title: string): void {
     if (this.closing.has(key)) return;
     const row = this.loadStore().get(key);
-    if (!row || row.autoTitled) return;
+    if (!row || !needsTaskTitle(row)) return;
     row.title = title;
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
@@ -3184,8 +3199,11 @@ export class ProjectChat {
       return this.summary(key, row, id, model);
     }
 
-    const title = opts.title.trim().slice(0, 120) || "New task";
-    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), title, this.deps.git).catch((error: unknown) => {
+    const suppliedTitle = opts.title.trim().slice(0, 120);
+    const title = suppliedTitle || NEW_TASK_TITLE;
+    // Live creation can carry a short prompt preview for the worktree only. The opening turn still comes via send.
+    const worktreeTitle = suppliedTitle || opts.prompt?.trim() || NEW_TASK_TITLE;
+    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), worktreeTitle, this.deps.git).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
     });
     // Nothing awaits between here and the row going into the store, so creates in flight are counted, and
@@ -3198,7 +3216,8 @@ export class ProjectChat {
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
-      project: project.key, session: id, title, createdAt: now, updatedAt: now, lastTurnAt: now,
+      project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle),
+      createdAt: now, updatedAt: now, lastTurnAt: now,
       ...place, creating: true,
     };
     store.set(key, row);
@@ -3335,7 +3354,8 @@ export class ProjectChat {
       throw new ProjectChatError(400, "Unknown model.");
     }
 
-    const finalTitle = (opts.title !== undefined ? opts.title : row.title ?? "").trim().slice(0, 120) || "New task";
+    const suppliedTitle = (opts.title ?? row.title ?? "").trim().slice(0, 120);
+    const finalTitle = suppliedTitle || NEW_TASK_TITLE;
     const finalPrompt = (opts.prompt !== undefined ? opts.prompt : row.draftPrompt ?? "").slice(0, 32_768);
     const { id: _reservedId, ...names } = await reserveSessionNames(
       project.folder,
@@ -3358,6 +3378,7 @@ export class ProjectChat {
 
     const before = {
       title: row.title,
+      autoTitled: row.autoTitled,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
       model: row.model,
@@ -3367,6 +3388,7 @@ export class ProjectChat {
     };
     const place: TaskPlace = { root: project.folder, ...names };
     row.title = finalTitle;
+    if (suppliedTitle) row.autoTitled = true;
     row.model = model;
     row.provider = parsed.provider;
     row.root = place.root;
