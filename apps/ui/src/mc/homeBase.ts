@@ -13,7 +13,7 @@ function normPath(p: string): string {
   return p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }
 
-/** Font size for a tile rooted at `folder`: the HB desk gets larger text, machine seats keep fleet size. */
+/** Font size for a tile rooted at `folder`: the HB desk gets larger text, every other tile keeps the base size. */
 export function terminalFontSize(folder: string, base: number, seatRole?: string): number {
   if (seatRole === "router") return base;
   if (HOME_BASE_FOLDER && normPath(folder) === normPath(HOME_BASE_FOLDER)) return HOME_BASE_FONT_SIZE;

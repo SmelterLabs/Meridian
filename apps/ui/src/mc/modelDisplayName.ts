@@ -10,8 +10,8 @@
  *     model is actually running. Sibling existence used to be the trigger
  *     and left every single-profile harness unnamed.
  *
- * Nothing here touches what launches. `profiles.json`, the recorded profile,
- * eligibility and admission are untouched; only what a human READS changes, and
+ * Nothing here touches what launches. `profiles.json`, the recorded profile
+ * and admission are untouched; only what a human READS changes, and
  * the exact id always survives in the accessible details.
  *
  * The derivation is structural — provider prefix, separator, trailing tier
@@ -135,7 +135,7 @@ export type LabelPeer = {
 /**
  * Does the store hold another profile on this harness running a DIFFERENT
  * model? That — not the harness's name — is what makes a bare `Opencode`
- * unreadable: it is the one label two seats can both wear while running
+ * unreadable: it is the one label two tiles can both wear while running
  * unrelated models.
  *
  * OpenCode hosts many vendors, so it collects siblings and gets disambiguated.
@@ -240,11 +240,11 @@ export function liveHarnessModel(harness: string | null | undefined): string | n
 }
 
 /**
- * What a seat's profile should READ as, given the label a human (or a seeder)
+ * What a profile should READ as, given the label a human (or a seeder)
  * put in `profiles.json`, the harness it runs on and the exact model id.
  *
  *   raw id label      → the readable name derived from it, else unchanged
- *   harness-shaped    → full model identity for the worker list: OpenCode
+ *   harness-shaped    → full model identity: OpenCode
  *                       shows only its model; other CLIs keep their name.
  *                       Muse's subscription sentinel reads as the model the
  *                       Muse CLI is really set to (liveHarnessModel), and

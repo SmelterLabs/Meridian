@@ -28,6 +28,13 @@ const projects: Project[] = [
   },
 ];
 
+const meridian: Project = {
+  name: "Meridian",
+  folder: "C:\\Projects\\Meridian",
+  createdAt: "",
+  lastActiveAt: "",
+};
+
 function stageWithPanels(panels: { params?: unknown }[] = []) {
   return {
     addTerminal: vi.fn(),
@@ -157,7 +164,7 @@ describe("resurrectWorkspace", () => {
       "grok-4.7",
       { effort: "high" },
     );
-    // Claude seat: keep recorded harness; the fresh launch default is Opus 5.5.
+    // Claude tile: keep recorded harness; the fresh launch default is Opus 5.5.
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Atlas-claude",
@@ -205,28 +212,20 @@ describe("resurrectWorkspace", () => {
     );
   });
 
-  it("brings every tile back on its account (the manifest's, else the one remembered for its folder)", async () => {
+  it("brings a tile back on the account its manifest row names, and names none otherwise", async () => {
     resetBootManifestForTests();
-    const store = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-      removeItem: (k: string) => void store.delete(k),
-    });
-    store.set("meridian.account.seat.c:\\dev\\atlas", "claude_personal_2");
     invokeMock.mockResolvedValue([
       { id: "p1", harness: "claude", folder: "C:\\dev\\Atlas", model: "opus[1m]" },
       { ...atlasManifest[0], account_id: "grok_x" },
     ]);
     const stage = stageWithPanels();
     await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
-    vi.unstubAllGlobals();
 
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Atlas",
       "claude-opus-5-5",
-      expect.objectContaining({ accountId: "claude_personal_2" }),
+      { effort: "high" },
     );
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
@@ -253,7 +252,7 @@ describe("resurrectWorkspace", () => {
       },
     ]);
     await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
-    // Claude seat only — grok already staged.
+    // Claude tile only — grok already staged.
     expect(stage.addTerminal).toHaveBeenCalledTimes(1);
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
@@ -294,135 +293,43 @@ describe("resurrectWorkspace", () => {
     );
   });
 
-  it("resurrects an OpenCode seat with a Nemotron row as Nemotron (not default Qwen) when explicit registered identity is present", async () => {
-    resetBootManifestForTests();
-    const opencodeManifest: ManifestEntry[] = [
-      {
-        id: "w1",
-        harness: "opencode",
-        folder: "C:\\Projects\\Meridian\\w1",
-        model: "llama.cpp/qwen3.8-27b",
-        registered_seat: {
-          project_folder: "C:\\Projects\\Meridian",
-          seat_id: "meridian-w1",
-        },
-      },
-    ];
-    invokeMock.mockResolvedValue(opencodeManifest);
-
-    const projectWithNemotronWorker: Project = {
-      name: "Meridian",
-      folder: "C:\\Projects\\Meridian",
-      createdAt: "",
-      lastActiveAt: "",
-      workers: [
-        {
-          id: "meridian-w1",
-          folder: "C:\\Projects\\Meridian\\w1",
-          harness: "opencode",
-          model: "opencode/nemotron-3.5-lightning-free",
-        },
-      ],
-    };
-
-    const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [projectWithNemotronWorker], []);
-
-    expect(stage.addTerminal).toHaveBeenCalledTimes(1);
-    expect(stage.addTerminal).toHaveBeenCalledWith(
-      "opencode",
-      "C:\\Projects\\Meridian\\w1",
-      "opencode/nemotron-3.5-lightning-free",
-      {
-        effort: "n/a",
-        registeredSeat: {
-          projectFolder: "C:\\Projects\\Meridian",
-          seatId: "meridian-w1",
-        },
-      },
-    );
-  });
-
-  it("skips legacy unknown-intent manifest rows at registered worker folders with zero starts and surfaces notice", async () => {
-    resetBootManifestForTests();
-    const legacyManifest: ManifestEntry[] = [
-      {
-        id: "legacy-w1",
-        harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w1",
-        model: "gpt-5",
-      },
-    ];
-    invokeMock.mockResolvedValue(legacyManifest);
-
-    const project: Project = {
-      name: "Meridian",
-      folder: "C:\\Projects\\Meridian",
-      createdAt: "",
-      lastActiveAt: "",
-      workers: [
-        {
-          id: "meridian-w1",
-          folder: "C:\\Projects\\Meridian\\w1",
-          harness: "codex",
-        },
-      ],
-    };
-
-    const stage = stageWithPanels();
-    const onNotice = vi.fn();
-    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [project], [], () => true, onNotice);
-    expect(stage.addTerminal).not.toHaveBeenCalled();
-    expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("Skipped legacy session"));
-  });
-
-  it("restores 1 registered plus 2 explicit freeforms in the same cwd without collapsing (starts 3)", async () => {
+  it("restores 2 explicit freeforms in one cwd without collapsing and never starts a registered record", async () => {
     resetBootManifestForTests();
     const multiManifest: ManifestEntry[] = [
       {
         id: "reg-1",
         harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w1",
+        folder: "C:\\Projects\\Meridian",
         model: "gpt-5",
-        registered_seat: { project_folder: "C:\\Projects\\Meridian", seat_id: "meridian-w1" },
+        registered_seat: { project_folder: "C:\\Projects\\Meridian", seat_id: "meridian-1" },
       } as any,
       {
         id: "ff-1",
         harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w1",
+        folder: "C:\\Projects\\Meridian",
         model: "gpt-5",
         terminal_kind: "freeform",
       } as any,
       {
         id: "ff-2",
         harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w1",
+        folder: "C:\\Projects\\Meridian",
         model: "gpt-5",
         terminal_kind: "freeform",
       } as any,
     ];
     invokeMock.mockResolvedValue(multiManifest);
 
-    const project: Project = {
-      name: "Meridian",
-      folder: "C:\\Projects\\Meridian",
-      createdAt: "",
-      lastActiveAt: "",
-      workers: [
-        {
-          id: "meridian-w1",
-          folder: "C:\\Projects\\Meridian\\w1",
-          harness: "codex",
-        },
-      ],
-    };
-
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [project], []);
-    expect(stage.addTerminal).toHaveBeenCalledTimes(3);
+    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []);
+    expect(stage.addTerminal).toHaveBeenCalledTimes(2);
+    for (const call of stage.addTerminal.mock.calls) {
+      expect(call[3]).toMatchObject({ terminalKind: "freeform" });
+      expect(call[3]).not.toHaveProperty("registeredSeat");
+    }
   });
 
-  it("resurrects a non-seat folder on the harness default coding policy", async () => {
+  it("resurrects a suffix-layout folder on the harness default coding policy", async () => {
     resetBootManifestForTests();
     invokeMock.mockResolvedValue([
       {
@@ -432,22 +339,8 @@ describe("resurrectWorkspace", () => {
         model: "stale-grok-model",
       },
     ]);
-    const projectWithWorkers: Project = {
-      name: "Meridian",
-      folder: "C:\\Projects\\Meridian",
-      createdAt: "",
-      lastActiveAt: "",
-      workers: [
-        {
-          id: "meridian-w1",
-          folder: "C:\\Projects\\Meridian\\w1",
-          harness: "opencode",
-          model: "opencode/nemotron-3.5-lightning-free",
-        },
-      ],
-    };
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [projectWithWorkers], []);
+    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []);
 
     expect(stage.addTerminal).toHaveBeenCalledTimes(1);
     expect(stage.addTerminal).toHaveBeenCalledWith(

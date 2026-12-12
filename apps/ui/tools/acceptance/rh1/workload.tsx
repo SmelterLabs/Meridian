@@ -6,8 +6,6 @@ import { createPtyWriteCoalescer } from "../../../src/mc/ptyWriteCoalescer";
 import { createTermResizeCoalescer } from "../../../src/mc/termResizeCoalescer";
 import { createMatchScanner } from "../../../src/mc/terminalSearch";
 import { createSequencedTick } from "../../../src/mc/visiblePoll";
-import { proveFreshRetirement } from "../../../src/mc/seatPresentation";
-import { getWorkerActivitySnapshot } from "../../../src/transport/workerActivity";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const terminals: Terminal[] = [];
@@ -85,12 +83,6 @@ async function run(count: number) {
   } finally { pumps.forEach((pump) => pump.dispose()); root.render(null); await sleep(30); }
 }
 async function boundaries() {
-  let rejected = 0;
-  for (const body of [null, {}, { activities: {} }]) {
-    try { await getWorkerActivitySnapshot({ token: "fixture", baseUrl: location.origin, fetchImpl: async () => new Response(JSON.stringify(body)) }); }
-    catch { rejected++; }
-  }
-  assert(rejected === 3, "Malformed activity HTTP payload was accepted");
   const pending: (() => void)[] = []; let published = 0;
   const tick = createSequencedTick(async (latest) => {
     const id = pending.length + 1; await new Promise<void>((resolve) => pending.push(resolve)); if (latest()) published = id;
@@ -98,13 +90,12 @@ async function boundaries() {
   tick.run(); tick.runUnlessInflight(); assert(pending.length === 1, "Scheduled poll overlapped");
   tick.run(); pending[1](); await sleep(0); pending[0](); await sleep(0);
   assert(published === 2, "Stale async response won");
-  const malformedRetirement = proveFreshRetirement({ seat: { id: "w2" }, ptySessions: { status: "fulfilled", value: [null, { id: 42 }] } });
   const hanging: (() => void)[] = [];
   const refresh = createSequencedTick(() => new Promise<void>((resolve) => hanging.push(resolve)));
   for (let i = 0; i < 10; i++) refresh.run();
   const observedConcurrentRequests = hanging.length;
   hanging.forEach((resolve) => resolve()); await sleep(0);
-  return { malformedActivityRejected: rejected, scheduledSingleFlight: true, newestResponseWins: published === 2,
-    followupMalformedRetirement: malformedRetirement, followupConcurrentOnDemandRequests: observedConcurrentRequests };
+  return { scheduledSingleFlight: true, newestResponseWins: published === 2,
+    followupConcurrentOnDemandRequests: observedConcurrentRequests };
 }
 (window as any).rh1 = { run, boundaries };

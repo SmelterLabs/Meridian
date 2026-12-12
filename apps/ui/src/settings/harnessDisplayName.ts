@@ -8,8 +8,7 @@ import { CHAT_HARNESSES, isChatHarness, type ChatHarness } from "./harnessTypes"
  * by hand and, until it did, every Muse tile header read "Claude".
  *
  * An unknown harness is TITLE-CASED, never defaulted to a real harness's name:
- * rendering "Claude" for something that is not Claude is a lie the rail, the
- * roster dialog and seat presentation each had to hand-guard against with their
+ * rendering "Claude" for something that is not Claude is a lie each caller once had to hand-guard against with its
  * own enumeration. Those guards are gone; this is the single rule. An empty or
  * missing harness stays empty — nothing was set, so nothing is claimed.
  */

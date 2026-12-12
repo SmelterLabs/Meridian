@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { tileColumns, focusedWorkerColumn, MIN_TILE_COLUMN_WIDTH } from "./tileColumns";
+import { tileColumns, MIN_TILE_COLUMN_WIDTH } from "./tileColumns";
 
 const C = { width: 1000, height: 800 };
 /** Wide enough that four or five tiles stay in one row. */
@@ -72,17 +72,5 @@ describe("tileColumns wraps when columns would be too narrow", () => {
   it("a stage too narrow for even one minimum column stacks one tile per row", () => {
     const g = tileColumns(3, { width: 300, height: 900 }, 0);
     expect(g.map((r) => [r.left, r.top, r.width, r.height])).toEqual([[0, 0, 300, 300], [0, 300, 300, 300], [0, 600, 300, 300]]);
-  });
-});
-
-describe("focusedWorkerColumn", () => {
-  it("fills the band as a single edge-to-edge column", () => {
-    const r = focusedWorkerColumn(C, 8);
-    expect(r).toEqual({
-      left: 0,
-      top: 0,
-      width: 1000,
-      height: 800,
-    });
   });
 });

@@ -1,6 +1,6 @@
 import { loadAccountServiceTruth } from "../settings/accountClient";
 import type { AccountOption } from "../mc/accountChoice";
-import type { AccountPolicyLite } from "../mc/seatPresentation";
+import type { AccountPolicyLite } from "../mc/launchRoster";
 
 export type AccountOptionsTruth = {
   readonly accounts: AccountOption[];

@@ -5,8 +5,6 @@ export type ChatHarnessEntry = {
   /** The one display name for this harness. `harnessDisplayName` reads it, and
    *  every rail/tab/badge label in the app goes through that function. */
   readonly label: string;
-  /** May MissionControl open a seat running this harness? */
-  readonly openable: boolean;
 };
 
 /**
@@ -19,12 +17,12 @@ export type ChatHarnessEntry = {
  * retyped.
  */
 export const CHAT_HARNESSES = {
-  claude: { label: "Claude", openable: true },
-  codex: { label: "Codex", openable: true },
-  grok: { label: "Grok", openable: true },
-  antigravity: { label: "Antigravity", openable: true },
-  opencode: { label: "Opencode", openable: true },
-  muse: { label: "Muse", openable: true },
+  claude: { label: "Claude" },
+  codex: { label: "Codex" },
+  grok: { label: "Grok" },
+  antigravity: { label: "Antigravity" },
+  opencode: { label: "Opencode" },
+  muse: { label: "Muse" },
 } as const satisfies Record<ChatHarness, ChatHarnessEntry>;
 
 /** Canonical order for anything that RENDERS the harnesses (the spawn popover
@@ -44,12 +42,6 @@ export function isChatHarness(value: unknown): value is ChatHarness {
  *  harness, or null. */
 export function asChatHarness(value: unknown): ChatHarness | null {
   return isChatHarness(value) ? value : null;
-}
-
-/** Deliberately distinct from "every harness" (see `openable` above) —
- *  and derived, so the two can only differ where a row says so. */
-export function isOpenableChatHarness(value: unknown): value is ChatHarness {
-  return isChatHarness(value) && CHAT_HARNESSES[value].openable;
 }
 
 export type AccountProvider = "codex" | "claude";

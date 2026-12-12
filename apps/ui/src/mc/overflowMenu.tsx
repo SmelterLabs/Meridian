@@ -1,8 +1,7 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 // Side-effect import ON PURPOSE, and deliberately NOT missionControl.css: the
-// menu renders in the rail, in the projects list and in the worker roster
-// dialog, and its styles must travel with it wherever it is imported.
+// menu renders in the rail and in the projects list, and its styles must travel with it wherever it is imported.
 import "./overflowMenu.css";
 
 /** The visible name of every overflow trigger. Destructive actions are allowed
@@ -29,14 +28,14 @@ export type OverflowAction = {
   disabled?: boolean;
   /** Why the action is refused. Replaces the hint while disabled. */
   disabledReason?: string;
-  /** Irreversible — removes a seat, a project, or files on disk. */
+  /** Irreversible — removes a project or files on disk. */
   danger?: boolean;
 };
 
 export type OverflowMenuOptions = {
   /** Unique per rendered menu; the trigger and menu ids derive from it. */
   id: string;
-  /** Accessible name, e.g. "More actions for Worker 5". */
+  /** Accessible name, e.g. "More actions for Meridian". */
   ariaLabel: string;
   open: boolean;
   /** Item index that should hold focus, or -1 for "opened by pointer". */
@@ -48,14 +47,6 @@ export type OverflowMenuOptions = {
   onActiveIndex: (index: number) => void;
   /** Extra class on the wrapper, for per-surface placement only. */
   className?: string;
-  /**
-   * A custom trigger in place of the "More actions ▾" button: its label, the
-   * class that styles it, and an optional title. The trigger keeps every
-   * menu-button behaviour (aria, keyboard, click) whatever it looks like.
-   */
-  trigger?: { label: ReactNode; className: string; title?: string };
-  /** Extra class on the menu element itself (it portals away from the wrapper). */
-  menuClassName?: string;
 };
 
 /**
@@ -152,7 +143,7 @@ function overflowLayerFor(trigger: unknown): any | null {
  * entirely.
  *
  * Portaling out of the row is the other half. A `position: fixed` menu that
- * stays inside `.mc-fleet-prefs-row` is captured two ways at once: the row's
+ * stays inside a rail row is captured two ways at once: the row's
  * `position: relative` + `z-index: 1` makes every row its own stacking context
  * (a fixed child of row N can never paint above row N+1, so later rows cover
  * the menu), and the row's `:hover { transform }` makes the hovered row the
@@ -465,7 +456,7 @@ export function overflowMenu(options: OverflowMenuOptions): ReactNode {
   const menuNode = open ? (
     <div
       id={menuId}
-      className={`mc-overflow-menu${options.menuClassName ? ` ${options.menuClassName}` : ""}`}
+      className="mc-overflow-menu"
       data-testid={menuId}
       role="menu"
       aria-label={ariaLabel}
@@ -473,7 +464,7 @@ export function overflowMenu(options: OverflowMenuOptions): ReactNode {
         if (element) attachOverflowMenu(id, element, options.onClose, closeAndRefocus);
         else detachOverflowMenu(id);
       }}
-      // Seat and project rows are draggable; a drag started inside the menu
+      // Project rows are draggable; a drag started inside the menu
       // must not reorder the row underneath it.
       onDragStart={(event: { stopPropagation: () => void }) =>
         event.stopPropagation()
@@ -528,13 +519,13 @@ export function overflowMenu(options: OverflowMenuOptions): ReactNode {
       <button
         type="button"
         id={triggerId}
-        className={options.trigger?.className ?? "mc-overflow-trigger"}
+        className="mc-overflow-trigger"
         data-testid={triggerId}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-label={ariaLabel}
-        title={options.trigger?.title ?? ariaLabel}
+        title={ariaLabel}
         ref={(element) => {
           if (element) triggerElements.set(id, element);
           else triggerElements.delete(id);
@@ -549,7 +540,7 @@ export function overflowMenu(options: OverflowMenuOptions): ReactNode {
           else options.onOpen(-1);
         }}
       >
-        {options.trigger ? options.trigger.label : <>{OVERFLOW_MENU_LABEL} ▾</>}
+        {OVERFLOW_MENU_LABEL} ▾
       </button>
       {menuNode && portalTarget ? createPortal(menuNode, portalTarget) : menuNode}
     </span>

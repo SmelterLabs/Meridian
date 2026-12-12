@@ -1,8 +1,7 @@
 # R-H1 isolated acceptance
 
-Baseline: task-dispatched main `f372ba2`. Only production change is adding
-`/worker-activity` to Vite's existing Bridge HTTP proxy prefixes. No origin,
-auth policy, rewrite, websocket behavior or production component is changed.
+Baseline: task-dispatched main `f372ba2`. No origin, auth policy, rewrite, websocket behavior or production component
+is changed.
 
 ## Reproduce from the worktree root
 
@@ -55,33 +54,19 @@ PTY backpressure, real harness TUIs, WebGL/GPU rendering, full default history,
 many-minute workloads, polling traffic and device/tailnet behavior. Synthetic
 results establish a reproducible active baseline only.
 
-## Proxy inventory and regression evidence
+## Proxy inventory
 
 The adjacent test checks the actual retained `httpRouteTable` plus the separate
-worker-activity, token-bootstrap and health routes, and the websocket proxy
-option. Existing transport clients for accounts/profiles/models/usage/open
-use prefixes already present. `seatChanges` and `diagnostics` explicitly define
-future `/seat-changes` and `/diagnostics` routes and remain unwired here; they
-will need proxy reservations when integrated. No invented nested substitutes
-are counted as those future routes.
-
-Before the fix both proxy tests failed: `/worker-activity` had no matching
-prefix and the real loopback request returned 404 rather than reaching the
-upstream's 401. After the fix the fixture checks GET/POST, absent-token denial,
-synthetic Bearer and custom headers, POST body, response headers, encoded Unicode
-query preservation and upstream Host rewriting. These are forwarding checks,
-not a replacement for production Bridge auth/bootstrap-origin policy tests.
+token-bootstrap and health routes, and the websocket proxy option. Its loopback
+fixture checks GET/POST, absent-token denial, synthetic Bearer and custom
+headers, POST body, response headers, encoded Unicode query preservation and
+upstream Host rewriting. These are forwarding checks, not a replacement for
+production Bridge auth/bootstrap-origin policy tests.
 
 ## R-H3 follow-up repairs and limits
 
-The two strict expected failures are now ordinary passing regressions in
-`boundaries.test.ts`. R-H3 validates the entire fresh PTY response before
-mapping or proof: nonarrays, malformed elements and unknown folders cannot
-establish safety. The rail retains last-known liveness on unavailable reads;
-only a validated response (including authoritative `[]`) replaces it. Both
-mounted retirement callers refuse removal on failed proof, including the
-keep-folder escape hatch. A target with unknown folder also fails proof.
-Valid current-id/folder rows keep the existing active-terminal rules.
+The strict expected failures are now ordinary passing regressions in
+`boundaries.test.ts`.
 
 `createSequencedTick` now holds one actual active operation plus at most one
 latest pending refresh. Every on-demand request invalidates the old generation
@@ -92,8 +77,7 @@ A never-settling operation continues to occupy its slot, so the latest refresh
 waits indefinitely rather than inventing network cancellation or overlapping
 requests. Unmount drops the queue but cannot cancel the actual transport.
 
-R-H3 focused tests add mounted React caller checks, burst/settlement/disposal,
-malformed-response cache preservation and timer lifecycle coverage. These use
+R-H3 focused tests add burst/settlement/disposal and timer lifecycle coverage. These use
 an in-memory DOM host and synthetic service promises, not live cockpit/PTY
 acceptance or a new active-output measurement. No new performance claim is made.
 The R-H1 results and browser runner/workload are frozen historical evidence,

@@ -396,7 +396,7 @@ describe("TerminalTile layoutTile integration", () => {
     if (cleanup) cleanup();
   });
 
-  it("does not look up or delay orientation for a worker tile", async () => {
+  it("does not look up or delay orientation for a project tile", async () => {
     mockHostRef.current = {
       appendChild() {},
       removeChild() {},
@@ -420,19 +420,19 @@ describe("TerminalTile layoutTile integration", () => {
     });
 
     TerminalTile({
-      id: "worker-session",
+      id: "project-session",
       program: "codex",
       cwd: "C:\\dev\\Atlas-codex",
     });
 
     const cleanup = effectCallback!();
     await flushOwnership();
-    getTerminal("worker-session")?.layoutTile(800, 480);
+    getTerminal("project-session")?.layoutTile(800, 480);
     await vi.runAllTimersAsync();
 
     expect(invokeMock).toHaveBeenCalledWith(
       "pty_start",
-      expect.objectContaining({ id: "worker-session" }),
+      expect.objectContaining({ id: "project-session" }),
     );
 
     if (cleanup) cleanup();

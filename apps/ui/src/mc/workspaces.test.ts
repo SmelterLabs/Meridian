@@ -3,7 +3,6 @@ import {
   openWorkspace,
   closeWorkspace,
   isActive,
-  seatIdForFolder,
   HOME_BASE,
   WorkspaceState,
 } from "./workspaces";
@@ -71,22 +70,5 @@ describe("workspaces state transitions", () => {
     expect(isActive(state, "C:\\dev\\Project-A")).toBe(true);
     expect(isActive(state, "c:/dev/project-a/")).toBe(true);
     expect(isActive(state, "C:\\dev\\Other")).toBe(false);
-  });
-});
-
-describe("seat identity", () => {
-  it("a seat id is the normalized folder - stable across slash, case and trailing separator", () => {
-    const id = seatIdForFolder("C:\\dev\\Atlas-w2");
-    expect(seatIdForFolder("c:/dev/atlas-w2/")).toBe(id);
-    expect(seatIdForFolder("C:\\dev\\Atlas-w2\\")).toBe(id);
-    expect(seatIdForFolder("C:\\dev\\Atlas-w6")).not.toBe(id);
-  });
-
-  it("a seat id carries no position, so re-ordering the fleet cannot change it", () => {
-    const six = [1, 2, 3, 4, 5, 6].map((n) => `C:\\dev\\Atlas-w${n}`);
-    const ids = six.map(seatIdForFolder);
-    const reordered = [six[5], six[1], six[0], six[4], six[3], six[2]];
-    expect(reordered.map(seatIdForFolder).sort()).toEqual([...ids].sort());
-    expect(seatIdForFolder(reordered[1])).toBe(ids[1]);
   });
 });

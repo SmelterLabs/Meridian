@@ -8,13 +8,6 @@ export interface WorkspaceState {
 
 export const HOME_BASE = HOME_BASE_FOLDER;
 
-/**
- * The seat's stable identity. A seat is its worktree folder, normalized; it is
- * never an index, a list position, or a tab order.
- */
-export function seatIdForFolder(folder: string): string {
-  return normPath(folder);
-}
 
 export function openWorkspace(s: WorkspaceState, folder: string): WorkspaceState {
   const normTarget = normPath(folder);

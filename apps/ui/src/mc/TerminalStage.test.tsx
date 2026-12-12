@@ -32,23 +32,18 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
-import { TerminalStage, orderTilesBySeat, restartAnnounceLine, type TerminalStageHandle } from "./TerminalStage";
+import { TerminalStage, restartAnnounceLine, type TerminalStageHandle } from "./TerminalStage";
 import { CHAT_HARNESS_IDS, isChatHarness } from "../settings/harnessTypes";
 import { railLabel, type McSession } from "./railLabel";
 import { HOME_BASE_FOLDER } from "./homeBase";
 import { buildProjectRows } from "./projectRows";
-import { publishSeatRoster, resetSeatRosterForTesting } from "./seatPresentation";
+import { publishLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
 import {
   _clearRegistry,
   recordOutputBytes,
   registerTerminal,
   TERMINAL_OUTPUT_QUIET_MS,
 } from "./terminalRegistry";
-import {
-  _resetWorkerActivityForTests,
-  applyBridgeActivitySnapshot,
-  getWorkerActivity,
-} from "./workerActivity";
 
 function renderStage(
   onSessionsChange?: (s: McSession[]) => void,
@@ -158,14 +153,12 @@ describe("TerminalStage live activity → sessions", () => {
     });
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
     _clearRegistry();
-    _resetWorkerActivityForTests();
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     _clearRegistry();
-    _resetWorkerActivityForTests();
   });
 
   it("subscribes to panel parameter changes so param updates re-sync sessions", () => {
@@ -184,7 +177,7 @@ describe("TerminalStage live activity → sessions", () => {
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    stage.addTerminal("codex", "C:\\dev\\Atlas-w2", "gpt-5.3-codex-spark", {
+    stage.addTerminal("codex", "C:\\dev\\Atlas-two", "gpt-5.3-codex-spark", {
       profileId: "codex",
       effort: "high",
       fast: false,
@@ -195,7 +188,7 @@ describe("TerminalStage live activity → sessions", () => {
     expect(api.panels[0].params).toEqual(
       expect.objectContaining({
         harness: "codex",
-        folder: "C:\\dev\\Atlas-w2",
+        folder: "C:\\dev\\Atlas-two",
         model: "gpt-5.3-codex-spark",
         profileId: "codex",
         effort: "high",
@@ -252,81 +245,6 @@ describe("TerminalStage live activity → sessions", () => {
     vi.advanceTimersByTime(TERMINAL_OUTPUT_QUIET_MS + 1);
     last = onSessionsChange.mock.calls[onSessionsChange.mock.calls.length - 1]?.[0] ?? [];
     expect(last.find((s) => s.id === "term-panel-1")?.status).toBe("live");
-    expect(getWorkerActivity(ptyId).phase).toBe("idle");
-    expect(getWorkerActivity(ptyId).readyEvidence).toBeNull();
-  });
-
-  it("does not turn silence, process death, or a reattach into ready for review", () => {
-    vi.useFakeTimers();
-    const onSessionsChange = vi.fn();
-    const { dockviewProps, stage } = renderStage(onSessionsChange);
-    const api = fakeApi();
-    (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-
-    const ptyId = "pty-no-complete";
-    stage.addTerminal("grok", "C:\\Projects\\Meridian\\w8", undefined, { sessionId: ptyId });
-    const panel = api.panels[0];
-    recordOutputBytes(ptyId, 8);
-    // Status-truth contract (docs/specs/2026-10-03-worker-status-truth.md): terminal
-    // bytes are not proof of model computation. Without a Bridge-established
-    // execution the phase stays unknown, never Working.
-    expect(getWorkerActivity(ptyId).phase).toBe("unknown");
-    expect(getWorkerActivity(ptyId).outputActive).toBe(true);
-
-    vi.advanceTimersByTime(TERMINAL_OUTPUT_QUIET_MS + 1);
-    expect(getWorkerActivity(ptyId)).toMatchObject({ phase: "idle", readyEvidence: null });
-
-    recordOutputBytes(ptyId, 4);
-    panel.params.onStatusChange("dead");
-    expect(getWorkerActivity(ptyId).phase).not.toBe("ready");
-    expect(getWorkerActivity(ptyId).readyEvidence).toBeNull();
-    expect(getWorkerActivity(ptyId).outputActive).toBe(false);
-
-    stage.addTerminal("grok", "C:\\Projects\\Meridian\\w8", undefined, {
-      sessionId: "pty-reattach",
-      attach: true,
-    });
-    expect(getWorkerActivity("pty-reattach").phase).toBe("idle");
-    expect(getWorkerActivity("pty-reattach").readyEvidence).toBeNull();
-  });
-
-  it("keeps an explicit slice ready after silence, and drops it when the tile is removed", () => {
-    vi.useFakeTimers();
-    const { dockviewProps } = renderStage();
-    const api = fakeApi();
-    (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-
-    const ptyId = "pty-ready";
-    const panel = api.addPanel({
-      id: "term-ready",
-      params: { harness: "grok", folder: "C:\\Projects\\Meridian\\w8", sessionId: ptyId },
-    });
-    applyBridgeActivitySnapshot([
-      { sessionId: ptyId, taskId: "t", kind: "ready", evidence: "PM task: worker activity" },
-    ]);
-    recordOutputBytes(ptyId, 2);
-    // A Bridge ready report is a submission, not PM-confirmed Ready. The
-    // evidence is preserved while the phase reports the unverified state, and
-    // neither bytes nor silence change that.
-    expect(getWorkerActivity(ptyId)).toMatchObject({
-      phase: "unknown",
-      reason: "Submitted · activity unverified",
-      readyEvidence: "PM task: worker activity",
-    });
-    expect(getWorkerActivity(ptyId).outputActive).toBe(true);
-
-    recordOutputBytes(ptyId, 9);
-    expect(getWorkerActivity(ptyId).phase).toBe("unknown");
-
-    vi.advanceTimersByTime(TERMINAL_OUTPUT_QUIET_MS + 1);
-    expect(getWorkerActivity(ptyId).phase).toBe("unknown");
-    expect(getWorkerActivity(ptyId).readyEvidence).toBe("PM task: worker activity");
-
-    const idx = api.panels.indexOf(panel);
-    if (idx >= 0) api.panels.splice(idx, 1);
-    api.fireRemovePanel(panel);
-    expect(getWorkerActivity(ptyId).phase).toBe("idle");
-    expect(getWorkerActivity(ptyId).readyEvidence).toBeNull();
   });
 
   it("late quiet timer after panel removal does not resurrect a removed session", () => {
@@ -424,7 +342,6 @@ describe("TerminalStage tiles", () => {
     stageHooks.refs = [];
     stageHooks.transportCall.mockReset();
     stageHooks.transportCall.mockResolvedValue({});
-    _resetWorkerActivityForTests();
     vi.stubGlobal("window", {
       get setTimeout() {
         return globalThis.setTimeout.bind(globalThis);
@@ -444,25 +361,6 @@ describe("TerminalStage tiles", () => {
     _clearRegistry();
   });
 
-  it("orderTilesBySeat: eligibility order first, then non-seat tiles in open order", () => {
-    const tiles = [
-      { params: { folder: "C:\\dev\\Atlas" } },
-      { params: { folder: "C:\\dev\\Atlas-w3" } },
-      { params: { folder: "c:/dev/atlas-w1/" } },
-      { params: { folder: "C:\\tmp\\scratch" } },
-      { params: { folder: "C:\\dev\\Atlas-w2" } },
-    ];
-    const order = ["C:\\dev\\Atlas-w1", "C:\\dev\\Atlas-w2", "C:\\dev\\Atlas-w3"];
-    expect(orderTilesBySeat(tiles, order).map((t) => t.params.folder)).toEqual([
-      "c:/dev/atlas-w1/",
-      "C:\\dev\\Atlas-w2",
-      "C:\\dev\\Atlas-w3",
-      "C:\\dev\\Atlas",
-      "C:\\tmp\\scratch",
-    ]);
-    expect(orderTilesBySeat(tiles, []).map((t) => t.params.folder)).toEqual(tiles.map((t) => t.params.folder));
-  });
-
   it("restartTerminal with an override respawns the same session under the new identity", async () => {
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
@@ -471,10 +369,10 @@ describe("TerminalStage tiles", () => {
       if (idx >= 0) api.panels.splice(idx, 1);
     });
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("claude", "C:\\dev\\Atlas-w1", "opus[1m]", {
+    stage.addTerminal("claude", "C:\\dev\\Atlas-one", "opus[1m]", {
       profileId: "claude",
       effort: "high",
-      title: "claude · Atlas-w1",
+      title: "claude · Atlas-one",
     });
     const first = api.panels[0];
 
@@ -484,29 +382,29 @@ describe("TerminalStage tiles", () => {
       model: "gpt-6-sol-900k",
       effort: "medium",
       profileId: "codex",
-      title: "codex · Atlas-w1",
+      title: "codex · Atlas-one",
     });
 
     expect((api as any).removePanel).toHaveBeenCalledWith(first);
     expect(api.panels).toHaveLength(1);
     const respawned = api.addPanel.mock.calls[1][0];
-    expect(respawned.title).toBe("codex · Atlas-w1");
+    expect(respawned.title).toBe("codex · Atlas-one");
     expect(respawned.params).toEqual(
       expect.objectContaining({
         harness: "codex",
         model: "gpt-6-sol-900k",
         effort: "medium",
         profileId: "codex",
-        folder: "C:\\dev\\Atlas-w1",
+        folder: "C:\\dev\\Atlas-one",
       }),
     );
     // A plain restart (no override) keeps the tile's harness, profile and
-    // folder; a worker's model and effort come from the harness launch policy,
+    // folder; its model and effort come from the harness launch policy,
     // never re-applied from the previous process.
     await stage.restartTerminal(respawned.params.sessionId);
     const again = api.addPanel.mock.calls[2][0];
     expect(again.params).toEqual(
-      expect.objectContaining({ harness: "codex", profileId: "codex", folder: "C:\\dev\\Atlas-w1" }),
+      expect.objectContaining({ harness: "codex", profileId: "codex", folder: "C:\\dev\\Atlas-one" }),
     );
   });
 
@@ -514,7 +412,7 @@ describe("TerminalStage tiles", () => {
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("codex", "C:\\dev\\Atlas-w1", "gpt-6-sol", { sessionId: "old" });
+    stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "old" });
 
     const first = stage.restartTerminal("old");
     const second = stage.restartTerminal("old");
@@ -529,8 +427,8 @@ describe("TerminalStage tiles", () => {
     const refused = renderStage(undefined, (message) => errors.push(message));
     const refusedApi = fakeApi();
     (refused.dockviewProps.onReady as (event: { api: unknown }) => void)({ api: refusedApi });
-    refused.stage.addTerminal("codex", "C:\\dev\\Atlas-w1", "gpt-6-sol", { sessionId: "kept" });
-    // Restart reads the project registry before it closes (UI-10), so refuse the close itself.
+    refused.stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "kept" });
+    // Refuse the close itself.
     stageHooks.transportCall.mockImplementation((cmd: string) =>
       cmd === "pty_close" ? Promise.reject(new Error("runtime refused close")) : Promise.resolve({}),
     );
@@ -566,7 +464,7 @@ describe("TerminalStage tiles", () => {
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("codex", "C:\\dev\\Atlas-w1", "gpt-6-sol", { sessionId: "gone" });
+    stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "gone" });
     stageHooks.transportCall.mockRejectedValueOnce(new Error("pty not found"));
     await stage.restartTerminal("gone");
     expect(api.panels).toHaveLength(1);
@@ -588,7 +486,7 @@ describe("TerminalStage tiles", () => {
     visit(firstTree);
     const api = fakeApi();
     onReady?.({ api });
-    stageRef.current?.addTerminal("codex", "C:\\dev\\Atlas-w1", "gpt-6-sol", { sessionId: "pty-cb" });
+    stageRef.current?.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "pty-cb" });
     first.mockClear();
     stageHooks.cursor = 0;
     TerminalStage({ stageRef, active: false, onSessionsChange: second });
@@ -613,7 +511,7 @@ describe("TerminalStage tiles", () => {
   });
 
   it("a restart that changes the account writes the local line into the replacement tile, before any pty byte", async () => {
-    resetSeatRosterForTesting();
+    resetLaunchRosterForTesting();
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (api as any).removePanel = vi.fn((panel: any) => {
@@ -622,36 +520,26 @@ describe("TerminalStage tiles", () => {
     });
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    publishSeatRoster({
-      workers: [
-        { id: "meridian-w2", folder: "C:\\Projects\\Meridian\\w2", harness: "codex", lastProfileId: null },
-      ] as any,
+    publishLaunchRoster({
       profiles: [],
       accounts: [
         { id: "codex_personal", label: "Codex Personal", provider: "codex" },
         { id: "codex_work_1", label: "Codex Work 1", provider: "codex" },
       ],
-      accountPolicy: {
-        enabled: true,
-        policies: [
-          { provider: "codex", primary: "codex_work_1", fallbackOrder: ["codex_personal"], automaticFallback: true },
-          { provider: "claude", primary: "claude_personal", fallbackOrder: [], automaticFallback: false },
-        ],
-      },
     });
     api.addPanel({
-      id: "term-codex-w2",
+      id: "term-codex-change",
       component: "terminal",
       params: {
         sessionId: "codex-pty-1",
         harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w2",
+        folder: "C:\\Projects\\Meridian",
         model: "gpt-6",
         accountId: "codex_personal",
       },
     });
 
-    await stage.restartTerminal("codex-pty-1");
+    await stage.restartTerminal("codex-pty-1", { accountId: "codex_work_1" });
 
     const respawned = api.addPanel.mock.calls[1][0];
     expect(respawned.params.accountId).toBe("codex_work_1");
@@ -669,71 +557,11 @@ describe("TerminalStage tiles", () => {
     });
     expect(write).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledWith("── restarting under Codex Work 1 (was Codex Personal) ──\r\n");
-    resetSeatRosterForTesting();
-  });
-
-  it("a registered worker seat restarts on the Bridge's /seats/open answer, fast lane included (UI-9)", async () => {
-    resetSeatRosterForTesting();
-    const { dockviewProps, stage } = renderStage();
-    const api = fakeApi();
-    (api as any).removePanel = vi.fn((panel: any) => {
-      const idx = api.panels.indexOf(panel);
-      if (idx >= 0) api.panels.splice(idx, 1);
-    });
-    (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    publishSeatRoster({
-      workers: [{ id: "meridian-w2", folder: "C:\Projects\Meridian\w2", harness: "codex", lastProfileId: null }] as any,
-      profiles: [],
-      accounts: [
-        { id: "codex_personal", label: "Codex Personal", provider: "codex" },
-        { id: "codex_work_1", label: "Codex Work 1", provider: "codex" },
-      ],
-    });
-    const asked: unknown[] = [];
-    stageHooks.transportCall.mockImplementation((cmd: string, args?: unknown) => {
-      if (cmd === "seats_open") {
-        asked.push(args);
-        return Promise.resolve({
-          ok: true,
-          dryRun: true,
-          seat: { projectFolder: "C:\Projects\Meridian", seatId: "meridian-w2", folder: "C:\Projects\Meridian\w2" },
-          launch: { harness: "codex", model: "gpt-6.2-sol", effort: "medium", accountId: "codex_work_1", accountSource: "seat-choice", fast: true },
-          resume: "",
-        });
-      }
-      return Promise.resolve({});
-    });
-    api.addPanel({
-      id: "term-codex-w2-bridge",
-      component: "terminal",
-      params: {
-        sessionId: "codex-pty-bridge",
-        harness: "codex",
-        folder: "C:\Projects\Meridian\w2",
-        model: "gpt-6",
-        accountId: "codex_personal",
-        registeredSeat: { projectFolder: "C:\Projects\Meridian", seatId: "meridian-w2" },
-      },
-    });
-
-    await stage.restartTerminal("codex-pty-bridge");
-
-    expect(asked).toEqual([{ seatId: "meridian-w2", projectFolder: "C:\Projects\Meridian", dryRun: true }]);
-    const respawned = api.addPanel.mock.calls[1][0];
-    expect(respawned.params).toMatchObject({
-      harness: "codex",
-      model: "gpt-6.2-sol",
-      effort: "medium",
-      accountId: "codex_work_1",
-      fast: true,
-      registeredSeat: { projectFolder: "C:\Projects\Meridian", seatId: "meridian-w2" },
-    });
-    stageHooks.transportCall.mockImplementation(() => Promise.resolve({}));
-    resetSeatRosterForTesting();
+    resetLaunchRosterForTesting();
   });
 
   it("a restart that keeps the same account writes no local line", async () => {
-    resetSeatRosterForTesting();
+    resetLaunchRosterForTesting();
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (api as any).removePanel = vi.fn((panel: any) => {
@@ -742,30 +570,20 @@ describe("TerminalStage tiles", () => {
     });
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    publishSeatRoster({
-      workers: [
-        { id: "meridian-w2", folder: "C:\\Projects\\Meridian\\w2", harness: "codex", lastProfileId: null },
-      ] as any,
+    publishLaunchRoster({
       profiles: [],
       accounts: [
         { id: "codex_personal", label: "Codex Personal", provider: "codex" },
         { id: "codex_work_1", label: "Codex Work 1", provider: "codex" },
       ],
-      accountPolicy: {
-        enabled: true,
-        policies: [
-          { provider: "codex", primary: "codex_personal", fallbackOrder: ["codex_work_1"], automaticFallback: true },
-          { provider: "claude", primary: "claude_personal", fallbackOrder: [], automaticFallback: false },
-        ],
-      },
     });
     api.addPanel({
-      id: "term-codex-w2-same",
+      id: "term-codex-same",
       component: "terminal",
       params: {
         sessionId: "codex-pty-same",
         harness: "codex",
-        folder: "C:\\Projects\\Meridian\\w2",
+        folder: "C:\\Projects\\Meridian",
         model: "gpt-6",
         accountId: "codex_personal",
       },
@@ -783,6 +601,6 @@ describe("TerminalStage tiles", () => {
       write,
     });
     expect(write).not.toHaveBeenCalled();
-    resetSeatRosterForTesting();
+    resetLaunchRosterForTesting();
   });
 });

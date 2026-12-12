@@ -94,8 +94,8 @@ describe("harness catalog", () => {
 // independent `Set<string>`s and string-literal chains. Every one of them
 // accepted any string, so a miss was invisible to the compiler AND to the
 // gates: Muse (86akke6y6) shipped missing from five of them, which made its
-// primary chat button spawn a terminal, made MissionControl refuse its seats,
-// dropped its seats on reload, and titled its tiles "Claude".
+// primary chat button spawn a terminal, dropped its tiles on reload, and titled
+// its tiles "Claude".
 //
 // These tests pin the two halves of the fix:
 //   1. every site now RESOLVES from the canonical registry, and resolves to
@@ -112,13 +112,10 @@ import {
   CHAT_HARNESS_IDS,
   asChatHarness,
   isChatHarness,
-  isOpenableChatHarness,
   type ChatHarness,
   type ChatHarnessEntry,
 } from "../settings/harnessTypes";
 import { harnessDisplayName } from "../settings/harnessDisplayName";
-import { isOpenableHarness } from "./seatPresentation";
-import { seatDisplay } from "./railLabel";
 
 /** Today's membership, written out ONCE, as the thing every site is compared
  *  against. Requirement 3 is "no behaviour change for the six" — so the six are
@@ -148,42 +145,18 @@ describe("canonical chat-harness registry (86akkupvu)", () => {
     for (const id of TODAYS_CHAT_HARNESSES) {
       // TerminalStage.tsx `CHAT_HARNESSES` / `isChatHarness`
       expect(isChatHarness(id)).toBe(true);
-      // useTerminalLifecycle.ts + spawnAll.ts `CHAT_HARNESSES`/`asChatHarness`
+      // The launch sites narrow a stored id with `asChatHarness`.
       expect(asChatHarness(id)).toBe(id);
-      // seatPresentation.ts `OPENABLE_HARNESSES`
-      expect(isOpenableHarness(id)).toBe(true);
-      expect(isOpenableChatHarness(id)).toBe(true);
       // The harness catalog row.
       expect(HARNESSES.some((h) => h.id === id)).toBe(true);
       // chat/harnessDisplayName.ts
       expect(harnessDisplayName(id)).toBe(CHAT_HARNESSES[id].label);
-      // railLabel.ts configured-row identity resolves the harness word from
-      // the registry (a configured seat on the harness with a model).
-      expect(
-        seatDisplay(
-          { id: "atlas-w3", number: 3, harness: id, model: "some-model" },
-          { profiles: [] },
-        ).harness,
-      ).toBe(id);
     }
 
     for (const outsider of outsiders) {
       expect(isChatHarness(outsider)).toBe(false);
       expect(asChatHarness(outsider)).toBeNull();
-      expect(isOpenableHarness(outsider)).toBe(false);
     }
-  });
-
-  it("derives `openable` from the registry instead of a second list", () => {
-    // Deliberately a different QUESTION (a chat harness could land before the
-    // seat surfaces can host it) but no longer a different LIST: every row must
-    // state it, so the two can only diverge where someone wrote it down.
-    for (const id of CHAT_HARNESS_IDS) {
-      expect(isOpenableHarness(id)).toBe(CHAT_HARNESSES[id].openable);
-    }
-    expect(CHAT_HARNESS_IDS.filter((id) => CHAT_HARNESSES[id].openable)).toEqual([
-      ...TODAYS_CHAT_HARNESSES,
-    ]);
   });
 
   it("makes a hypothetical seventh harness work everywhere it is looked up live", () => {
@@ -193,18 +166,11 @@ describe("canonical chat-harness registry (86akkupvu)", () => {
     // a harness meant editing ten places and MISSING five of them.
     const registry = CHAT_HARNESSES as unknown as Record<string, ChatHarnessEntry>;
     try {
-      registry.hypothetical = { label: "Hypothetical", openable: true };
+      registry.hypothetical = { label: "Hypothetical" };
 
       expect(isChatHarness("hypothetical")).toBe(true);
       expect(asChatHarness("hypothetical")).toBe("hypothetical");
-      expect(isOpenableHarness("hypothetical")).toBe(true);
       expect(harnessDisplayName("hypothetical")).toBe("Hypothetical");
-      expect(
-        seatDisplay(
-          { id: "atlas-w3", number: 3, harness: "hypothetical", model: "some-model" },
-          { profiles: [] },
-        ).harness,
-      ).toBe("hypothetical");
     } finally {
       delete registry.hypothetical;
     }

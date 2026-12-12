@@ -1,11 +1,7 @@
-import { useLayoutEffect, useState, useEffect, useSyncExternalStore } from "react";
+import { useState, useEffect } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { TerminalTile } from "./TerminalTile";
 import type { TerminalExportPayload } from "./terminalExport";
-import { SliceStrip } from "./SliceStrip";
-import { getTerminal } from "./terminalRegistry";
-import { getActivityFreshness, subscribeActivityFreshness } from "../transport/workerActivity";
-import { getWorkerActivity, subscribeWorkerActivity } from "./workerActivity";
 import type { RegisteredSeatIdentity, TerminalKind, RegisteredStartResult } from "./registeredSeat";
 
 export type TermParams = {
@@ -59,14 +55,14 @@ const browserDownloadEnv: TranscriptDownloadEnv = {
   },
 };
 
-/** Bounded local filename for a transcript: terminal-<seat>-L<from>-<to>.txt. */
-export function transcriptFilename(seatId: string, from: number, to: number): string {
+/** Bounded local filename for a transcript: terminal-<tile>-L<from>-<to>.txt. */
+export function transcriptFilename(tileId: string, from: number, to: number): string {
   const safe =
-    seatId
+    tileId
       .replace(/[^a-zA-Z0-9-_]/g, "_")
       .replace(/_+/g, "_")
       .replace(/^_|_$/g, "")
-      .slice(0, 32) || "seat";
+      .slice(0, 32) || "tile";
   return `terminal-${safe}-L${from}-${to}.txt`;
 }
 
@@ -88,14 +84,7 @@ export function downloadTranscriptFile(
   }
 }
 
-/**
- * Panel body: the slice strip as a full-width row directly under the tab
- * header, then the terminal filling the rest (the maintainer, 2026-10-03: in the header
- * the strip got only the leftover width beside the badge and was unreadable).
- * The strip mounts only when the row carries slice metadata, so its arrival or
- * departure changes the terminal's height; the tile re-measures its host on
- * `flushLayout`, nudged here on that change.
- */
+/** Panel body: the terminal, under an export error line when a transcript download fails. */
 export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
   const [params, setParams] = useState(props.params);
   useEffect(() => {
@@ -140,17 +129,6 @@ export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
     onNotice,
   } = params;
 
-  const activity = useSyncExternalStore(
-    subscribeWorkerActivity,
-    () => getWorkerActivity(sessionId),
-    () => getWorkerActivity(sessionId),
-  );
-  const observation = useSyncExternalStore(subscribeActivityFreshness,
-    () => getActivityFreshness(activity.executionId), () => getActivityFreshness(activity.executionId));
-  const hasSlice = observation.revision === activity.revision && !!observation.slice;
-  useLayoutEffect(() => {
-    getTerminal(sessionId)?.flushLayout();
-  }, [sessionId, hasSlice]);
   const [exportError, setExportError] = useState<string | null>(null);
   const handleExport = (payload: TerminalExportPayload) => {
     setExportError(null);
@@ -165,12 +143,10 @@ export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
       {exportError && (
         <div className="mc-stage-error" role="alert">{exportError}</div>
       )}
-      <SliceStrip activity={activity} />
       <div className="mc-panel-terminal">
         <TerminalTile
           key={sessionId}
           id={sessionId}
-          activity={activity}
           program={harness}
           cwd={folder}
           model={model}

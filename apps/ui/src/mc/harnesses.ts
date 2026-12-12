@@ -22,7 +22,7 @@ export type Harness = {
 /**
  * Rail + picker wordmarks. Deliberately NOT `harnessDisplayName`: this surface
  * has shipped "OpenCode" with its inner capital since the harness landed, while
- * the seat/tab label is "Opencode". Keeping the two apart is intentional —
+ * the tab label is "Opencode". Keeping the two apart is intentional —
  * keeping them EXHAUSTIVE is the point: `satisfies Record<ChatHarness, string>`
  * means a harness added to the canonical registry (86akkupvu) has no picker
  * entry until someone writes one, and that is a compile error, not a silently

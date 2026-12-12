@@ -344,16 +344,11 @@
 
 @media (prefers-reduced-motion: reduce) {
   .mc-new,
-  .mc-tidy,
-  .mc-fleet-prefs-row,
-  .mc-fleet-switch-track,
-  .mc-fleet-switch-thumb {
+  .mc-tidy {
     transition: none;
   }
 
-  .mc-new:hover,
-  .mc-fleet-prefs-row:hover,
-  .mc-fleet-prefs-row.dragging {
+  .mc-new:hover {
     transform: none;
   }
 
@@ -441,13 +436,6 @@
   margin-bottom: 8px;
   line-height: 1.35;
 }
-.mc-kill-modal-body {
-  font-size: 13px;
-  color: var(--text-dim);
-  line-height: 1.4;
-  margin-bottom: 14px;
-  word-break: break-word;
-}
 .mc-kill-modal-actions {
   display: flex;
   justify-content: flex-end;
@@ -466,19 +454,4 @@
 .mc-kill-modal-cancel:hover {
   color: var(--text);
   border-color: var(--text-dim);
-}
-
-.mc-kill-modal-danger {
-  padding: 6px 12px;
-  cursor: pointer;
-  background: color-mix(in srgb, var(--err) 18%, transparent);
-  color: var(--err);
-  border: 1px solid var(--err);
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.mc-kill-modal-danger:hover {
-  background: var(--err);
-  color: var(--chrome-close-text);
 }
