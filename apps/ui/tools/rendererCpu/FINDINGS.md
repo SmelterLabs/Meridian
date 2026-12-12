@@ -7,11 +7,7 @@ These probes exercise a served UI, not the isolated rendering fixture. Use a ded
 
 | file | what it answers |
 |---|---|
-| `measure.mjs` | renderer CPU as a % of one core, two independent ways, plus trace attribution, per ablation stage |
-| `animationCompositing.mjs` | *which* animations Blink refuses to run on the compositor, and why |
 | `cdp.mjs` | CDP client where a timeout is recorded as data, never fatal |
-| `pageProbe.mjs` | in-page frame/char-delta probe |
-| `traceAttribution.mjs` | self-time bucketing of a renderer-only trace |
 | `screenshot.mjs` | deterministic-viewport PNG of the served app. Reuses `cdp.mjs`. Two-state proof so a blank/backgrounded frame cannot pass. |
 | `screenshotCompare.mjs` | PNG magic / IHDR / sha256 / material-difference helpers used by the capture path |
 
@@ -28,9 +24,3 @@ Separate foreground and parked tiles. Offscreen work can still affect compositin
   the page and taking the largest delta.
 * "Visible" must mean *intersects the viewport*. Mission Control keeps every
   project's stage mounted and slides the inactive ones ~200 000 px left.
-* Stage-to-stage comparison across a drifting fleet is not evidence. Interleave
-  a `none` control between every ablation and read adjacent pairs only.
-* `animationCompositing.mjs` calls `cancel()+play()` on every animation to force
-  a fresh decision into the trace window, so its refusal list can include
-  animations that never run in normal operation. The steady-state inventory in
-  `measure.mjs` is the authority on what is actually running.

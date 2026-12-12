@@ -227,9 +227,9 @@ export function mountTerminalTile({
     heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, markBackendDead,
   });
 
-  // A reload or tab close never runs React cleanup, so the owner seat would
+  // A reload or tab close never runs React cleanup, so the owner would
   // stay with this dead document and the next page would open every tile
-  // read-only ("owned by <old viewer>"). Free the seat as the page goes away.
+  // read-only ("owned by <old viewer>"). Free the terminal as the page goes away.
   const onPageHide = () => {
     if (ownershipRef.current.role === "owner") {
       void releaseOwnership(transport(), id, viewerId);
@@ -249,7 +249,7 @@ export function mountTerminalTile({
   }
 
   return () => {
-    // The holder frees its seat; observers and legacy tiles release nothing.
+    // The holder frees its terminal; observers and legacy tiles release nothing.
     if (ownershipRef.current.role === "owner") {
       void releaseOwnership(transport(), id, viewerId);
     }

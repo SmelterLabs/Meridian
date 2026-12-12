@@ -116,7 +116,7 @@ async function main() {
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-features=Translate,MediaRouter,CalculateNativeWinOcclusion",
-    // Same trap as measure.mjs: a backgrounded Chrome paints nothing, so a
+    // A backgrounded Chrome paints nothing, so a
     // screenshot of it is a blank/stale frame that still writes a PNG.
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
@@ -177,8 +177,8 @@ async function main() {
   };
 
   // readyState=complete and a #root node both happen BEFORE first paint.
-  // The first trial of this capture wrote a 4KB cream fill with bodyChars=0
-  // — the same blank-frame trap measure.mjs documented. Wait for real chrome.
+  // The first trial of this capture wrote a 4KB cream fill with bodyChars=0.
+  // Wait for real chrome before capturing.
   const PAGE_PROBE = `JSON.stringify((() => {
     const text = (document.body && document.body.innerText) || "";
     return {

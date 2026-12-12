@@ -45,7 +45,7 @@ const panelHeights = [680, 280, 810];
 const panelNotices = [
   { kind: "none", html: "" },
   { kind: "held", html: `<div class="mc-observer-banner" role="status"><span>Read-only — owned by viewer-3f9c2a71-another-browser-tab</span><button type="button" class="mc-observer-takeover">Take over</button></div>` },
-  { kind: "free", html: `<div class="mc-observer-banner" role="status"><span>Read-only — seat is free</span><button type="button" class="mc-observer-takeover">Take over</button></div>` },
+  { kind: "free", html: `<div class="mc-observer-banner" role="status"><span>Read-only — terminal is free</span><button type="button" class="mc-observer-takeover">Take over</button></div>` },
   { kind: "blocked", html: `<div class="mc-blocked-banner" role="alert"><span>Ownership unconfirmed — read-only</span><button type="button" class="mc-ownership-retry">Retry</button></div>` },
 ];
 

@@ -22,7 +22,7 @@ export const OWNER_EVENT = "pty:owner";
 /** `code` in the daemon's 409 ownership-conflict bodies. */
 export const OWNER_CONFLICT_CODE = "owner_conflict";
 
-/** `code` in the daemon's 404 claim-on-missing-seat body (not a legacy server). */
+/** `code` in the daemon's 404 claim-on-missing-terminal body (not a legacy server). */
 export const NO_SUCH_SESSION_CODE = "no_such_session";
 
 /** `code` in the daemon's 400 version-mismatch body. */
@@ -158,7 +158,7 @@ export function claimFailureReason(error: unknown): string {
 /**
  * True when the claim endpoint is missing because the server predates
  * ownership. A 404 that carries `no_such_session` is the NEW server saying
- * the seat is gone — that is not a legacy server.
+ * the terminal is gone — that is not a legacy server.
  */
 export function isLegacyServerError(error: unknown): boolean {
   return (
@@ -195,7 +195,7 @@ function snapshotOrThrow(payload: unknown, where: string): OwnerState {
   return state;
 }
 
-/** Claim the seat, or explicitly take it over from another holder. */
+/** Claim the terminal, or explicitly take it over from another holder. */
 export async function claimOwnership(
   transport: Caller,
   id: string,
@@ -211,13 +211,13 @@ export async function claimOwnership(
   return snapshotOrThrow(payload, `pty_claim for ${id}`);
 }
 
-/** Read one seat's current owner snapshot. */
+/** Read one terminal's current owner snapshot. */
 export async function fetchOwner(transport: Caller, id: string): Promise<OwnerState> {
   const payload = await transport.call("pty_owner", { id });
   return snapshotOrThrow(payload, `pty_owner for ${id}`);
 }
 
-/** Release the seat. Best-effort teardown: never throws. */
+/** Release the terminal. Best-effort teardown: never throws. */
 export async function releaseOwnership(
   transport: Caller,
   id: string,
@@ -226,6 +226,6 @@ export async function releaseOwnership(
   try {
     await transport.call("pty_release", { id, viewer: viewerId });
   } catch {
-    // Teardown races a dying socket; the seat frees by takeover anyway.
+    // Teardown races a dying socket; the terminal frees by takeover anyway.
   }
 }

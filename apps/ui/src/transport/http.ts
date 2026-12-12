@@ -108,7 +108,7 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
 /**
  * Viewer write paths (F-E): the transport stamps this tab's viewer id onto
  * each unless the caller set one explicitly. pty_start stamps the spawner as
- * the seat's first owner; close and the read paths stay unidentified.
+ * the terminal's first owner; close and the read paths stay unidentified.
  */
 const VIEWER_WRITE_COMMANDS: ReadonlySet<string> = new Set([
   "pty_start",

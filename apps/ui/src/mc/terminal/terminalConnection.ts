@@ -40,7 +40,7 @@ export function connectTerminalOwnership({
 }: Pick<MountTerminalTileOptions,
   "id" | "reclaimRef" | "ownershipRef" | "applyOwnership" | "demoteOnConflict" | "blockWithReason" | "isObservingOnly"
 > & CleanupOptions) {
-  // Claim this tab's seat, then track holder broadcasts. Only a confirmed
+  // Claim this tab's terminal, then track holder broadcasts. Only a confirmed
   // claim makes the tile owner: conflict parks it as a read-only observer,
   // a positively-identified pre-ownership server runs legacy, and every
   // other failure blocks it read-only with the reason visible.
@@ -71,7 +71,7 @@ export function connectTerminalOwnership({
         if (isDisposed() || requestedAtEpoch < ownershipRef.current.epoch) return;
         const kind = claimFailureKind(error);
         if (kind === "conflict") {
-          // A lost race re-confirms the observer seat with the live holder.
+          // A lost race re-confirms the observer view with the live holder.
           demoteOnConflict(error);
         } else if (kind === "legacy") {
           applyOwnership("legacy", null, ownershipRef.current.epoch);
@@ -119,7 +119,7 @@ export function connectTerminalOwnership({
           applyOwnership("observer", null, state.epoch);
           return;
         }
-        // Freed seat: re-claim once. The runtime serializes simultaneous
+        // Freed terminal: re-claim once. The runtime serializes simultaneous
         // claims, so exactly one tab promotes and the rest stay observers.
         runClaim(false);
         return;
@@ -128,7 +128,7 @@ export function connectTerminalOwnership({
         applyOwnership("observer", state.owner, state.epoch);
       } else if (ownershipRef.current.role === "observer") {
         // A broadcast is not a confirmed claim: re-claim to confirm the
-        // seat instead of promoting on the broadcast alone.
+        // terminal instead of promoting on the broadcast alone.
         runClaim(false);
       }
     })
@@ -140,8 +140,8 @@ export function connectTerminalOwnership({
   const ackLedger = new PtyAckLedger();
 
   // After a stream reopen, re-query the owner before allowing input: a
-  // disconnected owner that lost the seat to a takeover must come back as
-  // an observer and send nothing until the round-trip confirms its seat.
+  // disconnected owner that lost the terminal to a takeover must come back as
+  // an observer and send nothing until the round-trip confirms its claim.
   // Legacy tiles skip this — a pre-ownership server has nothing to reconcile.
   const liveTransport = transport();
   if (typeof liveTransport.addReconnectListener === "function") {
