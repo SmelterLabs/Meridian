@@ -69,7 +69,7 @@ fn send_text_writes_to_existing_session_and_errors_for_unknown_id() {
                 harness: "cmd".to_string(),
                 folder: "C:\\Projects\\Meridian-codex".to_string(),
                 model: String::new(),
-                seat_role: None,
+                terminal_role: None,
                 profile_id: None,
                 account_id: None,
                 terminal_kind: None,
@@ -83,7 +83,7 @@ fn send_text_writes_to_existing_session_and_errors_for_unknown_id() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: None,
+                    terminal_role: None,
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -141,7 +141,7 @@ fn pty_size_returns_resized_dimensions() {
                 harness: "cmd".to_string(),
                 folder: "C:\\Projects\\Meridian-codex".to_string(),
                 model: String::new(),
-                seat_role: None,
+                terminal_role: None,
                 profile_id: None,
                 account_id: None,
                 terminal_kind: None,
@@ -155,7 +155,7 @@ fn pty_size_returns_resized_dimensions() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: None,
+                    terminal_role: None,
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -393,7 +393,7 @@ fn untagged_writes_are_refused_and_leave_ownership_untouched() {
 }
 
 #[test]
-fn first_identified_writer_adopts_a_free_seat() {
+fn first_identified_writer_adopts_an_unowned_terminal() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     sup.authorize_write("tile", Some("viewer-b"))

@@ -166,10 +166,10 @@ pub(super) fn stop_helper(helper: &mut std::process::Child, deadline: Instant, w
 /// Kill a tile's child AND everything it spawned, then confirm the child is
 /// gone. Harness CLIs are launched through `.cmd` shims (cmd.exe -> node ->
 /// language servers), and `kill()` only terminates the direct child: the
-/// grandchildren kept running with the seat folder as their working directory,
-/// so `git worktree remove` failed with "Permission denied" (2026-09-23,
-/// Workers 1 and 5). On Windows, `taskkill /T /F` walks the tree; the plain
-/// `kill()` still follows as the fallback for a child with no pid.
+/// grandchildren kept running with the working folder open, so
+/// `git worktree remove` failed with "Permission denied". On Windows,
+/// `taskkill /T /F` walks the tree; the plain `kill()` still follows as the
+/// fallback for a child with no pid.
 ///
 /// `Ok` only when the child is observed exited. Every wait, including the
 /// child lock, ends at `deadline`. The child lock is never held across
@@ -283,7 +283,7 @@ pub(super) struct CloseTeardown {
 }
 
 impl CloseTeardown {
-    /// Tear the tree down, then settle. The resurrection record stays until the
+    /// Tear the tree down, then settle. The session record stays until the
     /// child is observed dead. Manifest, child and stream-gate work happen here
     /// with no shared table lock held; the sessions mutex is only taken for
     /// brief map checks and updates.
@@ -312,7 +312,7 @@ impl CloseTeardown {
     }
 
     /// Settle this generation only. Success releases the id; failure leaves the
-    /// session tracked, live and resurrectable. A stale attempt touches nothing.
+    /// session tracked and live. A stale attempt touches nothing.
     pub(super) fn settle(&self, killed: Result<(), String>) -> Result<(), CloseError> {
         if !self.holds_admission() {
             return killed.map_err(CloseError::StillRunning);
@@ -385,7 +385,7 @@ impl PtySupervisor {
     /// Close `id` and confirm its process tree is gone. An absent or already
     /// exited id is closed. A child still running after the kill attempt is an
     /// error: the session stays tracked under its id with its output live and
-    /// its resurrection record kept (it is pruned only once the child is
+    /// its session record kept (it is pruned only once the child is
     /// observed dead), the id cannot be admitted to a new spawn, and the close
     /// can be retried.
     ///
@@ -432,7 +432,7 @@ impl PtySupervisor {
             if let Err(e) = spawned {
                 // Never tear down inline: a stalled child would take this
                 // call past its deadline.
-                teardown.abandon(format!("could not start the teardown worker: {e}"));
+                teardown.abandon(format!("could not start the teardown thread: {e}"));
             }
         }
         let outcome = attempt.wait_until(deadline + CLOSE_RESULT_GRACE);
@@ -510,8 +510,7 @@ impl PtySupervisor {
             }
             pending -= 1;
         }
-        // Do NOT rewrite the manifest here. Shutdown kills every pty; the
-        // on-disk file must still describe what was alive at the moment of
-        // death so boot resurrection can put the fleet back.
+        // Do NOT rewrite the manifest here. Shutdown kills every PTY; leave the
+        // on-disk file intact as of shutdown.
     }
 }

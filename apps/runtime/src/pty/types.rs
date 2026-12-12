@@ -223,7 +223,7 @@ pub struct ReplaySnapshot {
 pub(super) type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 
 /// What `tile_infos` copies out under the sessions lock: id, child, harness,
-/// folder, last-output clock, seat role, explicit close in flight.
+/// folder, last-output clock, terminal role, explicit close in flight.
 pub(super) type TileSnapshot = (String, SharedChild, String, String, Arc<AtomicU64>, Option<String>, bool);
 
 pub(super) struct PtySession {
@@ -239,9 +239,9 @@ pub(super) struct PtySession {
     pub(super) harness: String,
     pub(super) folder: String,
     pub(super) model: String,
-    pub(super) seat_role: Option<String>,
+    pub(super) terminal_role: Option<String>,
     /// Profile the tile was launched under (account routing); echoed to the UI so a
-    /// reattached or resurrected tile can restart under the same account.
+    /// reattached tile can restart under the same account.
     pub(super) profile_id: Option<String>,
     /// Account the tile was launched under (claude_personal, codex_work_1, ...).
     pub(super) account_id: Option<String>,
@@ -301,7 +301,7 @@ pub struct SessionInfo {
     pub harness: String,
     pub folder: String,
     pub model: String,
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,7 +327,7 @@ pub struct ManifestEntry {
     pub folder: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,7 +358,7 @@ pub struct SafeWinningLaunch {
     pub fast: bool,
     pub profile_id: Option<String>,
     pub account_id: Option<String>,
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
 }
 
 pub(super) const SESSIONS_MANIFEST_FILE: &str = "sessions-manifest.json";

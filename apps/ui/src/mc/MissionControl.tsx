@@ -9,7 +9,6 @@ import type { TerminalStageHandle } from "./TerminalStage";
 import { stageHiddenAttr, workspaceStageStyle } from "../builderWrapperStyle";
 import { reattachOnMount } from "./reattach";
 import { resurrectWorkspace } from "./resurrect";
-import { findPanelBySessionId } from "./panelLookup";
 import { useTerminalLifecycle } from "./useTerminalLifecycle";
 import { closeTerminal, terminalCloseError } from "./terminalClose";
 import { HOME_BASE_FOLDER } from "./homeBase";
@@ -31,7 +30,7 @@ import { type McSession } from "./railLabel";
 import { type ProjectSessionRow } from "./projectRows";
 import { refreshStageTiles } from "./refreshSeam";
 import { getTransport } from "../transport";
-import { type RegisteredSeatIdentity, type TerminalKind } from "./registeredSeat";
+import { type TerminalKind } from "./TerminalPanel";
 import { LocalModeBanner, resolveLocalMode } from "./localMode";
 import { UsageStrip } from "./UsageStrip";
 import { createPortal } from "react-dom";
@@ -52,8 +51,7 @@ type PendingTerminalOptions = {
   resume?: string;
   profileId?: string | null;
   accountId?: string | null;
-  seatRole?: string;
-  registeredSeat?: RegisteredSeatIdentity;
+  terminalRole?: string;
   terminalKind?: TerminalKind;
   attachmentIntent?: "normal" | "observe";
   generation?: string;
@@ -582,17 +580,6 @@ export function MissionControl({
                 onSessionsChange={(s) => handleSessionsChange(folder, s)}
                 onActiveChange={(id) => handleActiveChange(folder, id)}
                 onStageError={(message) => setRailError(message)}
-                checkOtherWorkspaceCollision={(sessionId) => {
-                  const currentNorm = normPath(folder);
-                  for (const [wsNorm, h] of stagesRef.current.entries()) {
-                    if (wsNorm === currentNorm) continue;
-                    const api = h.getApi();
-                    if (api && findPanelBySessionId(api.panels, sessionId)) {
-                      return true;
-                    }
-                  }
-                  return false;
-                }}
                 bootstrap={async (h, { isCurrent }) => {
                   const folderNorm = normPath(folder);
 

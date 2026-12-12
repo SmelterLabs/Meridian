@@ -54,14 +54,14 @@ const atlasManifest: ManifestEntry[] = [
     harness: "claude",
     folder: "C:\\dev\\Atlas-claude",
     model: "sonnet",
-    seat_role: null,
+    terminal_role: null,
   },
   {
     id: "hb1",
     harness: "claude",
     folder: HOME_BASE_FOLDER,
     model: "opus",
-    seat_role: "desk",
+    terminal_role: "desk",
   },
   {
     id: "cs1",
@@ -293,16 +293,9 @@ describe("resurrectWorkspace", () => {
     );
   });
 
-  it("restores 2 explicit freeforms in one cwd without collapsing and never starts a registered record", async () => {
+  it("restores 2 explicit freeforms in one cwd without collapsing", async () => {
     resetBootManifestForTests();
     const multiManifest: ManifestEntry[] = [
-      {
-        id: "reg-1",
-        harness: "codex",
-        folder: "C:\\Projects\\Meridian",
-        model: "gpt-5",
-        registered_seat: { project_folder: "C:\\Projects\\Meridian", seat_id: "meridian-1" },
-      } as any,
       {
         id: "ff-1",
         harness: "codex",
@@ -325,7 +318,6 @@ describe("resurrectWorkspace", () => {
     expect(stage.addTerminal).toHaveBeenCalledTimes(2);
     for (const call of stage.addTerminal.mock.calls) {
       expect(call[3]).toMatchObject({ terminalKind: "freeform" });
-      expect(call[3]).not.toHaveProperty("registeredSeat");
     }
   });
 

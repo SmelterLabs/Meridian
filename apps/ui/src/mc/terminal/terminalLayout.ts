@@ -11,12 +11,12 @@ import { transport } from "./terminalConnection";
 export const DEFAULT_FONT_SIZE = 13;
 
 export function createTerminalLayout({
-  id, cwd, seatRole, host, term, attach, seed, browserViewer, clearSeedParam,
+  id, cwd, terminalRole, host, term, attach, seed, browserViewer, clearSeedParam,
   demoteOnConflict, isReadOnly, isDisposed, hasStartLatchFired, fireStartLatch,
 }: {
   id: string;
   cwd: string;
-  seatRole?: string;
+  terminalRole?: string;
   host: HTMLDivElement;
   term: Terminal;
   attach: boolean;
@@ -110,7 +110,7 @@ export function createTerminalLayout({
   });
 
   const hostChrome = createHostChromeCache();
-  let lastFontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, seatRole);
+  let lastFontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole);
 
   let lastPushedWidth: number | null = null;
   let lastPushedHeight: number | null = null;
@@ -206,7 +206,7 @@ export function createTerminalLayout({
     }
 
     const fontFamily = "Consolas, 'Cascadia Mono', monospace";
-    const fontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, seatRole);
+    const fontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole);
     if (fontSizePx !== lastFontSizePx) {
       hostChrome.invalidate();
       lastFontSizePx = fontSizePx;

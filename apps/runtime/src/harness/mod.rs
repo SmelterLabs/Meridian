@@ -76,7 +76,7 @@ pub trait HarnessAdapter: Send + Sync {
     }
 
     /// Filesystem preparation that must happen before the child starts, given
-    /// the tile's working folder (e.g. OpenCode's per-seat auth copy). Errors
+    /// the tile's working folder (e.g. OpenCode's per-folder auth copy). Errors
     /// are the adapter's to log; a failure here must not stop the spawn.
     fn before_spawn(&self, cwd: &str) {
         let _ = cwd;

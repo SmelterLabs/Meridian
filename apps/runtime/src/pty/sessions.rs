@@ -187,22 +187,20 @@ pub(super) fn prune_session_manifest_entry_until(id: &str, deadline: Instant) ->
     update_sessions_manifest_until(deadline, |entries| entries.retain(|entry| entry.id != id))
 }
 
-/// Remove the resurrection record for `id` only while `generation` still owns
+/// Remove the manifest record for `id` only while `generation` still owns
 /// it. The check and the removal share the sessions mutex, so a same-id
 /// respawn (reserve → commit → upsert) cannot slip between them and lose its
 /// own entry to a stale finisher.
 ///
 /// The record is not removed at once. A PC shutdown or sign-out kills the
-/// harness processes seconds before it kills this Runtime, and a record removed
-/// in that gap is a tile that does not come back after the restart. So the
-/// record outlives its process by `EXIT_RECORD_GRACE`: a Runtime still running
-/// after that removes it, and a Runtime that died with the machine leaves it
-/// for the boot restore.
+/// harness processes seconds before it kills this Runtime, so the record
+/// outlives its process by `EXIT_RECORD_GRACE`: a Runtime still running
+/// after that removes it.
 pub(super) fn remove_manifest_if_current(sessions: &Mutex<SessionTable>, id: &str, generation: &Generation) {
     remove_manifest_if_current_after(EXIT_RECORD_GRACE, sessions, id, generation);
 }
 
-/// How long a resurrection record outlives a process that ended on its own.
+/// How long a manifest record outlives a process that ended on its own.
 /// Zero under `cargo test`, where the removal runs inline.
 #[cfg(not(test))]
 const EXIT_RECORD_GRACE: Duration = Duration::from_secs(60);
@@ -310,7 +308,7 @@ impl PtySupervisor {
             harness: "dummy".to_string(),
             folder: "dummy".to_string(),
             model: "dummy".to_string(),
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
             terminal_kind: None,
@@ -324,7 +322,7 @@ impl PtySupervisor {
                 fast: false,
                 profile_id: None,
                 account_id: None,
-                seat_role: None,
+                terminal_role: None,
             },
             lifecycle,
             ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -394,7 +392,7 @@ impl PtySupervisor {
             harness: "dummy".to_string(),
             folder: "dummy".to_string(),
             model: "dummy".to_string(),
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
             terminal_kind: None,
@@ -408,7 +406,7 @@ impl PtySupervisor {
                 fast: false,
                 profile_id: None,
                 account_id: None,
-                seat_role: None,
+                terminal_role: None,
             },
             lifecycle: SessionLifecycle::new(),
             ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -449,7 +447,7 @@ impl PtySupervisor {
                     harness: session.harness.clone(),
                     folder: session.folder.clone(),
                     model: session.model.clone(),
-                    seat_role: session.seat_role.clone(),
+                    terminal_role: session.terminal_role.clone(),
                     profile_id: session.profile_id.clone(),
                     account_id: session.account_id.clone(),
                     terminal_kind: session.terminal_kind.clone(),
@@ -466,7 +464,7 @@ impl PtySupervisor {
         Ok(infos)
     }
 
-    /// Write the spawn's resurrection record only while `generation` still owns
+    /// Write the spawn's manifest record only while `generation` still owns
     /// its id. The check and the write share the sessions mutex (lock order
     /// sessions → manifest, the same order close and the finishers use), so a
     /// close plus same-id respawn that already wrote the newer record cannot be
@@ -510,7 +508,7 @@ impl PtySupervisor {
                         session.harness.clone(),
                         session.folder.clone(),
                         Arc::clone(&session.last_output_ms),
-                        session.seat_role.clone(),
+                        session.terminal_role.clone(),
                         table_closing(&sessions, id),
                     )
                 })

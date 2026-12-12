@@ -158,7 +158,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Ownership and fenced input | [`pty/tests/input.rs`](../apps/runtime/src/pty/tests/input.rs) |
 | Harness adapters, queries, history and launcher | Tests alongside the corresponding Rust modules |
 
-Not covered by a Rust test: the `serve_ws` loop itself (its grace, legacy and `sub` branches are tested through helper functions and one copied condition), `run_blocking`, and the real `taskkill` path. [`apps/runtime/tests/smoke.py`](../apps/runtime/tests/smoke.py) predates bearer auth and the removed registry routes and does not pass against this Runtime; the gate does not run it.
+Not covered by a Rust test: the `serve_ws` loop itself (its grace, legacy and `sub` branches are tested through helper functions and one copied condition), `run_blocking`, and the real `taskkill` path.
 
 Cockpit coverage lives beside the code: `TerminalTile.*.test.tsx`, `TerminalStage.*.test.tsx`, `viewerOwnership*.test.ts`, `ptyAckLedger.test.ts`, `transport/http.test.ts` (the `WsHub`), and `transport/routeContract.test.ts`, which checks every cockpit route against the Runtime's dispatcher and the Bridge's own route table.
 

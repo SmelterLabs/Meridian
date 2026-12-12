@@ -29,7 +29,7 @@ fn read_sessions_manifest_fails_open_on_missing_or_garbage() {
 }
 
 #[test]
-fn list_sessions_returns_stored_seat_role() {
+fn list_sessions_returns_stored_terminal_role() {
     let sup = PtySupervisor::default();
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -60,7 +60,7 @@ fn list_sessions_returns_stored_seat_role() {
                 harness: "claude".to_string(),
                 folder: "C:\\Users\\dev\\Home Base".to_string(),
                 model: "opus".to_string(),
-                seat_role: Some("router".to_string()),
+                terminal_role: Some("router".to_string()),
                 profile_id: None,
                 account_id: None,
                 terminal_kind: None,
@@ -74,7 +74,7 @@ fn list_sessions_returns_stored_seat_role() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: Some("router".to_string()),
+                    terminal_role: Some("router".to_string()),
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -85,7 +85,7 @@ fn list_sessions_returns_stored_seat_role() {
 
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "router-session");
-    assert_eq!(list[0].seat_role.as_deref(), Some("router"));
+    assert_eq!(list[0].terminal_role.as_deref(), Some("router"));
 }
 
 /// RT-9: one panic under the sessions lock must not blind the rail, the

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn closing_only_live_session_preserves_unresurrected_manifest_entries() {
+fn closing_only_live_session_preserves_other_manifest_entries() {
     with_temp_data_dir(|_dir| {
         let sup = PtySupervisor::default();
         sup.insert_test_session("a", &[]);
@@ -564,7 +564,7 @@ fn closing_a_real_disposable_shell_confirms_it_exited() {
             resume: String::new(),
             rows: 24,
             cols: 80,
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
             terminal_kind: None,
@@ -649,7 +649,7 @@ fn close_all_sessions_then_exit_watchers_do_not_clear_manifest() {
                 .iter()
                 .find(|e| e.id == "keep-me-too")
                 .unwrap()
-                .seat_role
+                .terminal_role
                 .as_deref(),
             Some("coder")
         );

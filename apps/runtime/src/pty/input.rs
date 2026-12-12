@@ -85,10 +85,10 @@ impl PtySupervisor {
         Some(ownership.snapshot())
     }
 
-    /// Claim the seat, or take it over explicitly. The first claim on a free
-    /// seat wins; a repeat claim by the holder is idempotent; any other claim
-    /// conflicts unless `takeover` is set. Claims must negotiate the current
-    /// version; an absent or explicit non-current version fails safe.
+    /// Claim the terminal, or take it over explicitly. The first claim on an
+    /// unowned terminal wins; a repeat claim by the holder is idempotent; any
+    /// other claim conflicts unless `takeover` is set. Claims must negotiate
+    /// the current version; an absent or explicit non-current version fails safe.
     pub fn claim_owner(
         &self,
         id: &str,
@@ -173,7 +173,7 @@ impl PtySupervisor {
         }
     }
 
-    /// Release the seat, but only when `viewer` holds it. A stranger's
+    /// Release the terminal, but only when `viewer` holds it. A stranger's
     /// release changes nothing. No session returns `Ok(None)`; a busy writer
     /// returns the same bounded 409 as takeover and leaves ownership unchanged.
     pub fn release_owner(
@@ -205,9 +205,8 @@ impl PtySupervisor {
 
     /// Authorize one write effect, returning the epoch-fenced lease the
     /// effect must present. Missing or blank viewers are refused outright so
-    /// an old client fails safe; PM automation passes without adopting or
-    /// disturbing ownership; the first identified writer adopts a free seat;
-    /// writers for any other holder conflict.
+    /// an old client fails safe; the first identified writer adopts an unowned
+    /// terminal; writers for any other holder conflict.
     pub fn authorize_write(
         &self,
         id: &str,

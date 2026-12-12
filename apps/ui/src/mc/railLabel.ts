@@ -23,7 +23,7 @@ export type McSession = {
   model?: string;
   profileId?: string | null;
   accountId?: string | null;
-  seatRole?: string;
+  terminalRole?: string;
   status?: McSessionStatus;
 };
 
@@ -57,7 +57,7 @@ export function mcSessionFromPanel(
     model?: string;
     profileId?: string | null;
     accountId?: string | null;
-    seatRole?: string;
+    terminalRole?: string;
     sessionId?: string;
   };
   const sessionId = prm.sessionId;
@@ -70,7 +70,7 @@ export function mcSessionFromPanel(
     model: prm.model,
     profileId: prm.profileId,
     accountId: prm.accountId,
-    seatRole: prm.seatRole,
+    terminalRole: prm.terminalRole,
     status: deriveSessionStatus({
       dead: deadIds.has(panel.id),
       outputActive,
@@ -112,10 +112,10 @@ function displayFolder(harness: string, folder: string): string {
  * Null for the router form, which stays one string.
  */
 export function terminalTabTitleParts(
-  session: Pick<McSession, "harness" | "folder" | "seatRole" | "accountId" | "model">,
+  session: Pick<McSession, "harness" | "folder" | "terminalRole" | "accountId" | "model">,
   accounts: readonly AccountOption[] | undefined = undefined,
 ): { harness: string; worktree: string; account: string } | null {
-  if (session.seatRole === "router") return null;
+  if (session.terminalRole === "router") return null;
   const account = session.accountId
     ? accountShortLabel(accountLabel(accounts, session.accountId), session.harness)
     : "";
@@ -149,10 +149,10 @@ export function runWord(harness: string, model?: string | null): string {
  * account can arrive late (reattach) or change (restart).
  */
 export function terminalTabTitle(
-  session: Pick<McSession, "harness" | "folder" | "seatRole" | "accountId" | "model">,
+  session: Pick<McSession, "harness" | "folder" | "terminalRole" | "accountId" | "model">,
   accounts: readonly AccountOption[] | undefined = undefined,
 ): string {
-  if (session.seatRole === "router") return `Router - ${displayFolder(session.harness, session.folder)}`;
+  if (session.terminalRole === "router") return `Router - ${displayFolder(session.harness, session.folder)}`;
   const account = session.accountId
     ? accountShortLabel(accountLabel(accounts, session.accountId), session.harness)
     : "";

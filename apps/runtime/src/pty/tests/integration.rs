@@ -7,7 +7,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
         harness: "cmd".to_string(),
         folder: "C:\\Projects\\Atlas".to_string(),
         model: String::new(),
-        seat_role: None,
+        terminal_role: None,
         profile_id: None,
         account_id: None,
         terminal_kind: Some("freeform".to_string()),
@@ -22,7 +22,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
             fast: false,
             profile_id: None,
             account_id: None,
-            seat_role: None,
+            terminal_role: None,
         }),
         alive: true,
     };
@@ -33,7 +33,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
             "harness": "cmd",
             "folder": "C:\\Projects\\Atlas",
             "model": "",
-            "seatRole": null,
+            "terminalRole": null,
             "terminalKind": "freeform",
             "generation": "g7",
             "launch": {
@@ -46,7 +46,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
                 "fast": false,
                 "profileId": null,
                 "accountId": null,
-                "seatRole": null
+                "terminalRole": null
             },
             "alive": true
         })
@@ -57,7 +57,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
         harness: "cmd".to_string(),
         folder: "C:\\Projects\\Atlas".to_string(),
         model: String::new(),
-        seat_role: None,
+        terminal_role: None,
         profile_id: None,
         account_id: None,
         terminal_kind: Some("freeform".to_string()),

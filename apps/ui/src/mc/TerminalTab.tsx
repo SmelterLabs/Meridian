@@ -24,7 +24,7 @@ export function TerminalTab(props: IDockviewPanelHeaderProps<TermParams>) {
   useSyncExternalStore(subscribeLiveHarnessModels, () => liveHarnessModel(harness), () => liveHarnessModel(harness));
   const parts = terminalTabTitleParts(props.params, roster.accounts);
   const title =
-    props.params.seatRole === "desk" ? props.api.title ?? "" : terminalTabTitle(props.params, roster.accounts);
+    props.params.terminalRole === "desk" ? props.api.title ?? "" : terminalTabTitle(props.params, roster.accounts);
 
   const closeTile = async () => {
     const panel = props.containerApi.getPanel(props.api.id);

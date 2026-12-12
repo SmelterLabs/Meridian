@@ -92,7 +92,7 @@ fn insert_meta_session(
     harness: &str,
     folder: &str,
     model: &str,
-    seat_role: Option<String>,
+    terminal_role: Option<String>,
 ) {
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -114,7 +114,7 @@ fn insert_meta_session(
         fast: false,
         profile_id: None,
         account_id: None,
-        seat_role: seat_role.clone(),
+        terminal_role: terminal_role.clone(),
     };
     sup.sessions
         .lock()
@@ -135,7 +135,7 @@ fn insert_meta_session(
                 harness: harness.to_string(),
                 folder: folder.to_string(),
                 model: model.to_string(),
-                seat_role,
+                terminal_role,
                 profile_id: None,
                 account_id: None,
                 terminal_kind: None,
@@ -151,14 +151,14 @@ fn manifest_entry(
     harness: &str,
     folder: &str,
     model: &str,
-    seat_role: Option<String>,
+    terminal_role: Option<String>,
 ) -> ManifestEntry {
     ManifestEntry {
         id: id.to_string(),
         harness: harness.to_string(),
         folder: folder.to_string(),
         model: model.to_string(),
-        seat_role,
+        terminal_role,
         profile_id: None,
         account_id: None,
         terminal_kind: None,
@@ -595,7 +595,7 @@ fn spawn_freeform(
         resume: String::new(),
         rows: 24,
         cols: 80,
-        seat_role: None,
+        terminal_role: None,
         profile_id: None,
         account_id: None,
         terminal_kind: Some("freeform".to_string()),

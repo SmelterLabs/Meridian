@@ -61,27 +61,11 @@ describe("restartSpecForSession", () => {
     expect(restartSpecForSession(panels, "w2")).toMatchObject({ accountId: "codex_personal", profileId: "codex" });
   });
 
-  it("preserves registeredSeat and terminalKind intent across restart", () => {
-    const regTarget = panel({
-      sessionId: "reg-dead",
-      harness: "codex",
-      folder: "C:\\Projects\\Meridian\\w2",
-      registeredSeat: {
-        projectFolder: "C:\\Projects\\Meridian",
-        seatId: "meridian-w2",
-      },
-    });
-    expect(restartSpecForSession([regTarget], "reg-dead")).toMatchObject({
-      registeredSeat: {
-        projectFolder: "C:\\Projects\\Meridian",
-        seatId: "meridian-w2",
-      },
-    });
-
+  it("preserves terminalKind intent across restart", () => {
     const freeTarget = panel({
       sessionId: "free-dead",
       harness: "cmd",
-      folder: "C:\\Projects\\Meridian\\w2",
+      folder: "C:\\Projects\\Meridian",
       terminalKind: "freeform",
     });
     expect(restartSpecForSession([freeTarget], "free-dead")).toMatchObject({
@@ -109,7 +93,6 @@ describe("restartSpecForSession", () => {
         accountId: "claude_work",
         terminalKind: "freeform",
       });
-      expect(spec?.registeredSeat).toBeUndefined();
     }
   });
 
@@ -135,13 +118,13 @@ describe("restartSpecForSession", () => {
       folder: HOME_BASE_FOLDER,
       model: "sonnet",
       effort: "medium",
-      seatRole: "desk",
+      terminalRole: "desk",
       resume: "latest",
     });
     expect(restartSpecForSession([target], "desk")).toMatchObject({
       model: "sonnet",
       effort: "medium",
-      seatRole: "desk",
+      terminalRole: "desk",
     });
   });
 
@@ -175,7 +158,7 @@ describe("resolveRestartResume", () => {
       harness: "claude",
       folder: HOME_BASE_FOLDER,
       resume: "latest",
-      seatRole: "desk",
+      terminalRole: "desk",
     }, invokeFn)).resolves.toBe("latest");
 
     await expect(resolveRestartResume({

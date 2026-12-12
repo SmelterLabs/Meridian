@@ -756,7 +756,7 @@ fn stale_reader_eof_after_close_and_reuse_leaves_the_new_generation_open() {
         assert!(!snapshot.truncated);
         assert!(
             read_sessions_manifest().iter().any(|entry| entry.id == "tile"),
-            "the new generation keeps its resurrection record"
+            "the new generation keeps its manifest record"
         );
     });
 }

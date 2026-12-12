@@ -510,7 +510,7 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             resume: String::new(),
             rows: 24,
             cols: 80,
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
             terminal_kind: None,
@@ -536,7 +536,7 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             resume: String::new(),
             rows: 24,
             cols: 80,
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
             terminal_kind: None,
@@ -860,7 +860,7 @@ fn freeform_metadata_round_trips_and_multiple_terminals_share_a_folder() {
             dir.join(SESSIONS_MANIFEST_FILE),
             serde_json::to_string(&vec![serde_json::json!({
                 "id": "old-row", "harness": "claude", "folder": cwd,
-                "model": "opus", "seat_role": null, "profile_id": null, "account_id": null
+                "model": "opus", "terminal_role": null, "profile_id": null, "account_id": null
             })])
             .unwrap(),
         )

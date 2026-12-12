@@ -15,7 +15,7 @@ pub(super) struct PtyStartRequest {
     rows: u16,
     cols: u16,
     #[serde(default)]
-    seat_role: Option<String>,
+    terminal_role: Option<String>,
     /// Profile the tile runs as; the Bridge resolves its account. Absent = none.
     #[serde(default)]
     profile_id: Option<String>,
@@ -116,7 +116,7 @@ pub(super) fn start(body: &str, sup: &PtySupervisor) -> (u16, String, Effect) {
         resume: req.resume,
         rows: req.rows,
         cols: req.cols,
-        seat_role: req.seat_role,
+        terminal_role: req.terminal_role,
         profile_id: req.profile_id,
         account_id: req.account_id,
         terminal_kind: req.terminal_kind,

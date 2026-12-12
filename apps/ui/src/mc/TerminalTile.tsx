@@ -3,7 +3,7 @@ import type { Terminal } from "@xterm/xterm";
 import type { TerminalSearchMatch } from "./terminalSearch";
 import { exportLines, type TerminalExportPayload } from "./terminalExport";
 import { claimFailureReason, fetchOwner, isOwnerConflictError, ownerStateFromPayload, type OwnershipRole } from "./viewerOwnership";
-import type { RegisteredSeatIdentity, TerminalKind, RegisteredStartResult } from "./registeredSeat";
+import type { TerminalKind } from "./TerminalPanel";
 import { HeldTerminalReplies } from "./heldTerminalReplies";
 import { TerminalChrome, readBufferCells, searchSelectingTiles, type TerminalScanTarget } from "./terminal/TerminalChrome";
 import { mountTerminalTile, TERMINAL_SCROLLBACK } from "./terminal/mountTerminalTile";
@@ -23,7 +23,7 @@ export type TerminalTileProps = {
   effort?: string;
   permissionMode?: string;
   resume?: string;
-  seatRole?: string;
+  terminalRole?: string;
   /** The profile (harness + model + effort + account) this tile launches
    *  under. Sent as `profile_id` on pty_start so the Bridge launches the CLI
    *  under that profile's account; omitted when the tile has no known profile. */
@@ -45,11 +45,9 @@ export type TerminalTileProps = {
   /** Tile edge + badge. Defaults quiet so a tile with no report stays idle. */
   /** Receives the sanitized transcript payload; the tile never copies or downloads itself. */
   onExport?: (payload: TerminalExportPayload) => void;
-  registeredSeat?: RegisteredSeatIdentity;
   terminalKind?: TerminalKind;
   attachmentIntent?: "normal" | "observe";
   generation?: string;
-  onAdoptSession?: (result: RegisteredStartResult) => void;
   onNotice?: (message: string) => void;
 };
 
@@ -68,7 +66,7 @@ export function TerminalTile({
   effort,
   permissionMode,
   resume,
-  seatRole,
+  terminalRole,
   profileId,
   accountId,
   fast = false,
@@ -80,11 +78,9 @@ export function TerminalTile({
   onAutoClose,
   onStatusChange,
   onExport,
-  registeredSeat,
   terminalKind,
   attachmentIntent = "normal",
   generation: _generation,
-  onAdoptSession,
   onNotice,
 }: TerminalTileProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -252,9 +248,9 @@ export function TerminalTile({
 
   useEffect(() => {
     return mountTerminalTile({
-      id, program, cwd, model, effort, permissionMode, resume, seatRole, profileId, accountId,
-      fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange, registeredSeat,
-      terminalKind, onAdoptSession, onNotice, hostRef, hasStartedRef, generationRef, termRef,
+      id, program, cwd, model, effort, permissionMode, resume, terminalRole, profileId, accountId,
+      fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
+      terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
       searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, ownershipRef, heldRepliesRef,
       sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
       demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,

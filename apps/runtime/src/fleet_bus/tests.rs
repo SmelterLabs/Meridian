@@ -513,7 +513,7 @@ fn route_takeover_transfers_and_emits() {
 }
 
 #[test]
-fn route_release_frees_the_seat_and_emits() {
+fn route_release_frees_the_terminal_and_emits() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
