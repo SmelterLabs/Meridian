@@ -21,6 +21,8 @@
     "codex": {
       "efforts": ["low", "medium", "high", "xhigh"],
       "models": [
+        { "id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
+        { "id": "gpt-6.3-astra-900k", "label": "GPT-6.3 Astra · 900K", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
         { "id": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
         { "id": "gpt-6.2-sol-900k", "label": "GPT-6.2 Sol · 900K", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
         { "id": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },

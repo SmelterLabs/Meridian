@@ -16,6 +16,14 @@ describe("parseModelFamily", () => {
       family: "gpt-sol-900k",
       version: [6, 1],
     });
+    expect(parseModelFamily("gpt-6.3-astra")).toEqual({
+      family: "gpt-astra",
+      version: [6, 3],
+    });
+    expect(parseModelFamily("gpt-6.3-astra-900k")).toEqual({
+      family: "gpt-astra-900k",
+      version: [6, 3],
+    });
     expect(parseModelFamily("gpt-6-sol")).toEqual({
       family: "gpt-sol",
       version: [6],

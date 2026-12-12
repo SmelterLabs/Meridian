@@ -272,6 +272,34 @@ describe("createModelInventoryService", () => {
     });
   });
 
+  it("offers a newly released Codex model and its 900K variant from the live list", async () => {
+    const dir = await makeTempDir();
+    const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    const service = createModelInventoryService(
+      baseDeps(dir, {
+        codexModels: {
+          load: async () =>
+            makeCodexResult([
+              { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts },
+              { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts },
+            ]),
+        },
+      }),
+    );
+
+    const refreshed = await service.refresh();
+    expect(refreshed.harnesses.codex).toEqual({
+      source: "live",
+      models: [
+        { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts },
+        { id: "gpt-6.3-astra-900k", label: "GPT-6.3-Astra 900K", efforts },
+        { id: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts },
+        { id: "gpt-6.2-astra-900k", label: "GPT-6.2-Astra 900K", efforts },
+      ],
+      error: null,
+    });
+  });
+
   it("synthesizes 900K variants only for qualifying Codex families without duplicating or double-suffixing", async () => {
     const dir = await makeTempDir();
     const service = createModelInventoryService(
@@ -562,6 +590,8 @@ describe("createModelInventoryService", () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1).toEqual(r2);
     expect(codexLoad).toHaveBeenCalledTimes(1);
+    // A refresh asks the installed Codex CLI, not only the cache file another Codex may have written.
+    expect(codexLoad).toHaveBeenCalledWith({ live: true });
     expect(runner).toHaveBeenCalledTimes(2); // once for grok, once for antigravity
   });
 
