@@ -58,7 +58,7 @@ No route accepts a command, a path or an environment value.
 
 | Harness | Source |
 |---|---|
-| codex | every Codex home's `models_cache.json`, through the existing `codex-models.ts` loader; `visibility: list` only; efforts from the cache |
+| codex | the installed CLI's `model/list` over `codex app-server --stdio`, once per bound Codex home, through the `codex-models.ts` loader; an account whose probe fails falls back to its `models_cache.json`; visible models only; efforts from the list |
 | grok | `grok models`: lines `  * <id> (default)` and `  - <id>` under `Available models:` |
 | antigravity | `agy models`: lines `<id><TAB><label>` after `Fetching available models...` |
 | claude, opencode, muse | static (`SELECTABLE_MODELS`); no CLI list exists |

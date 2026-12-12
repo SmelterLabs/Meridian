@@ -98,6 +98,8 @@ describe("model registry", () => {
       { id: "claude-haiku-5-5", label: "Haiku 5.5" },
     ]);
     expect(modelsForHarness("codex")).toEqual([
+      { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+      { id: "gpt-6.3-astra-900k", label: "GPT-6.3 Astra · 900K" },
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
       { id: "gpt-6.2-sol-900k", label: "GPT-6.2 Sol · 900K" },
       { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
@@ -412,7 +414,7 @@ describe("live Codex model list", () => {
     expect(modelsForHarness("codex")).toEqual(staticCodex);
     setLiveCodexModelsForTesting([]);
     expect(modelsForHarness("codex")).toEqual(staticCodex);
-    expect(staticCodex).toHaveLength(20);
+    expect(staticCodex).toHaveLength(22);
   });
 });
 

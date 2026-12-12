@@ -402,7 +402,9 @@ export function createModelInventoryService(
 
   async function readCodexLive(): Promise<HarnessInventory> {
     try {
-      const result = await deps.codexModels.load();
+      // A refresh asks the installed CLI, not the cache file: another Codex on the PC (an older desktop
+      // build) writes that file with its own, older model list.
+      const result = await deps.codexModels.load({ live: true });
       if (result.status !== 200) {
         return toStaticInventory(staticModels.codex, "Codex models cache unavailable");
       }

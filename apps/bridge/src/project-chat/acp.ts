@@ -273,19 +273,22 @@ export function spawnClaude(
   return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
-export function spawnCodex(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+/** `prefer` picks which Codex install is tried first: chat keeps the managed copy, the model probe asks
+ *  the npm install (the one the terminal tiles launch and the CLI updater keeps current). */
+export function spawnCodex(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  prefer: "managed" | "npm" = "managed",
+): ChildProcessWithoutNullStreams {
   const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
   const appData = env.APPDATA || process.env.APPDATA || "";
-  const script = firstExisting([
-    localAppData ? join(localAppData, "CodexCLI", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
-    appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
-  ]);
-  if (script) {
-    return spawn(process.execPath, [script, "app-server", "--stdio"], {
-      cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe",
-    });
-  }
-  return spawn("codex", ["app-server", "--stdio"], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  const managed = localAppData ? join(localAppData, "CodexCLI", "node_modules", "@openai", "codex", "bin", "codex.js") : null;
+  const npm = appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null;
+  const script = firstExisting(prefer === "npm" ? [npm, managed] : [managed, npm]);
+  const options = { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" } as const;
+  return script
+    ? spawn(process.execPath, [script, "app-server", "--stdio"], options)
+    : spawn("codex", ["app-server", "--stdio"], options);
 }
 
 /** Newest `muse-bin-<version>.exe` beside the launcher shim (the shim itself is a PowerShell script). */

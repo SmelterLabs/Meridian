@@ -125,8 +125,8 @@ The tile distinguishes Working, Submitted, PM-confirmed Ready, Needs input and U
   push is logged and one line is printed on the next commit. Still ask before a runtime restart while he
   is working, any edit to his profiles or accounts, or a remote change the hook does not do (deleting a
   remote branch, force-pushing a branch that is not a seat).
-- **Model ids come from the harness, not from us** (Codex: `models_cache.json` in each Codex home, served
-  at `GET /models/codex`). Do not invent an id.
+- **Model ids come from the harness, not from us** (Codex: the installed CLI's `model/list`, asked on every
+  Recheck; `models_cache.json` in each Codex home, served at `GET /models/codex`, in between). Do not invent an id.
 - **Keep the machine truthful.** A seat that ran a slice on the wrong model, a tile that sat idle, a
   slice you did by hand: say so in the report, with the seat name.
 

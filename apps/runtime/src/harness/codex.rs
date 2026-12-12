@@ -191,6 +191,7 @@ mod tests {
     #[test]
     fn real_codex_ids_are_never_rewritten() {
         for id in [
+            "gpt-6.3-astra",
             "gpt-6-astra",
             "gpt-6-sol",
             "gpt-6-luna",
@@ -206,6 +207,7 @@ mod tests {
     #[test]
     fn extended_selections_use_the_real_base_id_plus_context_window() {
         for (selected, base) in [
+            ("gpt-6.3-astra-900k", "gpt-6.3-astra"),
             ("gpt-6-astra-900k", "gpt-6-astra"),
             ("gpt-6-sol-900k", "gpt-6-sol"),
             ("gpt-6-luna-900k", "gpt-6-luna"),
