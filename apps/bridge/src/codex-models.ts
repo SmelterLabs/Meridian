@@ -186,7 +186,7 @@ export async function probeCodexModels(home: string, options: CodexProbeOptions 
   };
   const child = options.spawnAppServer
     ? options.spawnAppServer(home, env)
-    : spawnCodex(home, env, "npm");
+    : spawnCodex(home, env);
   const rpc = new JsonRpcStdio(child, () => {}, () => {}, () => {}, "Codex");
   let timedOut = false;
   const deadline = setTimeout(() => {
