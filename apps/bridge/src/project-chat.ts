@@ -15,6 +15,7 @@ import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry 
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
@@ -1661,6 +1662,14 @@ export class ProjectChat {
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
         while (turn.steers.size) await Promise.all(turn.steers);
         turn.driver = null;
+        // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
+        // name before committing, but never replace a streamed title or a rename made during the turn.
+        const rowAtEnd = this.loadStore().get(turnKey);
+        if (!turn.pr && !opts.notice && this.isTask(turnKey, rowAtEnd, project.key) && needsTaskTitle(rowAtEnd)
+            && (turn.autoTitle || rowAtEnd.messageCount === 0)) {
+          const preview = taskPreview(text, attachments[0]?.name ?? "");
+          if (preview) this.applyAutoTitle(state, turnKey, preview);
+        }
         if (conversation) {
           const key = storeKey(project.key, project.session);
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered

@@ -4,6 +4,7 @@ import {
 } from "react";
 import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import { taskPreview } from "../../../../shared/task-preview.js";
 import { meridianPath } from "../appPath";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
@@ -143,11 +144,6 @@ export function ProjectChat({ onClose, mode = "docked" }: { onClose: () => void;
       )}
     </aside>
   );
-}
-
-function taskPreview(trimmedPrompt: string, fallback: string) {
-  const firstLine = trimmedPrompt.split(/\r?\n/, 1)[0]?.trim() || fallback;
-  return firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
 }
 
 function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void }) {

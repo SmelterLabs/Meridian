@@ -2794,6 +2794,7 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
   const data = join(root, "auto-title-store");
   const prompts: string[] = [];
   let chunks: string[] = [];
+  let failPrompt = false;
   let work: (cwd: string) => Promise<void> = async () => {};
   const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
     if (req.provider === "claude") {
@@ -2816,6 +2817,10 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
       const text = params.prompt.filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
       prompts.push(text);
       void work(req.cwd).then(() => {
+        if (failPrompt) {
+          emit({ jsonrpc: "2.0", id, error: { code: -32603, message: "Prompt failed" } });
+          return;
+        }
         for (const piece of chunks) {
           emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: piece } } } });
         }
@@ -2827,11 +2832,11 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
   });
   const chat = new ProjectChat(data, { spawnCli });
   type Target = { key: string; folder: string; session?: string };
-  const turn = async (project: Target, run: () => void | Promise<void>) => {
+  const turn = async (project: Target, run: (out: string[]) => void | Promise<void>) => {
     const out: string[] = [];
     await chat.stream(project, mockStreamRes(out) as never);
     const start = out.length;
-    await run();
+    await run(out);
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const events = out.slice(start).flatMap((chunk) => chunk.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; state?: string; title?: string; message?: { role: string; text: string } }));
@@ -2870,14 +2875,51 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
     expect((await row(one.id)).title).toBe("Restore export dialog shortcuts");
 
-    // 3. Model omits the tag on a new task: original title stays and reply (even starting with `[1]`) streams intact.
-    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    // 3. No tag: fall back to the composer's preview before committing, leaving the reply intact.
+    const firstLine = "List items " + "x".repeat(80);
+    const preview = firstLine.slice(0, 71) + "…";
+    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", prompt: preview, model: "grok:grok-4.7" });
     const inTwo = { key: "alpha", folder: two.folder!, session: two.id };
     chunks = ["[1]", " First item"];
-    await turn(inTwo, () => chat.send(inTwo, "List items", []));
-    expect((await row(two.id)).title).toBe("New task");
+    work = async (cwd) => { await writeFile(join(cwd, "list.txt"), "first"); };
+    const events2 = await turn(inTwo, () => chat.send(inTwo, firstLine + "\nMore detail", []));
+    work = async () => {};
+    expect(events2.filter((e) => e.type === "title").map((e) => e.title)).toEqual([preview]);
+    expect((await row(two.id)).title).toBe(preview);
+    expect((await runGit(["log", "-1", "--format=%s"], two.folder!)).stdout.trim()).toBe(preview + " (work in progress)");
     const stored2 = await readTranscript(data, `alpha\u0000${two.id}`);
     expect(stored2.find((m) => m.role === "assistant")!.text).toBe("[1] First item");
+
+    // An early Stop can beat even the first transcript write.
+    const stopped = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inStopped = { key: "alpha", folder: stopped.folder!, session: stopped.id };
+    const stopEvents = await turn(inStopped, (out) => {
+      chat.send(inStopped, "Restore the toolbar\nKeep shortcuts", []);
+      const running = out.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        .find((event) => event.type === "turn" && event.state === "running");
+      chat.cancel(inStopped, running.turnId);
+    });
+    expect(stopEvents.some((e) => e.type === "turn" && e.state === "interrupted")).toBe(true);
+    expect((await row(stopped.id)).title).toBe("Restore the toolbar");
+
+    // A failed attachment-only turn still has a useful name.
+    const failed = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inFailed = { key: "alpha", folder: failed.folder!, session: failed.id };
+    failPrompt = true;
+    const failedEvents = await turn(inFailed, () => chat.send(inFailed, "", [
+      { name: "toolbar.png", mediaType: "image/png", base64: "aW1hZ2U=" },
+    ]));
+    failPrompt = false;
+    expect(failedEvents.some((e) => e.type === "turn" && e.state === "failed")).toBe(true);
+    expect((await row(failed.id)).title).toBe("toolbar.png");
+
+    // A rename while the model works also wins when it omits the tag.
+    const renamed = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inRenamed = { key: "alpha", folder: renamed.folder!, session: renamed.id };
+    work = async () => { chat.renameSession({ key: "alpha" }, renamed.id, "Chosen while running"); };
+    await turn(inRenamed, () => chat.send(inRenamed, "Do not use this preview", []));
+    work = async () => {};
+    expect((await row(renamed.id)).title).toBe("Chosen while running");
 
     // 4. Manually renamed before the first turn: never asks for a title and never overwrites it.
     const three = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
