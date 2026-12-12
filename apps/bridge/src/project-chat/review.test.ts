@@ -4,11 +4,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskReviewStreamEvent } from "../../../../shared/contracts/review.js";
 import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import { ModelsCatalog } from "../models-catalog.js";
+import { ProjectChat } from "../project-chat.js";
+import type { ProjectChatEvent, ProjectChatMessage } from "../../../../shared/contracts/project-chat.js";
 import { ProfilesStore } from "../profiles.js";
 import { PostMergeDeploy } from "../post-merge-deploy.js";
 import { ReviewSettingsStore } from "../review-settings.js";
@@ -789,8 +791,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     "",
     "\`\`\`meridian-review",
     JSON.stringify({
-      verdict: "approve",
-      summary: "Clean implementation with passing UI checks.",
+      verdict: mode === "changes" ? "changes_requested" : "approve",
+      summary: mode === "changes" ? "Fix empty input." : "Clean implementation with passing UI checks.",
       findings: [],
       uiVerified: Boolean(dirMatch),
       uiChecks: dirMatch ? ["Checked rendered Settings -> Review"] : [],
@@ -960,7 +962,102 @@ describe("TaskReviewRunner lifecycle", () => {
     await runner.dispose();
   });
 
-  it("supports interactive follow-up steering with session resume, verdict revision, dirty check, and fresh-context fallback", async () => {
+  it("keeps questions in the live task and saved transcript through success, failure and cancellation", async () => {
+    const dir = makeTempDir();
+    const project = { key: "proj", session: "task-1", folder: dir };
+    const key = "proj\u0000task-1";
+    const timestamp = "2026-01-02T00:00:00Z";
+    const review = {
+      id: "round-1", commitSha: "head111", model: "claude:claude-opus-4-6", authorModel: null,
+      status: "completed", verdict: "changes_requested", summary: "Fix a blocker.", round: 1,
+      findings: [{ severity: "blocker", title: "Bug", detail: "Missing guard." }],
+      sentBackAt: timestamp, sentBackCommit: "head111", startedAt: timestamp, finishedAt: timestamp,
+      recommendation: { action: "send_findings", reason: "A guard is missing." },
+      screenshots: [], messages: [],
+    };
+    writeFileSync(join(dir, "task-reviews.json"), JSON.stringify({ [key]: [review] }));
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({ [key]: {
+      provider: "claude", model: review.model, sessionId: "", project: project.key, session: project.session,
+      title: "Task", root: dir, folder: dir, branch: "task/test", base: "base", commits: 1,
+      lastCommitSha: "head111", lastTurnAt: timestamp, messages: [{ id: "original", role: "user", text: "Fix it." }],
+    } }));
+    const script = createFakeReviewCliScript(dir);
+    let mode = "approve";
+    const git: GitRunner = async (args) => ({
+      code: 0, stdout: args[0] === "rev-parse" ? "head111" : args[0] === "rev-list" ? "1" : "", stderr: "",
+    });
+    const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [script], {
+      env: { ...process.env, FAKE_REVIEW_MODE: mode }, stdio: ["pipe", "pipe", "pipe"],
+    });
+    const chat = new ProjectChat(dir, { spawnCli, git });
+    const runner = new TaskReviewRunner(dir, new ReviewSettingsStore(dir), {
+      getTask: (p, s) => chat.getTaskForReview(p, s),
+      getAvailableModels: async () => [{ id: review.model, label: "Reviewer" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      onFollowUpMessages: (p, s, messages) => chat.recordReviewerMessages(p, s, messages),
+      spawnCli, git,
+    });
+    chat.setLatestReviewProvider((p, s, sha) => runner.latestSummary(p, s, sha));
+    const row = async () => (await chat.listSessions(project.key)).find((r) => r.id === project.session)!;
+    const open = async (target: ProjectChat) => {
+      const events: ProjectChatEvent[] = [];
+      const stream = Object.assign(new PassThrough(), { writeHead: () => {}, flushHeaders: () => {} });
+      stream.on("data", (chunk) => events.push(JSON.parse(chunk.toString())));
+      await target.stream(project, stream as never);
+      return events;
+    };
+    try {
+      const events = await open(chat);
+      const before = await row();
+      expect(before.latestReview?.verdict).toBe("changes_requested");
+      let revision = before.latestReview?.revision ?? 0;
+      for (mode of ["approve", "fail", "wait"]) {
+        const question = { reviewId: review.id, text: "Explain " + mode };
+        await runner.reply(project.key, project.session, question);
+        expect(runner.activeRuns).toBe(1);
+        expect(await row()).toMatchObject({
+          running: false, lastTurnAt: timestamp, updatedAt: before.updatedAt,
+          latestReview: { ...before.latestReview, revision: ++revision, followUpRunning: true },
+        });
+        const pending = events.at(-1);
+        expect(pending).toMatchObject({ type: "message", message: { status: "reviewer-pending" } });
+        expect(events.at(-2)).toMatchObject({ type: "message", message: { status: "reviewer-question", text: question.text } });
+        await expect(runner.reply(project.key, project.session, question)).rejects.toMatchObject({ status: 409 });
+        await expect(runner.start(project.key, project.session)).rejects.toMatchObject({ status: 409 });
+        await expect(runner.markSentBack(project.key, project.session)).rejects.toMatchObject({ status: 409 });
+        if (mode === "wait") runner.cancel(project.key, project.session);
+        await vi.waitFor(() => expect(runner.activeRuns).toBe(0), { timeout: 5000 });
+        const answer = events.at(-1);
+        expect(answer).toMatchObject({ type: "message", mode: "replace", message: {
+          id: pending?.type === "message" ? pending.message.id : "",
+          status: mode === "approve" ? "reviewer-answer" : "reviewer-error",
+          text: expect.stringContaining(mode === "approve" ? "Reviewed the diff." : mode === "fail" ? "Synthetic review failure" : "canceled"),
+        } });
+        expect((await row()).latestReview).toEqual({ ...before.latestReview, revision: ++revision });
+        expect((await runner.snapshot(project.key, project.session)).history).toHaveLength(1);
+      }
+      expect(events.some((event) => event.type === "turn")).toBe(false);
+      expect(chat.getTaskForReview(project.key, project.session)?.requests).toEqual(["Fix it."]);
+      expect(chat.getTaskForReview(project.key, project.session)?.latestAssistantReply).toBeUndefined();
+    } finally {
+      await runner.dispose();
+      await chat.dispose();
+    }
+    const restored = new ProjectChat(dir, { spawnCli, git });
+    try {
+      const first = (await open(restored))[0]!;
+      if (first.type !== "snapshot") throw new Error("Expected restored transcript");
+      expect(first.turnId).toBeNull();
+      expect(first.messages.slice(1).map((message) => message.status)).toEqual([
+        "reviewer-question", "reviewer-answer", "reviewer-question", "reviewer-error", "reviewer-question", "reviewer-error",
+      ]);
+      expect(first.messages[2]?.text).toContain("Reviewed the diff.");
+    } finally {
+      await restored.dispose();
+    }
+  });
+
+  it("supports interactive follow-up steering with session resume, a fixed verdict, dirty check, and fresh-context fallback", async () => {
     const dataDir = makeTempDir();
     const taskDir = makeTempDir("meridian-task-followup-");
     const scriptPath = join(dataDir, "fake-followup-cli.mjs");
@@ -1072,7 +1169,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const waitCompleted = async (minMessages: number) => {
       for (let i = 0; i < 60; i++) {
         const snap = await runner.snapshot("proj", "sess-1");
-        if (snap.latest?.status === "completed" && snap.latest.messages.length >= minMessages) return snap;
+        if (snap.latest?.status === "completed" && !snap.latest.followUpRunning && snap.latest.messages.length >= minMessages) return snap;
         await new Promise((r) => setTimeout(r, 40));
       }
       return runner.snapshot("proj", "sess-1");
@@ -1099,14 +1196,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const afterFallback = await waitCompleted(5);
     expect(afterFallback.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("Answered with prior context."))).toBe(true);
 
-    // 3. Follow-up with revised meridian-review block updates verdict/findings and flags dirty worktree
+    // 3. An unsolicited verdict block cannot change the decision. Integrity checks still apply.
     mode = "revise";
     dirtyOutput = "?? stray.tmp\n";
     await runner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "The caller already checks null." });
     const afterRevise = await waitCompleted(7);
-    expect(afterRevise.latest?.verdict).toBe("approve");
-    expect(afterRevise.latest?.summary).toBe("Revised to approved after clarification.");
-    expect(afterRevise.latest?.findings).toEqual([]);
+    expect(afterRevise.latest?.verdict).toBe("changes_requested");
+    expect(afterRevise.latest?.summary).toBe(afterInitial.latest?.summary);
+    expect(afterRevise.latest?.findings).toEqual(afterInitial.latest?.findings);
+    expect(afterRevise.latest?.finishedAt).toBe(afterInitial.latest?.finishedAt);
     expect(afterRevise.latest?.dirtyWarning).toContain("stray.tmp");
 
     await runner.dispose();
@@ -1567,16 +1665,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
       for (let i = 0; i < 60; i++) {
         const snap = await runner.snapshot("proj", "sess-1");
-        if (snap.latest?.status === "completed" && snap.latest.verdict === "approve") break;
+        if (snap.latest?.status === "completed" && !snap.latest.followUpRunning) break;
         await new Promise((r) => setTimeout(r, 40));
       }
 
       const afterFollowUp = await runner.snapshot("proj", "sess-1");
       expect(afterFollowUp.latest?.cliSessionId).toBe("acp-sess-2");
       expect(afterFollowUp.latest?.messages.some((m) => m.role === "assistant" && m.text.includes("Got full context on fresh ACP session."))).toBe(true);
-      expect(afterFollowUp.latest?.verdict).toBe("approve");
-      // Revising the verdict clears postedAt so the updated review can be posted to the PR
-      expect(afterFollowUp.latest?.postedAt).toBeNull();
+      expect(afterFollowUp.latest?.verdict).toBe("changes_requested");
+      expect(afterFollowUp.latest?.postedAt).toBe(posted1.postedAt);
+      expect(afterFollowUp.latest?.postedUrl).toBe(posted1.postedUrl);
+      await expect(runner.postToPr("proj", "sess-1", started.reviewId)).rejects.toMatchObject({ status: 409 });
 
       // Verify reply() is refused with 409 while postToPr() is in flight
       let releaseGh!: () => void;
@@ -1592,7 +1691,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           return { code: 0, stdout: "https://github.com/example/meridian/pull/88#issuecomment-556\n", stderr: "" };
         },
       });
-      const postPromise = slowGhRunner.postToPr("proj", "sess-1", started.reviewId);
+      const fresh = await slowGhRunner.start("proj", "sess-1");
+      await vi.waitFor(() => expect(slowGhRunner.activeRuns).toBe(0), { timeout: 4000 });
+      const postPromise = slowGhRunner.postToPr("proj", "sess-1", fresh.reviewId);
       await new Promise((r) => setTimeout(r, 20));
       await expect(
         slowGhRunner.reply("proj", "sess-1", { reviewId: started.reviewId, text: "Mid-post question" }),
@@ -2946,6 +3047,70 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
+  it.each(["missing link", "wrong link", "ambiguous", "trimmed", "interrupted", "pending", "unanswered", "out of order",
+    "steer after progress", "steer after tool", "later turn"])(
+    "resolves only the preceding round on refresh without rewriting legacy history (%s)", async (variant) => {
+      const dir = makeTempDir();
+      const key = "proj\u0000session";
+      const common = { model: "claude:test", status: "completed", verdict: "changes_requested", findings: [],
+        summary: "Guard empty input.", screenshots: [], messages: [] };
+      const first = { ...common, id: "a", round: 4, commitSha: "aaaa1111", sentBackAt: "2026-01-01T10:01:00Z" };
+      const steered = variant === "steer after progress" || variant === "steer after tool";
+      const prior = { ...common, id: "b", round: 5, commitSha: "bbbb2222", sentBackAt: "2026-01-01T10:03:00Z",
+        ...(variant === "missing link" ? {} : { sentBackMessageId: steered || variant === "later turn" ? "right" : "old" }) };
+      const current = { ...common, id: "c", round: 6, commitSha: "cccc3333", startedAt: "2026-01-01T10:05:00Z",
+        ...(variant === "missing link" ? {} : { coderReply: "Wrong cached reply." }) };
+      mkdirSync(join(dir, REVIEWS_DIR_NAME));
+      const file = join(dir, REVIEWS_DIR_NAME, reviewFileName(key));
+      const original = JSON.stringify([current, prior, first]);
+      writeFileSync(file, original);
+      const header = "Please address the findings from the automated PR review (Changes requested, commit ";
+      const prompt = { id: "right", role: "user" as const, text: "Also check this.\r\n\r\n" + header + "bbbb222):\r\nSummary: Guard empty input." };
+      const reviewMessages: ProjectChatMessage[] = [
+        { id: "old", role: "user", text: header + "aaaa111):" },
+        { id: "old-answer", role: "assistant", text: "Old reply." },
+      ];
+      if (variant !== "trimmed") reviewMessages.push(prompt);
+      if (variant === "pending") Object.assign(prompt, { status: "pending", reviewId: prior.id });
+      if (variant !== "unanswered") reviewMessages.push(
+        { id: "update", role: "assistant", text: "Investigating." },
+        { id: "tool", role: "tool", text: "Command output", status: "completed" },
+        { id: "answer", role: "assistant", text: "Added the guard." },
+        { id: "reviewer", role: "notice", status: "reviewer-answer", text: "Unrelated review answer." },
+      );
+      if (variant === "later turn") Object.assign(prompt, { status: "completed", reviewId: prior.id });
+      if (steered) {
+        Object.assign(prompt, { status: "steered", reviewId: prior.id });
+        const before = variant === "steer after progress" ? "tool" : "answer";
+        reviewMessages.splice(reviewMessages.findIndex((m) => m.id === before), 0,
+          { id: "steer", role: "user", text: "Also check the retry limit." });
+      }
+      if (variant === "ambiguous") reviewMessages.push({ ...prompt, id: "duplicate" });
+      if (variant === "interrupted") reviewMessages.push({ id: "stop", role: "notice", status: "interrupted", text: "Stopped" });
+      if (variant === "out of order") reviewMessages.push(...reviewMessages.splice(0, 2));
+      reviewMessages.push({ id: "next", role: "user", text: "Another question" },
+        { id: "unrelated", role: "assistant", text: "I disagree about the input guard." });
+      const runner = new TaskReviewRunner(dir, new ReviewSettingsStore(dir), {
+        getTask: () => ({ root: dir, folder: dir, branch: "task/guard", title: "Guard", model: "codex:test",
+          base: "main", landed: false, running: false, reviewMessages }),
+        getAvailableModels: async () => [],
+        resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+        git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? current.commitSha : "", stderr: "" }),
+      });
+      try {
+        const snap = await runner.snapshot("proj", "session");
+        const answered = variant === "missing link" || variant === "wrong link" || variant === "later turn";
+        expect(snap.latest?.coderReply).toBe(answered ? "Added the guard." : undefined);
+        expect(snap.latest?.coderReplyStatus).toBe(answered ? "answered" :
+          ["interrupted", "pending", "unanswered"].includes(variant) ? "unanswered" : "unavailable");
+        expect(snap.history[0]).toEqual(snap.latest);
+        expect(readFileSync(file, "utf8")).toBe(original);
+      } finally {
+        await runner.dispose();
+      }
+    },
+  );
+
   it("preserves review history across send-back, fix/conflict commits, and Bridge restart in per-task files", async () => {
     const dataDir = makeTempDir("meridian-review-sendback-restart-");
     const taskDir = makeTempDir("meridian-task-sendback-");
@@ -2960,9 +3125,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     let currentHead = "aaa111122223333";
     let taskRunning = false;
+    const reviewMessages: ProjectChatMessage[] = [];
     const taskInfo = (): TaskReviewInfo => ({
       root: taskDir,
       folder: taskDir,
+      reviewMessages,
       branch: "task/fix-sendback",
       base: "main",
       title: "Fix send-back persistence",
@@ -3013,8 +3180,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
 
     // 2. Mark sent back
-    const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
+    const text = "Please address the findings from the automated PR review (Changes requested, commit aaa1111):";
+    const commit = runner1.prepareHandoff("proj", "sess-1", started.reviewId, text, currentHead);
+    reviewMessages.push({ id: "handoff", role: "user", text, reviewId: started.reviewId, status: "completed" });
+    const sent = commit("handoff");
     expect(sent.sentBackAt).toBeTruthy();
+    expect(sent.sentBackMessageId).toBe("handoff");
+    expect(sent.revision).toBeGreaterThan(afterR1.latest!.revision!);
     expect(sent.sentBackCommit).toBe("aaa111122223333");
 
     // 3. Simulate task running fix + conflict-resolution turns and advancing HEAD
@@ -3033,10 +3205,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo() : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
       git,
     });
 
+    reviewMessages.push({ id: "later", role: "user", text: "Any news?" },
+      { id: "another-turn", role: "assistant", text: "Unrelated reply" });
+    expect((await runner2.snapshot("proj", "sess-1")).repliedAfterSendBack).toBe(false);
+    const answer = "The empty case now returns an error.";
+    reviewMessages.splice(1, 0, { id: "reply", role: "assistant", text: answer });
     const afterRestart = await runner2.snapshot("proj", "sess-1");
+    expect(afterRestart.repliedAfterSendBack).toBe(true);
     expect(afterRestart.latest?.id).toBe(started.reviewId);
     expect(afterRestart.history).toHaveLength(1);
     expect(afterRestart.latest?.sentBackAt).toBe(sent.sentBackAt);
@@ -3052,6 +3231,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       sentBackCommit: "aaa111122223333",
     });
 
+    await runner2.start("proj", "sess-1");
+    expect((await runner2.snapshot("proj", "sess-1")).latest?.coderReply).toBe(answer);
     await runner2.dispose();
   });
 
@@ -3502,7 +3683,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     await runner.reply("proj", "sess-1", { reviewId: "rev-followup-dirty", text: "Double-check this finding." });
     let snap = await runner.snapshot("proj", "sess-1");
-    for (let i = 0; i < 60 && snap.latest?.status === "running"; i++) {
+    for (let i = 0; i < 60 && snap.latest?.followUpRunning; i++) {
       await new Promise((r) => setTimeout(r, 30));
       snap = await runner.snapshot("proj", "sess-1");
     }
@@ -3703,7 +3884,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (mode === "review") await runner.start("proj", "sess-1");
     else await runner.reply("proj", "sess-1", { reviewId: "rev-followup-refs", text: "Double-check." });
     let latest = (await runner.snapshot("proj", "sess-1")).latest;
-    for (let i = 0; i < 100 && latest?.status === "running"; i++) {
+    for (let i = 0; i < 100 && (latest?.status === "running" || latest?.followUpRunning); i++) {
       await new Promise((r) => setTimeout(r, 30));
       latest = (await runner.snapshot("proj", "sess-1")).latest;
     }
@@ -3734,11 +3915,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(latest?.error).toContain(expected[0]);
   });
 
-  it("keeps a follow-up's revised verdict when only unrelated refs change in the shared repository", async () => {
+  it("keeps the original verdict without an integrity warning when only unrelated refs change during a question", async () => {
     const latest = await runWithRepoMutation("followUp", moveUnrelatedRefs);
 
     expect(latest?.status).toBe("completed");
-    expect(latest?.verdict).toBe("approve");
+    expect(latest?.verdict).toBe("changes_requested");
     expect(latest?.dirtyWarning ?? null).toBeNull();
     expect(latest?.error ?? null).toBeNull();
   });

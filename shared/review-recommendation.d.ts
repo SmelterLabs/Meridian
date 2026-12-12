@@ -4,8 +4,10 @@
  * `.js` file.
  */
 
-/** Every action a recommendation can name. Each one is a real button in the rail. */
+/** Rail buttons and manual decisions. Only the rule can recommend a manual decision. */
 export type ReviewNextAction =
+  | "decide"
+  | "check_work"
   | "run_review"
   | "re_review"
   | "send_findings"
@@ -14,6 +16,10 @@ export type ReviewNextAction =
 
 export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
+export declare const REVIEW_SEND_BACK_PREFIX: string;
+export declare function verdictLabel(verdict: string | null): string;
+export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
+export declare function sentReviewHeader(text: string): string | undefined;
 
 /** What a reviewer suggested with its finished review, after validation. Persisted with the round. */
 export interface ReviewerRecommendation {
@@ -46,12 +52,17 @@ export interface RecommendationReviewState {
   sentBack?: boolean;
   /** Consecutive rounds keep raising the same points. */
   repeatedFindings?: boolean;
+  round?: number;
+  issue?: string;
+  decision?: "repeat" | "changed" | "dispute" | "verify";
   recommendation?: ReviewerRecommendation | null;
 }
 
 export interface RecommendationState {
   /** Commits on the task's branch. */
   commits: number;
+  sendAvailable?: boolean;
+  workUnknown?: boolean;
   /** The pull request merged, or the task's copy was landed. */
   merged?: boolean;
   /** A task turn is running. */

@@ -4,6 +4,7 @@ import {
 } from "react";
 import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import { taskPreview } from "../../../../shared/task-preview.js";
 import { meridianPath } from "../appPath";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
@@ -16,7 +17,7 @@ import { getTransport } from "../transport";
 import { requestBridge } from "../transport/http";
 import { onPageResume } from "../visibility";
 import { NEW_TASK_DRAFT_KEY, readNewTaskProject, writeNewTaskProject } from "./draftStore";
-import { markTaskReviewSentBack } from "../transport/review";
+import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import {
   ChatSession, MAIN_SESSION, closeChatSession, createChatSession, isProjectChatSession,
   isTaskDone, isTaskMerged, listChatSessions, renameChatSession, sendChatMessage, setChatSessionDone,
@@ -35,7 +36,7 @@ import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
-import { REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
+import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
   type ShownImage, type TranscriptItem,
@@ -57,7 +58,7 @@ export {
   type ShownImage, type TranscriptItem,
 };
 
-const lastReviewInsertByDraft = new Map<string, string>();
+const lastReviewInsertByDraft = new Map<string, { text: string; reviewId?: string }>();
 
 export function mergeComposerInsert(
   prev: string,
@@ -463,21 +464,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       if (existing !== null && summary === null) {
         return prev;
       }
-      if (
-        existing?.id === summary?.id &&
-        existing?.status === summary?.status &&
-        existing?.verdict === summary?.verdict &&
-        existing?.findingCount === summary?.findingCount &&
-        existing?.blockerCount === summary?.blockerCount &&
-        existing?.warningCount === summary?.warningCount &&
-        existing?.round === summary?.round &&
-        existing?.stale === summary?.stale &&
-        existing?.syncedWithBase === summary?.syncedWithBase &&
-        existing?.sentBackAt === summary?.sentBackAt &&
-        existing?.sentBackCommit === summary?.sentBackCommit
-      ) {
-        return prev;
-      }
+      if (existing && summary && olderReview(summary, existing)) return prev;
+      if (JSON.stringify(existing) === JSON.stringify(summary)) return prev;
       const nextRows = rows.slice();
       nextRows[idx] = { ...rows[idx]!, latestReview: summary };
       return { ...prev, [projectKey]: nextRows };
@@ -500,12 +488,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if ((!trimmed && !attachments.length) || !chosenModel || !targetProjectKey || busy) return;
     setBusy("create");
     setError(null);
-    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-      ?? attachments[0]?.name
-      ?? "New task";
-    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
     try {
-      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel);
+      // The preview names the branch. Leave the title blank so the first reply can name the task.
+      const created = await createChatSession(targetProjectKey, "", chosenModel, {
+        prompt: taskPreview(trimmed, attachments[0]?.name ?? "New task"),
+      });
       const proj = projects?.find((p) => p.key === targetProjectKey);
       setSessionsByProject((prev) => {
         const rows = prev[targetProjectKey];
@@ -530,10 +517,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if (!trimmed || !chosenModel || !targetProjectKey || busy) return;
     setBusy("create");
     setError(null);
-    const firstLine = trimmed.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "Draft task";
-    const derivedTitle = firstLine.length > 72 ? `${firstLine.slice(0, 71).trimEnd()}…` : firstLine;
     try {
-      const created = await createChatSession(targetProjectKey, derivedTitle, chosenModel, {
+      const created = await createChatSession(targetProjectKey, taskPreview(trimmed, "Draft task"), chosenModel, {
         draft: true,
         prompt: trimmed,
       });
@@ -1560,7 +1545,6 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const reconcileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
   const lastComposerInsertSeq = useRef(0);
-  const pendingReviewSendBackRef = useRef<string | null>(null);
 
   const clearReconcileTimer = useCallback(() => {
     if (reconcileTimer.current !== null) {
@@ -1820,6 +1804,14 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     return () => observer.disconnect();
   }, [applyScrollToBottom, recordScrollMetrics]);
 
+  // Ask reviewer is submitted from the rail. Reveal the new exchange as for a composer send,
+  // then respect scrolling away while the answer is pending.
+  const tail = state.messages.at(-1);
+  const pendingAnswer = tail?.role === "notice" && tail.status === "reviewer-pending" ? tail.id : null;
+  useLayoutEffect(() => {
+    if (pendingAnswer) snapToBottom();
+  }, [pendingAnswer, snapToBottom]);
+
   useLayoutEffect(() => {
     scrollToTail();
   }, [scrollToTail, state.messages, state.turnId]);
@@ -1842,9 +1834,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const isMerging = Boolean(task?.merging);
   const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
   const items = useMemo(() => groupTranscript(state.messages), [state.messages]);
-  const lastMessage = state.messages.at(-1);
-  const resumableNoticeId = idle && !isMerging && lastMessage && isInterruptedNotice(lastMessage)
-    ? lastMessage.id
+  const resumableNoticeId = idle && !isMerging && tail && isInterruptedNotice(tail)
+    ? tail.id
     : null;
   const resumeInterrupted = useCallback(() => {
     if (!idle || isMerging) return;
@@ -1885,14 +1876,11 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     lastComposerInsertSeq.current = composerInsert.seq;
     onComposerInsertConsumed?.(composerInsert.seq);
     if (readOnly) return;
-    if (composerInsert.reviewId) {
-      pendingReviewSendBackRef.current = composerInsert.reviewId;
-    }
     const isReviewSendBack = Boolean(composerInsert.reviewId) || composerInsert.text.trimStart().startsWith(REVIEW_SEND_BACK_PREFIX);
-    const prevInserted = isReviewSendBack ? (lastReviewInsertByDraft.get(draftKey) ?? null) : null;
+    const prevInserted = isReviewSendBack ? (lastReviewInsertByDraft.get(draftKey)?.text ?? null) : null;
     setDraft((prev) => mergeComposerInsert(prev, composerInsert.text, isReviewSendBack, prevInserted));
     if (isReviewSendBack) {
-      lastReviewInsertByDraft.set(draftKey, composerInsert.text);
+      lastReviewInsertByDraft.set(draftKey, composerInsert);
     }
     const focusComposer = () => {
       const el = textareaRef.current;
@@ -1915,7 +1903,6 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
 
   useEffect(() => {
     if (!draft.trim()) {
-      pendingReviewSendBackRef.current = null;
       lastReviewInsertByDraft.delete(draftKey);
     }
   }, [draft, draftKey]);
@@ -1939,10 +1926,17 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
       setFileError("Attachments can be sent once this turn ends. Remove them to steer with text now.");
       return;
     }
+    const text = draft;
+    const insert = lastReviewInsertByDraft.get(draftKey);
+    const reviewId = insert?.reviewId && sessionId !== MAIN_SESSION &&
+      sentReviewHeader(text) === sentReviewHeader(insert.text) ? insert.reviewId : undefined;
+    if (reviewId && turnId !== null) {
+      setFileError("Wait for the task to finish before sending review findings.");
+      return;
+    }
     snapToBottom();
     setReading(true);
     setFileError(null);
-    const text = draft;
     const selectedFiles = files;
     let attachments: ProjectChatAttachment[];
     try {
@@ -1956,28 +1950,22 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     }
     if (!mounted.current) return;
     snapToBottom();
-    const pendingReviewId = pendingReviewSendBackRef.current;
-    const prevLastReviewInsert = lastReviewInsertByDraft.get(draftKey);
-    pendingReviewSendBackRef.current = null;
     drafts.delete(draftKey);
     draftFiles.delete(draftKey);
     lastReviewInsertByDraft.delete(draftKey);
     setDraft("");
     setFiles([]);
     setReading(false);
-    if (!(await session.act({ route: "send", body: { text, attachments } }))) {
+    if (!(await session.act({ route: "send", body: { text, attachments, ...(reviewId ? { reviewId } : {}) } }))) {
       // A rejected send restores its draft — even if the user switched tasks while the POST was in flight.
-      if (prevLastReviewInsert) lastReviewInsertByDraft.set(draftKey, prevLastReviewInsert);
+      if (insert && !drafts.get(draftKey)) lastReviewInsertByDraft.set(draftKey, insert);
       if (mounted.current) {
-        if (pendingReviewId) pendingReviewSendBackRef.current = pendingReviewId;
         setDraft((current) => current || text);
         setFiles((current) => current.length ? current : selectedFiles);
       } else {
         if (!drafts.get(draftKey) && text) drafts.set(draftKey, text);
         if (!draftFiles.get(draftKey)?.length && selectedFiles.length) draftFiles.set(draftKey, selectedFiles);
       }
-    } else if (pendingReviewId && sessionId !== MAIN_SESSION) {
-      void markTaskReviewSentBack({ project: project.key, session: sessionId, reviewId: pendingReviewId }).catch(() => {});
     }
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import type {
   TaskReviewBrowserMode,
@@ -8,8 +8,9 @@ import type {
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
   TaskReviewSummary,
-  TaskReviewVerdict,
 } from "../../../../shared/contracts/review";
+import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
 import { requestBridge } from "../transport/http";
@@ -20,7 +21,6 @@ import {
   cancelTaskReview,
   getReviewSettings,
   getTaskReview,
-  markTaskReviewSentBack,
   postTaskReviewToPr,
   replyTaskReview,
   resolveUiVerifyMode,
@@ -35,7 +35,7 @@ import {
   subscribeReducedMotion,
   type ShownImage,
 } from "./chatShared";
-import { RecommendationLine, type ShownRecommendation } from "./reviewRecommendation";
+import { RecommendationLine, recommendForTask, type ReviewEvidence, type ShownRecommendation } from "./reviewRecommendation";
 import {
   ImageLightbox,
   MessageRow,
@@ -119,22 +119,22 @@ export function runRoundNumber(
 }
 
 export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskReviewSummary | null {
-  const latest = snapshot?.latest;
-  if (!latest) return null;
+  const latest = snapshot?.latest ?? snapshot?.history[0];
+  if (!snapshot || !latest) return null;
   const counts = countActionableFindings(latest.findings);
-  const repeatedFindings = detectReviewDeadlock(snapshot.history) !== null;
   return {
     id: latest.id,
+    revision: latest.revision,
     commitSha: latest.commitSha,
     model: latest.model,
     status: latest.status,
+    ...(snapshot.history.some((run) => run.followUpRunning) ? { followUpRunning: true } : {}),
     verdict: latest.verdict,
     findingCount: counts.actionableCount,
     blockerCount: counts.blockerCount,
     warningCount: counts.warningCount,
     nitCount: counts.nitCount,
-    ...(latest.status === "completed" && latest.recommendation ? { recommendation: latest.recommendation } : {}),
-    ...(repeatedFindings ? { repeatedFindings: true } : {}),
+    ...(latest.status === "completed" && !snapshot.stale && !latest.sentBackAt && latest.recommendation ? { recommendation: latest.recommendation } : {}),
     round: runRoundNumber(latest, snapshot.history, 0),
     stale: Boolean(snapshot.stale),
     ...(snapshot.syncedWithBase ? { syncedWithBase: true } : {}),
@@ -248,7 +248,7 @@ export function describeReviewLifecycle(
         tone: "accent",
         round,
         title: "Task replied (no new commits)",
-        detail: "Check the task reply — re-review or merge if satisfied",
+        detail: "Check the task reply against the open findings.",
         commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
         showRerun: true,
         rerunLabel: "Review updates",
@@ -401,15 +401,6 @@ export function buildRoundTrail(history: readonly TaskReviewRun[]): string[] {
   return steps;
 }
 
-export function verdictLabel(verdict: TaskReviewVerdict | null): string {
-  switch (verdict) {
-    case "approve": return "Approved";
-    case "changes_requested": return "Changes requested";
-    case "comment": return "Comment";
-    default: return "Completed";
-  }
-}
-
 export function formatModelDisplay(modelId: string, modelLabelMap: ReadonlyMap<string, string>): string {
   return formatProviderModelLabel(modelId, { preferredLabel: modelLabelMap.get(modelId) });
 }
@@ -417,8 +408,6 @@ export function formatModelDisplay(modelId: string, modelLabelMap: ReadonlyMap<s
 export function actionableFindings(findings: readonly TaskReviewFinding[]): TaskReviewFinding[] {
   return findings.filter((finding) => finding.severity === "blocker" || finding.severity === "warning");
 }
-
-export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 
 export interface ReviewDeadlockInfo {
   readonly round: number;
@@ -451,22 +440,12 @@ function normalizeFindingFile(file?: string): string {
 function findingsOverlap(a: TaskReviewFinding, b: TaskReviewFinding): boolean {
   const titleA = a.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   const titleB = b.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (titleA && titleA === titleB) return true;
 
-  const tokensA = normalizeFindingTokens(`${a.title} ${a.detail.slice(0, 200)}`);
-  const tokensB = normalizeFindingTokens(`${b.title} ${b.detail.slice(0, 200)}`);
-  let shared = 0;
-  for (const token of tokensA) {
-    if (tokensB.has(token)) shared += 1;
-  }
-
+  // Proximity alone is not evidence. Two defects can share a line, file and reproduction steps.
   const fileA = normalizeFindingFile(a.file);
   const fileB = normalizeFindingFile(b.file);
-  if (fileA && fileA === fileB) {
-    if (shared >= 2) return true;
-    if (a.line && b.line && Math.abs(a.line - b.line) <= 10) return true;
-  }
-
+  if (fileA && fileB && fileA !== fileB) return false;
+  if (titleA && titleA === titleB) return true;
   const titleTokensA = normalizeFindingTokens(a.title);
   const titleTokensB = normalizeFindingTokens(b.title);
   let titleShared = 0;
@@ -474,7 +453,7 @@ function findingsOverlap(a: TaskReviewFinding, b: TaskReviewFinding): boolean {
     if (titleTokensB.has(token)) titleShared += 1;
   }
   const unionSize = titleTokensA.size + titleTokensB.size - titleShared;
-  return titleShared >= 2 && unionSize > 0 && titleShared / unionSize >= 0.4;
+  return titleShared >= 2 && unionSize > 0 && titleShared / unionSize >= 0.65;
 }
 
 /** True when two review rounds looked at the same work: the same commit, or the same feature diff (a head
@@ -544,14 +523,8 @@ export function detectReviewDeadlock(history: readonly TaskReviewRun[]): ReviewD
   const overlappingTitles: string[] = [];
 
   if (consecutiveRounds >= 2) {
-    const latestBlockers = latest.findings.filter((f) => f.severity === "blocker");
-    const prevBlockers = completed[1]!.findings.filter((f) => f.severity === "blocker");
-    const latestSet = latestBlockers.length > 0
-      ? latestBlockers
-      : latest.findings.filter((f) => f.severity === "warning");
-    const prevSet = prevBlockers.length > 0
-      ? prevBlockers
-      : completed[1]!.findings.filter((f) => f.severity === "warning");
+    const latestSet = actionableFindings(latest.findings);
+    const prevSet = actionableFindings(completed[1]!.findings);
     for (const current of latestSet) {
       if (prevSet.some((prev) => findingsOverlap(current, prev))) {
         if (!overlappingTitles.includes(current.title)) {
@@ -580,10 +553,47 @@ export function detectReviewDeadlock(history: readonly TaskReviewRun[]): ReviewD
   return null;
 }
 
+function excerpt(text: string | undefined, limit: number): string {
+  const clean = text?.replace(/\s+/g, " ").trim() ?? "";
+  return clean.length <= limit ? clean : clean.slice(0, limit - 1).trimEnd() + "…";
+}
+
+/** Quote the response to this handoff only. A different finding is not evidence of disagreement. */
+export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
+  const run = snapshot.latest;
+  if (!run || run.status !== "completed" || snapshot.stale || run.sentBackAt) return {};
+  const open = actionableFindings(run.findings);
+  const deadlock = detectReviewDeadlock(snapshot.history);
+  const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
+  const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
+  const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
+  if (!deadlock) return { issue };
+  const tokens = normalizeFindingTokens(finding?.title ?? "");
+  const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
+    .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
+    .filter(Boolean);
+  const result = (line: string) => /\b(fixed|changed|added|updated|removed|resolved|prevented|implemented|now|already|kept|deferred|unable|cannot|failed|couldn't|didn't)\b/i.test(line);
+  const matches = repeated ? sentences.filter((line) => {
+    const words = normalizeFindingTokens(line);
+    return tokens.size >= 2 && [...tokens].every((word) => words.has(word));
+  }) : [];
+  const dispute = matches.find((line) =>
+    /\b(?:i disagree|false positive|by design|working as intended|not a (?:bug|defect)|cannot reproduce)\b/i.test(line));
+  const matched = dispute || matches.find(result) || matches[0];
+  const details = sentences.filter((line) => !/^(?:summary|changes|result|done|fixed|verification|tests)[:.!]?$/i.test(line));
+  const summary = matched || details.find(result) || details[0] || sentences[0];
+  return {
+    issue,
+    decision: dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify",
+    coder: excerpt(summary, 160),
+    priorOnly: !matched,
+    unanswered: run.coderReplyStatus === "unanswered",
+    reviewer: excerpt(finding ? [finding.title, finding.detail].filter(Boolean).join(" — ") : run.summary, 160),
+  };
+}
+
 export function formatFindingsForTask(run: TaskReviewRun): string {
-  const lines: string[] = [
-    `${REVIEW_SEND_BACK_PREFIX} (${verdictLabel(run.verdict)}, commit ${run.commitSha.slice(0, 7)}):`,
-  ];
+  const lines = [reviewSendBackHeader(run)];
   if (run.summary.trim()) {
     lines.push("", `Summary: ${run.summary.trim()}`);
   }
@@ -613,9 +623,23 @@ export function mergeReviewSnapshot(
   prev: TaskReviewSnapshot | null,
   next: TaskReviewSnapshot,
 ): TaskReviewSnapshot {
+  if (!Array.isArray(next?.history)) {
+    next = { ...next, history: [], historyUnavailable: !next?.latest };
+  }
+  const candidate = next.latest ?? next.history[0] ?? null;
+  if (candidate) {
+    if (prev?.latest && olderReview(candidate, prev.latest)) return prev;
+    // A reconnect can return an older history than the one already on screen.
+    if (prev?.latest && prev.history.slice(1).some((run) => run.id === candidate.id)) return prev;
+    const sameWork = candidate.commitSha === next.headSha || candidate.verifiedHeadSha === next.headSha || next.syncedWithBase;
+    return {
+      ...next,
+      latest: candidate,
+      history: [candidate, ...next.history.filter((run) => run.id !== candidate.id)],
+      stale: next.stale || Boolean(next.headSha && !sameWork),
+    };
+  }
   if (!prev) return next;
-  const nextHasHistory = Boolean(next.latest || next.history.length > 0);
-  if (nextHasHistory) return next;
 
   const prevRuns = prev.history.length > 0 ? prev.history : (prev.latest ? [prev.latest] : []);
   const prevPersisted = prevRuns.filter((run) => run.status !== "running");
@@ -631,12 +655,29 @@ export function mergeReviewSnapshot(
       ...next,
       latest,
       history: prevPersisted,
+      historyUnavailable: true,
       headSha,
       stale,
       ...(verifiedSameDiff ? { syncedWithBase: true } : prev.syncedWithBase && !stale ? { syncedWithBase: true } : {}),
     };
   }
   return next;
+}
+
+/** Rounds order distinct runs. Revisions order changes within a run, including a follow-up
+ * that temporarily returns to running. Legacy runs have only timestamps and handoff state. */
+export function olderReview(incoming: TaskReviewRun | TaskReviewSummary, current: TaskReviewRun | TaskReviewSummary): boolean {
+  if (incoming.id !== current.id) {
+    if (incoming.round && current.round) return incoming.round < current.round;
+    if ("startedAt" in incoming && "startedAt" in current) return Date.parse(incoming.startedAt) < Date.parse(current.startedAt);
+  } else {
+    if (incoming.revision !== current.revision) return (incoming.revision ?? 0) < (current.revision ?? 0);
+    if (current.sentBackAt && !incoming.sentBackAt) return true;
+    if (current.finishedAt && !incoming.finishedAt && current.status !== "running" && incoming.status === "running") {
+      return !("messages" in incoming && "messages" in current && incoming.messages.length > current.messages.length);
+    }
+  }
+  return Date.parse(incoming.finishedAt ?? "") < Date.parse(current.finishedAt ?? "");
 }
 
 function appendMessage(previous: ProjectChatMessage, next: ProjectChatMessage): ProjectChatMessage {
@@ -703,6 +744,7 @@ export function applyReviewStreamEvent(
         };
       }
       const existing = snapshot.history.find((run) => run.id === event.reviewId);
+      if (event.run && (existing || snapshot.latest) && olderReview(event.run, (existing ?? snapshot.latest)!)) return snapshot;
       const updatedRun: TaskReviewRun | null = event.run
         ? {
           ...event.run,
@@ -710,7 +752,7 @@ export function applyReviewStreamEvent(
           messages: event.run.messages.length > 0 ? event.run.messages : (existing?.messages ?? []),
         }
         : existing
-          ? { ...existing, status: event.status }
+          ? { ...existing, status: event.status, verdict: null, recommendation: undefined, findings: [], summary: "" }
           : null;
       if (!updatedRun) return snapshot;
       const rest = snapshot.history.filter((run) => run.id !== updatedRun.id);
@@ -718,12 +760,14 @@ export function applyReviewStreamEvent(
         ? snapshot.history.map((run) => run.id === updatedRun.id ? updatedRun : run)
         : [updatedRun, ...rest];
       const latest = history[0] ?? updatedRun;
-      const sameCommit = Boolean(snapshot.headSha && latest.commitSha === snapshot.headSha);
+      const newRound = latest.id !== snapshot.latest?.id;
+      const headSha = newRound && latest.status === "running" ? latest.commitSha : snapshot.headSha;
+      const sameCommit = Boolean(headSha && latest.commitSha === headSha);
       const stale = sameCommit
         ? false
         : latest.id === snapshot.latest?.id
           ? Boolean(snapshot.stale)
-          : Boolean(snapshot.headSha && latest.commitSha !== snapshot.headSha);
+          : Boolean(headSha && latest.commitSha !== headSha);
       const syncedWithBase = !stale && !sameCommit && latest.id === snapshot.latest?.id
         ? Boolean(snapshot.syncedWithBase)
         : false;
@@ -732,6 +776,8 @@ export function applyReviewStreamEvent(
         : (snapshot.nextFallbackModel ?? null);
       return {
         ...snapshot,
+        headSha,
+        repliedAfterSendBack: newRound ? undefined : snapshot.repliedAfterSendBack,
         latest,
         history,
         stale,
@@ -794,7 +840,19 @@ async function consumeReviewStream(
 /*  TaskReviewPanel component                                          */
 /* ------------------------------------------------------------------ */
 
+export interface LiveReview {
+  summary: TaskReviewSummary | null;
+  evidence: ReviewEvidence;
+  repliedAfterSendBack: boolean;
+  reviewerAvailable: boolean;
+  busy: boolean;
+}
+
 export interface TaskReviewPanelProps {
+  readonly statusHead?: string | null;
+  readonly refreshTick?: number;
+  readonly retryTick?: number;
+  readonly onLiveChange?: (live: LiveReview | null) => void;
   readonly project: string;
   readonly session: string;
   readonly task: ChatSessionSummary;
@@ -807,11 +865,6 @@ export interface TaskReviewPanelProps {
   readonly showRecommendation?: boolean | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
   readonly onSendFindings?: ((formattedText: string, reviewId?: string) => void) | undefined;
-  /** When true, the host composer calls `/project-chat/review/send-back` only when the message is actually sent. */
-  readonly deferSendBackUntilSent?: boolean;
-  readonly onSummaryChange?: ((summary: TaskReviewSummary | null) => void) | undefined;
-  readonly onSummaryRelease?: (() => void) | undefined;
-  readonly onReviewerAvailableChange?: ((available: boolean) => void) | undefined;
 }
 
 export function TaskReviewPanel({
@@ -820,14 +873,14 @@ export function TaskReviewPanel({
   task,
   merged,
   hasUncommitted = false,
-  recommendation = null,
+  recommendation,
   showRecommendation = true,
   availableModels = [],
   onSendFindings,
-  deferSendBackUntilSent = false,
-  onSummaryChange,
-  onSummaryRelease,
-  onReviewerAvailableChange,
+  statusHead,
+  refreshTick,
+  retryTick,
+  onLiveChange,
 }: TaskReviewPanelProps) {
   const [snapshot, setSnapshot] = useState<TaskReviewSnapshot | null>(null);
   const [verifyUiByDefault, setVerifyUiByDefault] = useState(false);
@@ -842,7 +895,6 @@ export function TaskReviewPanel({
   const [sendingReply, setSendingReply] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
   const [postingPr, setPostingPr] = useState(false);
-  const [sendingBack, setSendingBack] = useState(false);
   const [turnFinishedAfterSendBackForId, setTurnFinishedAfterSendBackForId] = useState<string | null>(null);
   const [selectedModelOverride, setSelectedModelOverride] = useState<string | null>(null);
   const [effortOverride, setEffortOverride] = useState<TaskReviewEffort | null>(null);
@@ -855,7 +907,8 @@ export function TaskReviewPanel({
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
   const liveFeedRef = useRef<HTMLDivElement>(null);
   const prevTaskRunningRef = useRef<boolean>(Boolean(task.running));
-  const prevTaskCommitsRef = useRef<number>(task.commits);
+  const streamSequence = useRef(0);
+  const [refreshPending, setRefreshPending] = useState(false);
   const latestRunRef = useRef<TaskReviewRun | null>(null);
   const modelSelectId = useId();
   const historySelectId = useId();
@@ -874,7 +927,6 @@ export function TaskReviewPanel({
     setSendingReply(false);
     setFollowUpText("");
     setPostingPr(false);
-    setSendingBack(false);
     setTurnFinishedAfterSendBackForId(null);
     setSelectedModelOverride(null);
     setEffortOverride(null);
@@ -884,7 +936,6 @@ export function TaskReviewPanel({
     setTranscriptOpen(false);
     setLightbox(null);
     prevTaskRunningRef.current = Boolean(task.running);
-    prevTaskCommitsRef.current = task.commits;
   }, [project, session]);
 
   // Fetch fleet models independently when the parent hasn't supplied them so model list arrival
@@ -919,25 +970,14 @@ export function TaskReviewPanel({
         // Default to true if settings cannot be fetched.
       });
 
-    void getTaskReview(project, session, { signal })
-      .then((initial) => {
-        if (signal.aborted) return;
-        setSnapshot((prev) => prev ?? initial);
-        setLoading(false);
-        setLoadError(null);
-      })
-      .catch((err: unknown) => {
-        if (signal.aborted) return;
-        setLoadError(err instanceof Error && err.message ? err.message : "Couldn’t load review state.");
-        setLoading(false);
-      });
-
     // The stream reopens by itself after a drop and when the person returns to the page (`LiveStream`), and
     // every open starts with a snapshot, so a review that moved on while a phone had the app in the
     // background is current again without a refresh.
     const url = taskReviewStreamUrl(project, session);
     const stream = new LiveStream({
-      open: (attempt, beat) => consumeReviewStream(url, attempt, onStreamEvent, beat),
+      open: (attempt, beat) => consumeReviewStream(url, attempt, (event) => {
+        if (!attempt.aborted) onStreamEvent(event);
+      }, beat),
       onDrop: (failure) => !bridgeRefusal(failure),
     });
     function onStreamEvent(event: TaskReviewStreamEvent) {
@@ -946,13 +986,15 @@ export function TaskReviewPanel({
         setStreamError(event.message || "Review stream error.");
         return;
       }
-      if (event.type === "snapshot") {
+      if (event.type === "snapshot" || event.type === "status") {
+        streamSequence.current++;
+        setRefreshPending(false);
         setLoading(false);
         setLoadError(null);
         setStreamError(null);
       }
-      if (event.type === "status" && event.status === "running") {
-        setSelectedRunId(event.reviewId);
+      if (event.type === "status" && (event.status === "running" || event.run?.followUpRunning)) {
+        if (!event.run || !latestRunRef.current || !olderReview(event.run, latestRunRef.current)) setSelectedRunId(event.reviewId);
         setStreamError(null);
         setActionError(null);
       }
@@ -966,19 +1008,7 @@ export function TaskReviewPanel({
     };
   }, [project, session]);
 
-  // Report live summary updates back to TaskDetailsDrawer for the Review header badge and PR pill.
   const latestSummary = useMemo(() => summaryFromSnapshot(snapshot), [snapshot]);
-  useEffect(() => {
-    if (!snapshot) return;
-    onSummaryChange?.(latestSummary);
-  }, [snapshot, latestSummary, onSummaryChange]);
-
-  // Drop the live override on unmount (e.g. when the Review section collapses) so polled task.latestReview takes over.
-  useEffect(() => {
-    return () => {
-      onSummaryRelease?.();
-    };
-  }, [onSummaryRelease]);
 
   const modelOptions = useMemo<ProjectChatModel[]>(() => {
     const base = availableModels.length > 0 ? availableModels : fleetModels;
@@ -1007,9 +1037,6 @@ export function TaskReviewPanel({
   );
 
   const effectiveModel = selectedModelOverride ?? snapshot?.suggestedModel ?? modelOptions[0]?.id ?? "";
-  useEffect(() => {
-    onReviewerAvailableChange?.(Boolean(effectiveModel));
-  }, [effectiveModel, onReviewerAvailableChange]);
   const suggestedEffort: TaskReviewEffort = snapshot?.suggestedEffort === "deep" ? "deep" : "standard";
   const effectiveEffort: TaskReviewEffort = effortOverride ?? suggestedEffort;
   const defaultVerifyUi = Boolean(snapshot?.uiFilesTouched && verifyUiByDefault);
@@ -1020,41 +1047,62 @@ export function TaskReviewPanel({
   const latestRun = snapshot?.latest ?? history[0] ?? null;
   latestRunRef.current = latestRun;
   const selectedRun = (selectedRunId ? history.find((run) => run.id === selectedRunId) : null) ?? latestRun;
-  const isRunning = history.some((run) => run.status === "running");
+  const isRunning = history.some((run) => run.status === "running" || run.followUpRunning);
   const isViewingLatest = Boolean(selectedRun && latestRun && selectedRun.id === latestRun.id);
-  const isFollowUpRunning = Boolean(selectedRun && selectedRun.status === "running" && selectedRun.verdict !== null);
+  const isFollowUpRunning = Boolean(selectedRun?.followUpRunning);
 
-  // Auto-refresh review snapshot as soon as a task turn finishes (running: true -> false)
-  // or when the task's commit count advances, so new HEAD SHA & stale/fixes-ready state appear immediately.
+  // The stream owns live review data. A session poll can announce a missed run, follow-up
+  // or send-back, but its compact summary cannot replace the full round and its evidence.
+  const polled = task.latestReview;
+  const pollAhead = Boolean(polled && (!latestSummary || (!olderReview(polled, latestSummary) && (
+    polled.id !== latestSummary.id || polled.revision !== latestSummary.revision ||
+    polled.status !== latestSummary.status || polled.finishedAt !== latestSummary.finishedAt ||
+    Boolean(polled.followUpRunning) !== Boolean(latestSummary.followUpRunning) ||
+    (polled.sentBackAt ?? null) !== (latestSummary.sentBackAt ?? null) || polled.verdict !== latestSummary.verdict ||
+    polled.findingCount !== latestSummary.findingCount ||
+    (polled.recommendation && !latestSummary.stale && !polled.stale && !polled.sentBackAt &&
+      (polled.recommendation.action !== latestSummary.recommendation?.action ||
+        polled.recommendation.reason !== latestSummary.recommendation?.reason)) ||
+    (polled.stale && !latestSummary.stale && !latestSummary.syncedWithBase && statusHead !== snapshot?.headSha)
+  ))));
+  // Keep the key when a read catches up. Clearing it would start another GET and let
+  // an older response compete with the stream that just satisfied the poll.
+  const pollKeyRef = useRef("");
+  if (pollAhead) pollKeyRef.current = JSON.stringify(polled);
+  const pollKey = pollKeyRef.current;
+  const headMismatch = Boolean(statusHead && snapshot && statusHead !== snapshot.headSha);
+  const turnKey = task.lastTurnAt ?? task.updatedAt;
+  const retryRef = useRef(retryTick);
+  if (loadError || pollAhead || headMismatch || snapshot?.historyUnavailable) retryRef.current = retryTick;
+  const retry = retryRef.current;
   useEffect(() => {
-    const wasRunning = prevTaskRunningRef.current;
-    const isNowRunning = Boolean(task.running);
-    const commitsChanged = prevTaskCommitsRef.current !== task.commits;
-    prevTaskRunningRef.current = isNowRunning;
-    prevTaskCommitsRef.current = task.commits;
-
-    const finishedTurn = wasRunning && !isNowRunning;
-    if (!finishedTurn && !commitsChanged) return;
-
-    const currentLatest = latestRunRef.current;
-    if (finishedTurn && currentLatest?.sentBackAt) {
-      setTurnFinishedAfterSendBackForId(currentLatest.id);
+    const finishedTurn = prevTaskRunningRef.current && !task.running;
+    prevTaskRunningRef.current = Boolean(task.running);
+    if (finishedTurn && latestRunRef.current?.sentBackAt) {
+      setTurnFinishedAfterSendBackForId(latestRunRef.current.id);
     }
-
     const controller = new AbortController();
+    const sequence = streamSequence.current;
+    const current = () => !controller.signal.aborted && sequence === streamSequence.current;
+    setRefreshPending(true);
     void getTaskReview(project, session, { signal: controller.signal })
       .then((fresh) => {
-        if (!controller.signal.aborted) {
-          setSnapshot((prev) => mergeReviewSnapshot(prev, fresh));
-        }
+        if (!current()) return;
+        setSnapshot((prev) => mergeReviewSnapshot(prev, fresh));
+        setLoadError(null);
       })
-      .catch(() => {
-        // Ignore transient refresh errors; next poll or manual action will recover.
+      .catch((err: unknown) => {
+        if (current()) setLoadError(err instanceof Error ? err.message : "Couldn’t load review state.");
+      })
+      .finally(() => {
+        if (!current()) return;
+        setLoading(false);
+        setRefreshPending(false);
       });
     return () => controller.abort();
-  }, [project, session, task.running, task.commits]);
+  }, [project, session, task.running, task.commits, turnKey, statusHead, refreshTick, pollKey, retry]);
 
-  const isMerged = merged ?? isTaskMerged(task);
+  const isMerged = Boolean(merged || isTaskMerged(task));
 
   const disabledReason = task.landed
     ? (task.cleanupError ? "Merged task — leftover files remain in the task folder." : "Merged task — worktree removed.")
@@ -1177,18 +1225,36 @@ export function TaskReviewPanel({
   }, [selectedRun]);
 
   const activeProvider = selectedRun ? providerName(selectedRun.model) : "";
-  const repliedAfterSendBack = useMemo(() => {
-    if (!latestRun?.sentBackAt || task.running) return false;
-    if (turnFinishedAfterSendBackForId === latestRun.id) return true;
-    if (task.updatedAt) {
-      const updatedMs = Date.parse(task.updatedAt);
-      const sentMs = Date.parse(latestRun.sentBackAt);
-      if (Number.isFinite(updatedMs) && Number.isFinite(sentMs) && updatedMs > sentMs + 1000) {
-        return true;
-      }
-    }
-    return false;
-  }, [latestRun?.id, latestRun?.sentBackAt, task.running, task.updatedAt, turnFinishedAfterSendBackForId]);
+  const repliedAfterSendBack = Boolean(latestRun?.sentBackAt && !task.running &&
+    (snapshot?.repliedAfterSendBack ?? (turnFinishedAfterSendBackForId === latestRun.id ||
+      Date.parse(task.lastTurnAt ?? "") > Date.parse(latestRun.sentBackAt))));
+  const evidence = useMemo(() => snapshot ? reviewEvidence(snapshot) : {}, [snapshot]);
+  // Completed runs retain diagnostic notes. Live worktree status and review freshness
+  // determine whether those changes still need attention.
+  const uncertain = Boolean(loadError || snapshot?.historyUnavailable || headMismatch || pollAhead || !snapshot?.headSha ||
+    (latestRun && !latestRun.commitSha) ||
+    (latestRun?.status === "completed" && latestRun.verdict === "changes_requested" &&
+      !evidence.issue && !evidence.decision && !latestRun.sentBackAt && !snapshot.stale));
+  const busy = Boolean(loading || starting || sendingReply || isRunning || refreshPending);
+  useLayoutEffect(() => {
+    onLiveChange?.({
+      summary: latestSummary,
+      evidence: { ...evidence, needsVerification: uncertain },
+      reviewerAvailable: Boolean(effectiveModel),
+      repliedAfterSendBack,
+      busy,
+    });
+  }, [onLiveChange, latestSummary, evidence, uncertain, effectiveModel, repliedAfterSendBack, busy]);
+  useLayoutEffect(() => () => onLiveChange?.(null), [onLiveChange]);
+
+  // The drawer owns the decision. Standalone panels use the same rule with their local data.
+  if (recommendation === undefined) {
+    recommendation = busy ? null : recommendForTask({
+      commits: task.commits, merged: isMerged, taskRunning: task.running, merging: task.merging,
+      pr: task.pr, reviewerAvailable: Boolean(effectiveModel), sendAvailable: Boolean(onSendFindings),
+      hasUncommitted, repliedAfterSendBack, review: latestSummary, evidence, workUnknown: uncertain,
+    });
+  }
 
   const lifecycle = useMemo(
     () => describeReviewLifecycle(snapshot, {
@@ -1250,13 +1316,7 @@ export function TaskReviewPanel({
     selectedRun.status !== "running" &&
     ((isViewingLatest && lifecycle?.superseded) || (!isViewingLatest && selectedRun.sentBackAt)),
   );
-  const deadlock = useMemo(() => detectReviewDeadlock(history), [history]);
-  const isDeadlocked = Boolean(
-    deadlock &&
-    !isMerged &&
-    isViewingLatest &&
-    lifecycle?.stage === "changes_requested",
-  );
+  const demoteSend = recommendation?.action === "decide" || recommendation?.action === "check_work" || busy || task.running;
   // A round that re-reviewed a commit an earlier round had reviewed says so, in place of a deadlock.
   const noNewCommits = useMemo(() => detectNoNewCommits(history), [history]);
   const showNoNewCommits = Boolean(
@@ -1264,7 +1324,7 @@ export function TaskReviewPanel({
     !isMerged &&
     isViewingLatest &&
     latestRun?.verdict === "changes_requested" &&
-    !snapshot?.stale,
+    !snapshot?.stale && !latestRun.sentBackAt && !task.running && !busy && !uncertain,
   );
   // Before another round is started: the head has not moved since the newest completed review.
   const lastCompleted = useMemo(() => {
@@ -1285,7 +1345,7 @@ export function TaskReviewPanel({
   const canSendRunFindings = useCallback(
     (run: TaskReviewRun | null): boolean => Boolean(
       run &&
-      run.status === "completed" &&
+      run.status === "completed" && !run.followUpRunning &&
       (countActionableFindings(run.findings).actionableCount > 0 || run.verdict === "changes_requested") &&
       !isMerged &&
       onSendFindings,
@@ -1295,32 +1355,12 @@ export function TaskReviewPanel({
   const canSendFindings = canSendRunFindings(selectedRun);
   const canSendLatestFindings = canSendRunFindings(latestRun);
 
-  const handleSendBack = useCallback(async (targetRun: TaskReviewRun) => {
-    const isTargetLatest = Boolean(latestRun && targetRun.id === latestRun.id);
-    const isTargetSuperseded = !isTargetLatest || Boolean(snapshot?.stale) || Boolean(lifecycle?.superseded);
-    if (!onSendFindings || sendingBack || targetRun.sentBackAt || isTargetSuperseded) return;
-    onSendFindings(formatFindingsForTask(targetRun), targetRun.id);
-    if (deferSendBackUntilSent) return;
-    setSendingBack(true);
-    setActionError(null);
-    try {
-      const res = await markTaskReviewSentBack({
-        project,
-        session,
-        reviewId: targetRun.id,
-      });
-      setSnapshot((prev) => applyReviewStreamEvent(prev, {
-        type: "status",
-        reviewId: res.run.id,
-        status: res.run.status,
-        run: res.run,
-      }));
-    } catch {
-      // Composer already received the findings; leave UI responsive if bridge persistence fails.
-    } finally {
-      setSendingBack(false);
-    }
-  }, [onSendFindings, deferSendBackUntilSent, sendingBack, project, session, latestRun, snapshot?.stale, lifecycle?.superseded]);
+  // Insertion only edits the draft. The committed chat message owns the handoff.
+  const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
+    if (!canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
+        targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
+    onSendFindings?.(formatFindingsForTask(targetRun), targetRun.id);
+  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
 
@@ -1340,7 +1380,7 @@ export function TaskReviewPanel({
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
-      {showRecommendation && <RecommendationLine recommendation={recommendation} />}
+      {showRecommendation && <RecommendationLine recommendation={recommendation} evidence={evidence} />}
       {/* Top Review Lifecycle Banner */}
       {lifecycle && (
         <section
@@ -1401,13 +1441,12 @@ export function TaskReviewPanel({
             {lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
               <button
                 type="button"
-                className={isDeadlocked
+                className={demoteSend
                   ? "project-chat-pill-btn task-review-lifecycle-btn task-review-run-btn-secondary"
                   : "project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"}
                 data-testid="review-lifecycle-send-back-btn"
-                data-prominence={isDeadlocked ? "secondary" : "primary"}
+                data-prominence={demoteSend ? "secondary" : "primary"}
                 data-recommended={recommendsSend ? "true" : undefined}
-                disabled={sendingBack}
                 onClick={() => void handleSendBack(latestRun)}
               >
                 Send findings to task
@@ -1428,30 +1467,6 @@ export function TaskReviewPanel({
         </section>
       )}
 
-      {/* Deadlock callout when repeated changes_requested rounds stall */}
-      {isDeadlocked && deadlock && (
-        <section
-          className="task-review-deadlock"
-          data-testid="review-deadlock-callout"
-          role="status"
-          aria-label="Review deadlock"
-        >
-          <div className="task-review-deadlock-title">Deadlock — needs your decision</div>
-          <p className="task-review-deadlock-body">
-            {deadlock.reason === "repeating_blockers"
-              ? `Round ${deadlock.round} is stuck on the same points as the previous round. The coder and reviewer appear deadlocked — read the chat and reply with your decision instead of looping.`
-              : `Round ${deadlock.round} is still requesting changes. The coder and reviewer appear stuck — read the chat and reply with your decision instead of looping.`}
-          </p>
-          {deadlock.overlappingTitles.length > 0 && (
-            <ul className="task-review-deadlock-points">
-              {deadlock.overlappingTitles.slice(0, 3).map((title, idx) => (
-                <li key={idx}>{title}</li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
       {showNoNewCommits && noNewCommits && (
         <div
           className="task-review-banner task-review-banner-warn"
@@ -1460,8 +1475,7 @@ export function TaskReviewPanel({
         >
           <span>
             No new commits since Round {noNewCommits.sinceRound} — the task has not committed fixes yet.
-            Round {noNewCommits.round} reviewed the same commit, so its findings repeat. Check the task’s
-            chat: if its last turn failed, send the findings again before re-reviewing.
+            Round {noNewCommits.round} reviewed the same work.
           </span>
         </div>
       )}
@@ -1708,7 +1722,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Live running stream (fresh review only; follow-ups stream below the verdict card) */}
-      {selectedRun && selectedRun.status === "running" && !isFollowUpRunning && (
+      {selectedRun && selectedRun.status === "running" && (
         <section className="task-review-live" data-testid="review-live-stream" aria-label="Live review activity">
           <div className="task-review-live-head" role="status">
             <span className="project-chat-task-spinner" aria-hidden="true" />
@@ -1743,7 +1757,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Completed / failed / canceled (or in-flight follow-up) verdict & findings card (collapsed & dimmed when superseded) */}
-      {selectedRun && (selectedRun.status !== "running" || isFollowUpRunning) && (() => {
+      {selectedRun && selectedRun.status !== "running" && (() => {
         const verdictCard = (
           <section
             className={`task-review-verdict-card${isSupersededRun ? " is-superseded" : ""}`}
@@ -1755,11 +1769,11 @@ export function TaskReviewPanel({
               <div className="task-review-verdict-pills">
                 <span
                   className="task-review-verdict-pill"
-                  data-verdict={(selectedRun.status === "completed" || isFollowUpRunning) ? (selectedRun.verdict ?? "comment") : selectedRun.status}
+                  data-verdict={selectedRun.status === "completed" ? (selectedRun.verdict ?? "comment") : selectedRun.status}
                   data-tone={selectedVerdictTone}
                   data-testid="review-verdict-pill"
                 >
-                  {(selectedRun.status === "completed" || isFollowUpRunning)
+                  {selectedRun.status === "completed"
                     ? verdictLabel(selectedRun.verdict)
                     : selectedRun.status === "failed"
                       ? "Failed"
@@ -1859,11 +1873,11 @@ export function TaskReviewPanel({
               selectedRun.verdict === "changes_requested" &&
               !isMerged &&
               isViewingLatest &&
-              !isDeadlocked &&
+              recommendation?.action === "send_findings" &&
               !showNoNewCommits && (
                 <div className="task-review-banner task-review-banner-warn" data-testid="review-churn-notice" role="status">
                   <span>
-                    Round {selectedRound} still has open issues — consider splitting the task or resetting the approach before running another automated round.
+                    Round {selectedRound} has open findings. Check the latest trigger before requesting a fix.
                   </span>
                 </div>
               )}
@@ -2011,7 +2025,7 @@ export function TaskReviewPanel({
                 isViewingLatest && lifecycle?.showSendBack && !selectedRun.sentBackAt,
               );
               const sendSuperseded = Boolean(!selectedRun.sentBackAt && sendBlockedReason);
-              const sendDemoted = Boolean(selectedRun.sentBackAt || sendSuperseded || bannerOwnsPrimarySend || isDeadlocked);
+              const sendDemoted = Boolean(selectedRun.sentBackAt || sendSuperseded || bannerOwnsPrimarySend || demoteSend);
               const sendBtnClass = selectedRun.sentBackAt || sendSuperseded
                 ? "project-chat-pill-btn task-review-send-btn task-review-sent-back-btn"
                 : sendDemoted
@@ -2033,7 +2047,7 @@ export function TaskReviewPanel({
                       data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !selectedRun.sentBackAt && !sendSuperseded ? "true" : undefined}
                       data-sent-back={selectedRun.sentBackAt ? "true" : undefined}
                       data-superseded-send={sendSuperseded ? "true" : undefined}
-                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded || sendingBack}
+                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded}
                       title={sendTitle}
                       onClick={() => void handleSendBack(selectedRun)}
                     >
@@ -2123,7 +2137,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Visible follow-up thread + composer directly below the verdict card */}
-      {selectedRun && selectedRun.status === "completed" && followUpItems.length > 0 && (
+      {selectedRun && selectedRun.status === "completed" && !isFollowUpRunning && followUpItems.length > 0 && (
         <section className="task-review-followup-thread" data-testid="review-followup-thread" aria-label="Review follow-up">
           <h5 className="task-review-subheading">Follow-up</h5>
           <div className="task-review-feed">
@@ -2186,7 +2200,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Collapsible full transcript for completed / finished runs */}
-      {selectedRun && selectedRun.status !== "running" && selectedRun.messages.length > 0 && (
+      {selectedRun && selectedRun.status !== "running" && !isFollowUpRunning && selectedRun.messages.length > 0 && (
         <section className="task-review-transcript" data-testid="review-transcript-section">
           <button
             type="button"

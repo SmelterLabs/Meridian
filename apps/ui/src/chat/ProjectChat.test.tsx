@@ -989,6 +989,8 @@ async function mountMainWorkspace(opts: {
     branch: "task/shot-1", folder: "C:/Tasks/project-a/shot-1", running: false, commits: 0, pr: null, landed: false,
     createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z",
   };
+  let reviewWriter!: ReadableStreamDefaultController<Uint8Array>;
+  let taskWriter!: ReadableStreamDefaultController<Uint8Array>;
   let firstStreamUsed = false;
   let liveSessions: Array<Record<string, unknown>> = [mainSession, ...(opts.tasks as Array<Record<string, unknown>> ?? [])];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1067,6 +1069,7 @@ async function mountMainWorkspace(opts: {
       const reviewStream = new ReadableStream<Uint8Array>({
         // Left open, like the Bridge's: a stream that ends is reopened by the page.
         start(controller) {
+          reviewWriter = controller;
           controller.enqueue(new TextEncoder().encode(line));
         },
       });
@@ -1080,7 +1083,9 @@ async function mountMainWorkspace(opts: {
         firstStreamUsed = true;
         return new Response(streamBody);
       }
-      return new Response(new ReadableStream<Uint8Array>({ start: () => {} }));
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        taskWriter = controller;
+      } }));
     }
     if (url.endsWith("/project-chat/session/create")) {
       const req = body as { title?: string; projectChat?: boolean; draft?: boolean; prompt?: string; model?: string } | undefined;
@@ -1097,7 +1102,7 @@ async function mountMainWorkspace(opts: {
             draft: true, draftPrompt: req.prompt ?? "",
             messageCount: 0, createdAt: "2026-12-06T00:03:00.000Z", updatedAt: "2026-12-06T00:03:00.000Z",
           }
-          : { ...createdSession, title: req?.title ?? "shot.png" };
+          : { ...createdSession, title: req?.title?.trim() || "New task" };
       liveSessions = [...liveSessions, made];
       return Response.json({ ok: true, session: made });
     }
@@ -1199,6 +1204,8 @@ async function mountMainWorkspace(opts: {
     window,
     fire,
     setSessions: (next: Array<Record<string, unknown>>) => { liveSessions = next; },
+    emitTask: (event: object) => act(async () => { taskWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
+    emitReview: (event: object) => act(async () => { reviewWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
     tickPoll: () => act(async () => { await vi.advanceTimersByTimeAsync(4000); }),
     click: (node: TestNode) => fire(node, "onClick"),
     submit: (node: TestNode) => fire(node, "onSubmit"),
@@ -1210,6 +1217,98 @@ async function mountMainWorkspace(opts: {
     text: () => container.textContent,
   };
 }
+
+it("groups visible steps at the latest member and opens the whole project series from a chip", async () => {
+  const task = (id: string, title: string, hour: number, fields: object = {}) => ({
+    id, title, kind: "task", model: "codex:gpt", provider: "codex", running: false, commits: 0,
+    branch: null, folder: null, pr: null, landed: false, createdAt: null, updatedAt: null,
+    lastTurnAt: `2026-12-01T${String(hour).padStart(2, "0")}:00:00Z`, ...fields,
+  });
+  const alpha = [
+    task("first", "Migration 1/10: Prepare", 1, { done: true }),
+    task("second", "Migration 2/10: Index", 2, { landed: true, done: false }),
+    task("b", "Migration 3b/10: Export", 8, { draft: true, draftDependency: "Waiting for 2/10 to merge" }),
+    task("a", "Migration 3a/10: Import", 3, { draft: true }),
+    task("four", "Migration 4/10: Verify", 4, { running: true }),
+    task("five", "Migration 5/10: Check", 7, { commits: 1 }),
+    task("ten", "Migration 10/10: Finish", 10),
+    task("other", "Independent draft", 6, { draft: true }),
+  ];
+  const chat = await mountMainWorkspace({
+    initialStorage: { "meridian.taskSidebarGroupBy": "status" },
+    projects: [{ key: "alpha", name: "Alpha", folder: "/alpha" }, { key: "beta", name: "Beta", folder: "/beta" }],
+    tasksByProject: { alpha, beta: [task("b", "Migration 1/10: Elsewhere", 9, { draft: true })] },
+  });
+  const drafts = () => chat.find(byLabel("Drafts"))!;
+  expect(drafts().textContent).toMatch(/Migration: Elsewhere.*Migration: Import.*Migration: Export.*Independent draft/);
+  expect(drafts().textContent.match(/3b\/10/g)).toHaveLength(1);
+
+  const pill = (label: string) => chat.findAll(byClass("project-chat-filter-pill")).find((node) => node.textContent.startsWith(label))!;
+  const titles = () => chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent);
+  const groupedDrafts = ["Migration: Elsewhere", "Migration: Import", "Migration: Export", "Independent draft"];
+  for (const [label, expected] of [
+    ["Active", ["Migration: Verify"]],
+    ["Needs you", ["Migration: Check"]],
+    ["Idle", ["Migration: Finish"]],
+    ["Draft", groupedDrafts],
+  ] as const) {
+    await chat.click(pill(label));
+    expect(titles()).toEqual(expected);
+    expect(pill(label).textContent).toBe(label + expected.length);
+  }
+
+  // Grouping moves the matching steps together without pulling in hidden siblings.
+  for (const grouping of ["Project", "Date", "None", "Status"]) {
+    await pickSidebarView(chat, "Grouping", grouping);
+    expect(titles()).toEqual(grouping === "Project" ? [...groupedDrafts.slice(1), groupedDrafts[0]] : groupedDrafts);
+    expect(pill("Draft").textContent).toBe("Draft4");
+  }
+  chat.escape();
+  Object.assign(chat.window, { innerWidth: 320, innerHeight: 600 });
+  const chip = chat.find(byLabel("Show steps for Migration, step 3b/10"))!;
+  Object.assign(chip, { getBoundingClientRect: () => ({ top: 520, bottom: 544, left: 30 }) });
+  await chat.click(chip);
+  const lines = () => chat.dialog()!.children.filter((node) => node.nodeName === "BUTTON");
+  expect(lines().map((node) => node.textContent)).toEqual([
+    "1/10PrepareDone", "2/10IndexMerged", "3a/10ImportDraft", "3b/10ExportDraft",
+    "4/10VerifyWorking", "5/10CheckNeeds you", "10/10FinishIdle",
+  ]);
+  expect(lines().filter((node) => node.attributes.get("aria-current") === "step")).toEqual([lines()[3]]);
+  chat.escape();
+  expect(chat.dialog()).toBeUndefined();
+  await chat.changeInput(chat.find(byLabel("Filter projects or tasks"))!, "3b/10");
+  expect(titles()).toEqual(["Migration: Export"]);
+  expect(pill("Draft").textContent).toBe("Draft1");
+  expect(drafts().textContent).toContain("Waiting for 2/10 to merge");
+  await chat.click(chip);
+  expect(lines()).toHaveLength(7);
+  Object.assign(alpha[2]!, { draftDependency: "Ready to start" });
+  alpha.splice(1, 1);
+  await chat.tickPoll();
+  expect(lines()).toHaveLength(6);
+  expect(drafts().textContent).toContain("Ready to start");
+  expect(drafts().textContent).not.toContain("Waiting for");
+  expect(chat.dialog()!.textContent).not.toContain("Index");
+  await chat.click(lines()[1]!);
+  expect(chat.dialog()).toBeUndefined();
+  expect(JSON.parse(chat.storage.get("meridian.selectedTask")!)).toMatchObject({ projectKey: "alpha", sessionId: "a" });
+  expect(chat.requests.some(({ url }) => url.endsWith("/session/start"))).toBe(false);
+});
+
+it("leaves a live task unnamed when Enter submits a prompt, preserving its first line for the branch", async () => {
+  const chat = await mountMainWorkspace();
+  await chat.click(chat.find(byLabel("New task"))!);
+  const input = chat.find(byLabel("Task prompt"))!;
+  const text = "Fix the export dialog\nKeep the existing keyboard shortcuts.";
+  await chat.changeInput(input, text);
+  await chat.fire(input, "onKeyDown", { key: "Enter", nativeEvent: { isComposing: false } });
+  expect(chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"))?.body).toEqual({
+    project: "project-a", title: "", model: "codex:gpt", prompt: "Fix the export dialog",
+  });
+  const sends = chat.requests.filter((r) => r.url.endsWith("/project-chat/send"));
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.body).toMatchObject({ project: "project-a", session: "task-1", text });
+});
 
 it("pastes a screenshot into a new task, previews it, and sends it with the first message", async () => {
   let made = 0;
@@ -1238,12 +1337,12 @@ it("pastes a screenshot into a new task, previews it, and sends it with the firs
   expect(chat.find(byClass("project-chat-composer-thumb"))).toBeUndefined();
   expect(revoked).toHaveBeenCalledWith("blob:new-shot-1");
 
-  // Paste again and submit without text: title derives from the filename and the attachment is sent.
+  // An attachment name can seed the branch without locking the task title.
   await chat.paste(new File(["pngbytes"], "bug.png", { type: "image/png" }));
   await chat.submit(chat.find(byClass("project-chat-composer"))!);
 
   const createCall = chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"));
-  expect(createCall?.body).toMatchObject({ project: "project-a", title: "bug.png", model: "codex:gpt" });
+  expect(createCall?.body).toMatchObject({ project: "project-a", title: "", prompt: "bug.png", model: "codex:gpt" });
   const sendCall = chat.requests.find((r) => r.url.endsWith("/project-chat/send"));
   expect(sendCall?.body).toMatchObject({
     project: "project-a",
@@ -1391,7 +1490,7 @@ it("keeps PR controls in the right-side Pull Request rail, not above the compose
   expect(chat.requests.find((r) => r.url.endsWith("/project-chat/pr"))?.body).toEqual({ project: "project-a", session: "task-9", resolveConflicts: true });
 });
 
-it("filters the unified Project Tree in place with All / Active / Needs you pills, live counts, persistence, and empty states", async () => {
+it("filters the unified Project Tree in place with task pills, live counts, persistence, and empty states", async () => {
   const mkMain = (running = false, model = "claude:claude-opus-5-5", extra: Record<string, unknown> = {}) => ({
     id: "main", title: "Project chat", model, provider: model.split(":")[0], kind: "project-chat",
     branch: null, folder: null, running, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
@@ -1440,19 +1539,19 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   expect(chat.find(byClass("project-chat-sort-toggle"))).toBeUndefined();
   expect(chat.find(byLabel("Filter by project"))).toBeUndefined();
 
-  // Default All mode shows all 3 projects, live counts on Active (2: Alpha Project chat + Alpha active) and Needs you (2: Beta waiting + Beta PR conflict).
+  // All shows all projects. Only tasks contribute to the badges.
   expect(filterPill("All").attributes.get("aria-pressed")).toBe("true");
-  expect(filterPill("Active").textContent).toBe("Active2");
+  expect(filterPill("Active").textContent).toBe("Active1");
   expect(filterPill("Needs you").textContent).toBe("Needs you2");
   expect(projectSections()).toEqual(["Alpha", "Beta", "Gamma"]);
   expect(sidebar().textContent).toContain("Done (1)");
 
-  // Switching to Active filters in place to only Alpha (with its running Project Chat + running task) and persists.
+  // Switching to Active filters in place to only the running task in Alpha and persists.
   await chat.click(filterPill("Active"));
   expect(chat.storage.get("meridian.taskSidebarFilter")).toBe("active");
   expect(filterPill("Active").attributes.get("aria-pressed")).toBe("true");
   expect(projectSections()).toEqual(["Alpha"]);
-  expect(sidebar().textContent).toContain("Project chat");
+  expect(sidebar().textContent).not.toContain("Project chat");
   expect(sidebar().textContent).toContain("Alpha active");
   expect(sidebar().textContent).not.toContain("Done (1)");
 
@@ -1463,6 +1562,17 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   expect(sidebar().textContent).toContain("Beta waiting");
   expect(sidebar().textContent).toContain("Beta PR conflict");
   expect(sidebar().textContent).not.toContain("Alpha active");
+
+  const search = chat.find(byLabel("Filter projects or tasks"))!;
+  await chat.changeInput(search, "ALPHA");
+  expect(filterPill("Active").textContent).toBe("Active1");
+  expect(filterPill("Needs you").textContent).toBe("Needs you0");
+  expect(projectSections()).toEqual([]);
+  await chat.changeInput(search, "#143");
+  expect(filterPill("Active").textContent).toBe("Active0");
+  expect(filterPill("Needs you").textContent).toBe("Needs you1");
+  expect(projectSections()).toEqual(["Beta"]);
+  expect(sidebar().textContent).not.toContain("Beta waiting");
 
   // Empty filter state when no active tasks exist, with a "Show all" reset link.
   act(() => root?.unmount());
@@ -1477,6 +1587,74 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   await idleChat.click(showAll);
   expect(idleChat.storage.get("meridian.taskSidebarFilter")).toBe("all");
   expect(idleChat.find(byClass("project-chat-filter-empty"))).toBeUndefined();
+});
+
+it("keeps pill counts and filtered rows identical to the Status sections across session polls", async () => {
+  const task = (id: string, extra: object = {}) => ({
+    id, title: id, kind: "task", model: "codex:gpt", provider: "codex", branch: null, folder: null,
+    running: false, commits: 0, messageCount: 0, pr: null, landed: false, createdAt: null, updatedAt: null, ...extra,
+  });
+  const review = {
+    id: "review", commitSha: "abc1234", model: "codex:gpt", status: "running",
+    verdict: null, findingCount: 0, stale: false, finishedAt: null,
+  };
+  const working = [
+    ...Array.from({ length: 4 }, (_, i) => task(`Working ${i}`, { running: true })),
+    task("Merging", { merging: true }),
+    task("First review", { latestReview: review }),
+    task("Second review", { latestReview: review }),
+  ];
+  const waiting = Array.from({ length: 5 }, (_, i) => task(`Waiting ${i}`, { commits: 1 }));
+  const merged = Array.from({ length: 4 }, (_, i) => task(`Merged ${i}`, { landed: true, done: false }));
+  const draft = task("Future change", { draft: true, draftPrompt: "Add an example" });
+  const idle = task("Quiet task");
+  const rows = [
+    task("main", { kind: "project-chat" }),
+    task("tab", { kind: "project-chat", running: true, needsAttention: true }),
+    ...working, ...waiting, ...merged, draft, idle, task("Finished", { done: true }),
+  ];
+  const chat = await mountMainWorkspace({
+    tasks: rows.slice(1),
+    initialStorage: { "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarFilter": "draft" },
+  });
+  const pills = () => chat.findAll(byClass("project-chat-filter-pill"));
+  const pill = (label: string) => pills().find((button) => button.textContent.startsWith(label))!;
+  const sections = () => chat.findAll((node) => node.nodeName === "SECTION" && node.attributes.get("class")?.includes("project-chat-section-bucket") === true);
+  const titles = () => chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent).sort();
+  expect(pill("Draft").attributes.get("aria-pressed")).toBe("true");
+  expect(titles()).toEqual([draft.title]);
+  await chat.click(pill("All"));
+  expect(pills().map((button) => button.textContent)).toEqual(["All", "Active7", "Needs you5", "Draft1", "Idle1"]);
+  expect(chat.find(byLabel("Project Chats"))).toBeDefined();
+  expect(sections().map((node) => node.find(byClass("project-chat-group-count"))?.textContent)).toEqual(["7", "5", "1", "1", "4"]);
+
+  for (const [label, group, expected] of [
+    ["Active", "Working", working], ["Needs you", "Needs you", waiting],
+    ["Draft", "Drafts", [draft]], ["Idle", "Idle", [idle]],
+  ] as const) {
+    await chat.click(pill(label));
+    expect(sections().map((node) => node.attributes.get("aria-label"))).toEqual([group]);
+    expect(titles()).toEqual(expected.map((row) => row.title).sort());
+    expect(pill(label).textContent).toBe(label + expected.length);
+  }
+  expect(chat.storage.get("meridian.taskSidebarFilter")).toBe("idle");
+
+  // A task starts, then pauses for approval while the turn is still running.
+  chat.setSessions(rows.map((row) => row === idle ? { ...row, running: true } : row));
+  await chat.tickPoll();
+  expect(titles()).toEqual([]);
+  expect(pill("Idle").textContent).toBe("Idle0");
+  expect(chat.find(byClass("project-chat-filter-empty"))?.textContent).toContain("No idle tasks.");
+  await chat.click(pill("Active"));
+  expect(pill("Active").textContent).toBe("Active8");
+  expect(titles()).toContain(idle.title);
+  chat.setSessions(rows.map((row) => row === idle ? { ...row, running: true, needsAttention: true } : row));
+  await chat.tickPoll();
+  expect(pill("Active").textContent).toBe("Active7");
+  expect(titles()).not.toContain(idle.title);
+  await chat.click(pill("Needs you"));
+  expect(pill("Needs you").textContent).toBe("Needs you6");
+  expect(titles()).toContain(idle.title);
 });
 
 it("filters projects and tasks by search query (project name, task title, branch, PR number), auto-expands collapsed projects, and clears", async () => {
@@ -2874,10 +3052,9 @@ it("applies filter pills, search, unified project pinning, and More projects tog
   expect(chat.transportCalls.some((c) => c.command === "projects_set_pinned" && (c.args as { folder?: string; pinned?: boolean }).folder === "C:/Projects/Two" && (c.args as { pinned?: boolean }).pinned === true)).toBe(true);
   expect(chat.find(byLabel("Unpin Two"))?.attributes.get("aria-pressed")).toBe("true");
 
-  // Active pill filters both Project Chats (One is running, stays in Project Chats) and Working (Active job).
+  // A working Project Chat stays exclusive to All.
   await chat.click(filterPill("Active"));
-  expect(projectChatsSection()?.textContent).toContain("One");
-  expect(projectChatsSection()?.textContent).not.toContain("Two");
+  expect(projectChatsSection()).toBeUndefined();
   const workingSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Working")!;
   const workingTitles: string[] = [];
   const collectTitles = (n: TestNode) => {
@@ -3577,6 +3754,10 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
     ],
   });
 
+  const draftPill = () => chat.find((node) => byClass("project-chat-filter-pill")(node) && node.textContent.startsWith("Draft"))!;
+  expect(draftPill().textContent).toBe("Draft2");
+  await chat.click(draftPill());
+
   // 1. Sidebar renders Draft status label and omits Done checkbox for drafts.
   const draftRowBtn = chat.find((n) => n.nodeName === "BUTTON" && n.textContent.includes("Queued follow-up"))!;
   expect(draftRowBtn).toBeDefined();
@@ -3589,6 +3770,8 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   await chat.click(deleteRowBtn);
   expect(chat.requests.some((r) => r.url.endsWith("/project-chat/session/close") && (r.body as { session?: string })?.session === "draft-2")).toBe(true);
   expect(chat.find((n) => n.attributes.get("role") === "alertdialog")).toBeUndefined();
+
+  expect(draftPill().textContent).toBe("Draft1");
 
   // 3. Selecting a draft opens DraftTaskEditor without opening a CLI stream for draft-1.
   const streamCountBefore = chat.requests.filter((r) => r.url.includes("session=draft-1")).length;
@@ -3616,6 +3799,9 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   expect(chat.find(byLabel("Draft task editor"))).toBeUndefined();
   expect(chat.requests.some((r) => r.url.includes("/project-chat/stream") && r.url.includes("session=draft-1"))).toBe(true);
 
+  expect(draftPill().textContent).toBe("Draft0");
+  expect(chat.find(byClass("project-chat-filter-empty"))?.textContent).toContain("No draft tasks.");
+
   // 5. New task composer's "Save as draft" button creates a draft task without calling /project-chat/send.
   await chat.click(chat.find(byLabel("New task"))!);
   const composerInput = chat.find(byLabel("Task prompt"))!;
@@ -3625,6 +3811,8 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   await chat.click(saveDraftBtn);
 
   const createDraftReq = chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"));
+  expect(draftPill().textContent).toBe("Draft1");
+  expect(chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent)).toEqual(["Park this for later"]);
   expect(createDraftReq?.body).toEqual({
     project: "project-a",
     title: "Park this for later",
@@ -3679,7 +3867,7 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   const activePill = chat.find((n) => n.attributes.get("class") === "project-chat-filter-pill" && n.textContent.includes("Active"))!;
   expect(activePill.textContent).toContain("1");
   const needsYouPill = chat.find((n) => n.attributes.get("class") === "project-chat-filter-pill" && n.textContent.includes("Needs you"))!;
-  expect(needsYouPill.find(byClass("project-chat-filter-count"))).toBeUndefined();
+  expect(needsYouPill.textContent).toBe("Needs you0");
 
   await chat.click(activePill);
   expect(chat.find((n) => n.attributes.get("data-status") === "reviewing" && n.textContent.includes("Audit sidebar state"))).toBeDefined();
@@ -3702,6 +3890,85 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   const idleSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Idle");
   expect(idleSection?.textContent).toContain("Calm idle task");
   expect(idleSection?.textContent).not.toContain("Audit sidebar state");
+});
+
+it.each(["reviewer-answer", "reviewer-error"])("keeps Ask reviewer in the selected Needs you chat through live updates, polls and %s", async (status) => {
+  const summary = {
+    id: "review-1", revision: 1, commitSha: "abc1234", model: "claude:review", status: "completed",
+    verdict: "changes_requested", findingCount: 1, blockerCount: 1, stale: false, finishedAt: "2026-01-02T00:00:00Z",
+  };
+  const run = {
+    ...summary, summary: "Check the guard", findings: [{ severity: "blocker", title: "Guard", detail: "Missing" }],
+    authorModel: "codex:gpt", startedAt: summary.finishedAt, messages: [], screenshots: [],
+  };
+  const task = {
+    id: "ask", title: "Guard input", model: run.authorModel, provider: "codex", kind: "task",
+    branch: "task/ask", folder: "task-copy", running: false, commits: 1, landed: false,
+    pr: null, createdAt: null, updatedAt: null, latestReview: summary,
+  };
+  const chat = await mountMainWorkspace({
+    projects: [{ key: "project-a", name: "Alpha", folder: "project" }],
+    tasks: [task],
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: task.id }),
+      "meridian.taskDetailsOpen": "1",
+    },
+    reviewSnapshot: { latest: run, history: [run], suggestedModel: run.model, authorModel: run.authorModel,
+      headSha: run.commitSha, uiFilesTouched: false, stale: false },
+  });
+  await chat.emitTask({ ...snapshot, turnId: null });
+  await pickSidebarView(chat, "Grouping", "Status");
+  const section = (label: string) => chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === label);
+  const transcript = chat.find(byClass("project-chat-transcript"))!;
+  function checkSelection() {
+    expect(section("Needs you")?.textContent).toContain(task.title);
+    expect(section("Working")?.textContent ?? "").not.toContain(task.title);
+    expect(chat.find(byClass("project-chat-transcript"))).toBe(transcript);
+    expect(JSON.parse(chat.storage.get("meridian.selectedTask")!)).toMatchObject({ sessionId: task.id });
+  }
+  checkSelection();
+  const question = "Why is this blocked?";
+  await chat.fire(chat.find(byClass("task-review-followup-input"))!, "onChange", { currentTarget: { value: question } });
+  await chat.submit(chat.find(byClass("task-review-followup"))!);
+  expect(chat.requests.find((r) => r.url.endsWith("/review/reply"))?.body).toEqual({
+    project: "project-a", session: task.id, reviewId: run.id, text: question,
+  });
+  expect(chat.requests.some((r) => /\/(send|review\/start)$/.test(r.url))).toBe(false);
+  checkSelection();
+  const updateReview = (followUpRunning: boolean) => chat.emitReview({
+    type: "status", status: run.status, reviewId: run.id, run: { ...run, followUpRunning, revision: followUpRunning ? 2 : 3 },
+  });
+  await updateReview(true);
+  checkSelection();
+  expect(chat.find((n) => n.attributes.get("data-testid") === "review-stop-btn")).toBeDefined();
+  const q = { id: "q", role: "notice", status: "reviewer-question", text: question };
+  const pending = { id: "a", role: "notice", status: "reviewer-pending", text: "Answering…" };
+  await chat.emitTask({ type: "message", mode: "replace", message: q });
+  await chat.emitTask({ type: "message", mode: "replace", message: pending });
+  expect(transcript.textContent).toContain("To reviewer" + question);
+  expect(transcript.textContent).toContain("Answering…");
+  chat.setSessions([{ ...task, latestReview: { ...summary, revision: 2, followUpRunning: true } }]);
+  await chat.tickPoll();
+  checkSelection();
+  expect(chat.find((n) => n.attributes.get("data-testid") === "review-stop-btn")).toBeDefined();
+  const answer = { ...pending, status, text: status === "reviewer-answer" ? "A guard is missing." : "Reviewer unavailable." };
+  await chat.emitTask({ type: "message", mode: "replace", message: answer });
+  await updateReview(false);
+  checkSelection();
+  chat.setSessions([{ ...task, latestReview: { ...summary, revision: 3 } }]);
+  await chat.tickPoll();
+  checkSelection();
+  expect(transcript.textContent).toContain("Reviewer");
+  expect(transcript.textContent).toContain(answer.text);
+  expect(transcript.textContent).not.toContain("Answering…");
+  await chat.emitTask({ ...snapshot, turnId: null, messages: [q, answer] });
+  expect(transcript.textContent.split(answer.text)).toHaveLength(2);
+  checkSelection();
+
+  // The reviewer flag cannot cover up a real task turn.
+  chat.setSessions([{ ...task, running: true, latestReview: { ...summary, revision: 4, followUpRunning: true } }]);
+  await chat.tickPoll();
+  expect(section("Working")?.textContent).toContain(task.title);
 });
 
 it("syncs Review tab running state to the sidebar immediately without overriding a newer session poll", async () => {

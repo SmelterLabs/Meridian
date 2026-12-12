@@ -374,7 +374,7 @@ describe("TaskReviewPanel helpers", () => {
     expect(describeReviewLifecycle(makeSnapshot({ latest: r1SentBack, history: [r1SentBack], headSha: "b95258d1111", stale: false }), { taskRunning: false, repliedAfterSendBack: true })).toMatchObject({
       stage: "replied_no_commits",
       title: "Task replied (no new commits)",
-      detail: "Check the task reply — re-review or merge if satisfied",
+      detail: "Check the task reply against the open findings.",
       rerunLabel: "Review updates",
       showRerun: true,
     });
@@ -1131,7 +1131,7 @@ describe("TaskReviewPanel", () => {
     await flush();
     expect(findOptional(doc.body, (n) => n.getAttribute("role") === "dialog")).toBeUndefined();
 
-    // Send findings to task button formats and emits findings + records send-back (only on non-superseded run)
+    // Send findings to task button formats findings and passes the ID to the composer (only on non-superseded run)
     const sendBackSpy = vi.spyOn(reviewTransport, "markTaskReviewSentBack").mockResolvedValue({
       ok: true,
       run: { ...completedRun, sentBackAt: "2026-12-08T10:08:00Z", sentBackCommit: "abcdef1234567890" },
@@ -1153,7 +1153,8 @@ describe("TaskReviewPanel", () => {
     await flush();
     expect(onSendFindings).toHaveBeenCalledTimes(1);
     expect(onSendFindings.mock.calls[0]![0]).toContain("Missing abort cleanup");
-    expect(sendBackSpy).toHaveBeenCalledWith({ project: "meridian", session: "sess-1", reviewId: "rev-1" });
+    expect(onSendFindings.mock.calls[0]![1]).toBe("rev-1");
+    expect(sendBackSpy).not.toHaveBeenCalled();
 
     // History switcher switches to earlier approved run
     setSelectValue(byTestId(container, "review-history-select"), "rev-0");
@@ -1190,7 +1191,8 @@ describe("TaskReviewPanel", () => {
     vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(makeStatus());
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(makeSnapshot({ latest: makeRun(), history: [makeRun()] }));
-    vi.spyOn(httpTransport, "requestBridge").mockImplementation(async (url) => {
+    const sends: unknown[] = [];
+    vi.spyOn(httpTransport, "requestBridge").mockImplementation(async (url, init) => {
       if (url.includes("/projects")) {
         return new Response(JSON.stringify([{ key: "meridian", name: "Meridian", folder: "C:/Dev/Meridian" }]), {
           status: 200,
@@ -1201,6 +1203,8 @@ describe("TaskReviewPanel", () => {
         return reviewStream.response;
       }
       if (url.includes("/project-chat/send")) {
+        sends.push(JSON.parse(String(init?.body)));
+        if (sends.length === 1) return Response.json({ ok: false }, { status: 409 });
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -1244,15 +1248,19 @@ describe("TaskReviewPanel", () => {
     expect(composer.focused).toBe(true);
     expect(markSentBackSpy).not.toHaveBeenCalled();
 
-    // Actually sending the composer message stamps sentBackAt via /project-chat/review/send-back
-    fireReactProp(composer, "onKeyDown", {
-      key: "Enter",
-      shiftKey: false,
-      nativeEvent: { isComposing: false },
+    const text = composer.value;
+    const send = () => fireReactProp(composer, "onKeyDown", {
+      key: "Enter", shiftKey: false, nativeEvent: { isComposing: false },
     });
+    send();
     await flush(3);
-    expect(markSentBackSpy).toHaveBeenCalledTimes(1);
-    expect(markSentBackSpy).toHaveBeenCalledWith({ project: "meridian", session: "sess-1", reviewId: "rev-1" });
+    expect(composer.value).toBe(text);
+    send();
+    await flush(3);
+    const body = { project: "meridian", session: "sess-1", reviewId: "rev-1", text, attachments: [] };
+    expect(sends).toEqual([body, body]);
+    expect(composer.value).toBe("");
+    expect(markSentBackSpy).not.toHaveBeenCalled();
 
     chatStream.close();
     reviewStream.close();
@@ -1376,7 +1384,8 @@ describe("TaskReviewPanel", () => {
     const latestRun = makeRun({ id: "rev-2", status: "completed", verdict: "approve", findings: [] });
     const earlierFollowUp = makeRun({
       id: "rev-1",
-      status: "running",
+      status: "completed",
+      followUpRunning: true,
       verdict: "changes_requested",
       summary: "Prior summary still visible during follow-up.",
     });
@@ -1986,8 +1995,12 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Changes requested · Round 1");
 
     const r1SentBack = { ...r1Done, sentBackAt: "2026-12-08T10:15:00Z", sentBackCommit: "b95258d1111" };
-    vi.spyOn(reviewTransport, "markTaskReviewSentBack").mockResolvedValue({ ok: true, run: r1SentBack });
     click(byTestId(container, "review-lifecycle-send-back-btn"));
+    await flush();
+    expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Changes requested · Round 1");
+    await act(async () => {
+      stream.push({ type: "status", reviewId: "r1", status: "completed", run: r1SentBack });
+    });
     await flush();
 
     expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Sent back to task");
@@ -2092,7 +2105,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     expect(getReviewSpy).toHaveBeenCalledTimes(2);
     expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("replied_no_commits");
     expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Task replied (no new commits)");
-    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe("Check the task reply — re-review or merge if satisfied");
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe("Check the task reply against the open findings.");
     expect(byTestId(container, "review-stale-rerun-btn").textContent).toBe("Review updates");
     // Send-back button remains locked as "Sent back ✓" so it cannot be sent twice
     const lockedBtn = byTestId(container, "review-send-findings-btn");
@@ -2369,14 +2382,6 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
 
     // 6. UI: clicking Send findings to task on a mixed blocker+warning+nit run sends only blocker & warning
     const sentPayloads: string[] = [];
-    vi.spyOn(reviewTransport, "markTaskReviewSentBack").mockImplementation(async () => ({
-      ok: true,
-      run: {
-        ...mixed,
-        sentBackAt: "2026-12-09T10:15:00Z",
-        sentBackCommit: mixed.commitSha,
-      },
-    }));
     act(() => root?.unmount());
     root = null;
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(
@@ -2562,6 +2567,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
           return new Response(JSON.stringify({ error: "Busy" }), { status: 409 });
         }
         const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        expect(body).toMatchObject({ project: "meridian", session: "sess-1", reviewId: "rev-oneshot" });
         sentPayloads.push(body.text ?? "");
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
@@ -2597,11 +2603,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     expect(sentPayloads[0]).not.toContain("Tiny nit");
     expect(getComposer().value).toBe("");
     expect(drafts.get("meridian\u0000sess-1")).toBeUndefined();
-    expect(markSentBackSpy).toHaveBeenCalledWith({
-      project: "meridian",
-      session: "sess-1",
-      reviewId: "rev-oneshot",
-    });
+    expect(markSentBackSpy).not.toHaveBeenCalled();
 
     // 4. Turn events + review status update arrive -> composer stays empty
     const activeStream = chatStreams[chatStreams.length - 1]!;
@@ -2645,6 +2647,11 @@ describe("Review deadlock detection & stale send-back protection", () => {
       findings: [{ severity: "blocker", file: "src/search.ts", line: 15, title: "Unescaped SQL filter", detail: "Parameterize query." }],
     });
     expect(detectReviewDeadlock([r2Different, r1])).toBeNull();
+
+    // Line proximity and a shared file do not prove the new trigger repeats the earlier one.
+    expect(detectReviewDeadlock([{ ...r2Different, findings: [
+      { ...r2Different.findings[0]!, file: "src/auth.ts", line: 42 },
+    ] }, r1])).toBeNull();
 
     // Round 2 with an overlapping blocker triggers repeating_blockers deadlock
     const r2Repeat = makeRun({
@@ -2723,8 +2730,10 @@ describe("Review deadlock detection & stale send-back protection", () => {
     await flush();
 
     const callout = byTestId(container, "review-deadlock-callout");
-    expect(callout.textContent).toContain("Deadlock — needs your decision");
-    expect(callout.textContent).toContain("read the chat and reply with your decision");
+    const advice = byTestId(container, "next-action-recommendation");
+    expect(advice.textContent).toContain("Recommended: Decide in chat.");
+    expect(advice.textContent).toContain("Round 2 still flags");
+    expect(callout.textContent).toContain("Missing or ambiguous history");
     expect(callout.textContent).toContain("Restore deleted legacy endpoint");
     // Replaces the softer churn notice
     expect(byTestIdOptional(container, "review-churn-notice")).toBeUndefined();

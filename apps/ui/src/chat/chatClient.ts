@@ -549,6 +549,7 @@ const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   typeof value.commits === "number" && (value.pr === null || pullRequest(value.pr)) &&
   typeof value.landed === "boolean" && (value.done === undefined || typeof value.done === "boolean") &&
   (value.draft === undefined || typeof value.draft === "boolean") &&
+  (value.draftDependency === undefined || string(value.draftDependency)) &&
   (value.draftPrompt === undefined || string(value.draftPrompt)) &&
   (value.messageCount === undefined || typeof value.messageCount === "number") &&
   (value.lastAssistantMessageId === undefined || value.lastAssistantMessageId === null || string(value.lastAssistantMessageId)) &&
@@ -743,7 +744,7 @@ export async function createChatSession(
     title,
     ...(model ? { model } : {}),
     ...(opts?.projectChat ? { projectChat: true } : {}),
-    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : {}),
+    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);

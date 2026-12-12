@@ -24,9 +24,13 @@ export function createReviewFeature(
     spawnCli: options.projectChatSpawn,
     log,
     onIdle,
+    onFollowUpMessages: (project, session, messages) => chat.recordReviewerMessages(project, session, messages),
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
   });
+  chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
+    runner.prepareHandoff(project, session, reviewId, text, head),
+  );
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
   );

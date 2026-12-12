@@ -48,6 +48,14 @@ export interface TaskReviewScreenshot {
 
 export interface TaskReviewRun {
   id: string;
+  /** Increases on follow-ups and send-back so delayed responses cannot revert the same round. */
+  revision?: number;
+  /** User message that actually handed this round back to the task. */
+  sentBackMessageId?: string;
+  /** Bounded reply to the preceding handoff, captured when this review started. */
+  coderReply?: string;
+  /** Unavailable history and a known prompt without a finished reply are different states. */
+  coderReplyStatus?: "answered" | "unanswered" | "unavailable";
   /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap). */
   round?: number;
   commitSha: string;
@@ -58,6 +66,8 @@ export interface TaskReviewRun {
   model: string;
   authorModel: string | null;
   status: "running" | "completed" | "failed" | "canceled";
+  /** A read-only question is active. In a summary this covers any round of the task. */
+  followUpRunning?: boolean;
   verdict: TaskReviewVerdict | null;
   summary: string;
   findings: TaskReviewFinding[];
@@ -101,10 +111,13 @@ export interface TaskReviewRun {
 
 /** Compact advisory summary embedded in `ProjectChatSessionSummary.latestReview`. */
 export interface TaskReviewSummary {
+  revision?: number;
   id: string;
   commitSha: string;
   model: string;
   status: TaskReviewRun["status"];
+  /** A read-only question is active. In a summary this covers any round of the task. */
+  followUpRunning?: boolean;
   verdict: TaskReviewVerdict | null;
   /** Count of actionable findings (blockers + warnings; nits excluded). */
   findingCount: number;
@@ -127,6 +140,10 @@ export interface TaskReviewSummary {
 
 /** Returned by `GET /project-chat/review?project=KEY&session=ID`. */
 export interface TaskReviewSnapshot {
+  /** A failed history read cannot establish that the task has never been reviewed. */
+  historyUnavailable?: boolean;
+  /** Whether a completed coder reply matches the latest round's sent message. */
+  repliedAfterSendBack?: boolean;
   latest: TaskReviewRun | null;
   history: TaskReviewRun[];
   suggestedModel: string | null;

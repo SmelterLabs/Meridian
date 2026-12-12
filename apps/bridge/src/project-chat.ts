@@ -15,9 +15,13 @@ import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry 
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeSeatHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
+import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
+import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
+import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
@@ -202,9 +206,6 @@ const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
 const MAX_MESSAGES = 800;
-/** How a message that sends review findings back to the task's author begins (the review panel writes it).
- *  Such a message is the reviewer's words, so a later review does not read it as a request. */
-const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 const IN_FLIGHT_SAVE_MS = 2_000;
 /** Wait 2 minutes of idle time before auto-pruning so rapid follow-ups and background post-commit autopush finish first. */
 const DEFAULT_IDLE_PRUNE_DELAY_MS = 2 * 60_000;
@@ -236,6 +237,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
     "Do directly, without a task: answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate.",
     `Create a task with a clear, self-contained brief by running: python "${SPAWN_TASK_SCRIPT}" --project "${projectKey}" --title "<short title>" --prompt "<self-contained brief>" (add --model "<provider:model>" only if the user specifies a different model; omitting --model uses Project Chat's current model automatically). Add --draft to save a task as a draft in the sidebar without creating a worktree or starting it yet.`,
     "Work with more than one step, slice or dependent part: create ALL its tasks up front, the first runnable step as a live task and every later step with --draft. Title each \"<Work name> N/M: <what this step does>\" (example: \"Worker teardown 2/8: New terminal button\"); steps that may run in parallel share a number with a letter (3a/8, 3b/8); titles are limited to 120 characters. Each brief's first line states its dependency in plain words, for example \"Step 3 of 8. Do not start until step 2 is merged.\" or \"No dependency; can run now.\" Then reply with the full numbered list: step, title, live or draft, and what each waits for.",
+    "For each dependent draft pass --after <session-id> once per required merge using the IDs just returned, never the step numbers. Pass any extra requirement as --condition \"<plain words>\". Keep the first line consistent.",
     "After spawning a single task, reply concisely with the created task title, model, and branch so the user can keep rapid-firing requests.",
   ].join("\n") + "\n\n";
 }
@@ -268,7 +270,7 @@ function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
   let total = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.role === "tool" || (msg.role === "notice" && msg.status === "model") || !msg.text.trim()) continue;
+    if (msg.role === "tool" || (msg.role === "notice" && (msg.status === "model" || msg.status?.startsWith("reviewer-"))) || !msg.text.trim()) continue;
     const who = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : "Note";
     const entry = `${who}: ${msg.text.trim().slice(0, 3000)}`;
     if (total + entry.length > MAX_CHARS && lines.length > 0) break;
@@ -308,14 +310,19 @@ function recordModelSwitch(
 /** The mark that a CLI session has been given the briefing as it reads now. The number goes up when what a
  *  task is told changes in a way a session already at work must hear, so that it is told once more. */
 const told = (sessionId: string) => `3:${sessionId}`;
-/** The same mark for a Project Chat session. 2: work of every kind becomes a task, handoffs included, and
- *  multi-step work is numbered; a chat already running under the earlier wording has to hear it. */
-const toldProject = (sessionId: string) => `project-2:${sessionId}`;
+/** Re-brief existing Project Chats so they pass explicit prerequisite IDs. */
+const toldProject = (sessionId: string) => `project-3:${sessionId}`;
 
+const NEW_TASK_TITLE = "New task";
 const AUTO_TITLE_PREFIX = "[TITLE:";
 const AUTO_TITLE_LINE = /^\s*(?:\*\*|`)?\[TITLE:\s*([^\r\n\]]+?)\s*\](?:\*\*|`)?(?:[ \t]*\r?\n)?(?:\r?\n)?/i;
 
-/** Added once on a task's first user turn so the model names the task from the prompt in the same turn. */
+// Older named tasks may have no flag. Conversely, even "New task" can be an explicitly chosen name.
+function needsTaskTitle(row: PersistedProject): boolean {
+  return row.title === NEW_TASK_TITLE && !row.autoTitled;
+}
+
+/** Added once on an unnamed task's first user turn. */
 function autoTitleInstruction(): string {
   return [
     "[Meridian] On the very first line of your text reply, output `[TITLE: <short 3-7 word title>]` summarizing what this task is about based on the user's request (plain text, no quotes, no trailing period), followed by a blank line, then your normal reply.",
@@ -584,6 +591,12 @@ export class ProjectChat {
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
 
+  private prepareHandoff?: (project: string, session: string, reviewId: string, text: string, head: string) => (id: string) => void;
+
+  setReviewHandoffHandler(handler: NonNullable<ProjectChat["prepareHandoff"]>): void {
+    this.prepareHandoff = handler;
+  }
+
   setLatestReviewProvider(
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
   ): void {
@@ -609,25 +622,25 @@ export class ProjectChat {
     running: boolean;
     requests: string[];
     latestAssistantReply?: string | undefined;
+    reviewMessages: readonly ProjectChatMessage[];
   } | null {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
     if (!this.isTask(key, row, projectKey)) return null;
     const live = this.projects.get(key);
-    const messages: readonly { role: string; text: string }[] =
-      live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    const messages = live?.conversation?.messages ?? this.chatStore.getMessages(key);
+    const requests: string[] = [];
     let latestAssistantReply: string | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i]!;
-      if (msg.role === "assistant" && msg.text.trim()) {
+    for (const msg of messages) {
+      if (msg.role === "user" && !sentReviewHeader(msg.text) && !msg.text.startsWith(REVIEW_SEND_BACK_PREFIX)) {
+        requests.push(msg.text);
+      } else if (msg.role === "assistant" && msg.text.trim()) {
         latestAssistantReply = msg.text.trim();
-        break;
       }
     }
     return {
-      requests: messages
-        .filter((message) => message.role === "user" && !message.text.startsWith(REVIEW_SEND_BACK_PREFIX))
-        .map((message) => message.text),
+      reviewMessages: messages,
+      requests,
       ...(latestAssistantReply ? { latestAssistantReply } : {}),
       root: row.root,
       folder: row.folder,
@@ -655,7 +668,8 @@ export class ProjectChat {
 
   private isReviewRunning(projectKey: string, sessionId: string): boolean {
     try {
-      return this.latestReviewProvider?.(projectKey, sessionId)?.status === "running";
+      const review = this.latestReviewProvider?.(projectKey, sessionId);
+      return review?.status === "running" || Boolean(review?.followUpRunning);
     } catch {
       return false;
     }
@@ -1000,8 +1014,21 @@ export class ProjectChat {
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
   }
 
+  private checkedSeries = false;
+
   private loadStore(): Map<string, PersistedProject> {
-    return this.chatStore.load();
+    const index = this.chatStore.load();
+    if (!this.checkedSeries && this.chatStore.loadedCleanly) {
+      this.checkedSeries = true;
+      const recovered = recoverSeriesTitles(index, key => this.chatStore.readHistory(key), text => {
+        const parsed = extractLeadingTitle(text);
+        return parsed.state === "found" ? parsed.title : undefined;
+      }, this.deps.log);
+      if ((refreshDraftWaits(index) || recovered) && !this.chatStore.trySaveIndex()) {
+        this.deps.log?.("[project-chat] could not save numbered task metadata, will retry on the next save");
+      }
+    }
+    return index;
   }
 
   /** False when the index is over its ceiling or could not be written. */
@@ -1028,31 +1055,49 @@ export class ProjectChat {
   /** Adds a line of Meridian's own to a chat's transcript, whether or not the chat is open, and shows it to
    *  whoever is looking. It saves the row, so a change made to the row just before it is saved with the line. */
   private async note(key: string, text: string, status?: "failed"): Promise<void> {
-    const message: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
+    return this.recordNotices(key, [{ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) }]);
+  }
+
+  /** Mirror a question and its answer without sending to the author or stamping a task turn. */
+  recordReviewerMessages(project: string, session: string, messages: ProjectChatMessage[]): Promise<void> {
+    return this.recordNotices(storeKey(project, session), messages, true);
+  }
+
+  private async recordNotices(key: string, notices: ProjectChatMessage[], preserveUpdatedAt = false): Promise<void> {
+    // Replace the pending line by id even when a coding turn has since appended its own messages.
+    function upsert(messages: ProjectChatMessage[]) {
+      for (const message of notices) {
+        const index = messages.findIndex((item) => item.id === message.id);
+        if (index < 0) messages.push(message);
+        else messages[index] = message;
+      }
+    }
     const state = this.projects.get(key);
     // A chat being opened copied its transcript before this line existed: it is waited for, and then has it.
     if (state?.opening) await state.opening.result.catch(() => {});
     if (state?.conversation) {
       // An open chat saves its own transcript over the row's: the line goes in there.
-      state.conversation.messages.push(message);
-      this.persistConversation(key, state.conversation);
+      upsert(state.conversation.messages);
+      const trimmed = trimHistory(state.conversation);
+      this.persistConversation(key, state.conversation, preserveUpdatedAt);
+      if (trimmed) return publish(state, snapshot(state));
     } else {
       const cached = this.evictedTranscripts.get(key);
-      if (cached) cached.messages.push(message);
+      if (cached) upsert(cached.messages);
       const row = this.loadStore().get(key);
       if (!row) return;
       const messages = this.chatStore.getMessages(key);
-      messages.push(message);
+      upsert(messages);
       const stats = summarizeMessages(messages);
       row.messageCount = stats.messageCount;
       row.lastAssistantMessageId = stats.lastAssistantMessageId;
-      row.updatedAt = new Date().toISOString();
+      if (!preserveUpdatedAt) row.updatedAt = new Date().toISOString();
       if (!this.chatStore.trySaveMessages(key, messages)) {
         this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
       }
       this.trySave();
     }
-    if (state) publish(state, { type: "message", message, mode: "replace" });
+    if (state) for (const message of notices) publish(state, { type: "message", message, mode: "replace" });
   }
 
   /** False when the store did not reach disk, whatever the reason. */
@@ -1095,7 +1140,7 @@ export class ProjectChat {
     this.trySave();
   }
 
-  private persistConversation(projectKey: string, conversation: Conversation): void {
+  private persistConversation(projectKey: string, conversation: Conversation, preserveUpdatedAt = false): void {
     this.clearSaveTimer(projectKey);
     const store = this.loadStore();
     const previous = store.get(projectKey);
@@ -1112,7 +1157,7 @@ export class ProjectChat {
     store.set(projectKey, {
       // Everything a task's row carries besides its conversation stays as it is.
       ...previous,
-      updatedAt: new Date().toISOString(),
+      ...(preserveUpdatedAt ? {} : { updatedAt: new Date().toISOString() }),
       ...(lastTurnAt ? { lastTurnAt } : {}),
       provider: conversation.provider,
       accountId: conversation.accountId,
@@ -1481,11 +1526,23 @@ export class ProjectChat {
     res.write(JSON.stringify(shown) + "\n");
   }
 
+  /** A findings POST acknowledges the append, not just the reservation of a turn.
+   * A steer shares another prompt's reply and cannot establish an independent handoff. */
+  sendReviewFindings(project: Project, text: string, attachments: ProjectChatAttachment[], reviewId: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.state(project).turn) throw new ProjectChatError(409, "Wait for the current task reply before sending findings.");
+      this.send(project, text, attachments, { handoff: { reviewId, resolve, reject } });
+    });
+  }
+
   /** `instruction` is what the CLI is asked instead of `text`, which is then only what the transcript shows;
    *  `notice` shows `text` as Meridian's own line rather than as the person's message. */
   send(
     project: Project, text: string, attachments: ProjectChatAttachment[],
-    opts: { pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string } = {},
+    opts: {
+      pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string;
+      handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
+    } = {},
   ): void {
     this.assertNotMerged(project);
     if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
@@ -1535,6 +1592,8 @@ export class ProjectChat {
     let before: { task: PersistedProject & TaskPlace; stand: TaskStand; tip: string } | undefined;
     /** The CLI ended the reply before the model was done. */
     let cutShort = false;
+    let pendingHandoff = opts.handoff;
+    let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
     const operation = (async () => {
       await this.waitForPendingPrune(turnKey);
@@ -1571,13 +1630,18 @@ export class ProjectChat {
       const files = attachments.filter(({ mediaType }) => !mediaType.startsWith("image/"))
         .map(({ name, mediaType }) => ({ name, mediaType }));
       const shouldAutoTitle = Boolean(
-        before && !turn.pr && !opts.notice && !before.task.autoTitled && !conversation.messages.some((m) => m.role === "user"),
+        before && !turn.pr && !opts.notice && needsTaskTitle(before.task) && !conversation.messages.some((m) => m.role === "user"),
       );
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
       }
+      const { handoff } = opts;
+      const commitHandoff = handoff && before && project.session
+        ? this.prepareHandoff?.(project.key, project.session, handoff.reviewId, text, before.stand.head) : undefined;
+      if (handoff && !commitHandoff) throw new ProjectChatError(409, "Review handoff unavailable.");
       const message: ProjectChatMessage = {
         id: turn.id,
+        ...(handoff ? { reviewId: handoff.reviewId, status: "pending" } : {}),
         role: opts.notice ? "notice" : "user",
         text,
         ...(images.length ? { images } : {}),
@@ -1587,6 +1651,9 @@ export class ProjectChat {
       conversation.messages.push(message);
       publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
+      commitHandoff?.(message.id);
+      handoff?.resolve();
+      pendingHandoff = undefined;
       // Both task sessions and Project Chat get their opening briefing once per CLI session. A session that
       // was not resumed (a new CLI, a reset, a resume the CLI refused) has another id and is briefed again.
       const mark = (id: string) => before ? told(id) : toldProject(id);
@@ -1643,6 +1710,10 @@ export class ProjectChat {
         publish(state, { type: "error", message: "The reply finished before it was stopped." });
       }
     })().catch((error: unknown) => {
+      if (pendingHandoff) {
+        handoffError = error;
+        return;
+      }
       // The reason is said, whatever it is: what the CLI answered, how its process ended, or why the Bridge
       // could not start the turn. "Could not complete the turn." alone tells the person nothing to act on.
       if (conversation) conversation.faulted = true;
@@ -1655,8 +1726,32 @@ export class ProjectChat {
         // answered Stop still reaches the CLI; from then on the turn takes nothing more.
         while (turn.steers.size) await Promise.all(turn.steers);
         turn.driver = null;
+        if (pendingHandoff) {
+          // No user message was appended. In particular, do not commit pre-existing changes.
+          pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
+          return;
+        }
+        // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
+        // name before committing, but never replace a streamed title or a rename made during the turn.
+        const rowAtEnd = this.loadStore().get(turnKey);
+        if (!turn.pr && !opts.notice && this.isTask(turnKey, rowAtEnd, project.key) && needsTaskTitle(rowAtEnd)
+            && (turn.autoTitle || rowAtEnd.messageCount === 0)) {
+          const preview = taskPreview(text, attachments[0]?.name ?? "");
+          if (preview) this.applyAutoTitle(state, turnKey, preview);
+        }
         if (conversation) {
           const key = storeKey(project.key, project.session);
+          if (opts.handoff) {
+            const index = conversation.messages.findIndex((message) => message.id === turn.id);
+            const prompt = conversation.messages[index];
+            if (prompt) {
+              // The turn still owns the chat. Any user text after its prompt is a steer,
+              // which cannot be distinguished from a separate turn once we release it.
+              const steered = conversation.messages.slice(index + 1).some((message) => message.role === "user");
+              const finished = terminal === "finished" && !cutShort && !turn.interrupting;
+              prompt.status = steered ? "steered" : finished ? "completed" : "interrupted";
+            }
+          }
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
           // before a failure, outlive a restart, and a chat reopened meanwhile starts from this turn.
           this.persistConversation(key, conversation);
@@ -2158,7 +2253,7 @@ export class ProjectChat {
   private applyAutoTitle(state: ProjectState, key: string, title: string): void {
     if (this.closing.has(key)) return;
     const row = this.loadStore().get(key);
-    if (!row || row.autoTitled) return;
+    if (!row || !needsTaskTitle(row)) return;
     row.title = title;
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
@@ -2360,7 +2455,10 @@ export class ProjectChat {
       pr: row?.pr ?? null,
       landed: Boolean(row?.landed),
       ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
-      ...(row?.draft ? { draft: true, draftPrompt: row.draftPrompt ?? "" } : {}),
+      ...(row?.draft ? {
+        draft: true, draftPrompt: row.draftPrompt ?? "",
+        draftDependency: draftDependency(this.loadStore(), row),
+      } : {}),
       messageCount: stats.messageCount,
       lastAssistantMessageId: stats.lastAssistantMessageId,
       ...(kind === "task" ? {
@@ -2579,6 +2677,8 @@ export class ProjectChat {
         const changedFiles: Array<{ status: string; path: string }> = [];
         let taskUncommitted: string[] = [];
         let rawCopyStatus = "";
+        let headSha: string | null = null;
+        let observedPr: TaskPullRequest | null = null;
         const copyExists = !row.landed && existsSync(row.folder);
         if (copyExists) {
           if (row.base) {
@@ -2600,6 +2700,8 @@ export class ProjectChat {
           }
           const copyStatus = await git(["status", "--porcelain", "--untracked-files=normal"], row.folder, 30_000);
           if (copyStatus.code === 0) {
+            const head = await git(["rev-parse", "HEAD"], row.folder);
+            if (head.code === 0) headSha = head.stdout.trim() || null;
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
           }
@@ -2607,8 +2709,11 @@ export class ProjectChat {
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
         // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN (still computing) changes nothing.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
-          const seen = await pullRequestState(row.root, row.pr.url, this.deps.gh);
-          if (seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
+          const url = row.pr.url;
+          const seen = await pullRequestState(row.root, url, this.deps.gh);
+          // Report an external close or merge to the open inspector without initiating cleanup.
+          if (seen && seen.state !== "open" && seen.number === row.pr?.number) observedPr = seen;
+          if (row.pr?.url === url && seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
             this.markPullRequest(key, { conflicted: seen.mergeable === "CONFLICTING" });
           }
         }
@@ -2637,7 +2742,8 @@ export class ProjectChat {
           branch: row.branch,
           folder: row.folder,
           landed: Boolean(row.landed),
-          pr: now.pr ?? null,
+          pr: now.pr?.state === "open" && observedPr?.number === now.pr.number ? observedPr : now.pr ?? null,
+          headSha,
           commits,
           changedFiles,
           uncommitted: taskUncommitted,
@@ -3110,6 +3216,8 @@ export class ProjectChat {
       model?: string | undefined;
       projectChat?: boolean | undefined;
       draft?: boolean | undefined;
+      after?: string[] | undefined;
+      condition?: string | undefined;
       prompt?: string | undefined;
     },
   ): Promise<ChatSessionSummary> {
@@ -3170,7 +3278,12 @@ export class ProjectChat {
         kind: "task",
         title,
         draft: true,
+        titleProtected: true,
         draftPrompt,
+        ...(opts.after || opts.condition ? { draftWait: {
+          ...(opts.after ? { after: opts.after } : {}),
+          ...(opts.condition ? { condition: opts.condition.trim() } : {}),
+        } } : {}),
         commits: 0,
         createdAt: now,
         updatedAt: now,
@@ -3184,8 +3297,11 @@ export class ProjectChat {
       return this.summary(key, row, id, model);
     }
 
-    const title = opts.title.trim().slice(0, 120) || "New task";
-    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), title, this.deps.git).catch((error: unknown) => {
+    const suppliedTitle = opts.title.trim().slice(0, 120);
+    const title = suppliedTitle || NEW_TASK_TITLE;
+    // Live creation can carry a short prompt preview for the worktree only. The opening turn still comes via send.
+    const worktreeTitle = suppliedTitle || opts.prompt?.trim() || NEW_TASK_TITLE;
+    const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), worktreeTitle, this.deps.git).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
     });
     // Nothing awaits between here and the row going into the store, so creates in flight are counted, and
@@ -3198,7 +3314,8 @@ export class ProjectChat {
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
-      project: project.key, session: id, title, createdAt: now, updatedAt: now, lastTurnAt: now,
+      project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle), titleProtected: true,
+      createdAt: now, updatedAt: now, lastTurnAt: now,
       ...place, creating: true,
     };
     store.set(key, row);
@@ -3282,6 +3399,7 @@ export class ProjectChat {
 
     const before = {
       title: row.title,
+      draftWait: row.draftWait,
       draftPrompt: row.draftPrompt,
       model: row.model,
       provider: row.provider,
@@ -3296,6 +3414,7 @@ export class ProjectChat {
       this.saveStoreOrThrow();
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
+      if (before.draftWait === undefined) delete row.draftWait; else row.draftWait = before.draftWait;
       if (before.draftPrompt === undefined) delete row.draftPrompt; else row.draftPrompt = before.draftPrompt;
       row.model = before.model;
       row.provider = before.provider;
@@ -3335,7 +3454,8 @@ export class ProjectChat {
       throw new ProjectChatError(400, "Unknown model.");
     }
 
-    const finalTitle = (opts.title !== undefined ? opts.title : row.title ?? "").trim().slice(0, 120) || "New task";
+    const suppliedTitle = (opts.title ?? row.title ?? "").trim().slice(0, 120);
+    const finalTitle = suppliedTitle || NEW_TASK_TITLE;
     const finalPrompt = (opts.prompt !== undefined ? opts.prompt : row.draftPrompt ?? "").slice(0, 32_768);
     const { id: _reservedId, ...names } = await reserveSessionNames(
       project.folder,
@@ -3358,6 +3478,9 @@ export class ProjectChat {
 
     const before = {
       title: row.title,
+      autoTitled: row.autoTitled,
+      titleProtected: row.titleProtected,
+      draftWait: row.draftWait,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
       model: row.model,
@@ -3367,6 +3490,8 @@ export class ProjectChat {
     };
     const place: TaskPlace = { root: project.folder, ...names };
     row.title = finalTitle;
+    row.titleProtected = true;
+    if (suppliedTitle) row.autoTitled = true;
     row.model = model;
     row.provider = parsed.provider;
     row.root = place.root;
@@ -3408,6 +3533,7 @@ export class ProjectChat {
       row.linked = linked;
       delete row.draft;
       delete row.draftPrompt;
+      delete row.draftWait;
       delete row.creating;
       row.commits = 0;
       row.updatedAt = new Date().toISOString();
@@ -3438,7 +3564,8 @@ export class ProjectChat {
     const key = storeKey(project.key, session);
     const row = this.projectChatRow(project.key, session) ?? this.draftRow(project.key, session) ?? this.taskRow(project.key, session);
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
-    const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled };
+    const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled, titleProtected: row.titleProtected };
+    row.titleProtected = true;
     row.title = title.trim().slice(0, 120) || row.title || "Task";
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
@@ -3447,6 +3574,7 @@ export class ProjectChat {
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      if (before.titleProtected === undefined) delete row.titleProtected; else row.titleProtected = before.titleProtected;
       if (before.autoTitled === undefined) delete row.autoTitled; else row.autoTitled = before.autoTitled;
       throw error;
     }

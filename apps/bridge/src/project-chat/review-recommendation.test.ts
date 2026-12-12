@@ -276,10 +276,10 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
         verdict: "changes_requested", blockerCount: 1, repeatedFindings: true,
         recommendation: { action: "send_findings", reason: "The empty case crashes." },
       }),
-    })).toMatchObject({ action: "send_findings", source: "rule" });
+    })).toMatchObject({ action: "decide", source: "rule" });
   });
 
-  it("revises or clears the suggestion when a follow-up revises the verdict", () => {
+  it("omits a suggestion when a review block has none", () => {
     const revised = extractReviewVerdictBlock(reply({
       verdict: "changes_requested", summary: "On reflection, a crash.", findings: [blocker, warning],
     }));

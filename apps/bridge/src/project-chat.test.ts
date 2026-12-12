@@ -5,16 +5,20 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:f
 import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskReviewSnapshot } from "../../../shared/contracts/review.js";
+import { reviewSendBackHeader } from "../../../shared/review-recommendation.js";
+import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectChat as BaseProjectChat, projectChatBriefing, type ProjectChatDeps } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import { TaskReviewRunner } from "./project-chat/review.js";
+import { ReviewSettingsStore } from "./review-settings.js";
 import { ARCHIVE_TRIM_SUFFIX, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
@@ -37,6 +41,7 @@ let codexHome: string;
 let bridge: BridgeServer;
 let base: string;
 let spawns: Array<{ provider: string; modelId: string; resumeId?: string | undefined; cwd: string }>;
+let syntheticSpawn: ChatSpawnFn | undefined;
 const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 
 async function startBridge(taskHome = join(root, "task-home")) {
@@ -60,6 +65,7 @@ async function startBridge(taskHome = join(root, "task-home")) {
     uiDir: root,
     termhostOrigin: "http://127.0.0.1:1",
     projectChatSpawn(req) {
+      if (syntheticSpawn) return syntheticSpawn(req);
       spawns.push({ provider: req.provider, modelId: req.modelId, resumeId: req.resumeId, cwd: req.cwd });
       return spawn(process.execPath, [fixture, req.provider, req.modelId, req.resumeId ?? ""], {
         stdio: "pipe",
@@ -86,6 +92,7 @@ beforeEach(async () => {
   claudeHome = join(root, "claude-home");
   codexHome = join(root, "codex-home");
   await Promise.all([alpha, beta, claudeHome, codexHome].map((d) => mkdir(d, { recursive: true })));
+  syntheticSpawn = undefined;
   spawns = [];
   await startBridge();
 });
@@ -578,6 +585,86 @@ async function gitRepo(folder: string): Promise<void> {
 function sessionStream(session: string, project = "alpha") {
   return fetch(`${base}/stream?project=${project}&session=${session}`, { headers });
 }
+
+it("acknowledges the actual findings prompt and carries only its finished answer into the next review", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  const progress = "Checking the guard.";
+  const answers = ["Added an input guard.", "Fixed the retry limit.", progress];
+  let release!: () => void;
+  syntheticSpawn = (req) => fakeChild(({ type, id, method }, emit) => {
+    if (type === "user") {
+      const verdict = { verdict: "changes_requested", summary: "Check the guard.",
+        findings: [{ severity: "blocker", title: "Missing input guard", detail: "Guard empty input." }] };
+      const text = "Review\n\x60\x60\x60meridian-review\n" + JSON.stringify(verdict) + "\n\x60\x60\x60";
+      emit({ type: "system", subtype: "init", session_id: "reviewer", cwd: req.cwd });
+      emit({ type: "assistant", message: { id: "result", content: [{ type: "text", text }] } });
+      emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "reviewer" });
+    } else if (method === "session/prompt") {
+      if (!answers.length) {
+        // An ordinary steer arrives before the last findings prompt has finished.
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Both changes are done." },
+        } } });
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        return;
+      }
+      const answer = answers.shift()!;
+      emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "author", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer },
+      } } });
+      release = () => { void writeFile(join(req.cwd, "fix.txt"), answer).then(() =>
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } })); };
+    } else if (id !== undefined) {
+      emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1, sessionId: "author" } });
+    }
+  });
+  const created = await post("session/create", { title: "Guard", model: "grok:grok-4.7" });
+  const { session: { id: session, folder } } = await created.json();
+  await writeFile(join(folder, "fix.txt"), "initial");
+  await runGit(["add", "fix.txt"], folder);
+  await runGit(["commit", "-m", "initial change"], folder);
+  const snapshot = async (): Promise<TaskReviewSnapshot> =>
+    (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
+  const review = async () => {
+    expect((await post("review/start", { session, model: "claude:claude-opus-5-5" })).status).toBe(200);
+    await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
+    return (await snapshot()).latest!;
+  };
+  const chat = await connect("alpha&session=" + session);
+  const ids = new Set<string>();
+  let run = await review();
+  for (const answer of [...answers]) {
+    const text = "Please check this too.\n\n" + reviewSendBackHeader(run) + "\nSummary: Check the guard.";
+    const body = { session, reviewId: run.id, text, attachments: [] };
+    expect((await post("send", body)).status).toBe(200);
+    const sent = await snapshot();
+    expect(sent.repliedAfterSendBack).toBe(false);
+    expect((await post("send", body)).status).toBe(409);
+    const prompt = (await chat.until("message", (e) => e.message.role === "user")).message;
+    expect(prompt.text).toBe(text);
+    expect(sent.latest?.sentBackMessageId).toBe(prompt.id);
+    expect(ids.has(prompt.id)).toBe(false);
+    ids.add(prompt.id);
+    await chat.until("message", (e) => e.message.role === "assistant");
+    const steered = answer === progress;
+    if (steered) {
+      expect((await post("send", { session, text: "Also check retries.", attachments: [] })).status).toBe(200);
+      await chat.until("message", (e) => e.message.role === "user" && e.message.text === "Also check retries.");
+    }
+    release();
+    await chat.until("turn", (e) => e.state === "finished");
+    expect((await snapshot()).repliedAfterSendBack).toBe(!steered);
+    const messages = await readTranscript(root, "alpha\u0000" + session) as ProjectChatMessage[];
+    expect(messages.find((m) => m.id === prompt.id)).toMatchObject({ reviewId: run.id, status: steered ? "steered" : "completed" });
+    run = await review();
+    expect(run.coderReply).toBe(steered ? undefined : answer);
+    expect(run.coderReplyStatus).toBe(steered ? "unavailable" : "answered");
+    expect((await post("send", body)).status).toBe(409);
+    expect((await snapshot()).latest?.sentBackAt).toBeUndefined();
+  }
+}, 45000);
 
 it("runs task sessions side by side, each in its own worktree, and closes them", async () => {
   await gitRepo(alpha);
@@ -1322,8 +1409,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     await chat.dispose();
     const stored = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
     const mainKey = Object.keys(stored).find((key) => stored[key]!.briefed?.startsWith("project-"))!;
-    expect(stored[mainKey]!.briefed).toMatch(/^project-2:/);
-    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-2:", "project-1:");
+    expect(stored[mainKey]!.briefed).toMatch(/^project-3:/);
+    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-3:", "project-2:");
     await writeFile(storePath(data), JSON.stringify(stored));
     chat = new ProjectChat(data, { spawnCli });
     await say(chat, { key: "alpha", folder: alpha }, "to a chat told the old rules");
@@ -1387,6 +1474,8 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain('"Worker teardown 2/8: New terminal button"');
     expect(briefing).toContain("steps that may run in parallel share a number with a letter (3a/8, 3b/8)");
     expect(briefing).toContain("titles are limited to 120 characters");
+    expect(briefing).toContain("--after <session-id>");
+    expect(briefing).toContain("--condition");
     expect(briefing).toContain("Each brief's first line states its dependency in plain words");
     expect(briefing).toContain('"Step 3 of 8. Do not start until step 2 is merged."');
     expect(briefing).toContain('"No dependency; can run now."');
@@ -2399,6 +2488,19 @@ it("marks a task done and reopens it via POST /project-chat/session/done without
   expect(afterUndo.sessions.find((s) => s.id === session.id)).toMatchObject({ done: false, landed: false });
 });
 
+it("passes draft requirements through creation and polling and rejects malformed references", async () => {
+  const body = { title: "Verify", model: "grok:grok-4.7", draft: true, prompt: "Check results." };
+  for (const after of [[], "one", ["one", ""], ["a\0b"]]) {
+    expect((await post("session/create", { ...body, after })).status).toBe(400);
+  }
+  const response = await post("session/create", { ...body, after: ["one", "two"], condition: "Confirm deployment" });
+  const { session } = await response.json() as { session: { id: string; draftDependency: string } };
+  expect(session.draftDependency).toBe("Cannot find one · Cannot find two · Check: Confirm deployment");
+  const poll = await fetch(`${base}/sessions?project=alpha`, { headers });
+  expect(await poll.json()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining(session)]) });
+  expect(spawns).toHaveLength(0);
+});
+
 it("runs secondary projectChat tabs in the project root with projectChatBriefing, no worktree, no auto-commit, and clean close", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);
@@ -2787,13 +2889,14 @@ it("keeps an ACP mid-turn steer reply in its own message below the user's follow
   }
 });
 
-it("auto-titles a task from its first reply, strips the tag across streamed chunks, and respects manual renames", async () => {
+it("auto-titles only unnamed tasks, preserving supplied names, draft titles and manual renames", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);
   await runGit(["config", "user.email", "t@t"], alpha);
   const data = join(root, "auto-title-store");
   const prompts: string[] = [];
   let chunks: string[] = [];
+  let failPrompt = false;
   let work: (cwd: string) => Promise<void> = async () => {};
   const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
     if (req.provider === "claude") {
@@ -2816,6 +2919,10 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
       const text = params.prompt.filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
       prompts.push(text);
       void work(req.cwd).then(() => {
+        if (failPrompt) {
+          emit({ jsonrpc: "2.0", id, error: { code: -32603, message: "Prompt failed" } });
+          return;
+        }
         for (const piece of chunks) {
           emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: piece } } } });
         }
@@ -2827,11 +2934,11 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
   });
   const chat = new ProjectChat(data, { spawnCli });
   type Target = { key: string; folder: string; session?: string };
-  const turn = async (project: Target, run: () => void | Promise<void>) => {
+  const turn = async (project: Target, run: (out: string[]) => void | Promise<void>) => {
     const out: string[] = [];
     await chat.stream(project, mockStreamRes(out) as never);
     const start = out.length;
-    await run();
+    await run(out);
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const events = out.slice(start).flatMap((chunk) => chunk.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; state?: string; title?: string; message?: { role: string; text: string } }));
@@ -2844,38 +2951,80 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
 
   try {
     // 1. First turn of a task: streams a split `[TITLE: ...]` tag, strips it from the reply, updates title & commit message.
-    const one = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Raw rambling prompt text", model: "grok:grok-4.7" });
+    const one = await chat.createSession({ key: "alpha", folder: alpha }, {
+      title: "", prompt: "Fix the export dialog", model: "grok:grok-4.7",
+    });
+    expect(one.title).toBe("New task");
+    expect(one.branch).toMatch(/^task\/fix-the-export-dialog-[a-f0-9]{8}$/);
+    expect(basename(one.folder!)).toBe(one.branch!.slice("task/".length));
     const inOne = { key: "alpha", folder: one.folder!, session: one.id };
-    chunks = ["[", "TITLE: ", "\"Fix worker ", "eligibility bug.\"]", "\n", "\nHere is ", "the fix."];
+    chunks = ["[", "TITLE: ", "\"Restore export ", "dialog shortcuts.\"]", "\n", "\nHere is ", "the fix."];
     work = async (cwd) => { await writeFile(join(cwd, "fix.txt"), "fixed"); };
-    const events1 = await turn(inOne, () => chat.send(inOne, "Please figure out why worker eligibility is wrong", []));
+    const events1 = await turn(inOne, () => chat.send(inOne, "Fix the export dialog\nKeep the existing keyboard shortcuts.", []));
     work = async () => {};
     expect(prompts.at(-1)).toContain("[TITLE: <short 3-7 word title>]");
-    expect(events1.some((e) => e.type === "title" && e.title === "Fix worker eligibility bug")).toBe(true);
-    expect((await row(one.id)).title).toBe("Fix worker eligibility bug");
+    expect(events1.some((e) => e.type === "title" && e.title === "Restore export dialog shortcuts")).toBe(true);
+    expect((await row(one.id)).title).toBe("Restore export dialog shortcuts");
     const stored1 = await readTranscript(data, `alpha\u0000${one.id}`);
     const reply1 = stored1.find((m) => m.role === "assistant")!.text;
     expect(reply1).toBe("Here is the fix.");
     const commitSubject = (await runGit(["log", "-1", "--format=%s"], one.folder!)).stdout.trim();
-    expect(commitSubject).toBe("Fix worker eligibility bug (work in progress)");
+    expect(commitSubject).toBe("Restore export dialog shortcuts (work in progress)");
 
     // 2. Second turn on the same task: no title instruction, and `[TITLE: ...]` is left alone.
     chunks = ["[TITLE: Ignored]\n\nSecond reply."];
     await turn(inOne, () => chat.send(inOne, "Follow up", []));
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
-    expect((await row(one.id)).title).toBe("Fix worker eligibility bug");
+    expect((await row(one.id)).title).toBe("Restore export dialog shortcuts");
 
-    // 3. Model omits the tag on a new task: original title stays and reply (even starting with `[1]`) streams intact.
-    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Keep this title", model: "grok:grok-4.7" });
+    // 3. No tag: fall back to the composer's preview before committing, leaving the reply intact.
+    const firstLine = "List items " + "x".repeat(80);
+    const preview = firstLine.slice(0, 71) + "…";
+    const two = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", prompt: preview, model: "grok:grok-4.7" });
     const inTwo = { key: "alpha", folder: two.folder!, session: two.id };
     chunks = ["[1]", " First item"];
-    await turn(inTwo, () => chat.send(inTwo, "List items", []));
-    expect((await row(two.id)).title).toBe("Keep this title");
+    work = async (cwd) => { await writeFile(join(cwd, "list.txt"), "first"); };
+    const events2 = await turn(inTwo, () => chat.send(inTwo, firstLine + "\nMore detail", []));
+    work = async () => {};
+    expect(events2.filter((e) => e.type === "title").map((e) => e.title)).toEqual([preview]);
+    expect((await row(two.id)).title).toBe(preview);
+    expect((await runGit(["log", "-1", "--format=%s"], two.folder!)).stdout.trim()).toBe(preview + " (work in progress)");
     const stored2 = await readTranscript(data, `alpha\u0000${two.id}`);
     expect(stored2.find((m) => m.role === "assistant")!.text).toBe("[1] First item");
 
+    // An early Stop can beat even the first transcript write.
+    const stopped = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inStopped = { key: "alpha", folder: stopped.folder!, session: stopped.id };
+    const stopEvents = await turn(inStopped, (out) => {
+      chat.send(inStopped, "Restore the toolbar\nKeep shortcuts", []);
+      const running = out.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+        .find((event) => event.type === "turn" && event.state === "running");
+      chat.cancel(inStopped, running.turnId);
+    });
+    expect(stopEvents.some((e) => e.type === "turn" && e.state === "interrupted")).toBe(true);
+    expect((await row(stopped.id)).title).toBe("Restore the toolbar");
+
+    // A failed attachment-only turn still has a useful name.
+    const failed = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inFailed = { key: "alpha", folder: failed.folder!, session: failed.id };
+    failPrompt = true;
+    const failedEvents = await turn(inFailed, () => chat.send(inFailed, "", [
+      { name: "toolbar.png", mediaType: "image/png", base64: "aW1hZ2U=" },
+    ]));
+    failPrompt = false;
+    expect(failedEvents.some((e) => e.type === "turn" && e.state === "failed")).toBe(true);
+    expect((await row(failed.id)).title).toBe("toolbar.png");
+
+    // A rename while the model works also wins when it omits the tag.
+    const renamed = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
+    const inRenamed = { key: "alpha", folder: renamed.folder!, session: renamed.id };
+    work = async () => { chat.renameSession({ key: "alpha" }, renamed.id, "Chosen while running"); };
+    await turn(inRenamed, () => chat.send(inRenamed, "Do not use this preview", []));
+    work = async () => {};
+    expect((await row(renamed.id)).title).toBe("Chosen while running");
+
     // 4. Manually renamed before the first turn: never asks for a title and never overwrites it.
-    const three = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Draft", model: "grok:grok-4.7" });
+    const three = await chat.createSession({ key: "alpha", folder: alpha }, { title: "", model: "grok:grok-4.7" });
     chat.renameSession({ key: "alpha" }, three.id, "My chosen title");
     const inThree = { key: "alpha", folder: three.folder!, session: three.id };
     chunks = ["[TITLE: Should not apply]\n\nDone."];
@@ -2883,7 +3032,32 @@ it("auto-titles a task from its first reply, strips the tag across streamed chun
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
     expect((await row(three.id)).title).toBe("My chosen title");
 
-    // 5. Main project chat never receives the auto-title instruction.
+    // A supplied name wins even if the model volunteers a title, including on follow-ups.
+    const project = { key: "alpha", folder: alpha };
+    for (const title of ["Migration 3a/8: Move settings", "New task"]) {
+      const named = await chat.createSession(project, { title, model: "grok:grok-4.7" });
+      const target = { ...project, folder: named.folder!, session: named.id };
+      for (const prompt of ["Start", "Correct the previous change"]) {
+        const events = await turn(target, () => chat.send(target, prompt, []));
+        expect(prompts.at(-1)).toContain(prompt);
+        expect(prompts.at(-1)).not.toContain("[TITLE:");
+        expect(events.some((event) => event.type === "title")).toBe(false);
+        expect((await row(named.id)).title).toBe(title);
+      }
+    }
+
+    const draft = await chat.createSession(project, {
+      title: "Migration 3b/8: Move reports", model: "grok:grok-4.7", draft: true, prompt: "Update the reports",
+    });
+    await chat.startDraft(project, draft.id);
+    await vi.waitFor(async () => {
+      expect(prompts.at(-1)).toContain("Update the reports");
+      expect((await row(draft.id)).running).toBe(false);
+    }, { timeout: 10_000 });
+    expect(prompts.at(-1)).not.toContain("[TITLE:");
+    expect((await row(draft.id)).title).toBe(draft.title);
+
+    // Main project chat never receives the auto-title instruction.
     chunks = ["Main reply"];
     await turn({ key: "alpha", folder: alpha }, () => chat.send({ key: "alpha", folder: alpha }, "Hello main", []));
     expect(prompts.at(-1)).not.toContain("[TITLE: <short 3-7 word title>]");
@@ -3541,7 +3715,7 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
   }
 }, 60_000);
 
-it("getTaskForReview picks the latest non-empty assistant reply and skips blank assistant or later user messages", async () => {
+it("keeps the reply to a sent review separate from a later chat exchange on the same commit", async () => {
   const data = join(root, "review-context-store");
   const transcriptsDir = join(data, TRANSCRIPTS_DIR_NAME);
   await mkdir(transcriptsDir, { recursive: true });
@@ -3560,8 +3734,8 @@ it("getTaskForReview picks the latest non-empty assistant reply and skips blank 
         folder: join(root, "task-copy"),
         branch: "task/review-ctx",
         base: "main",
-        messageCount: 6,
-        lastAssistantMessageId: "m5",
+        messageCount: 8,
+        lastAssistantMessageId: "m7",
       },
     }),
     "utf8",
@@ -3575,16 +3749,35 @@ it("getTaskForReview picks the latest non-empty assistant reply and skips blank 
       { id: "m4", role: "assistant", text: "Main intentionally removed X; waiting on user decision." },
       { id: "m5", role: "assistant", text: "   \n  " },
       { id: "m6", role: "user", text: "Any update?" },
+      { id: "m7", role: "assistant", text: "No other news." },
+      { id: "m8", role: "assistant", text: "  " },
     ]),
     "utf8",
   );
 
+  await writeFile(join(data, "task-reviews.json"), JSON.stringify({
+    [key]: [{
+      id: "round-1", model: "codex:test", commitSha: "abc1234", status: "completed",
+      verdict: "changes_requested", summary: "Fix X", findings: [],
+      sentBackAt: "2026-12-08T10:10:00Z", sentBackMessageId: "m3",
+    }],
+  }));
   const chat = new ProjectChat(data);
+  const runner = new TaskReviewRunner(data, new ReviewSettingsStore(data), {
+    getTask: (project, session) => chat.getTaskForReview(project, session),
+    getAvailableModels: async () => [],
+    resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+    git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? "abc1234" : "", stderr: "" }),
+  });
   try {
     const info = chat.getTaskForReview("alpha", "t-review-ctx");
-    expect(info?.latestAssistantReply).toBe("Main intentionally removed X; waiting on user decision.");
+    expect(info?.latestAssistantReply).toBe("No other news.");
     expect(info?.requests).toEqual(["Implement auth fix.", "Any update?"]);
+    const snapshot = await runner.snapshot("alpha", "t-review-ctx");
+    expect(snapshot.stale).toBe(false);
+    expect(snapshot.repliedAfterSendBack).toBe(true);
   } finally {
+    await runner.dispose();
     await chat.dispose();
   }
 });
