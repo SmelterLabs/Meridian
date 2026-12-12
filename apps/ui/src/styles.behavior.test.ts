@@ -646,6 +646,131 @@ describe("cockpit styles in Chromium", () => {
 });
 
 
+// ── A read-only tile over a real terminal grid ──────────────────────────────
+// A read-only tile keeps the owner's grid and never lays out, so the grid can be
+// taller than the room the notice leaves. Real xterm, a fixed grid, three notices.
+const GRID_ROWS = 50;
+
+// Serialized into the fixture: keep its dependencies inside the function.
+function measureReadOnlyGrid(done: (result: unknown) => void, gridRows: number) {
+  const tiles = [...document.querySelectorAll<HTMLElement>(".grid-tile")];
+  let pending = tiles.length;
+  const results: unknown[] = [];
+  tiles.forEach((tile, index) => {
+    const host = tile.querySelector<HTMLElement>(".mc-terminal-host")!;
+    const term = new (window as any).Terminal({ rows: gridRows, cols: 40, fontSize: 13, scrollback: 0 });
+    term.open(host);
+    const lines = Array.from({ length: gridRows }, (_, row) => `row-${String(row + 1).padStart(2, "0")}`);
+    // Positions come from xterm's own row elements, which exist from open(). Their
+    // text is painted on a later frame that a headless run does not always reach,
+    // so what each row holds is read from the terminal's buffer instead.
+    term.write(lines.join("\r\n"), () => { setTimeout(() => {
+      const rows = [...host.querySelectorAll<HTMLElement>(".xterm-rows > div")];
+      const notice = tile.querySelector<HTMLElement>(".mc-observer-banner, .mc-blocked-banner")!;
+      const see = (index: number) => {
+        const row = rows[index];
+        const box = row.getBoundingClientRect();
+        const hostBox = host.getBoundingClientRect();
+        const tileBox = tile.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + 30, box.top + box.height / 2);
+        return {
+          text: term.buffer.active.getLine(index).translateToString(true),
+          insideHost: box.top >= hostBox.top - 0.5 && box.bottom <= hostBox.bottom + 0.5,
+          insideTile: box.top >= tileBox.top && box.bottom <= tileBox.bottom,
+          belowNotice: box.top >= notice.getBoundingClientRect().bottom,
+          reachesTerminal: Boolean(hit && host.contains(hit)),
+        };
+      };
+      const gridHeight = rows[rows.length - 1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
+      // As the tile opens: the newest output is what a reader needs first.
+      const lastAtOpen = see(rows.length - 1);
+      rows[0].scrollIntoView({ block: "nearest" });
+      const firstAfterScroll = see(0);
+      rows[rows.length - 1].scrollIntoView({ block: "nearest" });
+      const lastAfterScroll = see(rows.length - 1);
+      results[index] = {
+        notice: tile.dataset.notice,
+        rows: rows.length,
+        termRows: term.rows,
+        gridTallerThanHost: gridHeight > host.clientHeight,
+        lastAtOpen, firstAfterScroll, lastAfterScroll,
+      };
+      pending -= 1;
+      if (pending === 0) done(results);
+    }, 200); });
+  });
+}
+
+type ReadOnlyRow = { text: string; insideHost: boolean; insideTile: boolean; belowNotice: boolean; reachesTerminal: boolean };
+type ReadOnlyGrid = {
+  notice: string; rows: number; termRows: number; gridTallerThanHost: boolean;
+  lastAtOpen: ReadOnlyRow; firstAfterScroll: ReadOnlyRow; lastAfterScroll: ReadOnlyRow;
+};
+
+function inspectReadOnlyGrid(browser: string): ReadOnlyGrid[] {
+  const dir = mkdtempSync(join(tmpdir(), "meridian-css-"));
+  try {
+    const page = join(dir, "fixture.html");
+    const href = (file: string) => new URL(file, import.meta.url).href;
+    const links = ["../node_modules/@xterm/xterm/css/xterm.css", ...sheets]
+      .map((sheet) => `<link rel="stylesheet" href="${href(sheet)}">`).join("");
+    const tiles = panelNotices.filter(({ kind }) => kind !== "none").map((notice, index) => `
+      <div class="grid-tile-frame" style="position:fixed;left:${index * 420}px;top:0;width:400px;height:680px">
+        <div class="mc-panel-body"><div class="mc-panel-terminal">
+          <div class="mc-terminal-tile grid-tile" data-notice="${notice.kind}" data-ownership="${notice.kind === "blocked" ? "blocked" : "observer"}"
+            style="position:relative;width:100%;height:100%">
+            <div class="mc-terminal-host" style="width:100%;height:100%"></div>
+            ${notice.html}
+          </div>
+        </div></div>
+      </div>`).join("");
+    writeFileSync(page, `<!doctype html><html data-theme="night-circuit"><meta charset="utf-8">
+      ${links}<script src="${href("../node_modules/@xterm/xterm/lib/xterm.js")}"></script>
+      <body><div class="mc-root">${tiles}</div><pre id="measurements"></pre><script>
+      addEventListener("load", () => {
+        (${measureReadOnlyGrid.toString()})((result) => {
+          document.getElementById("measurements").textContent = JSON.stringify(result);
+        }, ${GRID_ROWS});
+      });
+      </script></body></html>`, "utf8");
+    const dom = execFileSync(browser, [
+      "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
+      "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`, "--window-size=1440,900",
+      "--allow-file-access-from-files", "--virtual-time-budget=8000",
+      "--dump-dom", pathToFileURL(page).href,
+    ], { encoding: "utf8", timeout: 20_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    const result = dom.match(/<pre id="measurements">([^<]+)<\/pre>/)?.[1];
+    if (!result) throw new Error("Headless Chromium did not return the terminal grid measurements");
+    return JSON.parse(result.replace(/&amp;/g, "&")) as ReadOnlyGrid[];
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+}
+
+describe("a read-only tile over a real terminal grid", () => {
+  let grids: ReadOnlyGrid[];
+
+  beforeAll(() => {
+    grids = inspectReadOnlyGrid(browserExecutable());
+  }, 30_000);
+
+  it("opens on the newest row and lets the reader scroll to the first, without resizing the grid", () => {
+    expect(grids.map(({ notice }) => notice)).toEqual(["held", "free", "blocked"]);
+    const last = `row-${GRID_ROWS}`;
+    for (const grid of grids) {
+      const where = grid.notice;
+      // The grid is the owner's: every row is there and it does not fit the host.
+      expect(grid.termRows, where).toBe(GRID_ROWS);
+      expect(grid.rows, where).toBe(GRID_ROWS);
+      expect(grid.gridTallerThanHost, where).toBe(true);
+      const visible = { insideHost: true, insideTile: true, belowNotice: true, reachesTerminal: true };
+      expect(grid.lastAtOpen, where).toEqual({ text: last, ...visible });
+      expect(grid.firstAfterScroll, where).toEqual({ text: "row-01", ...visible });
+      expect(grid.lastAfterScroll, where).toEqual({ text: last, ...visible });
+    }
+  });
+});
+
 // ── S0-Y: missionControl.css split by area, cascade unchanged ────────────────
 // missionControl.css is now an index that @imports rail, stage, tiles,
 // projects, usage and terminal-search, in the single file's original order.

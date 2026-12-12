@@ -278,6 +278,17 @@
   flex: 1 1 0;
   min-height: 0;
 }
+/* A read-only tile keeps the owner's grid and never lays it out again, so the
+   grid can be taller or wider than the host: the host scrolls it locally. The
+   reversed column makes the scroll start at the bottom, on the newest output. */
+.mc-terminal-tile:is([data-ownership="observer"], [data-ownership="blocked"]) > .mc-terminal-host {
+  display: flex;
+  flex-direction: column-reverse;
+  overflow: auto;
+}
+.mc-terminal-tile:is([data-ownership="observer"], [data-ownership="blocked"]) > .mc-terminal-host > * {
+  flex: 0 0 auto;
+}
 .mc-observer-banner,
 .mc-blocked-banner {
   order: -1;
