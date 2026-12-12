@@ -1324,8 +1324,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     await chat.dispose();
     const stored = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
     const mainKey = Object.keys(stored).find((key) => stored[key]!.briefed?.startsWith("project-"))!;
-    expect(stored[mainKey]!.briefed).toMatch(/^project-2:/);
-    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-2:", "project-1:");
+    expect(stored[mainKey]!.briefed).toMatch(/^project-3:/);
+    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-3:", "project-2:");
     await writeFile(storePath(data), JSON.stringify(stored));
     chat = new ProjectChat(data, { spawnCli });
     await say(chat, { key: "alpha", folder: alpha }, "to a chat told the old rules");
@@ -1389,6 +1389,8 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain('"Worker teardown 2/8: New terminal button"');
     expect(briefing).toContain("steps that may run in parallel share a number with a letter (3a/8, 3b/8)");
     expect(briefing).toContain("titles are limited to 120 characters");
+    expect(briefing).toContain("--after <session-id>");
+    expect(briefing).toContain("--condition");
     expect(briefing).toContain("Each brief's first line states its dependency in plain words");
     expect(briefing).toContain('"Step 3 of 8. Do not start until step 2 is merged."');
     expect(briefing).toContain('"No dependency; can run now."');
@@ -2399,6 +2401,19 @@ it("marks a task done and reopens it via POST /project-chat/session/done without
     sessions: Array<{ id: string; done: boolean; landed: boolean }>;
   };
   expect(afterUndo.sessions.find((s) => s.id === session.id)).toMatchObject({ done: false, landed: false });
+});
+
+it("passes draft requirements through creation and polling and rejects malformed references", async () => {
+  const body = { title: "Verify", model: "grok:grok-4.7", draft: true, prompt: "Check results." };
+  for (const after of [[], "one", ["one", ""], ["a\0b"]]) {
+    expect((await post("session/create", { ...body, after })).status).toBe(400);
+  }
+  const response = await post("session/create", { ...body, after: ["one", "two"], condition: "Confirm deployment" });
+  const { session } = await response.json() as { session: { id: string; draftDependency: string } };
+  expect(session.draftDependency).toBe("Cannot find one · Cannot find two · Check: Confirm deployment");
+  const poll = await fetch(`${base}/sessions?project=alpha`, { headers });
+  expect(await poll.json()).toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining(session)]) });
+  expect(spawns).toHaveLength(0);
 });
 
 it("runs secondary projectChat tabs in the project root with projectChatBriefing, no worktree, no auto-commit, and clean close", async () => {

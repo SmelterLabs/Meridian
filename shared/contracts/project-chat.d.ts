@@ -92,6 +92,8 @@ export interface ProjectChatSessionSummary {
   draft?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
   draftPrompt?: string;
+  /** Advisory, resolved against the entire project before sidebar filtering. */
+  draftDependency?: string | undefined;
   messageCount?: number;
   /** ID of the latest assistant message in this session's transcript, used by the UI to detect new unread replies. */
   lastAssistantMessageId?: string | null;

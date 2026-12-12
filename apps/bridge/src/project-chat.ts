@@ -19,6 +19,8 @@ import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_WORKER_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
+import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
+import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
@@ -237,6 +239,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
     "Do directly, without a task: answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate.",
     `Create a task with a clear, self-contained brief by running: python "${SPAWN_TASK_SCRIPT}" --project "${projectKey}" --title "<short title>" --prompt "<self-contained brief>" (add --model "<provider:model>" only if the user specifies a different model; omitting --model uses Project Chat's current model automatically). Add --draft to save a task as a draft in the sidebar without creating a worktree or starting it yet.`,
     "Work with more than one step, slice or dependent part: create ALL its tasks up front, the first runnable step as a live task and every later step with --draft. Title each \"<Work name> N/M: <what this step does>\" (example: \"Worker teardown 2/8: New terminal button\"); steps that may run in parallel share a number with a letter (3a/8, 3b/8); titles are limited to 120 characters. Each brief's first line states its dependency in plain words, for example \"Step 3 of 8. Do not start until step 2 is merged.\" or \"No dependency; can run now.\" Then reply with the full numbered list: step, title, live or draft, and what each waits for.",
+    "For each dependent draft pass --after <session-id> once per required merge using the IDs just returned, never the step numbers. Pass any extra requirement as --condition \"<plain words>\". Keep the first line consistent.",
     "After spawning a single task, reply concisely with the created task title, model, and branch so the user can keep rapid-firing requests.",
   ].join("\n") + "\n\n";
 }
@@ -309,9 +312,8 @@ function recordModelSwitch(
 /** The mark that a CLI session has been given the briefing as it reads now. The number goes up when what a
  *  task is told changes in a way a session already at work must hear, so that it is told once more. */
 const told = (sessionId: string) => `3:${sessionId}`;
-/** The same mark for a Project Chat session. 2: work of every kind becomes a task, handoffs included, and
- *  multi-step work is numbered; a chat already running under the earlier wording has to hear it. */
-const toldProject = (sessionId: string) => `project-2:${sessionId}`;
+/** Re-brief existing Project Chats so they pass explicit prerequisite IDs. */
+const toldProject = (sessionId: string) => `project-3:${sessionId}`;
 
 const NEW_TASK_TITLE = "New task";
 const AUTO_TITLE_PREFIX = "[TITLE:";
@@ -1016,8 +1018,21 @@ export class ProjectChat {
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
   }
 
+  private checkedSeries = false;
+
   private loadStore(): Map<string, PersistedProject> {
-    return this.chatStore.load();
+    const index = this.chatStore.load();
+    if (!this.checkedSeries && this.chatStore.loadedCleanly) {
+      this.checkedSeries = true;
+      const recovered = recoverSeriesTitles(index, key => this.chatStore.readHistory(key), text => {
+        const parsed = extractLeadingTitle(text);
+        return parsed.state === "found" ? parsed.title : undefined;
+      }, this.deps.log);
+      if ((refreshDraftWaits(index) || recovered) && !this.chatStore.trySaveIndex()) {
+        this.deps.log?.("[project-chat] could not save numbered task metadata, will retry on the next save");
+      }
+    }
+    return index;
   }
 
   /** False when the index is over its ceiling or could not be written. */
@@ -2402,7 +2417,10 @@ export class ProjectChat {
       pr: row?.pr ?? null,
       landed: Boolean(row?.landed),
       ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
-      ...(row?.draft ? { draft: true, draftPrompt: row.draftPrompt ?? "" } : {}),
+      ...(row?.draft ? {
+        draft: true, draftPrompt: row.draftPrompt ?? "",
+        draftDependency: draftDependency(this.loadStore(), row),
+      } : {}),
       messageCount: stats.messageCount,
       lastAssistantMessageId: stats.lastAssistantMessageId,
       ...(kind === "task" ? {
@@ -3160,6 +3178,8 @@ export class ProjectChat {
       model?: string | undefined;
       projectChat?: boolean | undefined;
       draft?: boolean | undefined;
+      after?: string[] | undefined;
+      condition?: string | undefined;
       prompt?: string | undefined;
     },
   ): Promise<ChatSessionSummary> {
@@ -3220,7 +3240,12 @@ export class ProjectChat {
         kind: "task",
         title,
         draft: true,
+        titleProtected: true,
         draftPrompt,
+        ...(opts.after || opts.condition ? { draftWait: {
+          ...(opts.after ? { after: opts.after } : {}),
+          ...(opts.condition ? { condition: opts.condition.trim() } : {}),
+        } } : {}),
         commits: 0,
         createdAt: now,
         updatedAt: now,
@@ -3251,7 +3276,7 @@ export class ProjectChat {
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
-      project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle),
+      project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle), titleProtected: true,
       createdAt: now, updatedAt: now, lastTurnAt: now,
       ...place, creating: true,
     };
@@ -3336,6 +3361,7 @@ export class ProjectChat {
 
     const before = {
       title: row.title,
+      draftWait: row.draftWait,
       draftPrompt: row.draftPrompt,
       model: row.model,
       provider: row.provider,
@@ -3350,6 +3376,7 @@ export class ProjectChat {
       this.saveStoreOrThrow();
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
+      if (before.draftWait === undefined) delete row.draftWait; else row.draftWait = before.draftWait;
       if (before.draftPrompt === undefined) delete row.draftPrompt; else row.draftPrompt = before.draftPrompt;
       row.model = before.model;
       row.provider = before.provider;
@@ -3414,6 +3441,8 @@ export class ProjectChat {
     const before = {
       title: row.title,
       autoTitled: row.autoTitled,
+      titleProtected: row.titleProtected,
+      draftWait: row.draftWait,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
       model: row.model,
@@ -3423,6 +3452,7 @@ export class ProjectChat {
     };
     const place: TaskPlace = { root: project.folder, ...names };
     row.title = finalTitle;
+    row.titleProtected = true;
     if (suppliedTitle) row.autoTitled = true;
     row.model = model;
     row.provider = parsed.provider;
@@ -3465,6 +3495,7 @@ export class ProjectChat {
       row.linked = linked;
       delete row.draft;
       delete row.draftPrompt;
+      delete row.draftWait;
       delete row.creating;
       row.commits = 0;
       row.updatedAt = new Date().toISOString();
@@ -3495,7 +3526,8 @@ export class ProjectChat {
     const key = storeKey(project.key, session);
     const row = this.projectChatRow(project.key, session) ?? this.draftRow(project.key, session) ?? this.taskRow(project.key, session);
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
-    const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled };
+    const before = { title: row.title, updatedAt: row.updatedAt, autoTitled: row.autoTitled, titleProtected: row.titleProtected };
+    row.titleProtected = true;
     row.title = title.trim().slice(0, 120) || row.title || "Task";
     row.autoTitled = true;
     row.updatedAt = new Date().toISOString();
@@ -3504,6 +3536,7 @@ export class ProjectChat {
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      if (before.titleProtected === undefined) delete row.titleProtected; else row.titleProtected = before.titleProtected;
       if (before.autoTitled === undefined) delete row.autoTitled; else row.autoTitled = before.autoTitled;
       throw error;
     }
