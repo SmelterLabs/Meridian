@@ -51,7 +51,14 @@ export function readSavedTask(): { projectKey: string; sessionId: string } | nul
   return null;
 }
 
-type SidebarFilter = "all" | "active" | "needs-you";
+const TASK_FILTERS = [
+  { id: "active", label: "Active", section: "Working", foldKey: "s:working", empty: "No active tasks right now." },
+  { id: "needs-you", label: "Needs you", section: "Needs you", foldKey: "s:needs-you", empty: "Nothing waiting on you." },
+  { id: "draft", label: "Draft", section: "Drafts", foldKey: "s:drafts", empty: "No draft tasks." },
+  { id: "idle", label: "Idle", section: "Idle", foldKey: "s:idle", empty: "No idle tasks." },
+] as const;
+type TaskFilter = typeof TASK_FILTERS[number]["id"];
+type SidebarFilter = "all" | TaskFilter;
 type DateBucketId = "today" | "yesterday" | "week" | "older";
 
 const DATE_BUCKETS: readonly { id: DateBucketId; label: string }[] = [
@@ -64,7 +71,7 @@ const DATE_BUCKETS: readonly { id: DateBucketId; label: string }[] = [
 function readSidebarFilter(): SidebarFilter {
   try {
     const raw = localStorage.getItem(TASK_SIDEBAR_FILTER_KEY);
-    if (raw === "active" || raw === "needs-you") return raw;
+    return TASK_FILTERS.find(({ id }) => id === raw)?.id ?? "all";
   } catch {
     // ignore storage errors
   }
@@ -424,120 +431,87 @@ export function ProjectSidebar({
     try { localStorage.setItem(TASK_SIDEBAR_SORT_BY_KEY, next); } catch { /* ignore */ }
   }, []);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const isSearching = normalizedQuery.length > 0;
-
-  const isRowUnread = (projectKey: string, row: ChatSessionSummary) => {
-    const isActiveRow = draftProjectKey === null && activeProject?.key === projectKey && activeSessionId === row.id;
-    return isTaskUnread(taskReadMap, projectKey, row, isActiveRow);
-  };
-
-  let activeTotalCount = 0;
-  let needsYouTotalCount = 0;
-  const projectEntries = projects.map((proj) => {
-    const rawRows = sessionsByProject[proj.key] ?? [];
-    const rows = sidebarSessionRows(rawRows);
-    const projectChatTabCount = rawRows.filter(isProjectChatSession).length;
-    const projChatAttention = summarizeProjectChatAttention(chatAttention, proj.key, rawRows, activeProjectChatKey);
-
-    const isActiveItem = (row: ChatSessionSummary) =>
-      row.id === MAIN_SESSION
-        ? Boolean(row.running)
-        : (!isTaskDone(row) && Boolean(row.running || row.merging || isTaskReviewing(row)));
-    const isNeedsYouItem = (row: ChatSessionSummary) => {
-      if (row.id === MAIN_SESSION) return projChatAttention.totalCount > 0;
-      if (isTaskDone(row) || row.merging) return false;
-      if (row.needsAttention) return true;
-      if (row.running || isTaskReviewing(row)) return false;
-      const status = taskStatus(row, { unread: isRowUnread(proj.key, row) });
-      return Boolean(row.pr?.conflicted) || isTaskMerged(row) || status.kind === "waiting" || status.kind === "pr" || status.kind === "replied";
-    };
-
-    for (const row of rows) {
-      if (isActiveItem(row)) activeTotalCount++;
-      if (isNeedsYouItem(row)) needsYouTotalCount++;
-    }
-
-    const mainRow = rows.find((row) => row.id === MAIN_SESSION) ?? null;
-    const taskRows = rows.filter((row) => row.id !== MAIN_SESSION);
-    const activeTasks = taskRows.filter((row) => !isTaskDone(row));
-    const completedTasks = taskRows.filter((row) => isTaskDone(row));
-
-    const filterEligibleMain = mainRow && (
-      sidebarFilter === "all"
-      || (sidebarFilter === "active" && isActiveItem(mainRow))
-      || (sidebarFilter === "needs-you" && isNeedsYouItem(mainRow))
-    ) ? mainRow : null;
-
-    const filterEligibleTasks = sidebarFilter === "all"
-      ? activeTasks
-      : sidebarFilter === "active"
-        ? activeTasks.filter(isActiveItem)
-        : activeTasks.filter(isNeedsYouItem);
-
-    const filterEligibleCompleted = sidebarFilter === "all" ? completedTasks : [];
-
-    const projectNameMatches = isSearching && proj.name.toLowerCase().includes(normalizedQuery);
-    const visibleMain = filterEligibleMain && (!isSearching || projectNameMatches || rowMatchesSearch(filterEligibleMain, normalizedQuery))
-      ? filterEligibleMain
-      : null;
-    const visibleTasks = isSearching && !projectNameMatches
-      ? filterEligibleTasks.filter((row) => rowMatchesSearch(row, normalizedQuery))
-      : filterEligibleTasks;
-    const visibleCompleted = isSearching && !projectNameMatches
-      ? filterEligibleCompleted.filter((row) => rowMatchesSearch(row, normalizedQuery))
-      : filterEligibleCompleted;
-
-    const sortedVisibleTasks = [...visibleTasks].sort((a, b) =>
-      compareTasks(
-        { proj, row: a, projectChatTabCount, unread: isRowUnread(proj.key, a) },
-        { proj, row: b, projectChatTabCount, unread: isRowUnread(proj.key, b) },
-        sortBy,
-      ),
-    );
-    // Finished tasks go by when they finished, newest first: the selected ordering is for active tasks only.
-    const sortedVisibleCompleted = [...visibleCompleted].sort(compareFinishedTasks);
-    const visiblePrimaryRows = visibleMain ? [visibleMain, ...sortedVisibleTasks] : sortedVisibleTasks;
-    const hasFilterMatch = sidebarFilter === "all"
-      ? true
-      : Boolean(filterEligibleMain || filterEligibleTasks.length > 0);
-    const matchesSearch = !isSearching
-      || projectNameMatches
-      || visiblePrimaryRows.length > 0
-      || sortedVisibleCompleted.length > 0;
-
-    const allActiveRows = rows.filter((row) => !isTaskDone(row));
-    const mergingCount = allActiveRows.filter((row) => row.merging).length;
-    const workingCount = allActiveRows.filter((row) => row.running && !row.merging).length;
-    const reviewingCount = allActiveRows.filter((row) => isTaskReviewing(row) && !row.merging && !row.running && !row.needsAttention).length;
-    const waitingCount = allActiveRows.filter((row) => row.id !== MAIN_SESSION && isNeedsYouItem(row)).length;
-
-    return {
-      proj,
-      projectChatTabCount,
-      projChatAttention,
-      visibleMain,
-      visibleTasks: sortedVisibleTasks,
-      visiblePrimaryRows,
-      visibleCompleted: sortedVisibleCompleted,
-      visible: hasFilterMatch && matchesSearch,
-      mergingCount,
-      workingCount,
-      reviewingCount,
-      waitingCount,
-    };
-  });
-
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedQuery.length > 0;
+  const showAll = sidebarFilter === "all";
+  const isRowUnread = (projectKey: string, row: ChatSessionSummary) => {
+    const isActiveRow = draftProjectKey === null && activeProject?.key === projectKey && activeSessionId === row.id;
+    return isTaskUnread(taskReadMap, projectKey, row, isActiveRow);
+  };
+
+  // Count the same rows that populate Status sections, after search but before selecting a pill.
+  const groups: Record<TaskFilter, TaskWithProject[]> = { active: [], "needs-you": [], draft: [], idle: [] };
+  const compareVisible = (a: TaskWithProject, b: TaskWithProject) => compareTasks(a, b, sortBy);
+  const projectEntries = projects.map((proj) => {
+    const rawRows = sessionsByProject[proj.key] ?? [];
+    const projectChatTabCount = rawRows.filter(isProjectChatSession).length;
+    const projChatAttention = summarizeProjectChatAttention(chatAttention, proj.key, rawRows, activeProjectChatKey);
+    const matchProject = !isSearching || proj.name.toLowerCase().includes(normalizedQuery);
+    const visibleTasks: TaskWithProject[] = [];
+    const visibleCompleted: ChatSessionSummary[] = [];
+    let visibleMain: ChatSessionSummary | null = null;
+    let waitingCount = 0;
+
+    for (const row of sidebarSessionRows(rawRows)) {
+      if (!matchProject && !rowMatchesSearch(row, normalizedQuery)) continue;
+      if (isProjectChatSession(row)) {
+        if (showAll) visibleMain = row;
+        continue;
+      }
+      if (isTaskDone(row)) {
+        if (showAll) visibleCompleted.push(row);
+        continue;
+      }
+
+      const unread = isRowUnread(proj.key, row);
+      const item = { proj, row, projectChatTabCount, unread };
+      const kind = taskStatus(row, { unread }).kind;
+      const working = kind === "merging" || kind === "working" || kind === "reviewing";
+      const merged = isTaskMerged(row);
+      const waiting = !working && (kind === "waiting" || kind === "pr" || kind === "replied" || Boolean(row.pr?.conflicted));
+      const matches = {
+        active: working,
+        "needs-you": !merged && waiting,
+        draft: Boolean(row.draft),
+        idle: kind === "idle",
+      };
+      for (const { id } of TASK_FILTERS) {
+        if (matches[id]) groups[id].push(item);
+      }
+      if (!showAll && !matches[sidebarFilter]) continue;
+      visibleTasks.push(item);
+      // The folded project's full summary also includes merges awaiting check-off.
+      if (waiting || (merged && !working)) waitingCount++;
+    }
+
+    if (groupBy === "project") visibleTasks.sort(compareVisible);
+    visibleCompleted.sort(compareFinishedTasks);
+    const visiblePrimaryRows = visibleTasks.map(({ row }) => row);
+    if (visibleMain) visiblePrimaryRows.unshift(visibleMain);
+    const mergingCount = visiblePrimaryRows.filter((row) => row.merging).length;
+    const workingCount = visiblePrimaryRows.filter((row) => row.running && !row.merging && (showAll || !row.needsAttention)).length;
+    const reviewingCount = visiblePrimaryRows.filter((row) => isTaskReviewing(row) && !row.merging && !row.running && !row.needsAttention).length;
+
+    return {
+      proj,
+      projectChatTabCount,
+      projChatAttention,
+      visibleMain,
+      visibleTasks,
+      visiblePrimaryRows,
+      visibleCompleted,
+      visible: (showAll && matchProject) || visiblePrimaryRows.length > 0 || visibleCompleted.length > 0,
+      mergingCount,
+      workingCount,
+      reviewingCount,
+      waitingCount,
+    };
+  });
+
   const visibleProjectEntries = projectEntries.filter((entry) => entry.visible);
   const visibleProjectChats = projectEntries.filter((entry) => entry.visibleMain !== null);
-  const allVisibleActiveTasks: TaskWithProject[] = projectEntries
-    .flatMap((entry) => entry.visibleTasks.map((row) => ({
-      proj: entry.proj,
-      row,
-      projectChatTabCount: entry.projectChatTabCount,
-      unread: isRowUnread(entry.proj.key, row),
-    })))
-    .sort((a, b) => compareTasks(a, b, sortBy));
+  const allVisibleActiveTasks = projectEntries.flatMap((entry) => entry.visibleTasks);
+  if (groupBy === "date" || groupBy === "none") allVisibleActiveTasks.sort(compareVisible);
   const allVisibleCompletedTasks: TaskWithProject[] = projectEntries
     .flatMap((entry) => entry.visibleCompleted.map((row) => ({
       proj: entry.proj,
@@ -580,32 +554,26 @@ export function ProjectSidebar({
         </div>
         <div className="project-chat-sidebar-controls">
           <div className="project-chat-filter-pills" role="group" aria-label="Filter tasks by status">
-            <button
-              type="button"
-              className="project-chat-filter-pill"
-              aria-pressed={sidebarFilter === "all"}
-              onClick={() => changeSidebarFilter("all")}
-            >
-              <span>All</span>
-            </button>
-            <button
-              type="button"
-              className="project-chat-filter-pill"
-              aria-pressed={sidebarFilter === "active"}
-              onClick={() => changeSidebarFilter("active")}
-            >
-              <span>Active</span>
-              {activeTotalCount > 0 && <span className="project-chat-filter-count">{activeTotalCount}</span>}
-            </button>
-            <button
-              type="button"
-              className="project-chat-filter-pill"
-              aria-pressed={sidebarFilter === "needs-you"}
-              onClick={() => changeSidebarFilter("needs-you")}
-            >
-              <span>Needs you</span>
-              {needsYouTotalCount > 0 && <span className="project-chat-filter-count">{needsYouTotalCount}</span>}
-            </button>
+            <button
+              type="button"
+              className="project-chat-filter-pill"
+              aria-pressed={showAll}
+              onClick={() => changeSidebarFilter("all")}
+            >
+              <span>All</span>
+            </button>
+            {TASK_FILTERS.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                className="project-chat-filter-pill"
+                aria-pressed={sidebarFilter === id}
+                onClick={() => changeSidebarFilter(id)}
+              >
+                <span>{label}</span>
+                <span className="project-chat-filter-count">{groups[id].length}</span>
+              </button>
+            ))}
           </div>
           <div className="project-chat-search-wrap">
             <span className="project-chat-search-icon" aria-hidden="true"><IconSearch /></span>
@@ -825,9 +793,7 @@ export function ProjectSidebar({
             if (isEmpty) {
               const emptyMessage = isSearching
                 ? "No matching projects or tasks."
-                : sidebarFilter === "active"
-                  ? "No active tasks right now."
-                  : "Nothing waiting on you.";
+                : TASK_FILTERS.find(({ id }) => id === sidebarFilter)?.empty ?? "No projects or tasks.";
               return (
                 <div className="project-chat-filter-empty" role="status">
                   <p>{emptyMessage}</p>
@@ -858,7 +824,7 @@ export function ProjectSidebar({
             if (groupBy !== "project") {
               const projectChatsFoldKey = "g:project-chats";
               const projectChatsFolded = !isSearching && collapsed.has(projectChatsFoldKey);
-              const collapseUnpinnedChats = sidebarFilter === "all" && !isSearching && visibleProjectChats.length > 6;
+              const collapseUnpinnedChats = showAll && !isSearching && visibleProjectChats.length > 6;
               const directProjectChats = collapseUnpinnedChats
                 ? visibleProjectChats.filter((entry) => entry.proj.pinned)
                 : visibleProjectChats;
@@ -942,31 +908,14 @@ export function ProjectSidebar({
 
               let taskSections: ReactNode = null;
               if (groupBy === "status") {
-                const workingTasks = allVisibleActiveTasks.filter(({ row }) =>
-                  Boolean(row.merging || ((row.running || isTaskReviewing(row)) && !row.needsAttention)),
-                );
-                const mergedTasks = allVisibleActiveTasks.filter(({ row }) =>
-                  !row.merging && !row.running && !isTaskReviewing(row) && !row.needsAttention && isTaskMerged(row),
-                ).sort((a, b) => compareFinishedTasks(a.row, b.row));
-                const needsYouTasks = allVisibleActiveTasks.filter(({ row, unread }) => {
-                  if (row.merging || isTaskMerged(row)) return false;
-                  if (row.needsAttention) return true;
-                  if (row.running || isTaskReviewing(row)) return false;
-                  const kind = taskStatus(row, { unread }).kind;
-                  return Boolean(row.pr?.conflicted) || kind === "waiting" || kind === "pr" || kind === "replied";
-                });
-                const draftTasks = allVisibleActiveTasks.filter(({ row }) => Boolean(row.draft));
-                const idleTasks = allVisibleActiveTasks.filter(({ row, unread }) => {
-                  if (row.merging || row.running || isTaskReviewing(row) || row.needsAttention || isTaskMerged(row) || row.draft) return false;
-                  const kind = taskStatus(row, { unread }).kind;
-                  return kind === "idle";
-                });
-                taskSections = (
-                  <>
-                    {renderBucketSection("s:working", "Working", workingTasks)}
-                    {renderBucketSection("s:needs-you", "Needs you", needsYouTasks)}
-                    {renderBucketSection("s:drafts", "Drafts", draftTasks)}
-                    {renderBucketSection("s:idle", "Idle", idleTasks)}
+                const mergedTasks = showAll ? allVisibleActiveTasks.filter(({ row }) =>
+                  !row.merging && !row.running && !isTaskReviewing(row) && !row.needsAttention && isTaskMerged(row),
+                ).sort((a, b) => compareFinishedTasks(a.row, b.row)) : [];
+                taskSections = (
+                  <>
+                    {TASK_FILTERS.map(({ id, section, foldKey }) =>
+                      (showAll || sidebarFilter === id) && renderBucketSection(foldKey, section, groups[id].sort(compareVisible)),
+                    )}
                     {renderBucketSection(
                       "s:merged",
                       "Merged",
@@ -1063,9 +1012,9 @@ export function ProjectSidebar({
                     >
                       <IconChevron />
                       <span className="project-chat-group-name">{proj.name}</span>
-                      {folded && (mergingCount > 0 || workingCount > 0 || reviewingCount > 0 || waitingCount > 0 || projChatAttention.totalCount > 0) && (
+                      {folded && (mergingCount > 0 || workingCount > 0 || reviewingCount > 0 || waitingCount > 0 || (showAll && projChatAttention.totalCount > 0)) && (
                         <span className="project-chat-group-summary">
-                          {projChatAttention.totalCount > 0 && <ProjectChatAttentionBadges summary={projChatAttention} />}
+                          {showAll && projChatAttention.totalCount > 0 && <ProjectChatAttentionBadges summary={projChatAttention} />}
                           {mergingCount > 0 && (
                             <span data-kind="merging" title={`${mergingCount} merging`} aria-label={`${mergingCount} merging`}>
                               <IconMerge />{mergingCount}

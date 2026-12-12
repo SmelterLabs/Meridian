@@ -1391,7 +1391,7 @@ it("keeps PR controls in the right-side Pull Request rail, not above the compose
   expect(chat.requests.find((r) => r.url.endsWith("/project-chat/pr"))?.body).toEqual({ project: "project-a", session: "task-9", resolveConflicts: true });
 });
 
-it("filters the unified Project Tree in place with All / Active / Needs you pills, live counts, persistence, and empty states", async () => {
+it("filters the unified Project Tree in place with task pills, live counts, persistence, and empty states", async () => {
   const mkMain = (running = false, model = "claude:claude-opus-5-5", extra: Record<string, unknown> = {}) => ({
     id: "main", title: "Project chat", model, provider: model.split(":")[0], kind: "project-chat",
     branch: null, folder: null, running, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
@@ -1440,19 +1440,19 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   expect(chat.find(byClass("project-chat-sort-toggle"))).toBeUndefined();
   expect(chat.find(byLabel("Filter by project"))).toBeUndefined();
 
-  // Default All mode shows all 3 projects, live counts on Active (2: Alpha Project chat + Alpha active) and Needs you (2: Beta waiting + Beta PR conflict).
+  // All shows all projects. Only tasks contribute to the badges.
   expect(filterPill("All").attributes.get("aria-pressed")).toBe("true");
-  expect(filterPill("Active").textContent).toBe("Active2");
+  expect(filterPill("Active").textContent).toBe("Active1");
   expect(filterPill("Needs you").textContent).toBe("Needs you2");
   expect(projectSections()).toEqual(["Alpha", "Beta", "Gamma"]);
   expect(sidebar().textContent).toContain("Done (1)");
 
-  // Switching to Active filters in place to only Alpha (with its running Project Chat + running task) and persists.
+  // Switching to Active filters in place to only the running task in Alpha and persists.
   await chat.click(filterPill("Active"));
   expect(chat.storage.get("meridian.taskSidebarFilter")).toBe("active");
   expect(filterPill("Active").attributes.get("aria-pressed")).toBe("true");
   expect(projectSections()).toEqual(["Alpha"]);
-  expect(sidebar().textContent).toContain("Project chat");
+  expect(sidebar().textContent).not.toContain("Project chat");
   expect(sidebar().textContent).toContain("Alpha active");
   expect(sidebar().textContent).not.toContain("Done (1)");
 
@@ -1463,6 +1463,17 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   expect(sidebar().textContent).toContain("Beta waiting");
   expect(sidebar().textContent).toContain("Beta PR conflict");
   expect(sidebar().textContent).not.toContain("Alpha active");
+
+  const search = chat.find(byLabel("Filter projects or tasks"))!;
+  await chat.changeInput(search, "ALPHA");
+  expect(filterPill("Active").textContent).toBe("Active1");
+  expect(filterPill("Needs you").textContent).toBe("Needs you0");
+  expect(projectSections()).toEqual([]);
+  await chat.changeInput(search, "#143");
+  expect(filterPill("Active").textContent).toBe("Active0");
+  expect(filterPill("Needs you").textContent).toBe("Needs you1");
+  expect(projectSections()).toEqual(["Beta"]);
+  expect(sidebar().textContent).not.toContain("Beta waiting");
 
   // Empty filter state when no active tasks exist, with a "Show all" reset link.
   act(() => root?.unmount());
@@ -1477,6 +1488,74 @@ it("filters the unified Project Tree in place with All / Active / Needs you pill
   await idleChat.click(showAll);
   expect(idleChat.storage.get("meridian.taskSidebarFilter")).toBe("all");
   expect(idleChat.find(byClass("project-chat-filter-empty"))).toBeUndefined();
+});
+
+it("keeps pill counts and filtered rows identical to the Status sections across session polls", async () => {
+  const task = (id: string, extra: object = {}) => ({
+    id, title: id, kind: "task", model: "codex:gpt", provider: "codex", branch: null, folder: null,
+    running: false, commits: 0, messageCount: 0, pr: null, landed: false, createdAt: null, updatedAt: null, ...extra,
+  });
+  const review = {
+    id: "review", commitSha: "abc1234", model: "codex:gpt", status: "running",
+    verdict: null, findingCount: 0, stale: false, finishedAt: null,
+  };
+  const working = [
+    ...Array.from({ length: 4 }, (_, i) => task(`Working ${i}`, { running: true })),
+    task("Merging", { merging: true }),
+    task("First review", { latestReview: review }),
+    task("Second review", { latestReview: review }),
+  ];
+  const waiting = Array.from({ length: 5 }, (_, i) => task(`Waiting ${i}`, { commits: 1 }));
+  const merged = Array.from({ length: 4 }, (_, i) => task(`Merged ${i}`, { landed: true, done: false }));
+  const draft = task("Future change", { draft: true, draftPrompt: "Add an example" });
+  const idle = task("Quiet task");
+  const rows = [
+    task("main", { kind: "project-chat" }),
+    task("tab", { kind: "project-chat", running: true, needsAttention: true }),
+    ...working, ...waiting, ...merged, draft, idle, task("Finished", { done: true }),
+  ];
+  const chat = await mountMainWorkspace({
+    tasks: rows.slice(1),
+    initialStorage: { "meridian.taskSidebarGroupBy": "status", "meridian.taskSidebarFilter": "draft" },
+  });
+  const pills = () => chat.findAll(byClass("project-chat-filter-pill"));
+  const pill = (label: string) => pills().find((button) => button.textContent.startsWith(label))!;
+  const sections = () => chat.findAll((node) => node.nodeName === "SECTION" && node.attributes.get("class")?.includes("project-chat-section-bucket") === true);
+  const titles = () => chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent).sort();
+  expect(pill("Draft").attributes.get("aria-pressed")).toBe("true");
+  expect(titles()).toEqual([draft.title]);
+  await chat.click(pill("All"));
+  expect(pills().map((button) => button.textContent)).toEqual(["All", "Active7", "Needs you5", "Draft1", "Idle1"]);
+  expect(chat.find(byLabel("Project Chats"))).toBeDefined();
+  expect(sections().map((node) => node.find(byClass("project-chat-group-count"))?.textContent)).toEqual(["7", "5", "1", "1", "4"]);
+
+  for (const [label, group, expected] of [
+    ["Active", "Working", working], ["Needs you", "Needs you", waiting],
+    ["Draft", "Drafts", [draft]], ["Idle", "Idle", [idle]],
+  ] as const) {
+    await chat.click(pill(label));
+    expect(sections().map((node) => node.attributes.get("aria-label"))).toEqual([group]);
+    expect(titles()).toEqual(expected.map((row) => row.title).sort());
+    expect(pill(label).textContent).toBe(label + expected.length);
+  }
+  expect(chat.storage.get("meridian.taskSidebarFilter")).toBe("idle");
+
+  // A task starts, then pauses for approval while the turn is still running.
+  chat.setSessions(rows.map((row) => row === idle ? { ...row, running: true } : row));
+  await chat.tickPoll();
+  expect(titles()).toEqual([]);
+  expect(pill("Idle").textContent).toBe("Idle0");
+  expect(chat.find(byClass("project-chat-filter-empty"))?.textContent).toContain("No idle tasks.");
+  await chat.click(pill("Active"));
+  expect(pill("Active").textContent).toBe("Active8");
+  expect(titles()).toContain(idle.title);
+  chat.setSessions(rows.map((row) => row === idle ? { ...row, running: true, needsAttention: true } : row));
+  await chat.tickPoll();
+  expect(pill("Active").textContent).toBe("Active7");
+  expect(titles()).not.toContain(idle.title);
+  await chat.click(pill("Needs you"));
+  expect(pill("Needs you").textContent).toBe("Needs you6");
+  expect(titles()).toContain(idle.title);
 });
 
 it("filters projects and tasks by search query (project name, task title, branch, PR number), auto-expands collapsed projects, and clears", async () => {
@@ -2874,10 +2953,9 @@ it("applies filter pills, search, unified project pinning, and More projects tog
   expect(chat.transportCalls.some((c) => c.command === "projects_set_pinned" && (c.args as { folder?: string; pinned?: boolean }).folder === "C:/Projects/Two" && (c.args as { pinned?: boolean }).pinned === true)).toBe(true);
   expect(chat.find(byLabel("Unpin Two"))?.attributes.get("aria-pressed")).toBe("true");
 
-  // Active pill filters both Project Chats (One is running, stays in Project Chats) and Working (Active job).
+  // A working Project Chat stays exclusive to All.
   await chat.click(filterPill("Active"));
-  expect(projectChatsSection()?.textContent).toContain("One");
-  expect(projectChatsSection()?.textContent).not.toContain("Two");
+  expect(projectChatsSection()).toBeUndefined();
   const workingSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Working")!;
   const workingTitles: string[] = [];
   const collectTitles = (n: TestNode) => {
@@ -3577,6 +3655,10 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
     ],
   });
 
+  const draftPill = () => chat.find((node) => byClass("project-chat-filter-pill")(node) && node.textContent.startsWith("Draft"))!;
+  expect(draftPill().textContent).toBe("Draft2");
+  await chat.click(draftPill());
+
   // 1. Sidebar renders Draft status label and omits Done checkbox for drafts.
   const draftRowBtn = chat.find((n) => n.nodeName === "BUTTON" && n.textContent.includes("Queued follow-up"))!;
   expect(draftRowBtn).toBeDefined();
@@ -3589,6 +3671,8 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   await chat.click(deleteRowBtn);
   expect(chat.requests.some((r) => r.url.endsWith("/project-chat/session/close") && (r.body as { session?: string })?.session === "draft-2")).toBe(true);
   expect(chat.find((n) => n.attributes.get("role") === "alertdialog")).toBeUndefined();
+
+  expect(draftPill().textContent).toBe("Draft1");
 
   // 3. Selecting a draft opens DraftTaskEditor without opening a CLI stream for draft-1.
   const streamCountBefore = chat.requests.filter((r) => r.url.includes("session=draft-1")).length;
@@ -3616,6 +3700,9 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   expect(chat.find(byLabel("Draft task editor"))).toBeUndefined();
   expect(chat.requests.some((r) => r.url.includes("/project-chat/stream") && r.url.includes("session=draft-1"))).toBe(true);
 
+  expect(draftPill().textContent).toBe("Draft0");
+  expect(chat.find(byClass("project-chat-filter-empty"))?.textContent).toContain("No draft tasks.");
+
   // 5. New task composer's "Save as draft" button creates a draft task without calling /project-chat/send.
   await chat.click(chat.find(byLabel("New task"))!);
   const composerInput = chat.find(byLabel("Task prompt"))!;
@@ -3625,6 +3712,8 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   await chat.click(saveDraftBtn);
 
   const createDraftReq = chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"));
+  expect(draftPill().textContent).toBe("Draft1");
+  expect(chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent)).toEqual(["Park this for later"]);
   expect(createDraftReq?.body).toEqual({
     project: "project-a",
     title: "Park this for later",
@@ -3679,7 +3768,7 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   const activePill = chat.find((n) => n.attributes.get("class") === "project-chat-filter-pill" && n.textContent.includes("Active"))!;
   expect(activePill.textContent).toContain("1");
   const needsYouPill = chat.find((n) => n.attributes.get("class") === "project-chat-filter-pill" && n.textContent.includes("Needs you"))!;
-  expect(needsYouPill.find(byClass("project-chat-filter-count"))).toBeUndefined();
+  expect(needsYouPill.textContent).toBe("Needs you0");
 
   await chat.click(activePill);
   expect(chat.find((n) => n.attributes.get("data-status") === "reviewing" && n.textContent.includes("Audit sidebar state"))).toBeDefined();
