@@ -1597,6 +1597,15 @@ export interface TaskReviewInfo {
   readonly requests?: readonly string[] | undefined;
   /** The task author's latest assistant reply, for context on decisions, main-branch changes, or deferrals. */
   readonly latestAssistantReply?: string | undefined;
+  /** Only the most recent user message can be stamped as a new handoff. */
+  readonly reviewHandoffId?: string | undefined;
+  /** Final non-empty reply per handoff, even after another turn or a restart. */
+  readonly reviewReplies?: ReadonlyMap<string, string>;
+}
+
+function replyToHandoff(task: TaskReviewInfo, run: TaskReviewRun | undefined | null): string | undefined {
+  if (task.running || !run?.sentBackAt || !run.sentBackMessageId) return;
+  return task.reviewReplies?.get(run.sentBackMessageId)?.slice(0, MAX_LATEST_ASSISTANT_REPLY_CHARS);
 }
 
 export interface TaskReviewRunnerDeps {
@@ -1662,6 +1671,8 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
     if (typeof run.id !== "string" || typeof run.commitSha !== "string" || typeof run.model !== "string") continue;
     const normalized: TaskReviewRun = {
       ...run,
+      summary: typeof run.summary === "string" ? run.summary : "",
+      ...(!Array.isArray(run.findings) ? { verdict: null, error: "Review findings unavailable." } : {}),
       findings: Array.isArray(run.findings) ? run.findings : [],
       screenshots: Array.isArray(run.screenshots) ? run.screenshots : [],
       messages: Array.isArray(run.messages) ? run.messages : [],
@@ -1689,6 +1700,7 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
 }
 
 interface CachedReviewSummary {
+  readonly revision?: number;
   readonly id: string;
   readonly commitSha: string;
   readonly verifiedHeadSha?: string | undefined;
@@ -1725,6 +1737,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
   }) ? stored : null;
   return {
     id: latest.id,
+    ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
     commitSha: latest.commitSha,
     ...(latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
     ...(latest.diffHash ? { diffHash: latest.diffHash } : {}),
@@ -2256,6 +2269,7 @@ export class TaskReviewRunner {
     }
     return {
       id: latest.id,
+      ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
       commitSha: latest.commitSha,
       model: latest.model,
       status: latest.status,
@@ -2265,7 +2279,7 @@ export class TaskReviewRunner {
       blockerCount: latest.blockerCount,
       warningCount: latest.warningCount,
       nitCount: latest.nitCount,
-      ...(latest.recommendation ? { recommendation: latest.recommendation } : {}),
+      ...(!stale && !latest.sentBackAt && latest.recommendation ? { recommendation: latest.recommendation } : {}),
       round: latest.round,
       stale,
       ...(syncedWithBase ? { syncedWithBase: true } : {}),
@@ -2287,8 +2301,14 @@ export class TaskReviewRunner {
       throw new ProjectChatError(409, "Cannot mark a running review as sent back.");
     }
     const gitState = await this.readGitState(task);
+    const current = this.historyFor(key).find((run) => run.id === target.id);
+    if (!current || current.status === "running" || current.revision !== target.revision) {
+      throw new ProjectChatError(409, "Review changed during send-back.");
+    }
     const updated: TaskReviewRun = {
-      ...target,
+      ...current,
+      revision: (current.revision ?? 0) + 1,
+      ...(task.reviewHandoffId ? { sentBackMessageId: task.reviewHandoffId } : {}),
       sentBackAt: new Date().toISOString(),
       sentBackCommit: gitState.headSha ?? target.commitSha,
     };
@@ -2409,6 +2429,8 @@ export class TaskReviewRunner {
     return {
       latest,
       history,
+      ...(this.readFailureCache.has(key) ? { historyUnavailable: true } : {}),
+      ...(latest?.sentBackMessageId ? { repliedAfterSendBack: Boolean(replyToHandoff(task, latest)) } : {}),
       suggestedModel,
       authorModel,
       headSha: gitState.headSha,
@@ -2538,8 +2560,11 @@ export class TaskReviewRunner {
         previousReview && previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
           ? previousReview
           : undefined;
+      const coderReply = replyToHandoff(latestTask, previousReview);
       const run: TaskReviewRun = {
         id: randomUUID(),
+        revision: 1,
+        ...(coderReply ? { coderReply } : {}),
         round: previousMaxRound + 1,
         commitSha: gitState.headSha,
         ...(diffHash ? { diffHash } : {}),
@@ -2721,6 +2746,7 @@ export class TaskReviewRunner {
     };
     const run: TaskReviewRun = {
       ...existing,
+      revision: (existing.revision ?? 0) + 1,
       followUpRunning: true,
       error: null,
       messages: [...existing.messages, userMessage].slice(-MAX_MESSAGES),
@@ -3078,6 +3104,7 @@ export class TaskReviewRunner {
         );
       }
       run.status = finalStatus;
+      run.revision = (run.revision ?? 0) + 1;
       run.finishedAt = new Date().toISOString();
       this.active.delete(key);
       this.persistRun(key, run);
@@ -3248,6 +3275,7 @@ export class TaskReviewRunner {
         })));
       }
       delete run.followUpRunning;
+      run.revision = (run.revision ?? 0) + 1;
       this.active.delete(key);
       this.persistRun(key, run);
       this.publish(key, { type: "status", reviewId: run.id, status: run.status, run });

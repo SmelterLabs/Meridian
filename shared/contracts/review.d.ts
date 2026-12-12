@@ -48,6 +48,12 @@ export interface TaskReviewScreenshot {
 
 export interface TaskReviewRun {
   id: string;
+  /** Increases on follow-ups and send-back so delayed responses cannot revert the same round. */
+  revision?: number;
+  /** User message that actually handed this round back to the task. */
+  sentBackMessageId?: string;
+  /** Bounded reply to the preceding handoff, captured when this review started. */
+  coderReply?: string;
   /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap). */
   round?: number;
   commitSha: string;
@@ -103,6 +109,7 @@ export interface TaskReviewRun {
 
 /** Compact advisory summary embedded in `ProjectChatSessionSummary.latestReview`. */
 export interface TaskReviewSummary {
+  revision?: number;
   id: string;
   commitSha: string;
   model: string;
@@ -131,6 +138,10 @@ export interface TaskReviewSummary {
 
 /** Returned by `GET /project-chat/review?project=KEY&session=ID`. */
 export interface TaskReviewSnapshot {
+  /** A failed history read cannot establish that the task has never been reviewed. */
+  historyUnavailable?: boolean;
+  /** Whether a completed coder reply matches the latest round's sent message. */
+  repliedAfterSendBack?: boolean;
   latest: TaskReviewRun | null;
   history: TaskReviewRun[];
   suggestedModel: string | null;

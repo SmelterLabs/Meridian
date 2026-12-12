@@ -156,18 +156,10 @@
   gap: 5px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--panel-border));
-  border-left: 3px solid var(--warn);
   border-radius: 10px;
   background: var(--warn-soft);
   color: var(--warn-text);
   min-width: 0;
-}
-
-.task-review-deadlock-title {
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.3;
-  color: var(--warn-text);
 }
 
 .task-review-deadlock-body {
@@ -176,17 +168,6 @@
   line-height: 1.4;
   color: var(--text);
   overflow-wrap: anywhere;
-}
-
-.task-review-deadlock-points {
-  margin: 2px 0 0;
-  padding-left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--warn-text);
 }
 
 .task-review-controls {

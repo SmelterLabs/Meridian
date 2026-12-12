@@ -276,7 +276,7 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
         verdict: "changes_requested", blockerCount: 1, repeatedFindings: true,
         recommendation: { action: "send_findings", reason: "The empty case crashes." },
       }),
-    })).toMatchObject({ action: "send_findings", source: "rule" });
+    })).toMatchObject({ action: "decide", source: "rule" });
   });
 
   it("omits a suggestion when a review block has none", () => {

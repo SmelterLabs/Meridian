@@ -15,6 +15,8 @@ import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectChat as BaseProjectChat, projectChatBriefing, type ProjectChatDeps } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import { TaskReviewRunner } from "./project-chat/review.js";
+import { ReviewSettingsStore } from "./review-settings.js";
 import { ARCHIVE_TRIM_SUFFIX, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
@@ -3613,7 +3615,7 @@ it("compacts oversized tool-call outputs when a task lands while keeping user/as
   }
 }, 60_000);
 
-it("getTaskForReview picks the latest non-empty assistant reply and skips blank assistant or later user messages", async () => {
+it("keeps the reply to a sent review separate from a later chat exchange on the same commit", async () => {
   const data = join(root, "review-context-store");
   const transcriptsDir = join(data, TRANSCRIPTS_DIR_NAME);
   await mkdir(transcriptsDir, { recursive: true });
@@ -3632,8 +3634,8 @@ it("getTaskForReview picks the latest non-empty assistant reply and skips blank 
         folder: join(root, "task-copy"),
         branch: "task/review-ctx",
         base: "main",
-        messageCount: 6,
-        lastAssistantMessageId: "m5",
+        messageCount: 8,
+        lastAssistantMessageId: "m7",
       },
     }),
     "utf8",
@@ -3647,16 +3649,37 @@ it("getTaskForReview picks the latest non-empty assistant reply and skips blank 
       { id: "m4", role: "assistant", text: "Main intentionally removed X; waiting on user decision." },
       { id: "m5", role: "assistant", text: "   \n  " },
       { id: "m6", role: "user", text: "Any update?" },
+      { id: "m7", role: "assistant", text: "No other news." },
+      { id: "m8", role: "assistant", text: "  " },
     ]),
     "utf8",
   );
 
+  await writeFile(join(data, "task-reviews.json"), JSON.stringify({
+    [key]: [{
+      id: "round-1", model: "codex:test", commitSha: "abc1234", status: "completed",
+      verdict: "changes_requested", summary: "Fix X", findings: [],
+      sentBackAt: "2026-12-08T10:10:00Z", sentBackMessageId: "m3",
+    }],
+  }));
   const chat = new ProjectChat(data);
+  const runner = new TaskReviewRunner(data, new ReviewSettingsStore(data), {
+    getTask: (project, session) => chat.getTaskForReview(project, session),
+    getAvailableModels: async () => [],
+    resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+    git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? "abc1234" : "", stderr: "" }),
+  });
   try {
     const info = chat.getTaskForReview("alpha", "t-review-ctx");
-    expect(info?.latestAssistantReply).toBe("Main intentionally removed X; waiting on user decision.");
+    expect(info?.latestAssistantReply).toBe("No other news.");
     expect(info?.requests).toEqual(["Implement auth fix.", "Any update?"]);
+    expect(info?.reviewHandoffId).toBeUndefined();
+    expect(info?.reviewReplies.get("m3")).toBe("Main intentionally removed X; waiting on user decision.");
+    const snapshot = await runner.snapshot("alpha", "t-review-ctx");
+    expect(snapshot.stale).toBe(false);
+    expect(snapshot.repliedAfterSendBack).toBe(true);
   } finally {
+    await runner.dispose();
     await chat.dispose();
   }
 });

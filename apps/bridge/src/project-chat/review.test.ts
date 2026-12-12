@@ -1010,13 +1010,14 @@ describe("TaskReviewRunner lifecycle", () => {
       const events = await open(chat);
       const before = await row();
       expect(before.latestReview?.verdict).toBe("changes_requested");
+      let revision = before.latestReview?.revision ?? 0;
       for (mode of ["approve", "fail", "wait"]) {
         const question = { reviewId: review.id, text: "Explain " + mode };
         await runner.reply(project.key, project.session, question);
         expect(runner.activeRuns).toBe(1);
         expect(await row()).toMatchObject({
           running: false, lastTurnAt: timestamp, updatedAt: before.updatedAt,
-          latestReview: { ...before.latestReview, followUpRunning: true },
+          latestReview: { ...before.latestReview, revision: ++revision, followUpRunning: true },
         });
         const pending = events.at(-1);
         expect(pending).toMatchObject({ type: "message", message: { status: "reviewer-pending" } });
@@ -1032,7 +1033,7 @@ describe("TaskReviewRunner lifecycle", () => {
           status: mode === "approve" ? "reviewer-answer" : "reviewer-error",
           text: expect.stringContaining(mode === "approve" ? "Reviewed the diff." : mode === "fail" ? "Synthetic review failure" : "canceled"),
         } });
-        expect((await row()).latestReview).toEqual(before.latestReview);
+        expect((await row()).latestReview).toEqual({ ...before.latestReview, revision: ++revision });
         expect((await runner.snapshot(project.key, project.session)).history).toHaveLength(1);
       }
       expect(events.some((event) => event.type === "turn")).toBe(false);
@@ -3060,9 +3061,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     let currentHead = "aaa111122223333";
     let taskRunning = false;
+    let reviewHandoffId: string | undefined;
+    const reviewReplies = new Map<string, string>();
     const taskInfo = (): TaskReviewInfo => ({
       root: taskDir,
       folder: taskDir,
+      reviewHandoffId,
+      reviewReplies,
       branch: "task/fix-sendback",
       base: "main",
       title: "Fix send-back persistence",
@@ -3113,8 +3118,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
 
     // 2. Mark sent back
+    reviewHandoffId = "handoff";
     const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
     expect(sent.sentBackAt).toBeTruthy();
+    expect(sent.sentBackMessageId).toBe("handoff");
+    expect(sent.revision).toBeGreaterThan(afterR1.latest!.revision!);
     expect(sent.sentBackCommit).toBe("aaa111122223333");
 
     // 3. Simulate task running fix + conflict-resolution turns and advancing HEAD
@@ -3133,10 +3141,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskInfo() : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
       git,
     });
 
+    reviewHandoffId = undefined;
+    reviewReplies.set("another-turn", "Unrelated reply");
+    expect((await runner2.snapshot("proj", "sess-1")).repliedAfterSendBack).toBe(false);
+    const answer = "The empty case now returns an error.";
+    reviewReplies.set("handoff", answer);
     const afterRestart = await runner2.snapshot("proj", "sess-1");
+    expect(afterRestart.repliedAfterSendBack).toBe(true);
     expect(afterRestart.latest?.id).toBe(started.reviewId);
     expect(afterRestart.history).toHaveLength(1);
     expect(afterRestart.latest?.sentBackAt).toBe(sent.sentBackAt);
@@ -3152,6 +3167,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       sentBackCommit: "aaa111122223333",
     });
 
+    await runner2.start("proj", "sess-1");
+    expect((await runner2.snapshot("proj", "sess-1")).latest?.coderReply).toBe(answer);
     await runner2.dispose();
   });
 

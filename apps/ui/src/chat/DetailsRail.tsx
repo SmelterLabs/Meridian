@@ -21,7 +21,7 @@ import {
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
 import { RecommendationLine, recommendationSection, recommendForTask } from "./reviewRecommendation";
-import { TaskReviewPanel, describeReviewStatus } from "./TaskReviewPanel";
+import { TaskReviewPanel, describeReviewStatus, olderReview, type LiveReview } from "./TaskReviewPanel";
 import {
   DETAILS_CHAT_MIN_WIDTH, DETAILS_DEFAULT_WIDTH, DETAILS_EXPANDED_WIDTH, DETAILS_MAX_WIDTH,
   DETAILS_MIN_WIDTH, DETAILS_POLL_MS, DETAILS_RESIZE_STEP, DETAILS_WIDTH_KEY,
@@ -99,19 +99,19 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null) => void) | undefined;
   onClose: () => void;
 }) {
-  const [liveReviewBySession, setLiveReviewBySession] = useState<Record<string, TaskReviewSummary | null>>({});
-  const [reviewerAvailableBySession, setReviewerAvailableBySession] = useState<Record<string, boolean>>({});
+  const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
   const [sectionCollapsed, setSectionCollapsed] = useState<Record<string, boolean>>(
     () => readRightPanelSectionsState().collapsed,
   );
   const [focusRequest, setFocusRequest] = useState<RightRailFocusRequest | null>(null);
   const { confirm: confirmPr, dialog: prConfirmDialog } = useConfirmDialog();
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
-  const [status, setStatus] = useState<ProjectChatStatus | null>(null);
+  const [statusRead, setStatusRead] = useState<{ key: string; data: ProjectChatStatus } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [pollTick, setPollTick] = useState(0);
+  const [polling, setPolling] = useState(false);
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
   const [actingBySession, setActingBySession] = useState<Record<string, ActivePrAction>>({});
   const [actionErrorBySession, setActionErrorBySession] = useState<Record<string, string>>({});
@@ -193,21 +193,23 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const sessionKey = `${project.key}\u0000${sessionId}`;
   const projectPrefix = `${project.key}\u0000`;
   const isWorktreeTask = Boolean(task);
-  const taskStatusData = status?.task?.id === sessionId ? status.task : null;
+  const currentLive = live?.sessionKey === sessionKey ? live : null;
+  const round = currentLive?.summary;
+  const statusKey = JSON.stringify([
+    sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, tick,
+    round?.id, round?.status, round?.revision, round?.finishedAt,
+  ]);
+  const status = statusRead?.data.project.key === project.key && statusRead.data.task?.id === (task ? sessionId : undefined)
+    ? statusRead.data : null;
+  const statusCurrent = statusRead?.key === statusKey;
+  const taskStatusData = status?.task;
   // The status read asks GitHub about the open PR, so its view of conflicts is the newer one.
-  const pr = taskStatusData?.pr ?? task?.pr ?? null;
+  const pr = statusCurrent ? (taskStatusData?.pr ?? task?.pr ?? null) : (task?.pr ?? taskStatusData?.pr ?? null);
   const isMerged = isTaskMerged(task) || Boolean(taskStatusData?.landed) || pr?.state === "merged";
   const hasUncommitted = Boolean(taskStatusData && taskStatusData.uncommitted.length > 0);
-  const effectiveReviewSummary = sessionKey in liveReviewBySession
-    ? liveReviewBySession[sessionKey]
-    : (task?.latestReview ?? null);
-  const lastTurn = task?.lastTurnAt ?? task?.updatedAt;
-  const repliedAfterSendBack = Boolean(
-    effectiveReviewSummary?.sentBackAt &&
-    !task?.running &&
-    lastTurn &&
-    Date.parse(lastTurn) > Date.parse(effectiveReviewSummary.sentBackAt) + 1000,
-  );
+  const effectiveReviewSummary = task?.latestReview && (!round || olderReview(round, task.latestReview))
+    ? task.latestReview : round ?? null;
+  const repliedAfterSendBack = Boolean(currentLive?.repliedAfterSendBack);
   const reviewStatus = isWorktreeTask
     ? describeReviewStatus(effectiveReviewSummary, {
       taskRunning: Boolean(task?.running),
@@ -217,45 +219,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     })
     : null;
 
-  const handleReviewSummaryChange = useCallback((summary: TaskReviewSummary | null) => {
-    setLiveReviewBySession((prev) => {
-      const current = prev[sessionKey];
-      if (
-        current?.id === summary?.id &&
-        current?.status === summary?.status &&
-        current?.followUpRunning === summary?.followUpRunning &&
-        current?.verdict === summary?.verdict &&
-        current?.findingCount === summary?.findingCount &&
-        current?.blockerCount === summary?.blockerCount &&
-        current?.warningCount === summary?.warningCount &&
-        current?.nitCount === summary?.nitCount &&
-        current?.recommendation?.action === summary?.recommendation?.action &&
-        current?.recommendation?.reason === summary?.recommendation?.reason &&
-        current?.repeatedFindings === summary?.repeatedFindings &&
-        current?.round === summary?.round &&
-        current?.stale === summary?.stale &&
-        current?.sentBackAt === summary?.sentBackAt &&
-        current?.sentBackCommit === summary?.sentBackCommit
-      ) {
-        return prev;
-      }
-      return { ...prev, [sessionKey]: summary };
-    });
-    onReviewSummaryChange?.(project.key, sessionId, summary);
-  }, [onReviewSummaryChange, project.key, sessionId, sessionKey]);
-
-  const handleReviewSummaryRelease = useCallback(() => {
-    setLiveReviewBySession((prev) => {
-      if (!(sessionKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[sessionKey];
-      return next;
-    });
+  const handleLiveChange = useCallback((value: LiveReview | null) => {
+    setLive((prev) => value ? { ...value, sessionKey } : prev?.sessionKey === sessionKey ? null : prev);
   }, [sessionKey]);
-
-  const handleReviewerAvailableChange = useCallback((available: boolean) => {
-    setReviewerAvailableBySession((prev) => (prev[sessionKey] === available ? prev : { ...prev, [sessionKey]: available }));
-  }, [sessionKey]);
+  useEffect(() => {
+    if (currentLive?.summary && !currentLive.evidence.needsVerification) {
+      onReviewSummaryChange?.(project.key, sessionId, currentLive.summary);
+    }
+  }, [currentLive, onReviewSummaryChange, project.key, sessionId]);
 
   const focusReviewSection = useCallback(() => {
     setFocusRequest((prev) => ({ id: "review", nonce: (prev?.nonce ?? 0) + 1 }));
@@ -282,11 +253,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const prBase = pr?.base || status?.project.branch || "main";
   const progress = task ? taskProgress({ commits: task.commits, pr, landed: task.landed }) : null;
   const canAct = Boolean(task && !task.running && !task.merging && !isMerged) && currentActing === null;
-  const reviewerAvailable = sessionKey in reviewerAvailableBySession
-    ? reviewerAvailableBySession[sessionKey]
-    : models.length > 0;
   // Advice only: which of this task's buttons to press next. It changes no button's behaviour.
-  const recommendation = task
+  const recommendation = task && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
       taskRunning: task.running,
@@ -294,13 +262,17 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       merged: isMerged,
       pr,
       hasLocalConflicts: conflictingFiles.length > 0,
-      reviewerAvailable,
+      reviewerAvailable: currentLive.reviewerAvailable,
+      sendAvailable: Boolean(onInsertComposerText),
+      queued: anotherMerging,
+      workUnknown: taskStatusData.headSha === null || Boolean(task.latestReview && !currentLive.summary),
+      evidence: currentLive.evidence,
       resolvingConflicts: Boolean(resolving),
       baseBranch: prBase,
       behindCount,
       hasUncommitted,
       repliedAfterSendBack,
-      review: effectiveReviewSummary,
+      review: currentLive.summary,
     })
     : null;
   const recommendsMerge = recommendation?.action === "ship_merge" && !recommendation.blocked;
@@ -313,11 +285,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const reviewCollapsed = Boolean(sectionCollapsed.review);
   const prActionsVisible = Boolean(status?.task && progress?.action && progress.action !== "view");
   const showRecommendationInPr = Boolean(recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
-  const showRecommendationInReview = Boolean(recommendation && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
+  const showRecommendationInReview = Boolean(recommendation && recommendation.action !== "decide" && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
   const showRecommendationAtRailTop = Boolean(recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
-    if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning)) {
+    if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
+      ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
         title: "Review is still running",
         detail: "A review is currently in progress for this task. Continuing now will merge before the reviewer finishes. Do you want to continue?",
@@ -368,12 +341,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     return idle;
   };
 
-  const shouldPollStatus = Boolean(task?.running || resolving?.active);
+  // Schedule the next status poll only after the last read settles, even after repeated failures.
+  const pollDelay = task?.running || resolving?.active ? DETAILS_POLL_MS : 15_000;
   useEffect(() => {
-    if (!shouldPollStatus) return;
-    const timer = setInterval(() => setPollTick((n) => n + 1), DETAILS_POLL_MS);
-    return () => clearInterval(timer);
-  }, [shouldPollStatus]);
+    if (!isWorktreeTask || isMerged || polling) return;
+    const timer = setTimeout(() => setPollTick((n) => n + 1), pollDelay);
+    return () => clearTimeout(timer);
+  }, [sessionKey, isWorktreeTask, isMerged, polling, statusRead, pollDelay]);
 
   // Back on the page: commits, the pull request and the branch state may all have moved while a phone had the
   // app in the background, whether or not a turn is running now. A quiet refresh, like a poll.
@@ -388,22 +362,27 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       setLoading(true);
       setError(null);
     }
+    setPolling(true);
     void fetchChatStatus(project.key, sessionId, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
-          setStatus(data);
+          setStatusRead({ key: statusKey, data });
           setLoading(false);
           setError(null);
         }
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) {
-          if (isManual) setError(failure instanceof Error ? failure.message : "Couldn’t load details.");
+          setStatusRead(null);
+          setError(failure instanceof Error ? failure.message : "Couldn’t load details.");
           setLoading(false);
         }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPolling(false);
       });
     return () => controller.abort();
-  }, [project.key, sessionId, signalKey, tick, pollTick]);
+  }, [project.key, sessionId, statusKey, pollTick]);
 
   const sections: RightRailSectionConfig[] = [];
 
@@ -761,9 +740,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           availableModels={models}
           onSendFindings={onInsertComposerText}
           deferSendBackUntilSent={Boolean(onInsertComposerText)}
-          onSummaryChange={handleReviewSummaryChange}
-          onSummaryRelease={handleReviewSummaryRelease}
-          onReviewerAvailableChange={handleReviewerAvailableChange}
+          onLiveChange={handleLiveChange}
+          statusHead={status?.task?.headSha}
+          refreshTick={tick}
+          retryTick={pollTick}
         />
       ),
     });
@@ -928,6 +908,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         {showRecommendationAtRailTop && (
           <RecommendationLine
             recommendation={recommendation}
+            evidence={currentLive?.evidence}
             className="project-chat-recommendation-rail-top"
           />
         )}
