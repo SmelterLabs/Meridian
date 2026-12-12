@@ -72,7 +72,7 @@ automatic fallback is not implemented, and the UI shows it as unavailable.
 
 - *Terminal tiles.* The UI resolves the account (`resolveAccountId` in
   [accountChoice.ts](../apps/ui/src/mc/accountChoice.ts)): the explicit pick, then the policy primary
-  (only when `enabled` is on, `policyPrimaryFor` in [`shared/seat-launch.js`](../shared/seat-launch.js)), then
+  (only when `enabled` is on, `policyPrimaryFor` in [`launchRoster.ts`](../apps/ui/src/mc/launchRoster.ts)), then
   the provider default, then the first account. The Bridge then turns `account_id` (or a profile's
   `accountRef`) into `CLAUDE_CONFIG_DIR` or `CODEX_HOME` on `POST /pty/start`
   ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)). An unknown, unbound or wrong-provider account refuses

@@ -3,7 +3,7 @@ packages:
   - 'shared'
 allowBuilds:
   esbuild: true
-# Seats install their own node_modules from the pnpm store; never auto-install from a seat.
+# Worktrees install their own node_modules from the pnpm store; never auto-install from a worktree.
 verifyDepsBeforeRun: false
 workspaceConcurrency: 1
 # pnpm 11 ignores package.json "pnpm.overrides". These pins are the same setting.

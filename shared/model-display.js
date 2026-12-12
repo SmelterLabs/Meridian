@@ -2,7 +2,7 @@
 /**
  * The one human-readable model display formatter, imported by both the cockpit
  * (apps/ui) and the Bridge (apps/bridge). Plain JavaScript (ES module) with a
- * hand-written `model-display.d.ts` beside it, matching `shared/seat-launch.js`
+ * hand-written `model-display.d.ts` beside it,
  * so tsc and Vite both import it with no build step.
  *
  * Canonical `<provider>:<modelId>` values stay untouched for API calls, storage
