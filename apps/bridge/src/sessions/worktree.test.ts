@@ -551,6 +551,83 @@ it("exempts only disposable cache directories when allowDisposableCaches is set 
   expect(existsSync(task)).toBe(false);
 });
 
+it("checks ignored leaves again at removal and keeps custom configuration, links and deliverables", async () => {
+  writeFileSync(join(root, ".git", "info", "exclude"), ".impeccable/\noutput/\nout/\n.local/\n.venv/\n.e2e/\n*.log\n");
+  const task = join(root, "copy");
+  git(["worktree", "add", "-q", "-b", "task/leaf", task, "HEAD"]);
+  const hook = '{"version":1,"sessions":{}}';
+  for (const dir of [".impeccable", "output/app/.impeccable", ".local", "out", ".venv", "web/.e2e"]) {
+    mkdirSync(join(task, dir), { recursive: true });
+  }
+  const config = ".impeccable/config.json";
+  const cache = "output/app/.impeccable/hook.cache.json";
+  writeFileSync(join(task, config), '{"hook":{"quiet":true}}');
+  writeFileSync(join(task, cache), hook);
+  const seeded = recordSeeded(task, [config]);
+  const check = () => checkSessionClose(task, seeded, [], runGit, { allowDisposableCaches: true });
+  expect(await check()).toEqual({ dirty: [], extraIgnored: [] });
+  expect((await checkSessionClose(task, seeded, [])).extraIgnored.map((e) => e.path)).toContain("output");
+
+  // Files arriving after the initial check must block git itself, even with ignored parents.
+  writeFileSync(join(task, config), '{"hook":{"quiet":false}}');
+  writeFileSync(join(task, "output", "report.png"), "deliverable");
+  let result = await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true, seeded });
+  expect(result.removed).toBe(false);
+  expect(result.reason).toContain(config);
+  expect(result.reason).toContain("output/report.png");
+  expect(readFileSync(join(task, cache), "utf8")).toBe(hook);
+  expect(readFileSync(join(task, config), "utf8")).toContain("false");
+  for (const rel of ["out/result.txt", ".local/state.db", ".venv/notes", "web/.e2e/login.json", "output/gate.log"]) {
+    writeFileSync(join(task, rel), "important");
+  }
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "hook.cache.json"), hook);
+  const link = join(task, "output", ".impeccable");
+  symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+  result = await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true, seeded });
+  expect(result.removed).toBe(false);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(readFileSync(join(outside, "hook.cache.json"), "utf8")).toBe(hook);
+  for (const rel of ["out/result.txt", ".local/state.db", ".venv/notes", "web/.e2e/login.json", "output/gate.log", "output/report.png"]) {
+    expect(existsSync(join(task, rel))).toBe(true);
+    unlinkSync(join(task, rel));
+  }
+  expect((await check()).extraIgnored.map((e) => e.path)).toContain("output/.impeccable");
+  unlinkSync(link);
+  writeFileSync(join(task, config), '{"hook":{"quiet":true}}');
+  for (const invalid of ["not json", '{"version":1,"sessions":{},"notes":"keep"}', '{"version":2,"sessions":{}}']) {
+    writeFileSync(join(task, cache), invalid);
+    expect((await check()).extraIgnored.map((e) => e.path)).toEqual([cache]);
+  }
+  writeFileSync(join(task, cache), hook);
+  mkdirSync(join(task, "node_modules"));
+  writeFileSync(join(task, "node_modules", "work.txt"), "keep");
+  expect((await checkSessionClose(task, seeded, ["node_modules"], runGit, { allowDisposableCaches: true }))
+    .extraIgnored.map((e) => e.path)).toEqual(["node_modules"]);
+});
+
+it("recognizes only stock pytest and Ruff cache files inside collapsed ignored folders", async () => {
+  writeFileSync(join(root, ".git", "info", "exclude"), "output/\n");
+  const task = join(root, "copy");
+  git(["worktree", "add", "-q", "-b", "task/python", task, "HEAD"]);
+  const python = join(task, "output", ".pytest_cache");
+  const lint = join(task, "output", ".ruff_cache");
+  mkdirSync(join(python, "v", "cache"), { recursive: true });
+  mkdirSync(join(lint, "0.16.0"), { recursive: true });
+  writeFileSync(join(python, ".gitignore"), "# Created by pytest automatically.\r\n*\r\n");
+  writeFileSync(join(python, "v", "cache", "nodeids"), '["test_sample.py::test_sample"]');
+  writeFileSync(join(lint, ".gitignore"), "# Automatically created by ruff.\n*\n");
+  writeFileSync(join(lint, "0.16.0", "123456789"), task + "\0\0\0\0binary");
+  writeFileSync(join(python, "README.md"), "keep my notes");
+  const check = () => checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true });
+  expect((await check()).extraIgnored.map((e) => e.path)).toEqual(["output/.pytest_cache/README.md"]);
+  unlinkSync(join(python, "README.md"));
+  expect(await check()).toEqual({ dirty: [], extraIgnored: [] });
+  expect((await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true })).removed).toBe(true);
+  expect(existsSync(task)).toBe(false);
+});
+
 it("detects behind count and exact conflicting files read-only via merge-tree and active porcelain status", async () => {
   expect(parseUnmergedPaths([
     " M clean-mod.ts",

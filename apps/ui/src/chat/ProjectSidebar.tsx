@@ -7,7 +7,7 @@ import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
 import {
-  MAIN_SESSION, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
+  MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
   renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -794,8 +794,8 @@ export function ProjectSidebar({
                             className="project-chat-conflict-badge"
                             data-testid="sidebar-cleanup-error-badge"
                             role="img"
-                            aria-label={`Worktree cleanup failed: ${row.cleanupError}`}
-                            title={`Worktree cleanup failed: ${row.cleanupError}`}
+                            aria-label={cleanupNotice(row.cleanupError)}
+                            title={cleanupNotice(row.cleanupError)}
                           >!</span>
                         )}
                       </span>

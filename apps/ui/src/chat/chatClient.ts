@@ -514,6 +514,13 @@ export function isTaskMerged(
   return Boolean(row?.landed || row?.pr?.state === "merged");
 }
 
+/** Keep intentional retention distinct from operational failures, including older Bridge warnings. */
+export function cleanupNotice(error: string): string {
+  if (error.startsWith("Files retained for review.")) return "Merged. " + error;
+  if (error === "its copy holds ignored files that are not in git") return "Merged. Files retained for review. Cleanup retries automatically.";
+  return "Worktree cleanup failed: " + error;
+}
+
 /** A task has an automated PR/commit review actively running. */
 export function isTaskReviewing(row: Pick<ChatSessionSummary, "latestReview">): boolean {
   return row.latestReview?.status === "running";

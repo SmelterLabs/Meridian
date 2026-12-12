@@ -10,7 +10,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
+  cleanupNotice, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
@@ -643,11 +643,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   <div className="project-chat-pr-conflict-head">
                     <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
                     <div className="project-chat-pr-conflict-summary">
-                      <span>Worktree cleanup failed: {cleanupError}</span>
+                      <span>{cleanupNotice(cleanupError)}</span>
                       <span className="project-chat-pr-behind">
                         {status.task.landed
-                          ? `Leftover files were kept in ${status.task.folder ?? "the task folder"}. Remove them manually if no longer needed.`
-                          : "Cleanup retries automatically every 30 minutes, or close the task to remove its copy now."}
+                          ? `Leftover files were kept in ${status.task.folder ?? "the task folder"}. Save anything you need before removing leftovers.`
+                          : "Cleanup retries automatically every 30 minutes. You can keep this conversation open."}
                       </span>
                     </div>
                   </div>

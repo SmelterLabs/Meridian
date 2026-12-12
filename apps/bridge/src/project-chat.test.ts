@@ -3106,7 +3106,7 @@ it("always pulls main and invokes onLanded when a PR merges, and auto-cleans dis
     expect(landings).toEqual([{ folder: alpha, beforeSha: beforeEnv, afterSha: afterEnv }]);
     expect(await row(withEnv.id)).toMatchObject({ pr: { number: 1, state: "merged" }, landed: false });
     expect(await last(withEnv.id)).toBe(
-      "Pull request #1 was merged. The project folder was updated. The task copy could not be removed automatically (its copy holds ignored files that are not in git). Close the task to remove it.",
+      "Pull request #1 was merged. The project folder was updated. Files retained for review. Move anything you need outside the task folder and remove only confirmed leftovers. Cleanup retries automatically. Paths: .env.local",
     );
     // Even though landed is false, the merged task is read-only: streaming starts no CLI and mutations return 409.
     const spawnsBeforePassive = spawns;
