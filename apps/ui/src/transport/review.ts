@@ -2,6 +2,8 @@ import type {
   ReviewSettings,
   TaskReviewBrowserMode,
   TaskReviewCancelRequest,
+  TaskReviewLaneRequest,
+  TaskReviewLaneResponse,
   TaskReviewPostPrRequest,
   TaskReviewPostPrResponse,
   TaskReviewReplyRequest,
@@ -183,4 +185,24 @@ export async function markTaskReviewSentBack(
     bridgeOpts(options),
   );
   return (await res.json()) as TaskReviewSendBackResponse;
+}
+
+export async function setTaskReviewLane(
+  input: TaskReviewLaneRequest,
+  options: ReviewClientOptions = {},
+): Promise<TaskReviewLaneResponse> {
+  const res = await requestBridge(
+    reviewUrl("/project-chat/review/lane"),
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-Meridian-Client": "cockpit",
+      },
+      body: JSON.stringify(input),
+      ...(options.signal ? { signal: options.signal } : {}),
+    },
+    bridgeOpts(options),
+  );
+  return (await res.json()) as TaskReviewLaneResponse;
 }

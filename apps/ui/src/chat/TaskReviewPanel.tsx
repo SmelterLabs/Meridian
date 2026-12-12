@@ -4,12 +4,13 @@ import type {
   TaskReviewBrowserMode,
   TaskReviewEffort,
   TaskReviewFinding,
+  TaskReviewLane,
   TaskReviewRun,
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
   TaskReviewSummary,
 } from "../../../../shared/contracts/review";
-import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import { DEFAULT_MAX_REVIEW_ROUNDS, reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
 export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
@@ -24,6 +25,7 @@ import {
   postTaskReviewToPr,
   replyTaskReview,
   resolveUiVerifyMode,
+  setTaskReviewLane,
   startTaskReview,
   taskReviewStreamUrl,
 } from "../transport/review";
@@ -35,7 +37,13 @@ import {
   subscribeReducedMotion,
   type ShownImage,
 } from "./chatShared";
-import { RecommendationLine, recommendForTask, type ReviewEvidence, type ShownRecommendation } from "./reviewRecommendation";
+import {
+  RecommendationLine,
+  recommendForTask,
+  type DecisionCardActions,
+  type ReviewEvidence,
+  type ShownRecommendation,
+} from "./reviewRecommendation";
 import {
   ImageLightbox,
   MessageRow,
@@ -564,10 +572,14 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   if (!run || run.status !== "completed" || snapshot.stale || run.sentBackAt) return {};
   const open = actionableFindings(run.findings);
   const deadlock = detectReviewDeadlock(snapshot.history);
+  const sameCommitRereview = Boolean(detectNoNewCommits(snapshot.history));
+  const round = runRoundNumber(run, snapshot.history, 0);
+  const hasBlocker = open.some((item) => item.severity === "blocker") || run.verdict === "changes_requested";
+  const capped = !sameCommitRereview && round >= DEFAULT_MAX_REVIEW_ROUNDS && hasBlocker;
   const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
   const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
   const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
-  if (!deadlock) return { issue };
+  if (!deadlock && !capped) return { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}) };
   const tokens = normalizeFindingTokens(finding?.title ?? "");
   const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
     .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
@@ -584,12 +596,70 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const summary = matched || details.find(result) || details[0] || sentences[0];
   return {
     issue,
-    decision: dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify",
+    decision: deadlock
+      ? (dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify")
+      : "cap",
     coder: excerpt(summary, 160),
     priorOnly: !matched,
     unanswered: run.coderReplyStatus === "unanswered",
     reviewer: excerpt(finding ? [finding.title, finding.detail].filter(Boolean).join(" — ") : run.summary, 160),
   };
+}
+
+export function laneLabel(lane: TaskReviewLane): string {
+  if (lane === "fast") return "Fast";
+  if (lane === "deep") return "Deep";
+  return "Standard";
+}
+
+export function formatTargetedFixForTask(run: TaskReviewRun): string {
+  const blockers = run.findings.filter((finding) => finding.severity === "blocker");
+  const targets = blockers.length > 0 ? blockers : actionableFindings(run.findings);
+  const lines = [
+    reviewSendBackHeader(run),
+    "",
+    "Targeted fix only: address the open blocker(s) below without unrelated refactors or scope expansion.",
+  ];
+  if (targets.length > 0) {
+    lines.push("", "Open blockers:");
+    targets.forEach((finding, index) => {
+      const loc = finding.file
+        ? ` (${finding.file}${finding.line ? `:${finding.line}` : ""})`
+        : "";
+      lines.push(`${index + 1}. [${finding.severity.toUpperCase()}]${loc} ${finding.title}`);
+      if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) {
+        lines.push(`   ${finding.detail.trim()}`);
+      }
+    });
+  } else if (run.summary.trim()) {
+    lines.push("", `Summary: ${run.summary.trim()}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatRethinkPrompt(run: TaskReviewRun | null, issue?: string): string {
+  const focus = issue?.trim() || run?.summary.trim() || "the open review blockers";
+  return `Let's pause the review loop and rethink our approach for: ${focus}. Explain the trade-offs and propose the simplest clean fix before making more edits.`;
+}
+
+export function pickAlternateModel(
+  currentModel: string | null | undefined,
+  availableModels: readonly ProjectChatModel[],
+  preferredModel?: string | null,
+): ProjectChatModel | null {
+  const current = currentModel?.trim() || "";
+  const candidates = availableModels.filter((item) => item.id && item.id !== current);
+  if (candidates.length === 0) return null;
+  if (preferredModel && preferredModel !== current) {
+    const preferred = candidates.find((item) => item.id === preferredModel);
+    if (preferred) return preferred;
+  }
+  if (current) {
+    const currentProvider = providerName(current);
+    const otherProvider = candidates.find((item) => providerName(item.id) !== currentProvider);
+    if (otherProvider) return otherProvider;
+  }
+  return candidates[0] ?? null;
 }
 
 export function formatFindingsForTask(run: TaskReviewRun): string {
@@ -842,10 +912,15 @@ async function consumeReviewStream(
 
 export interface LiveReview {
   summary: TaskReviewSummary | null;
+  latestRun: TaskReviewRun | null;
   evidence: ReviewEvidence;
   repliedAfterSendBack: boolean;
   reviewerAvailable: boolean;
   busy: boolean;
+  lane: TaskReviewLane;
+  suggestedLane: TaskReviewLane;
+  suggestedLaneReason: string | null;
+  laneOverride: TaskReviewLane | null;
 }
 
 export interface TaskReviewPanelProps {
@@ -863,6 +938,8 @@ export interface TaskReviewPanelProps {
   readonly recommendation?: ShownRecommendation | null | undefined;
   /** Whether to render the recommendation line inside this panel (defaults to true). */
   readonly showRecommendation?: boolean | undefined;
+  /** Optional Decision Card action handlers when rendered standalone or with drawer actions. */
+  readonly decisionActions?: DecisionCardActions | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
   readonly onSendFindings?: ((formattedText: string, reviewId?: string) => void) | undefined;
 }
@@ -875,6 +952,7 @@ export function TaskReviewPanel({
   hasUncommitted = false,
   recommendation,
   showRecommendation = true,
+  decisionActions,
   availableModels = [],
   onSendFindings,
   statusHead,
@@ -892,6 +970,7 @@ export function TaskReviewPanel({
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [savingLane, setSavingLane] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
   const [postingPr, setPostingPr] = useState(false);
@@ -912,6 +991,7 @@ export function TaskReviewPanel({
   const latestRunRef = useRef<TaskReviewRun | null>(null);
   const modelSelectId = useId();
   const historySelectId = useId();
+  const laneLabelId = useId();
   const effortLabelId = useId();
   const uiModeLabelId = useId();
 
@@ -924,6 +1004,7 @@ export function TaskReviewPanel({
     setActionError(null);
     setStarting(false);
     setStopping(false);
+    setSavingLane(false);
     setSendingReply(false);
     setFollowUpText("");
     setPostingPr(false);
@@ -1037,8 +1118,11 @@ export function TaskReviewPanel({
   );
 
   const effectiveModel = selectedModelOverride ?? snapshot?.suggestedModel ?? modelOptions[0]?.id ?? "";
+  const suggestedLane: TaskReviewLane = snapshot?.suggestedLane ?? "standard";
+  const laneOverride: TaskReviewLane | null = snapshot?.laneOverride ?? null;
+  const effectiveLane: TaskReviewLane = laneOverride ?? snapshot?.lane ?? suggestedLane;
   const suggestedEffort: TaskReviewEffort = snapshot?.suggestedEffort === "deep" ? "deep" : "standard";
-  const effectiveEffort: TaskReviewEffort = effortOverride ?? suggestedEffort;
+  const effectiveEffort: TaskReviewEffort = effortOverride ?? (effectiveLane === "deep" ? "deep" : suggestedEffort);
   const defaultVerifyUi = Boolean(snapshot?.uiFilesTouched && verifyUiByDefault);
   const effectiveVerifyUi = verifyUiOverride !== null ? verifyUiOverride : defaultVerifyUi;
   const effectiveUiVerifyMode: TaskReviewBrowserMode = uiVerifyModeOverride ?? defaultUiVerifyMode;
@@ -1132,6 +1216,7 @@ export function TaskReviewPanel({
         verifyUi: effectiveVerifyUi,
         ...(effectiveVerifyUi ? { uiVerifyMode: effectiveUiVerifyMode } : {}),
         effort: effectiveEffort,
+        lane: effectiveLane,
       });
       setSelectedRunId(res.reviewId);
     } catch (err: unknown) {
@@ -1139,7 +1224,29 @@ export function TaskReviewPanel({
     } finally {
       setStarting(false);
     }
-  }, [isRunning, starting, isMerged, task.running, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort]);
+  }, [isRunning, starting, isMerged, task.running, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane]);
+
+  const handleLaneChange = useCallback(async (nextLane: TaskReviewLane | null) => {
+    if (isRunning || starting || savingLane || isMerged) return;
+    setSavingLane(true);
+    setActionError(null);
+    try {
+      const res = await setTaskReviewLane({ project, session, lane: nextLane });
+      setSnapshot((prev) => prev
+        ? {
+          ...prev,
+          lane: res.lane,
+          suggestedLane: res.suggestedLane,
+          suggestedLaneReason: res.suggestedLaneReason,
+          laneOverride: res.laneOverride,
+        }
+        : prev);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error && err.message ? err.message : "Couldn’t update the review lane.");
+    } finally {
+      setSavingLane(false);
+    }
+  }, [isRunning, starting, savingLane, isMerged, project, session]);
 
   const handleFollowUpSubmit = useCallback(async () => {
     const trimmed = followUpText.trim();
@@ -1239,22 +1346,41 @@ export function TaskReviewPanel({
   useLayoutEffect(() => {
     onLiveChange?.({
       summary: latestSummary,
+      latestRun,
       evidence: { ...evidence, needsVerification: uncertain },
       reviewerAvailable: Boolean(effectiveModel),
       repliedAfterSendBack,
       busy,
+      lane: effectiveLane,
+      suggestedLane,
+      suggestedLaneReason: snapshot?.suggestedLaneReason ?? null,
+      laneOverride,
     });
-  }, [onLiveChange, latestSummary, evidence, uncertain, effectiveModel, repliedAfterSendBack, busy]);
+  }, [onLiveChange, latestSummary, latestRun, evidence, uncertain, effectiveModel, repliedAfterSendBack, busy, effectiveLane, suggestedLane, snapshot?.suggestedLaneReason, laneOverride]);
   useLayoutEffect(() => () => onLiveChange?.(null), [onLiveChange]);
 
   // The drawer owns the decision. Standalone panels use the same rule with their local data.
   if (recommendation === undefined) {
     recommendation = busy ? null : recommendForTask({
-      commits: task.commits, merged: isMerged, taskRunning: task.running, merging: task.merging,
+      commits: task.commits, lane: effectiveLane, merged: isMerged, taskRunning: task.running, merging: task.merging,
       pr: task.pr, reviewerAvailable: Boolean(effectiveModel), sendAvailable: Boolean(onSendFindings),
       hasUncommitted, repliedAfterSendBack, review: latestSummary, evidence, workUnknown: uncertain,
     });
   }
+
+  const effectiveDecisionActions: DecisionCardActions | undefined = decisionActions ?? (
+    recommendation?.action === "decide" && !isMerged
+      ? {
+        onTargetedFix: latestRun && onSendFindings
+          ? () => onSendFindings(formatTargetedFixForTask(latestRun), latestRun.id)
+          : undefined,
+        onStopAndRethink: onSendFindings
+          ? () => onSendFindings(formatRethinkPrompt(latestRun, evidence.issue))
+          : undefined,
+        disabled: Boolean(task.running || task.merging || isMerged),
+      }
+      : undefined
+  );
 
   const lifecycle = useMemo(
     () => describeReviewLifecycle(snapshot, {
@@ -1380,7 +1506,13 @@ export function TaskReviewPanel({
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
-      {showRecommendation && <RecommendationLine recommendation={recommendation} evidence={evidence} />}
+      {showRecommendation && (
+        <RecommendationLine
+          recommendation={recommendation}
+          evidence={evidence}
+          decisionActions={effectiveDecisionActions}
+        />
+      )}
       {/* Top Review Lifecycle Banner */}
       {lifecycle && (
         <section
@@ -1508,6 +1640,55 @@ export function TaskReviewPanel({
                 : `Auto-picked against author: ${formatModelDisplay(snapshot.authorModel, modelLabelMap)}`}
             </p>
           )}
+        </div>
+
+        <div className="task-review-effort-row">
+          <div className="task-review-effort-copy">
+            <span className="task-review-mode-label" id={laneLabelId}>Lane</span>
+            <span
+              className="task-review-effort-hint"
+              data-testid="review-lane-hint"
+              title={snapshot?.suggestedLaneReason ?? undefined}
+            >
+              {laneOverride
+                ? (
+                  <>
+                    Manual override · Auto: {laneLabel(suggestedLane)}
+                    <button
+                      type="button"
+                      className="task-review-lane-reset"
+                      data-testid="review-lane-reset"
+                      disabled={isRunning || starting || savingLane}
+                      onClick={() => void handleLaneChange(null)}
+                    >
+                      Reset
+                    </button>
+                  </>
+                )
+                : (snapshot?.suggestedLaneReason || `${laneLabel(suggestedLane)} suggested`)}
+            </span>
+          </div>
+          <div
+            className="task-review-mode-toggle"
+            role="group"
+            aria-labelledby={laneLabelId}
+            data-testid="review-lane-toggle"
+            data-disabled={isRunning || starting || savingLane ? "true" : undefined}
+          >
+            {(["fast", "standard", "deep"] as const).map((laneOption) => (
+              <button
+                key={laneOption}
+                type="button"
+                className={`task-review-mode-btn${effectiveLane === laneOption ? " is-selected" : ""}`}
+                data-testid={`review-lane-${laneOption}`}
+                aria-pressed={effectiveLane === laneOption}
+                disabled={isRunning || starting || savingLane}
+                onClick={() => void handleLaneChange(laneOption)}
+              >
+                {laneLabel(laneOption)}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="task-review-effort-row">

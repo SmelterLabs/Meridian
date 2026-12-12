@@ -354,6 +354,13 @@ On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-
 instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
 with zero new-scope fishing.
 
+In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (2) caps automated send-backs: if open
+blockers remain after Round 2 on distinct commits, `recommendNextAction` returns `action: "decide"`
+(`decision: "cap"`) and the Details rail shows a 4-action Decision Card (*One more targeted fix*, *Switch
+model & fix*, *Ship anyway*, *Stop & rethink*) instead of looping. Unreviewed Fast-lane tasks recommend
+`ship_merge` directly while keeping `Run Review` one click away; users can override a task's lane from
+the Review controls or jump straight there via the lane badge pill.
+
 ### 9.3 Running
 
 * `readOnly = !verifyUi`. Claude starts with `--permission-mode plan` when read-only; its permission

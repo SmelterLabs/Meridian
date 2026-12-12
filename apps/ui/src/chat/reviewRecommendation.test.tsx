@@ -141,6 +141,8 @@ async function mountRail(opts: {
   status?: ProjectChatStatus;
   snapshot?: TaskReviewSnapshot;
   models?: { id: string; label: string }[];
+  onInsertComposerText?: (text: string, reviewId?: string) => void;
+  onShip?: () => Promise<void>;
 }) {
   let status = opts.status ?? makeStatus();
   let snapshot = opts.snapshot ?? makeSnapshot(null);
@@ -160,7 +162,7 @@ async function mountRail(opts: {
 
   const pressed: string[] = [];
   const record = (name: string) => async () => { pressed.push(name); throw new Error(`${name} must not run by itself`); };
-  vi.spyOn(chatClient, "shipChatPullRequest").mockImplementation(record("ship"));
+  vi.spyOn(chatClient, "shipChatPullRequest").mockImplementation(opts.onShip ?? record("ship"));
   vi.spyOn(chatClient, "openChatPullRequest").mockImplementation(record("open"));
   vi.spyOn(chatClient, "resolveChatPullRequestConflicts").mockImplementation(record("resolve"));
   vi.spyOn(reviewTransport, "startTaskReview").mockImplementation(record("review"));
@@ -174,7 +176,7 @@ async function mountRail(opts: {
       task={task}
       models={models}
       signalKey={`signal-${signal}`}
-      onInsertComposerText={() => {}}
+      onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
       onClose={() => {}}
     />
   );
@@ -417,7 +419,7 @@ describe("recommended next action in the task rail", () => {
     const r3 = makeRun({ id: "r3", round: 3, commitSha: head, verdict: "changes_requested",
       findings: [{ ...blocker, title: "Missing retry limit", detail: "Requests can loop." }] });
     await rail.push(r3);
-    expect(advice()).toContain("Send findings to task. Round 3 flags “Missing retry limit”");
+    expect(advice()).toContain("Decide in chat. Still unresolved after 3 rounds (“Missing retry limit”).");
     expect(advice()).not.toContain(blocker.title);
 
     const r4 = { ...r3, round: 4, id: "r4", revision: 2, commitSha: "cccc333",
@@ -618,5 +620,106 @@ describe("recommended next action in the task rail", () => {
     ]) {
       expect(text).not.toMatch(/[0-9a-f]{7,}|rev-1|sess-1/);
     }
+  });
+
+  it("enforces the 2-round cap with a 4-button Decision Card wired to fix, switch model, ship, and rethink", async () => {
+    const inserted: Array<{ text: string; reviewId?: string }> = [];
+    let shipped = 0;
+    const switchSpy = vi.spyOn(chatClient, "setChatSessionModel").mockResolvedValue();
+    const r1 = makeRun({
+      id: "r1",
+      round: 1,
+      commitSha: "1111111aaaaaaa",
+      verdict: "changes_requested",
+      sentBackAt: "2026-12-08T10:10:00Z",
+      findings: [blocker],
+    });
+    const r2 = makeRun({
+      id: "r2",
+      round: 2,
+      commitSha: HEAD,
+      verdict: "changes_requested",
+      coderReply: "Added empty-string check before parsing.",
+      findings: [{ severity: "blocker", file: "src/parser.ts", line: 42, title: "Still throws on null payload", detail: "Handle null before trimming." }],
+    });
+    await mountRail({
+      task: makeTask({ model: "claude:claude-opus-5-5" }),
+      status: makeStatus({ headSha: HEAD }),
+      snapshot: makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] }),
+      models: [
+        { id: "claude:claude-opus-5-5", label: "Claude · Opus 5.5" },
+        { id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" },
+      ],
+      onInsertComposerText: (text, reviewId) => inserted.push({ text, ...(reviewId ? { reviewId } : {}) }),
+      onShip: async () => { shipped += 1; },
+    });
+
+    const advice = lines().map((node) => node.textContent).join("");
+    expect(advice).toContain("Decide in chat");
+    expect(advice).toContain("Still unresolved after 2 rounds");
+    expect(advice).toContain("Added empty-string check before parsing.");
+    expect(advice).toContain("Reviewer · Still throws on null payload");
+
+    // 1. One more targeted fix inserts targeted blocker prompt with reviewId.
+    click(byTestId(container, "decision-targeted-fix"));
+    await flush();
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0]!.reviewId).toBe("r2");
+    expect(inserted[0]!.text).toContain("Targeted fix only");
+    expect(inserted[0]!.text).toContain("Still throws on null payload");
+
+    // 2. Switch model & fix switches task model to the alternate model, then inserts targeted fix.
+    click(byTestId(container, "decision-switch-model-fix"));
+    await flush();
+    expect(switchSpy).toHaveBeenCalledWith("proj", "sess-1", "codex:gpt-6.2-sol");
+    expect(inserted).toHaveLength(2);
+    expect(inserted[1]!.reviewId).toBe("r2");
+
+    // 3. Stop & rethink inserts a rethink prompt without reviewId.
+    click(byTestId(container, "decision-stop-rethink"));
+    await flush();
+    expect(inserted).toHaveLength(3);
+    expect(inserted[2]!.reviewId).toBeUndefined();
+    expect(inserted[2]!.text).toContain("pause the review loop");
+
+    // 4. Ship anyway triggers ship explicitly on human click.
+    click(byTestId(container, "decision-ship-anyway"));
+    await flush();
+    expect(shipped).toBe(1);
+  });
+
+  it("shows Fast lane badge, recommends Ship & Merge directly, and updates recommendation on one-click lane override", async () => {
+    const laneSpy = vi.spyOn(reviewTransport, "setTaskReviewLane").mockResolvedValue({
+      ok: true,
+      lane: "deep",
+      suggestedLane: "fast",
+      suggestedLaneReason: "Styles or copy only",
+      laneOverride: "deep",
+    });
+    await mountRail({
+      task: makeTask({ commits: 1 }),
+      status: makeStatus({ headSha: HEAD, behindCount: 0 }),
+      snapshot: makeSnapshot(null, {
+        lane: "fast",
+        suggestedLane: "fast",
+        suggestedLaneReason: "Styles or copy only",
+        laneOverride: null,
+      }),
+    });
+
+    const badge = byTestId(container, "task-lane-badge");
+    expect(badge.textContent).toBe("Fast lane");
+    expect(badge.getAttribute("data-lane")).toBe("fast");
+    expect(lines().map((node) => node.textContent).join("")).toContain("Recommended: Ship & Merge. Fast lane: ready to ship");
+    expect(byTestId(container, "pr-ship-btn").getAttribute("data-recommended")).toBe("true");
+    // Run Review stays one click away even on Fast lane.
+    expect(byTestId(container, "review-run-btn").disabled).toBe(false);
+
+    // One-click override to Deep persists through setTaskReviewLane and switches recommendation to Run Review.
+    click(byTestId(container, "review-lane-deep"));
+    await flush();
+    expect(laneSpy).toHaveBeenCalledWith({ project: "proj", session: "sess-1", lane: "deep" });
+    expect(byTestId(container, "task-lane-badge").textContent).toBe("Deep lane");
+    expect(lines().map((node) => node.textContent).join("")).toContain("Recommended: Run Review.");
   });
 });

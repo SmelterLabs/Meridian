@@ -1,5 +1,5 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
-import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 import {
   normalizeReviewerRecommendation,
   recommendNextAction,
@@ -20,6 +20,7 @@ export interface ShownRecommendation extends ReviewRecommendation {
 export interface ReviewEvidence {
   issue?: string;
   decision?: RecommendationReviewState["decision"];
+  sameCommitRereview?: boolean;
   coder?: string;
   priorOnly?: boolean;
   unanswered?: boolean;
@@ -27,8 +28,23 @@ export interface ReviewEvidence {
   needsVerification?: boolean;
 }
 
+/** Explicit choices shown on the Escalation Decision Card when automated review stops at the round cap or deadlock. */
+export interface DecisionCardActions {
+  readonly onTargetedFix?: (() => void) | undefined;
+  readonly onSwitchModelAndFix?: (() => void) | undefined;
+  readonly switchModelLabel?: string | undefined;
+  readonly onShipAnyway?: (() => void) | undefined;
+  readonly shipLabel?: string | undefined;
+  readonly onStopAndRethink?: (() => void) | undefined;
+  readonly disabled?: boolean | undefined;
+  readonly busyAction?: "switch" | "ship" | null | undefined;
+  readonly error?: string | null | undefined;
+}
+
 export interface TaskRecommendationInput {
   readonly evidence?: ReviewEvidence | undefined;
+  readonly lane?: TaskReviewLane | null | undefined;
+  readonly maxRounds?: number | undefined;
   readonly sendAvailable?: boolean;
   readonly workUnknown?: boolean;
   readonly queued?: boolean;
@@ -95,6 +111,8 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   const hasBreakdown = review?.blockerCount !== undefined || review?.warningCount !== undefined;
   const recommendation = recommendNextAction({
     commits: input.commits,
+    ...(input.lane ? { lane: input.lane } : {}),
+    ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
     workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
     sendAvailable: input.sendAvailable !== false,
     merged: Boolean(input.merged),
@@ -124,6 +142,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
         sentBack: Boolean(review.sentBackAt),
         repeatedFindings: Boolean(review.repeatedFindings),
         ...(review.round ? { round: review.round } : {}),
+        ...(input.evidence?.sameCommitRereview ? { sameCommitRereview: true } : {}),
         ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
         ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
         recommendation: normalizeReviewerRecommendation(review.recommendation),
@@ -140,13 +159,17 @@ export function RecommendationLine({
   recommendation,
   className,
   evidence,
+  decisionActions,
 }: {
   evidence?: ReviewEvidence | undefined;
   recommendation: ShownRecommendation | null | undefined;
   className?: string | undefined;
+  decisionActions?: DecisionCardActions | undefined;
 }) {
   if (!recommendation) return null;
   const cls = className ? `project-chat-recommendation ${className}` : "project-chat-recommendation";
+  const busy = Boolean(decisionActions?.busyAction);
+  const actionsDisabled = Boolean(decisionActions?.disabled || busy);
   return (
     <div
       role="status"
@@ -170,6 +193,50 @@ export function RecommendationLine({
               : "Missing or ambiguous history for the prior findings."}</p>
           )}
           <p className="task-review-deadlock-body"><strong>{evidence?.decision === "changed" ? "Reviewer · New finding this round" : "Reviewer"}</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
+          {decisionActions && (
+            <div className="task-review-decision-actions" data-testid="review-decision-actions">
+              <button
+                type="button"
+                className="task-review-decision-btn task-review-decision-btn-primary"
+                data-testid="decision-targeted-fix"
+                disabled={actionsDisabled || !decisionActions.onTargetedFix}
+                onClick={() => decisionActions.onTargetedFix?.()}
+              >
+                One more targeted fix
+              </button>
+              <button
+                type="button"
+                className="task-review-decision-btn"
+                data-testid="decision-switch-model-fix"
+                disabled={actionsDisabled || !decisionActions.onSwitchModelAndFix}
+                title={decisionActions.switchModelLabel ? `Switch task model to ${decisionActions.switchModelLabel} and draft fix` : "No alternate model available"}
+                onClick={() => decisionActions.onSwitchModelAndFix?.()}
+              >
+                {decisionActions.busyAction === "switch" ? "Switching…" : "Switch model & fix"}
+              </button>
+              <button
+                type="button"
+                className="task-review-decision-btn task-review-decision-btn-danger"
+                data-testid="decision-ship-anyway"
+                disabled={actionsDisabled || !decisionActions.onShipAnyway}
+                onClick={() => decisionActions.onShipAnyway?.()}
+              >
+                {decisionActions.busyAction === "ship" ? "Shipping…" : (decisionActions.shipLabel || "Ship anyway")}
+              </button>
+              <button
+                type="button"
+                className="task-review-decision-btn"
+                data-testid="decision-stop-rethink"
+                disabled={actionsDisabled || !decisionActions.onStopAndRethink}
+                onClick={() => decisionActions.onStopAndRethink?.()}
+              >
+                Stop &amp; rethink
+              </button>
+            </div>
+          )}
+          {decisionActions?.error && (
+            <p className="task-review-decision-error" role="alert">{decisionActions.error}</p>
+          )}
         </div>
       )}
     </div>

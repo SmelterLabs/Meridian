@@ -170,6 +170,75 @@
   overflow-wrap: anywhere;
 }
 
+.task-review-decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.task-review-decision-btn {
+  padding: 4px 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.task-review-decision-btn:hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--ink);
+}
+
+.task-review-decision-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.task-review-decision-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.task-review-decision-btn-primary {
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--panel-border));
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.task-review-decision-btn-danger {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--panel-border));
+}
+
+.task-review-decision-error {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--err-text);
+}
+
+.task-review-lane-reset {
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.task-review-lane-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .task-review-controls {
   display: flex;
   flex-direction: column;

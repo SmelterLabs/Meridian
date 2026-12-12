@@ -84,18 +84,20 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Request a review of a committed task diff before or after opening a PR.
 - Rank reviewers, prefer a different provider and override the model for a run.
 - Combine shared review instructions with repository-specific rules.
+- Classify diffs into Fast, Standard or Deep review lanes (with repository rules and one-click per-task override); Fast-lane tasks recommend Ship & Merge directly while keeping Run Review one click away.
 - Choose Standard or Deep effort and see risk or scope suggestions.
 - Request a headless or visible UI check for frontend work; inspect verification evidence.
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
-- Read grouped changes, test-integrity warnings, verdicts, findings and folded nits.
+- Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
 - Compare rounds against the relevant task replies and commits.
 - Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
 - Insert actionable findings into the task draft, edit them and send once.
 - Track a send-back through working, fixes ready or a reply without new commits.
-- Re-review changed work, using an incremental diff when eligible.
+- Re-review changed work with Round 2+ locked to verifying prior blockers and direct regressions.
+- Cap automated review at 2 rounds and present a 4-action Decision Card (One more targeted fix, Switch model & fix, Ship anyway, Stop & rethink) instead of looping.
 - Detect outdated results, unchanged work and recurring disagreements.
-- Recommend a next action using current review, task and conflict evidence.
+- Recommend a next action using current lane, review, task and conflict evidence.
 - Post a completed review to an open GitHub PR by explicit choice.
 
 ## Publish and finish
