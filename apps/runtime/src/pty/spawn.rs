@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
@@ -9,11 +9,11 @@ use super::close::{kill_child_tree, lock_child};
 use super::reader::{
     await_reader_drain, finish_after_child_exit, finish_generation, read_pty_output, ReaderContext,
 };
-use super::sessions::{generation_of, registered_result_from, SeatAdmission, SessionReservation};
+use super::sessions::{generation_of, SessionReservation};
 use super::types::*;
 use super::PtySupervisor;
 
-/// Request parameters for starting a PTY session on a seat or freeform workspace.
+/// Request parameters for starting a PTY session.
 pub struct SpawnSessionRequest {
     pub id: String,
     pub program: String,
@@ -24,13 +24,13 @@ pub struct SpawnSessionRequest {
     pub resume: String,
     pub rows: u16,
     pub cols: u16,
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
     pub profile_id: Option<String>,
     pub account_id: Option<String>,
+    pub terminal_kind: Option<String>,
     pub kickoff: String,
     pub fast: bool,
     pub env: std::collections::HashMap<String, String>,
-    pub intent: SpawnIntent,
 }
 
 /// Caller-supplied env (the Bridge's account pick: CLAUDE_CONFIG_DIR / CODEX_HOME)
@@ -126,159 +126,10 @@ impl PtySupervisor {
             generation,
             sessions: Arc::clone(&self.sessions),
             armed: true,
-            seat: None,
         })
     }
 
-    /// Bounded budget a second start waits for a pending same-seat start to
-    /// commit before returning `seat_start_in_progress`.
-    const SEAT_PENDING_WAIT: Duration = Duration::from_millis(2000);
-
-    /// The one atomic supervisor decision for a registered start. Reuse of a
-    /// live matching generation, a bounded wait on a pending one, or a fresh
-    /// reservation of both the session id and the seat key. The sessions
-    /// mutex is only held for map decisions (and released while parked);
-    /// registry reads and canonicalization happened before this call.
-    pub(super) fn admit_registered_seat(
-        &self,
-        id: &str,
-        seat: &RegisteredSeatAdmission,
-    ) -> Result<SeatAdmission, StartError> {
-        if id.is_empty() {
-            return Err(StartError::plain("session id is empty"));
-        }
-        let key = SeatKey {
-            project_folder: seat.project_folder_key.clone(),
-            seat_id: seat.seat_id.clone(),
-        };
-        let deadline = Instant::now() + Self::SEAT_PENDING_WAIT;
-        let mut table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            // Claim states, resolved from the registry-derived key only.
-            enum ClaimState {
-                None,
-                Retained,
-                LiveCurrent(Box<RegisteredStartResult>),
-                Pending,
-                Stale,
-            }
-            let state = match table.seat_claims.get(&key) {
-                None => ClaimState::None,
-                Some(claim) => {
-                    let live_current = claim
-                        .gate
-                        .as_ref()
-                        .and_then(|gate| {
-                            table
-                                .live
-                                .get(&claim.id)
-                                .map(|session| Arc::ptr_eq(&session.lifecycle.gate, gate))
-                        })
-                        .unwrap_or(false);
-                    if claim.retained {
-                        ClaimState::Retained
-                    } else if live_current {
-                        let Some(session) = table.live.get(&claim.id) else {
-                            unreachable!("live_current was just verified");
-                        };
-                        ClaimState::LiveCurrent(Box::new(registered_result_from(
-                            &claim.id, true, session,
-                        )))
-                    } else if claim.gate.is_none()
-                        && table
-                            .reserved
-                            .get(&claim.id)
-                            .copied()
-                            .is_some_and(|gen| gen == claim.generation)
-                    {
-                        ClaimState::Pending
-                    } else {
-                        ClaimState::Stale
-                    }
-                }
-            };
-            match state {
-                ClaimState::None => {}
-                ClaimState::Retained => return Err(StartError::seat_closing()),
-                ClaimState::LiveCurrent(result) => {
-                    if table.closing.contains_key(&result.id) {
-                        return Err(StartError::seat_closing());
-                    }
-                    // The finisher gap: a generation can already be sealed and
-                    // marked exited while its manifest pruning and claim
-                    // release are still running. Never hand that generation
-                    // out as a successful live reuse; the typed conflict
-                    // self-heals as soon as the finisher releases the claim.
-                    if table
-                        .live
-                        .get(&result.id)
-                        .is_some_and(|session| {
-                            session.lifecycle.exited_order.load(Ordering::Acquire) != 0
-                        })
-                    {
-                        return Err(StartError::seat_closing());
-                    }
-                    return Ok(SeatAdmission::Reuse(result));
-                }
-                ClaimState::Pending => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(StartError::start_in_progress());
-                    }
-                    // Park without the sessions mutex and re-check: the mutex
-                    // is never held across spawn work or while waiting.
-                    drop(table);
-                    std::thread::sleep((deadline - now).min(Duration::from_millis(20)));
-                    table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-                    continue;
-                }
-                ClaimState::Stale => {
-                    // Its reservation is gone; heal and re-decide.
-                    table.seat_claims.remove(&key);
-                    continue;
-                }
-            }
-            // A live legacy session at the registered worker folder is an
-            // ambiguous historical duplicate: fail closed for manual
-            // resolution. Explicit freeform terminals never conflict. A
-            // legacy session whose close is still running, or whose close
-            // failed, keeps blocking until death is actually proven — the
-            // closing map alone is not proof.
-            let legacy_live = table.live.iter().any(|(_, session)| {
-                session.identity == SessionIdentity::Legacy
-                    && session.folder_key == seat.worker_folder_key
-                    && session.lifecycle.exited_order.load(Ordering::Acquire) == 0
-            });
-            if legacy_live {
-                return Err(StartError::legacy_conflict());
-            }
-            if table.live.contains_key(id)
-                || table.reserved.contains_key(id)
-                || table.closing.contains_key(id)
-            {
-                return Err(StartError::plain(format!("session id already in use: {id}")));
-            }
-            let generation = table.next_reservation;
-            table.next_reservation = table.next_reservation.wrapping_add(1);
-            if table.next_reservation == 0 {
-                table.next_reservation = 1;
-            }
-            table.reserved.insert(id.to_string(), generation);
-            table.seat_claims.insert(
-                key.clone(),
-                SeatClaim { id: id.to_string(), generation, gate: None, retained: false },
-            );
-            return Ok(SeatAdmission::Reserved(SessionReservation {
-                id: id.to_string(),
-                generation,
-                sessions: Arc::clone(&self.sessions),
-                armed: true,
-                seat: Some(key),
-            }));
-        }
-    }
-
-    pub fn spawn_session(&self, req: SpawnSessionRequest) -> Result<StartOutcome, StartError> {
+    pub fn spawn_session(&self, req: SpawnSessionRequest) -> Result<String, String> {
         let SpawnSessionRequest {
             id,
             program,
@@ -289,28 +140,20 @@ impl PtySupervisor {
             resume,
             rows,
             cols,
-            seat_role,
+            terminal_role,
             profile_id,
             account_id,
+            terminal_kind,
             kickoff,
             fast,
             env,
-            intent,
         } = req;
-        // Admit before any PTY or process exists. A registered start reserves
-        // the session id and the seat key in one atomic decision and may be
-        // answered by the live winner without spawning. Drop rolls the
-        // reservation back if open or spawn fails, and a duplicate never
+        // Reserve the session id before any PTY or process exists. Drop rolls
+        // the reservation back if open or spawn fails, and a duplicate never
         // replaces the session already stored under this id.
-        let reservation = match &intent {
-            SpawnIntent::Registered(admission) => match self.admit_registered_seat(&id, admission)? {
-                SeatAdmission::Reuse(result) => return Ok(StartOutcome::Registered(result)),
-                SeatAdmission::Reserved(reservation) => reservation,
-            },
-            _ => self.reserve_session_id(&id).map_err(StartError::plain)?,
-        };
+        let reservation = self.reserve_session_id(&id)?;
         if !crate::harness::is_known_harness(&program) {
-            return Err(StartError::plain(format!("unknown harness: {program}")));
+            return Err(format!("unknown harness: {program}"));
         }
         let adapter = crate::harness::adapter_for(&program);
         let (exe, mut args) = spawn_command(
@@ -344,7 +187,7 @@ impl PtySupervisor {
         let pty_system = native_pty_system();
         #[cfg(test)]
         if pty_factory_fault() == PTY_FAULT_OPENPTY {
-            return Err(StartError::plain("openpty: injected factory fault"));
+            return Err("openpty: injected factory fault".to_string());
         }
         let pair = pty_system
             .openpty(PtySize {
@@ -353,26 +196,26 @@ impl PtySupervisor {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .map_err(|e| StartError::plain(format!("openpty: {e}")))?;
+            .map_err(|e| format!("openpty: {e}"))?;
         // Acquire the fallible master handles BEFORE any child exists, so a
         // clone-reader or take-writer failure can never leave a spawned
         // process untracked: rollback happens with no child to orphan.
         #[cfg(test)]
         if pty_factory_fault() == PTY_FAULT_CLONE_READER {
-            return Err(StartError::plain("clone reader: injected factory fault"));
+            return Err("clone reader: injected factory fault".to_string());
         }
         let reader = pair
             .master
             .try_clone_reader()
-            .map_err(|e| StartError::plain(format!("clone reader: {e}")))?;
+            .map_err(|e| format!("clone reader: {e}"))?;
         #[cfg(test)]
         if pty_factory_fault() == PTY_FAULT_TAKE_WRITER {
-            return Err(StartError::plain("take writer: injected factory fault"));
+            return Err("take writer: injected factory fault".to_string());
         }
         let writer = pair
             .master
             .take_writer()
-            .map_err(|e| StartError::plain(format!("take writer: {e}")))?;
+            .map_err(|e| format!("take writer: {e}"))?;
         let master = Arc::new(Mutex::new(pair.master));
         let writer = Arc::new(Mutex::new(writer));
 
@@ -388,12 +231,12 @@ impl PtySupervisor {
 
         #[cfg(test)]
         if pty_factory_fault() == PTY_FAULT_SPAWN {
-            return Err(StartError::plain(format!("spawn {exe}: injected factory fault")));
+            return Err(format!("spawn {exe}: injected factory fault"));
         }
         let child = pair
             .slave
             .spawn_command(cmd)
-            .map_err(|e| StartError::plain(format!("spawn {exe}: {e}")))?;
+            .map_err(|e| format!("spawn {exe}: {e}"))?;
         drop(pair.slave);
 
         let (ack_tx, ack_rx): (SyncSender<()>, Receiver<()>) = sync_channel(1);
@@ -408,8 +251,7 @@ impl PtySupervisor {
         let reader_finished = Arc::clone(&lifecycle.reader_finished);
         let reader_finished_w = Arc::clone(&lifecycle.reader_finished);
         let drain_requested_w = Arc::clone(&lifecycle.drain_requested);
-        // Effective nonsecret launch options, stored once; identity and the
-        // folder comparison key come from the validated intent.
+        // Effective nonsecret launch options, stored once at creation.
         let launch = SafeWinningLaunch {
             harness: program.clone(),
             folder: cwd.clone(),
@@ -420,24 +262,8 @@ impl PtySupervisor {
             fast,
             profile_id: profile_id.clone(),
             account_id: account_id.clone(),
-            seat_role: seat_role.clone(),
+            terminal_role: terminal_role.clone(),
         };
-        let identity = match &intent {
-            SpawnIntent::Legacy => SessionIdentity::Legacy,
-            SpawnIntent::Freeform => SessionIdentity::Freeform,
-            SpawnIntent::Registered(admission) => SessionIdentity::Registered {
-                wire: RegisteredSeatWire {
-                    project_folder: admission.project_folder.clone(),
-                    seat_id: admission.seat_id.clone(),
-                },
-                key: SeatKey {
-                    project_folder: admission.project_folder_key.clone(),
-                    seat_id: admission.seat_id.clone(),
-                },
-                worker_folder_key: admission.worker_folder_key.clone(),
-            },
-        };
-        let manifest_identity = identity.clone();
         let manifest_launch = launch.clone();
         let session = PtySession {
             master: Arc::clone(&master),
@@ -450,11 +276,10 @@ impl PtySupervisor {
             harness: program.clone(),
             folder: cwd.clone(),
             model: model.clone(),
-            seat_role: seat_role.clone(),
+            terminal_role: terminal_role.clone(),
             profile_id: profile_id.clone(),
             account_id: account_id.clone(),
-            folder_key: crate::projects::comparable_folder_key(&cwd),
-            identity,
+            terminal_kind: terminal_kind.clone(),
             launch,
             lifecycle,
             ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -469,7 +294,7 @@ impl PtySupervisor {
             if let Err(e) = kill_child_tree(&rejected.child, Instant::now() + CLOSE_TEARDOWN_DEADLINE) {
                 eprintln!("[pty] canceled spawn id={id} left its child running: {e}");
             }
-            return Err(StartError::plain(format!("session id already in use: {id}")));
+            return Err(format!("session id already in use: {id}"));
         }
         self.upsert_manifest_if_current(
             ManifestEntry {
@@ -477,11 +302,10 @@ impl PtySupervisor {
                 harness: program.clone(),
                 folder: cwd.clone(),
                 model: model.clone(),
-                seat_role: seat_role.clone(),
+                terminal_role: terminal_role.clone(),
                 profile_id: profile_id.clone(),
                 account_id: account_id.clone(),
-                registered_seat: manifest_identity.registered_seat_wire().cloned(),
-                terminal_kind: manifest_identity.freeform_terminal_kind(),
+                terminal_kind,
                 generation: Some(crate::termhost::format_generation(
                     generation_w.generation_id,
                 )),
@@ -587,31 +411,7 @@ impl PtySupervisor {
             });
         }
 
-        // Legacy and freeform starts answer with the plain JSON id; a
-        // registered start answers from the committed session row so created
-        // and reuse responses share one source of truth.
-        match intent {
-            SpawnIntent::Registered(_) => self.registered_start_reply(&id),
-            _ => Ok(StartOutcome::Plain(id)),
-        }
-    }
-
-    /// Answer a registered start from its committed row. A `/pty/close` for the
-    /// id may land between commit and this read and remove the row; that is a
-    /// typed `seat_closing` error, never a panic under the sessions lock (a panic
-    /// there poisons the mutex for every later reader).
-    pub(super) fn registered_start_reply(&self, id: &str) -> Result<StartOutcome, StartError> {
-        let table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        match table.get(id) {
-            Some(session) => Ok(StartOutcome::Registered(Box::new(registered_result_from(
-                id, false, session,
-            )))),
-            None => Err(StartError::typed(
-                409,
-                CODE_SEAT_CLOSING,
-                "the registered session was closed before its start could answer; retry the start",
-            )),
-        }
+        Ok(id)
     }
 }
 

@@ -98,9 +98,6 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },
-  // ── Resume ids + recents + restore ──
-  seats_get_resume: { method: "GET", path: "/seats/resume" },
-  seats_set_resume: { method: "POST", path: "/seats/resume", void: true },
   fleet_manifest: { method: "GET", path: "/fleet/manifest" },
   // Native folder picker — the browser tab cannot reach the filesystem, so the
   // daemon (same machine) pops a native Windows chooser and returns the path.
@@ -317,7 +314,7 @@ export async function requestBridge(
 /** Topic served by the snapshot poller rather than the WS hub. */
 const SNAPSHOT_TOPIC = "dashboard:snapshot";
 
-/** camelCase → snake_case for a single arg key (maxBytes→max_bytes, seatRole→seat_role). */
+/** camelCase → snake_case for a single arg key (maxBytes→max_bytes, terminalRole→terminal_role). */
 function toSnake(key: string): string {
   return key.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`);
 }
@@ -329,19 +326,7 @@ function snakeArgs(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 function serializePtyStartArgs(args: Record<string, unknown>): Record<string, unknown> {
-  const snaked = snakeArgs(args);
-  if ("registered_seat" in snaked) {
-    const val = snaked.registered_seat;
-    if (val !== null && typeof val === "object" && !Array.isArray(val)) {
-      const rec = val as Record<string, unknown>;
-      const outReg: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(rec)) {
-        outReg[toSnake(k)] = v;
-      }
-      snaked.registered_seat = outReg;
-    }
-  }
-  return snaked;
+  return snakeArgs(args);
 }
 
 function queryString(args: Record<string, unknown>): string {

@@ -259,7 +259,7 @@ describe("tailnet served-origin bootstrap and API admission", () => {
   it("admits the served page to the authenticated API through either mount", async () => {
     const port = await serve(await startBridge(SERVED_ORIGIN));
     for (const mount of ["/chat", ""]) {
-      for (const path of ["/accounts", "/profiles", "/models/policy", "/models/catalog", "/models/inventory", "/usage", "/projects", "/pty/list_tiles"]) {
+      for (const path of ["/accounts", "/profiles", "/models/policy", "/models/catalog", "/models/inventory", "/usage", "/projects", "/pty/list_sessions"]) {
         // Same-origin GET: browsers omit Origin.
         const get = await send(port, `${mount}${path}`, { ...served, ...bearer });
         expect(get.status, `${mount}${path}`).not.toBe(403);
@@ -282,7 +282,7 @@ describe("tailnet served-origin bootstrap and API admission", () => {
   it("keeps bearer and origin requirements on the served API", async () => {
     const bridgePort = await startBridge(SERVED_ORIGIN);
     const port = await serve(bridgePort);
-    for (const path of ["/chat/accounts", "/chat/profiles", "/chat/usage", "/chat/pty/list_tiles"]) {
+    for (const path of ["/chat/accounts", "/chat/profiles", "/chat/usage", "/chat/pty/list_sessions"]) {
       expect((await send(port, path, served)).status, `${path} no bearer`).toBe(401);
       expect((await send(port, path, { ...served, authorization: "Bearer wrong-token" })).status, `${path} wrong bearer`).toBe(401);
       expect((await send(port, path, { ...served, ...bearer, origin: "https://evil.example" })).status, `${path} hostile`).toBe(403);

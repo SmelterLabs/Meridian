@@ -1,12 +1,6 @@
-import type { TermParams } from "./TerminalPanel";
-import type { RegisteredSeatIdentity, TerminalKind } from "./registeredSeat";
+import type { TermParams, TerminalKind } from "./TerminalPanel";
 import { findPanelBySessionId } from "./panelLookup";
-import {
-  HOME_BASE_FOLDER,
-  resolveHomeBaseDeskResume,
-  resolveHomeBaseRouterResume,
-  type InvokeFn,
-} from "./homeBase";
+import { HOME_BASE_FOLDER, type InvokeFn } from "./homeBase";
 import { harnessLaunchSpec } from "./launchDefaults";
 
 type PanelLike = { params?: unknown };
@@ -22,8 +16,7 @@ export type RestartSpawnSpec<P extends PanelLike = PanelLike> = {
   resume?: string;
   profileId?: string | null;
   accountId?: string | null;
-  seatRole?: string;
-  registeredSeat?: RegisteredSeatIdentity;
+  terminalRole?: string;
   terminalKind?: TerminalKind;
 };
 
@@ -41,8 +34,8 @@ function norm(p: string): string {
 }
 
 /** The Home Base desk and router keep their own model on restart. */
-function isHomeBaseSeat(folder: string, seatRole?: string): boolean {
-  if (seatRole === "desk" || seatRole === "router") return true;
+function isHomeBaseTerminal(folder: string, terminalRole?: string): boolean {
+  if (terminalRole === "desk" || terminalRole === "router") return true;
   return norm(folder) === norm(HOME_BASE_FOLDER);
 }
 
@@ -58,13 +51,12 @@ export function restartSpecForSession<P extends PanelLike>(
 ): RestartSpawnSpec<P> | null {
   const panel = findPanelBySessionId(panels, sessionId);
   if (!panel || !isRestartableParams(panel.params, sessionId)) return null;
-  const { harness, folder, model, effort, permissionMode, resume, profileId, accountId, seatRole, registeredSeat, terminalKind } = panel.params;
+  const { harness, folder, model, effort, permissionMode, resume, profileId, accountId, terminalRole, terminalKind } = panel.params;
   const intentFields = {
-    ...(registeredSeat ? { registeredSeat } : {}),
     ...(terminalKind ? { terminalKind } : {}),
   };
 
-  if (isHomeBaseSeat(folder, seatRole)) {
+  if (isHomeBaseTerminal(folder, terminalRole)) {
     return {
       panel,
       sessionId,
@@ -76,7 +68,7 @@ export function restartSpecForSession<P extends PanelLike>(
       resume,
       ...(profileId !== undefined ? { profileId } : {}),
       ...(accountId !== undefined ? { accountId } : {}),
-      seatRole,
+      terminalRole,
       ...intentFields,
     };
   }
@@ -97,7 +89,7 @@ export function restartSpecForSession<P extends PanelLike>(
       resume,
       ...(profileId !== undefined ? { profileId } : {}),
       ...(accountId !== undefined ? { accountId } : {}),
-      seatRole,
+      terminalRole,
       ...intentFields,
     };
   }
@@ -113,33 +105,14 @@ export function restartSpecForSession<P extends PanelLike>(
     resume,
     ...(profileId !== undefined ? { profileId } : {}),
     ...(accountId !== undefined ? { accountId } : {}),
-    seatRole,
+    terminalRole,
     ...intentFields,
   };
 }
 
-export async function resolveHomeBaseSeatResume(
-  spec: { harness: string; folder: string; resume?: string; seatRole?: string },
-  invokeFn?: InvokeFn,
-): Promise<string | undefined> {
-  if (spec.harness !== "claude" || norm(spec.folder) !== norm(HOME_BASE_FOLDER)) {
-    return spec.resume;
-  }
-
-  if (spec.seatRole === "router") {
-    return (await resolveHomeBaseRouterResume(invokeFn)) ?? "";
-  }
-
-  if (spec.seatRole === "desk" || !spec.seatRole) {
-    return resolveHomeBaseDeskResume(invokeFn);
-  }
-
-  return spec.resume;
-}
-
 export async function resolveRestartResume<P extends PanelLike>(
   spec: RestartSpawnSpec<P>,
-  invokeFn?: InvokeFn,
+  _invokeFn?: InvokeFn,
 ): Promise<string | undefined> {
-  return resolveHomeBaseSeatResume(spec, invokeFn);
+  return spec.resume;
 }

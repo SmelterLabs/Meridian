@@ -92,7 +92,7 @@ fn insert_meta_session(
     harness: &str,
     folder: &str,
     model: &str,
-    seat_role: Option<String>,
+    terminal_role: Option<String>,
 ) {
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -104,7 +104,6 @@ fn insert_meta_session(
         .unwrap();
     let writer = pair.master.take_writer().unwrap();
     let (ack_tx, _ack_rx) = sync_channel(1);
-    let folder_key = crate::projects::comparable_folder_key(folder);
     let launch = SafeWinningLaunch {
         harness: harness.to_string(),
         folder: folder.to_string(),
@@ -115,7 +114,7 @@ fn insert_meta_session(
         fast: false,
         profile_id: None,
         account_id: None,
-        seat_role: seat_role.clone(),
+        terminal_role: terminal_role.clone(),
     };
     sup.sessions
         .lock()
@@ -136,11 +135,10 @@ fn insert_meta_session(
                 harness: harness.to_string(),
                 folder: folder.to_string(),
                 model: model.to_string(),
-                seat_role,
+                terminal_role,
                 profile_id: None,
                 account_id: None,
-                folder_key,
-                identity: SessionIdentity::Legacy,
+                terminal_kind: None,
                 launch,
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -153,17 +151,16 @@ fn manifest_entry(
     harness: &str,
     folder: &str,
     model: &str,
-    seat_role: Option<String>,
+    terminal_role: Option<String>,
 ) -> ManifestEntry {
     ManifestEntry {
         id: id.to_string(),
         harness: harness.to_string(),
         folder: folder.to_string(),
         model: model.to_string(),
-        seat_role,
+        terminal_role,
         profile_id: None,
         account_id: None,
-        registered_seat: None,
         terminal_kind: None,
         generation: None,
         launch: None,
@@ -559,53 +556,15 @@ fn install_paused_writer(
     (entered_rx, resume_tx, events)
 }
 
-// ---- I-SEAT registered-seat admission ----
-
-fn temp_seat_root(name: &str) -> std::path::PathBuf {
+fn temp_test_root(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "meridian-seat-{}-{name}-{}",
+        "meridian-pty-{}-{name}-{}",
         std::process::id(),
         now_ms()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn seat_admission(project: &str, seat: &str, worker_folder: &str) -> RegisteredSeatAdmission {
-    RegisteredSeatAdmission {
-        project_folder: project.to_string(),
-        seat_id: seat.to_string(),
-        project_folder_key: crate::projects::comparable_folder_key(project),
-        worker_folder_key: crate::projects::comparable_folder_key(worker_folder),
-    }
-}
-
-fn spawn_registered(
-    sup: &PtySupervisor,
-    id: &str,
-    cwd: &str,
-    model: &str,
-    admission: &RegisteredSeatAdmission,
-) -> Result<StartOutcome, StartError> {
-    sup.spawn_session(SpawnSessionRequest {
-        id: id.to_string(),
-        program: "cmd".to_string(),
-        cwd: cwd.to_string(),
-        model: model.to_string(),
-        effort: "high".to_string(),
-        permission_mode: "default".to_string(),
-        resume: String::new(),
-        rows: 24,
-        cols: 80,
-        seat_role: None,
-        profile_id: None,
-        account_id: None,
-        kickoff: String::new(),
-        fast: false,
-        env: std::collections::HashMap::new(),
-        intent: SpawnIntent::Registered(admission.clone()),
-    })
 }
 
 fn live_session_count(sup: &PtySupervisor) -> usize {
@@ -620,20 +579,28 @@ fn live_session_count(sup: &PtySupervisor) -> usize {
         .count()
 }
 
-fn real_child_of(sup: &PtySupervisor, id: &str) -> SharedChild {
-    Arc::clone(
-        &sup.sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(id)
-            .expect("session")
-            .child,
-    )
-}
-
-fn registered(outcome: Result<StartOutcome, StartError>) -> RegisteredStartResult {
-    match outcome.expect("registered start succeeds") {
-        StartOutcome::Registered(result) => *result,
-        StartOutcome::Plain(id) => panic!("registered start answered with a plain id: {id}"),
-    }
+fn spawn_freeform(
+    sup: &PtySupervisor,
+    id: &str,
+    cwd: &str,
+    model: &str,
+) -> Result<String, String> {
+    sup.spawn_session(SpawnSessionRequest {
+        id: id.to_string(),
+        program: "cmd".to_string(),
+        cwd: cwd.to_string(),
+        model: model.to_string(),
+        effort: "high".to_string(),
+        permission_mode: "default".to_string(),
+        resume: String::new(),
+        rows: 24,
+        cols: 80,
+        terminal_role: None,
+        profile_id: None,
+        account_id: None,
+        terminal_kind: Some("freeform".to_string()),
+        kickoff: String::new(),
+        fast: false,
+        env: std::collections::HashMap::new(),
+    })
 }

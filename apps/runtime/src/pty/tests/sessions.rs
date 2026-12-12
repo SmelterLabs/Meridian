@@ -1,16 +1,6 @@
 use super::*;
 
 #[test]
-fn session_buffer_is_listed_as_standard_base64() {
-    let buffer = b"recent scrollback".to_vec();
-    assert_eq!(
-        encode_buffer(&buffer),
-        base64::engine::general_purpose::STANDARD.encode(&buffer)
-    );
-    assert_eq!(encode_buffer(b""), "");
-}
-
-#[test]
 fn atomic_write_file_creates_parent_and_replaces_cleanly() {
     with_temp_data_dir(|dir| {
         let path = dir.join("nested").join("out.json");
@@ -39,7 +29,7 @@ fn read_sessions_manifest_fails_open_on_missing_or_garbage() {
 }
 
 #[test]
-fn list_sessions_returns_stored_seat_role() {
+fn list_sessions_returns_stored_terminal_role() {
     let sup = PtySupervisor::default();
     let pair = portable_pty::native_pty_system()
         .openpty(portable_pty::PtySize {
@@ -70,13 +60,10 @@ fn list_sessions_returns_stored_seat_role() {
                 harness: "claude".to_string(),
                 folder: "C:\\Users\\dev\\Home Base".to_string(),
                 model: "opus".to_string(),
-                seat_role: Some("router".to_string()),
+                terminal_role: Some("router".to_string()),
                 profile_id: None,
                 account_id: None,
-                folder_key: crate::projects::comparable_folder_key(
-                    "C:\\Users\\dev\\Home Base",
-                ),
-                identity: SessionIdentity::Legacy,
+                terminal_kind: None,
                 launch: SafeWinningLaunch {
                     harness: "claude".to_string(),
                     folder: "C:\\Users\\dev\\Home Base".to_string(),
@@ -87,7 +74,7 @@ fn list_sessions_returns_stored_seat_role() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: Some("router".to_string()),
+                    terminal_role: Some("router".to_string()),
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -98,7 +85,7 @@ fn list_sessions_returns_stored_seat_role() {
 
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "router-session");
-    assert_eq!(list[0].seat_role.as_deref(), Some("router"));
+    assert_eq!(list[0].terminal_role.as_deref(), Some("router"));
 }
 
 /// RT-9: one panic under the sessions lock must not blind the rail, the
@@ -112,26 +99,19 @@ fn session_readers_recover_from_a_poisoned_sessions_mutex() {
     let list = sup.list_sessions().expect("list_sessions recovers from poison");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, "tile");
-    assert_eq!(sup.read_tail("tile", 64).as_deref(), Some("history"));
     assert_eq!(sup.output_count("tile"), Some(7));
 }
 
-/// RT-8: rows carry no replay buffer unless asked; when asked, each row has its own.
 #[test]
-fn list_sessions_carries_buffers_only_when_asked() {
+fn list_sessions_sorts_by_id_without_replay_buffers() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("b-tile", b"bravo");
     sup.insert_test_session("a-tile", b"alpha");
 
     let plain = sup.list_sessions().unwrap();
     assert_eq!(plain.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a-tile", "b-tile"]);
-    assert!(plain.iter().all(|row| row.buffer_b64.is_none()));
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json[0].get("bufferB64").is_none(), "{json}");
-
-    let with = sup.list_sessions_with_buffers().unwrap();
-    assert_eq!(with[0].buffer_b64.as_deref(), Some(encode_buffer(b"alpha").as_str()));
-    assert_eq!(with[1].buffer_b64.as_deref(), Some(encode_buffer(b"bravo").as_str()));
 }
 
 #[test]

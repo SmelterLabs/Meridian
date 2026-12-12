@@ -33,31 +33,11 @@ pub(super) fn generation_of(session: &PtySession) -> Generation {
     }
 }
 
-/// Build the structured registered result from the stored session row, so a
-/// created response and a reuse answer with the same single source: the
-/// winning session's own values, never the losing request.
-pub(super) fn registered_result_from(id: &str, reused: bool, session: &PtySession) -> RegisteredStartResult {
-    let registered_seat = session
-        .identity
-        .registered_seat_wire()
-        .cloned()
-        .unwrap_or(RegisteredSeatWire { project_folder: String::new(), seat_id: String::new() });
-    RegisteredStartResult {
-        id: id.to_string(),
-        reused,
-        generation: crate::termhost::format_generation(session.lifecycle.generation_id),
-        registered_seat,
-        launch: session.launch.clone(),
-    }
-}
-
 #[cfg(test)]
 pub(super) fn lookup_generation(sessions: &Mutex<SessionTable>, id: &str) -> Option<Generation> {
     let table = sessions.lock().unwrap_or_else(|p| p.into_inner());
     table.get(id).map(generation_of)
 }
-
-
 
 /// Holds one admission attempt until spawn commits it or the reservation is dropped.
 pub(super) struct SessionReservation {
@@ -65,20 +45,6 @@ pub(super) struct SessionReservation {
     pub(super) generation: u64,
     pub(super) sessions: Arc<Mutex<SessionTable>>,
     pub(super) armed: bool,
-    /// The registered seat this reservation also holds, if any.
-    pub(super) seat: Option<SeatKey>,
-}
-
-/// Remove `seat`'s claim only while it still names exactly this reservation
-/// (`id` + reservation `generation`); a newer claim is left in place.
-pub(super) fn drop_seat_claim(table: &mut SessionTable, seat: &SeatKey, id: &str, generation: u64) {
-    let mine = table
-        .seat_claims
-        .get(seat)
-        .is_some_and(|claim| claim.id == id && claim.generation == generation);
-    if mine {
-        table.seat_claims.remove(seat);
-    }
 }
 
 impl SessionReservation {
@@ -89,24 +55,10 @@ impl SessionReservation {
         let mut table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         if table.reserved.get(&self.id).copied() != Some(self.generation) {
             self.armed = false;
-            if let Some(seat) = &self.seat {
-                drop_seat_claim(&mut table, seat, &self.id, self.generation);
-            }
             return Err(Box::new(session));
         }
         table.reserved.remove(&self.id);
-        let gate = Arc::clone(&session.lifecycle.gate);
         table.live.insert(self.id.clone(), session);
-        if let Some(seat) = &self.seat {
-            let mine = table.seat_claims.get_mut(seat).is_some_and(|claim| {
-                claim.id == self.id && claim.generation == self.generation && !claim.retained
-            });
-            if mine {
-                if let Some(claim) = table.seat_claims.get_mut(seat) {
-                    claim.gate = Some(gate);
-                }
-            }
-        }
         self.armed = false;
         Ok(())
     }
@@ -121,18 +73,7 @@ impl Drop for SessionReservation {
         if table.reserved.get(&self.id).copied() == Some(self.generation) {
             table.reserved.remove(&self.id);
         }
-        if let Some(seat) = self.seat.clone() {
-            drop_seat_claim(&mut table, &seat, &self.id, self.generation);
-        }
     }
-}
-
-/// One registered start's admission decision: the id and seat key are
-/// reserved together (spawn may proceed), or a live matching generation is
-/// reused untouched.
-pub(super) enum SeatAdmission {
-    Reserved(SessionReservation),
-    Reuse(Box<RegisteredStartResult>),
 }
 
 /// Atomic write: temp file + rename so a crash mid-write cannot corrupt the target.
@@ -246,22 +187,20 @@ pub(super) fn prune_session_manifest_entry_until(id: &str, deadline: Instant) ->
     update_sessions_manifest_until(deadline, |entries| entries.retain(|entry| entry.id != id))
 }
 
-/// Remove the resurrection record for `id` only while `generation` still owns
+/// Remove the manifest record for `id` only while `generation` still owns
 /// it. The check and the removal share the sessions mutex, so a same-id
 /// respawn (reserve → commit → upsert) cannot slip between them and lose its
 /// own entry to a stale finisher.
 ///
 /// The record is not removed at once. A PC shutdown or sign-out kills the
-/// harness processes seconds before it kills this Runtime, and a record removed
-/// in that gap is a tile that does not come back after the restart. So the
-/// record outlives its process by `EXIT_RECORD_GRACE`: a Runtime still running
-/// after that removes it, and a Runtime that died with the machine leaves it
-/// for the boot restore.
+/// harness processes seconds before it kills this Runtime, so the record
+/// outlives its process by `EXIT_RECORD_GRACE`: a Runtime still running
+/// after that removes it.
 pub(super) fn remove_manifest_if_current(sessions: &Mutex<SessionTable>, id: &str, generation: &Generation) {
     remove_manifest_if_current_after(EXIT_RECORD_GRACE, sessions, id, generation);
 }
 
-/// How long a resurrection record outlives a process that ended on its own.
+/// How long a manifest record outlives a process that ended on its own.
 /// Zero under `cargo test`, where the removal runs inline.
 #[cfg(not(test))]
 const EXIT_RECORD_GRACE: Duration = Duration::from_secs(60);
@@ -369,11 +308,10 @@ impl PtySupervisor {
             harness: "dummy".to_string(),
             folder: "dummy".to_string(),
             model: "dummy".to_string(),
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
-            folder_key: crate::projects::comparable_folder_key("dummy"),
-            identity: SessionIdentity::Legacy,
+            terminal_kind: None,
             launch: SafeWinningLaunch {
                 harness: "dummy".to_string(),
                 folder: "dummy".to_string(),
@@ -384,7 +322,7 @@ impl PtySupervisor {
                 fast: false,
                 profile_id: None,
                 account_id: None,
-                seat_role: None,
+                terminal_role: None,
             },
             lifecycle,
             ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -454,11 +392,10 @@ impl PtySupervisor {
             harness: "dummy".to_string(),
             folder: "dummy".to_string(),
             model: "dummy".to_string(),
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
-            folder_key: crate::projects::comparable_folder_key("dummy"),
-            identity: SessionIdentity::Legacy,
+            terminal_kind: None,
             launch: SafeWinningLaunch {
                 harness: "dummy".to_string(),
                 folder: "dummy".to_string(),
@@ -469,7 +406,7 @@ impl PtySupervisor {
                 fast: false,
                 profile_id: None,
                 account_id: None,
-                seat_role: None,
+                terminal_role: None,
             },
             lifecycle: SessionLifecycle::new(),
             ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -490,60 +427,44 @@ impl PtySupervisor {
 
 
 
-    /// Live session rows without replay buffers (the rail, Bridge and PM polls).
+    /// Live session rows without replay buffers (replay reaches the UI over WebSocket).
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, String> {
-        self.list_sessions_inner(false)
-    }
-
-    /// Live session rows with each replay buffer base64-encoded (`?buffers=1`).
-    pub fn list_sessions_with_buffers(&self) -> Result<Vec<SessionInfo>, String> {
-        self.list_sessions_inner(true)
-    }
-
-    /// Rows are copied under the sessions lock; buffers are copied under their
-    /// own lock and encoded after both are released, so a listing never holds
-    /// the global sessions mutex while encoding up to 256 KiB per tile.
-    fn list_sessions_inner(&self, include_buffers: bool) -> Result<Vec<SessionInfo>, String> {
-        let live_ids: std::collections::HashSet<String> = self.tile_infos()
-            .into_iter().filter(|tile| tile.alive).map(|tile| tile.id).collect();
-        let mut rows: Vec<(SessionInfo, Option<SharedBuffer>)> = {
+        let live_ids: std::collections::HashSet<String> = self
+            .tile_infos()
+            .into_iter()
+            .filter(|tile| tile.alive)
+            .map(|tile| tile.id)
+            .collect();
+        let mut infos: Vec<SessionInfo> = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let mut rows = Vec::with_capacity(sessions.len());
             for (id, session) in sessions.iter() {
-                if !live_ids.contains(id) { continue; }
-                let info = SessionInfo {
+                if !live_ids.contains(id) {
+                    continue;
+                }
+                rows.push(SessionInfo {
                     id: id.to_string(),
                     harness: session.harness.clone(),
                     folder: session.folder.clone(),
                     model: session.model.clone(),
-                    seat_role: session.seat_role.clone(),
+                    terminal_role: session.terminal_role.clone(),
                     profile_id: session.profile_id.clone(),
                     account_id: session.account_id.clone(),
-                    registered_seat: session.identity.registered_seat_info(),
-                    terminal_kind: session.identity.freeform_terminal_kind(),
+                    terminal_kind: session.terminal_kind.clone(),
                     generation: Some(crate::termhost::format_generation(
                         session.lifecycle.generation_id,
                     )),
                     launch: Some(session.launch.clone()),
-                    buffer_b64: None,
                     alive: true,
-                };
-                rows.push((info, include_buffers.then(|| Arc::clone(&session.buffer))));
+                });
             }
             rows
         };
-        for (info, buffer) in rows.iter_mut() {
-            if let Some(buffer) = buffer {
-                let bytes = buffer.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                info.buffer_b64 = Some(encode_buffer(&bytes));
-            }
-        }
-        let mut infos: Vec<SessionInfo> = rows.into_iter().map(|(info, _)| info).collect();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(infos)
     }
 
-    /// Write the spawn's resurrection record only while `generation` still owns
+    /// Write the spawn's manifest record only while `generation` still owns
     /// its id. The check and the write share the sessions mutex (lock order
     /// sessions → manifest, the same order close and the finishers use), so a
     /// close plus same-id respawn that already wrote the newer record cannot be
@@ -587,7 +508,7 @@ impl PtySupervisor {
                         session.harness.clone(),
                         session.folder.clone(),
                         Arc::clone(&session.last_output_ms),
-                        session.seat_role.clone(),
+                        session.terminal_role.clone(),
                         table_closing(&sessions, id),
                     )
                 })

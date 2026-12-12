@@ -139,7 +139,7 @@ describe("New terminal: what the dialog offers and launches", () => {
     for (const program of TERMINAL_PROGRAMS) {
       const built = launch(program.id, "m");
       expect(built.folder).toBe(place.folder);
-      expect(Object.keys(built.opts)).not.toContain("registeredSeat");
+      expect(built.opts.terminalKind).toBe("freeform");
     }
   });
 });

@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { TerminalTile } from "./TerminalTile";
 import type { TerminalExportPayload } from "./terminalExport";
-import type { RegisteredSeatIdentity, TerminalKind, RegisteredStartResult } from "./registeredSeat";
+
+export type TerminalKind = "freeform";
 
 export type TermParams = {
   harness: string;
@@ -14,7 +15,7 @@ export type TermParams = {
   effort?: string;
   permissionMode?: string;
   resume?: string;
-  seatRole?: string;
+  terminalRole?: string;
   /** User's global Fast toggle. Omitted stays on standard speed. */
   fast?: boolean;
   sessionId: string;
@@ -22,14 +23,12 @@ export type TermParams = {
   persistent?: boolean;
   serialized?: string;
   stageActive?: boolean;
-  registeredSeat?: RegisteredSeatIdentity;
   terminalKind?: TerminalKind;
   attachmentIntent?: "normal" | "observe";
   generation?: string;
   onRespawn?: () => void;
   onAutoClose?: (termination?: Promise<void>, exitSessionId?: string, exitGeneration?: string) => void;
   onStatusChange?: (status: "live" | "dead") => void;
-  onAdoptSession?: (result: RegisteredStartResult) => void;
   onNotice?: (message: string) => void;
 };
 
@@ -113,19 +112,17 @@ export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
     effort,
     permissionMode,
     resume,
-    seatRole,
+    terminalRole,
     fast,
     sessionId,
     attach,
     serialized,
-    registeredSeat,
     terminalKind,
     attachmentIntent,
     generation,
     onRespawn,
     onAutoClose,
     onStatusChange,
-    onAdoptSession,
     onNotice,
   } = params;
 
@@ -153,13 +150,12 @@ export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
           effort={effort}
           permissionMode={permissionMode}
           resume={resume}
-          seatRole={seatRole}
+          terminalRole={terminalRole}
           profileId={profileId}
           accountId={accountId}
           fast={fast}
           attach={attach}
           serialized={serialized}
-          registeredSeat={registeredSeat}
           terminalKind={terminalKind}
           attachmentIntent={attachmentIntent}
           generation={generation}
@@ -167,7 +163,6 @@ export function TerminalPanel(props: IDockviewPanelProps<TermParams>) {
           onRespawn={onRespawn}
           onAutoClose={onAutoClose}
           onStatusChange={onStatusChange}
-          onAdoptSession={onAdoptSession}
           onNotice={onNotice}
           onExport={handleExport}
         />

@@ -3,11 +3,7 @@ import type { TerminalStageHandle } from "./TerminalStage";
 import { normPath, projectForCwd, type Project } from "./projectModel";
 import { HOME_BASE_FOLDER } from "./homeBase";
 import { terminalPlaceFor } from "./terminalPlaces";
-import {
-  type RegisteredSeatIdentity,
-  type TerminalKind,
-  parseSeatIntent,
-} from "./registeredSeat";
+import type { TerminalKind } from "./TerminalPanel";
 
 const transport = getTransport();
 
@@ -20,12 +16,10 @@ export type SessionInfo = {
   profile_id?: string | null;
   accountId?: string | null;
   account_id?: string | null;
-  seatRole?: string | null;
+  terminalRole?: string | null;
   bufferB64: string;
   alive?: boolean;
   generation?: string;
-  registeredSeat?: RegisteredSeatIdentity | { projectFolder: string; seatId: string } | null;
-  registered_seat?: { project_folder: string; seat_id: string } | null;
   terminalKind?: TerminalKind | null;
   terminal_kind?: TerminalKind | null;
 };
@@ -149,11 +143,9 @@ export async function reattachOnMount(
   const mounts: Array<() => void> = [];
   for (const session of reattachPlan(live, existingIds)) {
     // Sessions route to their project's screen by folder, else to Home Base.
-    // One started under a registered identity by another client is shown the
-    // same way, with that identity carried so the tile adopts it, and as an
-    // observer: this tab did not start it, so it controls it only on Take over.
     const targetProject = resolveSessionProject(session, projects);
-    const intent = parseSeatIntent(session as Record<string, unknown>);
+    const rawKind = session.terminalKind ?? session.terminal_kind;
+    const terminalKind: TerminalKind | undefined = rawKind === "freeform" ? "freeform" : undefined;
     const isHomeBaseWorkspace = normPath(workspaceFolder) === normPath(HOME_BASE_FOLDER);
     const shouldReattach = targetProject
       ? normPath(targetProject.folder) === normPath(workspaceFolder)
@@ -171,11 +163,8 @@ export async function reattachOnMount(
         attach: true,
         ...(profileId ? { profileId } : {}),
         ...(accountId ? { accountId } : {}),
-        seatRole: session.seatRole ?? undefined,
-        ...(intent.registeredSeat
-          ? { registeredSeat: intent.registeredSeat, attachmentIntent: "observe" as const }
-          : {}),
-        ...(intent.terminalKind ? { terminalKind: intent.terminalKind } : {}),
+        terminalRole: session.terminalRole ?? undefined,
+        ...(terminalKind ? { terminalKind } : {}),
         ...(session.generation ? { generation: session.generation } : {}),
       });
     });

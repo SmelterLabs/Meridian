@@ -166,10 +166,10 @@ pub(super) fn stop_helper(helper: &mut std::process::Child, deadline: Instant, w
 /// Kill a tile's child AND everything it spawned, then confirm the child is
 /// gone. Harness CLIs are launched through `.cmd` shims (cmd.exe -> node ->
 /// language servers), and `kill()` only terminates the direct child: the
-/// grandchildren kept running with the seat folder as their working directory,
-/// so `git worktree remove` failed with "Permission denied" (2026-09-23,
-/// Workers 1 and 5). On Windows, `taskkill /T /F` walks the tree; the plain
-/// `kill()` still follows as the fallback for a child with no pid.
+/// grandchildren kept running with the working folder open, so
+/// `git worktree remove` failed with "Permission denied". On Windows,
+/// `taskkill /T /F` walks the tree; the plain `kill()` still follows as the
+/// fallback for a child with no pid.
 ///
 /// `Ok` only when the child is observed exited. Every wait, including the
 /// child lock, ends at `deadline`. The child lock is never held across
@@ -283,7 +283,7 @@ pub(super) struct CloseTeardown {
 }
 
 impl CloseTeardown {
-    /// Tear the tree down, then settle. The resurrection record stays until the
+    /// Tear the tree down, then settle. The session record stays until the
     /// child is observed dead. Manifest, child and stream-gate work happen here
     /// with no shared table lock held; the sessions mutex is only taken for
     /// brief map checks and updates.
@@ -312,7 +312,7 @@ impl CloseTeardown {
     }
 
     /// Settle this generation only. Success releases the id; failure leaves the
-    /// session tracked, live and resurrectable. A stale attempt touches nothing.
+    /// session tracked and live. A stale attempt touches nothing.
     pub(super) fn settle(&self, killed: Result<(), String>) -> Result<(), CloseError> {
         if !self.holds_admission() {
             return killed.map_err(CloseError::StillRunning);
@@ -332,22 +332,18 @@ impl CloseTeardown {
         };
         if let Err(reason) = killed {
             self.release(false);
-            retain_seat_claim(&self.sessions, &self.id, &self.generation);
             return Err(CloseError::StillRunning(reason));
         }
         // The child is dead. Prune before the id is released: no newer
         // generation exists yet, so the record is this generation's.
         // A process that had already ended on its own keeps its record for the
-        // exit grace (`remove_manifest_if_current`): the cockpit closes such a
-        // tile by itself, and during a PC shutdown that close must not erase
-        // the record the boot restore needs.
+        // exit grace (`remove_manifest_if_current`).
         let ended_on_its_own = self.generation.exited_order.load(Ordering::Acquire) > 0;
         if !ended_on_its_own && prune_session_manifest_entry_until(&self.id, self.deadline).is_none() {
             self.reopen_generation();
             self.release(false);
-            retain_seat_claim(&self.sessions, &self.id, &self.generation);
             return Err(CloseError::TimedOut(
-                "the child exited but its resurrection record stayed busy; retry the close".to_string(),
+                "the child exited but its session record stayed busy; retry the close".to_string(),
             ));
         }
         // Seal outside the sessions mutex, before the id can be admitted again.
@@ -374,15 +370,6 @@ impl CloseTeardown {
         let mut table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         if closed && generation_is_current(&table, &self.id, &self.generation) {
             table.live.remove(&self.id);
-            // The completed close frees the seat for a new generation; a
-            // stale finisher cannot match this gate again.
-            table.seat_claims.retain(|_, claim| {
-                claim.id != self.id
-                    || !claim
-                        .gate
-                        .as_ref()
-                        .is_some_and(|gate| Arc::ptr_eq(gate, &self.generation.gate))
-            });
         }
         if table
             .closing
@@ -394,40 +381,11 @@ impl CloseTeardown {
     }
 }
 
-/// Mark the seat claim of one (id, generation) retained: a failed close keeps
-/// the seat unavailable instead of admitting a replacement alongside it.
-pub(super) fn retain_seat_claim(sessions: &Mutex<SessionTable>, id: &str, generation: &Generation) {
-    let mut table = sessions.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(claim) = table.seat_claims.values_mut().find(|claim| {
-        claim.id == id
-            && claim
-                .gate
-                .as_ref()
-                .is_some_and(|gate| Arc::ptr_eq(gate, &generation.gate))
-    }) {
-        claim.retained = true;
-    }
-}
-
-/// Release the seat claim a finished generation still holds. Stale finishers
-/// (an older generation after a same-seat restart) match nothing and leave a
-/// newer generation's claim untouched.
-pub(super) fn release_seat_claim_if_matching(sessions: &Mutex<SessionTable>, id: &str, generation: &Generation) {
-    let mut table = sessions.lock().unwrap_or_else(|p| p.into_inner());
-    table.seat_claims.retain(|_, claim| {
-        claim.id != id
-            || !claim
-                .gate
-                .as_ref()
-                .is_some_and(|gate| Arc::ptr_eq(gate, &generation.gate))
-    });
-}
-
 impl PtySupervisor {
     /// Close `id` and confirm its process tree is gone. An absent or already
     /// exited id is closed. A child still running after the kill attempt is an
     /// error: the session stays tracked under its id with its output live and
-    /// its resurrection record kept (it is pruned only once the child is
+    /// its session record kept (it is pruned only once the child is
     /// observed dead), the id cannot be admitted to a new spawn, and the close
     /// can be retried.
     ///
@@ -441,22 +399,6 @@ impl PtySupervisor {
             started + Duration::from_millis(self.close_deadline_ms.load(Ordering::Relaxed));
         let (attempt, teardown) = {
             let mut table = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            // A registered start whose spawn is still in flight owns its
-            // reservation and may still commit a child: revoking the
-            // reservation here could let a replacement admit while that child
-            // appears, and a failed commit cleanup could lose it entirely.
-            // Refuse; the caller retries the close once the spawn settles.
-            // Legacy reservations keep the established revoke behavior.
-            if table.reserved.contains_key(id)
-                && table.seat_claims.values().any(|claim| {
-                    claim.id == id && claim.gate.is_none() && !claim.retained
-                })
-            {
-                return Err(CloseError::StartInFlight(
-                    "a registered start for this session is still in flight; retry the close once it settles"
-                        .to_string(),
-                ));
-            }
             // Revoke the current reservation only. An older spawn's commit or
             // drop matches its own generation and will not remove a later one.
             table.reserved.remove(id);
@@ -490,7 +432,7 @@ impl PtySupervisor {
             if let Err(e) = spawned {
                 // Never tear down inline: a stalled child would take this
                 // call past its deadline.
-                teardown.abandon(format!("could not start the teardown worker: {e}"));
+                teardown.abandon(format!("could not start the teardown thread: {e}"));
             }
         }
         let outcome = attempt.wait_until(deadline + CLOSE_RESULT_GRACE);
@@ -521,7 +463,6 @@ impl PtySupervisor {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.reserved.clear();
             sessions.closing.clear();
-            sessions.seat_claims.clear();
             let keys: Vec<String> = sessions.keys().cloned().collect();
             let mut out = Vec::with_capacity(keys.len());
             for id in keys {
@@ -569,8 +510,7 @@ impl PtySupervisor {
             }
             pending -= 1;
         }
-        // Do NOT rewrite the manifest here. Shutdown kills every pty; the
-        // on-disk file must still describe what was alive at the moment of
-        // death so boot resurrection can put the fleet back.
+        // Do NOT rewrite the manifest here. Shutdown kills every PTY; leave the
+        // on-disk file intact as of shutdown.
     }
 }

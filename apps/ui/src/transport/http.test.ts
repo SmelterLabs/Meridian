@@ -103,7 +103,7 @@ describe("HttpTransport.call — route mapping", () => {
       program: "claude",
       cwd: "C:/dev",
       permissionMode: "default",
-      seatRole: "worker",
+      terminalRole: "desk",
       profileId: "codex",
       accountId: "codex_work_1",
       rows: 40,
@@ -117,14 +117,14 @@ describe("HttpTransport.call — route mapping", () => {
     expect(init.method).toBe("POST");
     const body = JSON.parse(init.body as string);
     expect(body.permission_mode).toBe("default");
-    expect(body.seat_role).toBe("worker");
+    expect(body.terminal_role).toBe("desk");
     // The Bridge launches the CLI under this profile's account.
     expect(body.profile_id).toBe("codex");
     // The Bridge injects this account first, the profile's second.
     expect(body.account_id).toBe("codex_work_1");
     expect(body.accountId).toBeUndefined();
     expect(body.permissionMode).toBeUndefined();
-    expect(body.seatRole).toBeUndefined();
+    expect(body.terminalRole).toBeUndefined();
     expect(body.profileId).toBeUndefined();
   });
 
@@ -144,51 +144,6 @@ describe("HttpTransport.call — route mapping", () => {
     expect("profile_id" in body).toBe(false);
     expect("profileId" in body).toBe(false);
     expect("account_id" in body).toBe(false);
-  });
-
-  it("POSTs pty_start with nested registered_seat mapped to snake_case wire format", async () => {
-    const fetchMock = makeFetch(() =>
-      jsonResponse({
-        id: "sess-winner",
-        reused: true,
-        generation: "gen-1",
-        registered_seat: {
-          project_folder: "C:/Projects/Meridian",
-          seat_id: "meridian-w1",
-        },
-        launch: {
-          harness: "codex",
-          folder: "C:/Projects/Meridian-w1",
-          model: "gpt-5",
-          effort: "",
-          permissionMode: "",
-          resume: "",
-          fast: false,
-          profileId: null,
-          accountId: null,
-          seatRole: null,
-        },
-      }),
-    );
-    const t = makeTransport(fetchMock);
-
-    const result = await t.call<unknown>("pty_start", {
-      id: "provisional-1",
-      program: "codex",
-      cwd: "C:/Projects/Meridian-w1",
-      registeredSeat: {
-        projectFolder: "C:/Projects/Meridian",
-        seatId: "meridian-w1",
-      },
-    });
-
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-    expect(body.registered_seat).toEqual({
-      project_folder: "C:/Projects/Meridian",
-      seat_id: "meridian-w1",
-    });
-    expect(body.registeredSeat).toBeUndefined();
-    expect((result as { id: string }).id).toBe("sess-winner");
   });
 
   it("POSTs pty_start with terminal_kind: 'freeform'", async () => {

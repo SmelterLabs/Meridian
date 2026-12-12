@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use base64::Engine;
 
-use super::close::release_seat_claim_if_matching;
 use super::queries::{write_startup_replies, ReplyWriter, StartupQueryParser};
 #[cfg(test)]
 use super::sessions::lookup_generation;
@@ -191,7 +190,6 @@ pub(super) fn finish_generation(
         return;
     }
     remove_manifest_if_current(sessions, id, generation);
-    release_seat_claim_if_matching(sessions, id, generation);
     evict_oldest_exited_sessions(sessions);
 }
 
@@ -240,7 +238,6 @@ pub(super) fn seal_truncated_stream(
     sink.emit_exit(id);
     drop(gate);
     remove_manifest_if_current(sessions, id, generation);
-    release_seat_claim_if_matching(sessions, id, generation);
     evict_oldest_exited_sessions(sessions);
 }
 
@@ -509,20 +506,6 @@ impl PtySupervisor {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         sessions.get_mut(id).expect("session").ack_tx = tx;
         rx
-    }
-
-    pub fn read_tail(&self, id: &str, max: usize) -> Option<String> {
-        let buffer = {
-            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            sessions.get(id)?.buffer.clone()
-        };
-        let buffer = buffer.lock().unwrap_or_else(|p| p.into_inner());
-        let start = buffer.len().saturating_sub(max);
-        Some(
-            String::from_utf8_lossy(&buffer[start..])
-                .trim_start_matches('\u{FEFF}')
-                .to_string(),
-        )
     }
 
     /// Cheap per-id last output time. None for unknown id. Uses poison recovery.

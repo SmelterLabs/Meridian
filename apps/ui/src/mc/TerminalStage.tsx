@@ -16,7 +16,7 @@ import {
   referenceWithContainerWidth,
   type Box,
 } from "./overlaySync";
-import { TerminalPanel, type TermParams } from "./TerminalPanel";
+import { TerminalPanel, type TermParams, type TerminalKind } from "./TerminalPanel";
 import { closeTerminal, terminalCloseError, terminateTerminal } from "./terminalClose";
 import { TerminalTab } from "./TerminalTab";
 import { mcSessionFromPanel, terminalTabTitle, type McSession } from "./railLabel";
@@ -24,7 +24,7 @@ import { tileColumns } from "./tileColumns";
 import { findPanelBySessionId } from "./panelLookup";
 import { accountLabel, type AccountOption } from "./accountChoice";
 import { getCachedLaunchRoster } from "./launchRoster";
-import { resolveHomeBaseSeatResume, resolveRestartResume, restartSpecForSession } from "./restartTile";
+import { resolveRestartResume, restartSpecForSession } from "./restartTile";
 import { refreshStageTiles } from "./refreshSeam";
 import { MIN_TILE_LAYOUT_WIDTH, type LayoutSize } from "./reflowGuard";
 import {
@@ -33,7 +33,6 @@ import {
   onTerminalRegistered,
   TERMINAL_OUTPUT_QUIET_MS,
 } from "./terminalRegistry";
-import type { RegisteredSeatIdentity, TerminalKind, RegisteredStartResult } from "./registeredSeat";
 import "dockview-react/dist/styles/dockview.css";
 import "./missionControl.css";
 
@@ -114,13 +113,12 @@ export type AddTerminalOptions = {
   resume?: string;
   profileId?: string | null;
   accountId?: string | null;
-  seatRole?: string;
+  terminalRole?: string;
   /** User's global Fast toggle. Omitted reads the current persisted value. */
   fast?: boolean;
   initialRect?: { left: number; top: number; width: number; height: number };
   /** Tab title override; the default is `terminalTabTitle`. */
   title?: string;
-  registeredSeat?: RegisteredSeatIdentity;
   terminalKind?: TerminalKind;
   attachmentIntent?: "normal" | "observe";
   generation?: string;
@@ -181,11 +179,8 @@ export function TerminalStage(props: {
   /** Shown on the rail. Restart uses this when a close is refused. */
   onStageError?: (message: string) => void;
   bootstrap?: (h: TerminalStageHandle, ctx: { isCurrent: () => boolean }) => void;
-  checkOtherWorkspaceCollision?: (sessionId: string) => boolean;
 }): React.JSX.Element {
-  const { active = true, stageRef, onSessionsChange, onActiveChange, onStageError, bootstrap, checkOtherWorkspaceCollision } = props;
-  const checkOtherWorkspaceCollisionRef = useRef(checkOtherWorkspaceCollision);
-  checkOtherWorkspaceCollisionRef.current = checkOtherWorkspaceCollision;
+  const { active = true, stageRef, onSessionsChange, onActiveChange, onStageError, bootstrap } = props;
   const apiRef = useRef<DockviewApi | null>(null);
   const stageReadyGenRef = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -251,82 +246,6 @@ export function TerminalStage(props: {
     onActiveChangeRef.current?.(api.activePanel?.id ?? null);
   }
 
-  function adoptSession(panelId: string, result: RegisteredStartResult) {
-    const api = apiRef.current;
-    if (!api || disposingRef.current) return;
-    const provisionalPanel = api.getPanel(panelId);
-    if (!provisionalPanel) return;
-
-    const provParams = provisionalPanel.params as TermParams;
-    const provSessionId = provParams.sessionId;
-    const winnerSessionId = result.id;
-
-    // Check cross-workspace collision: reject unexpected copy in another workspace
-    if (checkOtherWorkspaceCollisionRef.current?.(winnerSessionId)) {
-      onStageErrorRef.current?.(
-        `Session ${winnerSessionId} is already open in another workspace`,
-      );
-      api.removePanel(provisionalPanel);
-      return;
-    }
-
-    // Check collision: does another panel already represent this session in this stage?
-    const existingPanel = findPanelBySessionId(api.panels, winnerSessionId);
-    if (existingPanel && existingPanel.id !== panelId) {
-      // Focus the existing panel and remove the provisional UI shell without sending pty_close.
-      existingPanel.api.setActive();
-      api.removePanel(provisionalPanel);
-      return;
-    }
-
-    // In-place adoption
-    const pos = positions.current.get(provSessionId);
-    if (pos) {
-      positions.current.delete(provSessionId);
-      positions.current.set(winnerSessionId, pos);
-    }
-    if (provSessionId !== winnerSessionId) {
-      outputActiveSessionIds.current.delete(provSessionId);
-    }
-
-    const newTitle = terminalTabTitle({
-      harness: result.launch.harness,
-      folder: result.launch.folder,
-      model: result.launch.model,
-      seatRole: result.launch.seatRole ?? undefined,
-    });
-    provisionalPanel.api.setTitle(newTitle);
-
-    const isAdoptingDifferent = result.reused || result.id !== provSessionId;
-    // Keep the existing callback identity: Tile supplies its actual exit ID and
-    // generation, and the callback checks the panel's current identity. Replacing
-    // it for metadata-only adoption would dispose xterm and lose painted output.
-    const nextParams: TermParams = {
-      ...provParams,
-      harness: result.launch.harness,
-      folder: result.launch.folder,
-      model: result.launch.model,
-      effort: result.launch.effort,
-      permissionMode: result.launch.permissionMode,
-      resume: result.launch.resume,
-      fast: result.launch.fast,
-      profileId: result.launch.profileId,
-      accountId: result.launch.accountId,
-      seatRole: result.launch.seatRole ?? undefined,
-      sessionId: winnerSessionId,
-      generation: result.generation,
-      registeredSeat: {
-        projectFolder: result.registered_seat.project_folder,
-        seatId: result.registered_seat.seat_id,
-      },
-      attach: isAdoptingDifferent ? true : (provParams.attach ?? false),
-      attachmentIntent: result.reused ? "observe" : (provParams.attachmentIntent ?? "normal"),
-      serialized: undefined,
-    };
-    provisionalPanel.api.updateParameters(nextParams);
-    syncSessions();
-  }
-
   function addTerminal(
     harness: string,
     folder: string,
@@ -352,12 +271,7 @@ export function TerminalStage(props: {
       const panel = api?.getPanel(id);
       if (panel) api?.removePanel(panel);
       const currentParams = panel?.params as TermParams | undefined;
-      const resume = await resolveHomeBaseSeatResume({
-        harness: currentParams?.harness ?? harness,
-        folder: currentParams?.folder ?? folder,
-        resume: currentParams?.resume ?? opts?.resume,
-        seatRole: currentParams?.seatRole ?? opts?.seatRole,
-      }, transportInvoke);
+      const resume = currentParams?.resume ?? opts?.resume;
       addTerminal(
         currentParams?.harness ?? harness,
         currentParams?.folder ?? folder,
@@ -368,10 +282,9 @@ export function TerminalStage(props: {
           resume,
           profileId: currentParams?.profileId ?? opts?.profileId,
           accountId: currentParams?.accountId ?? opts?.accountId,
-          seatRole: currentParams?.seatRole ?? opts?.seatRole,
+          terminalRole: currentParams?.terminalRole ?? opts?.terminalRole,
           persistent: currentParams?.persistent ?? opts?.persistent,
           fast: currentParams?.fast ?? readFastMode(currentParams?.harness ?? harness),
-          registeredSeat: currentParams?.registeredSeat ?? opts?.registeredSeat,
           terminalKind: currentParams?.terminalKind ?? opts?.terminalKind,
         },
       );
@@ -398,13 +311,13 @@ export function TerminalStage(props: {
 
     const resolvedTerminalKind: "freeform" | undefined =
       opts?.terminalKind ??
-      (opts?.attach || opts?.registeredSeat || opts?.seatRole ? undefined : "freeform");
+      (opts?.attach || opts?.terminalRole ? undefined : "freeform");
 
     api.addPanel({
       id,
       component: "terminal",
       tabComponent: "terminal",
-      title: opts?.title ?? terminalTabTitle({ harness, folder, model, seatRole: opts?.seatRole }),
+      title: opts?.title ?? terminalTabTitle({ harness, folder, model, terminalRole: opts?.terminalRole }),
       params: {
         harness,
         folder,
@@ -414,14 +327,13 @@ export function TerminalStage(props: {
         effort: opts?.effort,
         permissionMode: opts?.permissionMode,
         resume: opts?.resume,
-        seatRole: opts?.seatRole,
+        terminalRole: opts?.terminalRole,
         fast,
         sessionId,
         attach: opts?.attach,
         persistent: opts?.persistent,
         serialized: opts?.serialized,
         stageActive: stageActiveRef.current,
-        registeredSeat: opts?.registeredSeat,
         terminalKind: resolvedTerminalKind,
         attachmentIntent: opts?.attachmentIntent,
         generation: opts?.generation,
@@ -431,9 +343,6 @@ export function TerminalStage(props: {
           if (s === "dead") deadIds.current.add(id);
           syncSessions();
         },
-        onAdoptSession: (result: RegisteredStartResult) => {
-          adoptSession(id, result);
-        },
         onNotice: (message: string) => {
           onStageErrorRef.current?.(message);
         },
@@ -441,14 +350,6 @@ export function TerminalStage(props: {
       renderer: "always",
       floating: { position: { left, top }, width, height },
     });
-    // Home Base desk/router seats record their resume id.
-    if (opts?.seatRole && !opts.attach) {
-      void transport.call("seats_set_resume", {
-        folder,
-        role: opts.seatRole,
-        resumeId: sessionId,
-      }).catch(() => {});
-    }
     positions.current.set(sessionId, { left, top });
     scheduleTidy(50);
   }
@@ -602,10 +503,9 @@ export function TerminalStage(props: {
           resume,
           profileId: override?.profileId !== undefined ? override.profileId : spec.profileId,
           accountId: nextAccountId,
-          seatRole: spec.seatRole,
+          terminalRole: spec.terminalRole,
           sessionId: newSessionId,
           initialRect,
-          registeredSeat: spec.registeredSeat,
           terminalKind: spec.terminalKind,
           ...(override?.title ? { title: override.title } : {}),
         });

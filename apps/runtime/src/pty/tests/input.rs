@@ -69,13 +69,10 @@ fn send_text_writes_to_existing_session_and_errors_for_unknown_id() {
                 harness: "cmd".to_string(),
                 folder: "C:\\Projects\\Meridian-codex".to_string(),
                 model: String::new(),
-                seat_role: None,
+                terminal_role: None,
                 profile_id: None,
                 account_id: None,
-                folder_key: crate::projects::comparable_folder_key(
-                    "C:\\Projects\\Meridian-codex",
-                ),
-                identity: SessionIdentity::Legacy,
+                terminal_kind: None,
                 launch: SafeWinningLaunch {
                     harness: "cmd".to_string(),
                     folder: "C:\\Projects\\Meridian-codex".to_string(),
@@ -86,7 +83,7 @@ fn send_text_writes_to_existing_session_and_errors_for_unknown_id() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: None,
+                    terminal_role: None,
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -144,13 +141,10 @@ fn pty_size_returns_resized_dimensions() {
                 harness: "cmd".to_string(),
                 folder: "C:\\Projects\\Meridian-codex".to_string(),
                 model: String::new(),
-                seat_role: None,
+                terminal_role: None,
                 profile_id: None,
                 account_id: None,
-                folder_key: crate::projects::comparable_folder_key(
-                    "C:\\Projects\\Meridian-codex",
-                ),
-                identity: SessionIdentity::Legacy,
+                terminal_kind: None,
                 launch: SafeWinningLaunch {
                     harness: "cmd".to_string(),
                     folder: "C:\\Projects\\Meridian-codex".to_string(),
@@ -161,7 +155,7 @@ fn pty_size_returns_resized_dimensions() {
                     fast: false,
                     profile_id: None,
                     account_id: None,
-                    seat_role: None,
+                    terminal_role: None,
                 },
                 lifecycle: SessionLifecycle::new(),
                 ownership: Arc::new(Mutex::new(SessionOwnership::default())),
@@ -312,11 +306,7 @@ fn release_by_non_owner_is_a_noop() {
         .is_none());
 }
 
-// NOTE (F-E correction 1): the old "unidentified writes are always
-// admitted" test was deleted with the behavior it locked in. Untagged
-// writers are refused (untagged_writes_are_refused_and_leave_ownership_untouched);
-// PM automation writes under the reserved PM_AUTOMATION_VIEWER identity
-// (pm_automation_writes_without_holding_or_claiming_ownership).
+// Untagged writers are refused (untagged_writes_are_refused_and_leave_ownership_untouched).
 
 #[test]
 fn incompatible_viewer_version_fails_with_clear_reason() {
@@ -357,7 +347,7 @@ fn empty_viewer_claim_is_rejected_without_touching_ownership() {
     assert_eq!(sup.owner_of("tile").and_then(|s| s.owner), None);
 }
 
-// --- F-E correction 1: viewer_required + pm-automation + lease fence (RED) ---
+// --- viewer_required + lease fence ---
 
 #[test]
 fn untagged_writes_are_refused_and_leave_ownership_untouched() {
@@ -403,60 +393,7 @@ fn untagged_writes_are_refused_and_leave_ownership_untouched() {
 }
 
 #[test]
-fn pm_automation_writes_without_holding_or_claiming_ownership() {
-    let sup = PtySupervisor::default();
-    sup.insert_test_session("tile", b"buf");
-    // A free seat stays free: automation never adopts by writing.
-    let lease = sup
-        .authorize_write("tile", Some(PM_AUTOMATION_VIEWER))
-        .expect("pm-automation is admitted");
-    assert_eq!(lease.viewer, PM_AUTOMATION_VIEWER);
-    assert_eq!(sup.owner_of("tile").and_then(|s| s.owner), None);
-    sup.send_text_leased("tile", &lease, "x")
-        .expect("pm leased send lands");
-    assert_eq!(sup.owner_of("tile").and_then(|s| s.owner), None);
-    // An owned seat is undisturbed by automation traffic.
-    claim(&sup, "tile", "viewer-a").expect("first claim wins");
-    let lease = sup
-        .authorize_write("tile", Some(PM_AUTOMATION_VIEWER))
-        .expect("pm-automation bypasses the holder");
-    sup.send_text_leased("tile", &lease, "x")
-        .expect("pm leased send lands on an owned seat");
-    assert_eq!(
-        sup.owner_of("tile").and_then(|s| s.owner).as_deref(),
-        Some("viewer-a")
-    );
-    // Automation on a missing seat still reports the missing seat.
-    let missing = sup
-        .authorize_write("ghost", Some(PM_AUTOMATION_VIEWER))
-        .expect_err("missing seat");
-    assert_eq!(missing.code, "no_such_session");
-}
-
-#[test]
-fn claim_as_pm_automation_is_refused() {
-    let sup = PtySupervisor::default();
-    sup.insert_test_session("tile", b"buf");
-    let reject = sup
-        .claim_owner("tile", PM_AUTOMATION_VIEWER, Some(VIEWER_PROTOCOL_VERSION), false)
-        .expect_err("reserved identity cannot claim");
-    assert_eq!(reject.status, 400);
-    assert_eq!(reject.code, "reserved_viewer");
-    assert!(
-        reject.reason.contains(PM_AUTOMATION_VIEWER),
-        "reason names the reserved id: {}",
-        reject.reason
-    );
-    assert_eq!(sup.owner_of("tile").and_then(|s| s.owner), None);
-    // Takeover with the reserved id is refused the same way.
-    let reject = sup
-        .claim_owner("tile", PM_AUTOMATION_VIEWER, Some(VIEWER_PROTOCOL_VERSION), true)
-        .expect_err("reserved identity cannot take over");
-    assert_eq!(reject.code, "reserved_viewer");
-}
-
-#[test]
-fn first_identified_writer_adopts_a_free_seat() {
+fn first_identified_writer_adopts_an_unowned_terminal() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     sup.authorize_write("tile", Some("viewer-b"))
@@ -800,22 +737,4 @@ fn stale_lease_after_takeover_does_not_land() {
     let size_after = sup.size("tile").expect("size still readable");
     assert_ne!(size_after, size_before, "fresh resize took effect");
     assert_eq!(size_after, (200, 50));
-}
-
-#[test]
-fn pm_lease_issued_before_takeover_still_lands() {
-    let sup = PtySupervisor::default();
-    sup.insert_test_session("tile", b"buf");
-    claim(&sup, "tile", "viewer-a").expect("first claim wins");
-    let pm_lease = sup
-        .authorize_write("tile", Some(PM_AUTOMATION_VIEWER))
-        .expect("pm authorizes");
-    sup.claim_owner("tile", "viewer-b", Some(VIEWER_PROTOCOL_VERSION), true)
-        .expect("takeover completes");
-    sup.send_text_leased("tile", &pm_lease, "x")
-        .expect("pm coordination is never fenced out");
-    assert_eq!(
-        sup.owner_of("tile").and_then(|s| s.owner).as_deref(),
-        Some("viewer-b")
-    );
 }

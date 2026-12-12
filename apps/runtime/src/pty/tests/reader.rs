@@ -180,9 +180,7 @@ fn session_readers_recover_from_a_poisoned_buffer_mutex() {
     assert!(buffer.is_poisoned());
 
     assert_eq!(sup.list_sessions().expect("list_sessions").len(), 1);
-    let with = sup.list_sessions_with_buffers().expect("list_sessions_with_buffers");
-    assert_eq!(with[0].buffer_b64.as_deref(), Some(encode_buffer(b"history").as_str()));
-    assert_eq!(sup.read_tail("tile", 64).as_deref(), Some("history"));
+    assert_eq!(sup.output_snapshot("tile").unwrap().0, b"history");
 }
 
 #[test]
@@ -758,7 +756,7 @@ fn stale_reader_eof_after_close_and_reuse_leaves_the_new_generation_open() {
         assert!(!snapshot.truncated);
         assert!(
             read_sessions_manifest().iter().any(|entry| entry.id == "tile"),
-            "the new generation keeps its resurrection record"
+            "the new generation keeps its manifest record"
         );
     });
 }

@@ -235,7 +235,7 @@ describe("static-ui: reserved routes are never SPA-fallback", () => {
 
   it("refuses index.html for proxied prefixes", async () => {
     const handler = createStaticUiHandler(uiDir);
-    for (const reserved of ["/projects/meridian", "/pty/3", "/tiles/1", "/opencode/models", "/dialog/d1", "/external-apps/a"]) {
+    for (const reserved of ["/projects/meridian", "/pty/3", "/opencode/models", "/dialog/d1", "/external-apps/a"]) {
       const res = new FakeRes();
       await handler(res, reserved);
       expect(res.status, reserved).toBe(404);

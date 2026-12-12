@@ -6,7 +6,6 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine;
 use portable_pty::{Child, MasterPty};
 
 use super::close::CloseAttempt;
@@ -109,17 +108,12 @@ pub enum CloseError {
     TimedOut(String),
     /// Teardown could not be started. Nothing was killed.
     Unavailable(String),
-    /// The id belongs to a registered start whose spawn is still in flight.
-    /// Nothing was killed and no reservation was revoked; retry once the
-    /// spawn settles so a replacement can never overlap its child.
-    StartInFlight(String),
 }
 
 impl CloseError {
     pub fn status(&self) -> u16 {
         match self {
             Self::StillRunning(_) => 500,
-            Self::StartInFlight(_) => 409,
             Self::TimedOut(_) | Self::Unavailable(_) => 503,
         }
     }
@@ -127,7 +121,7 @@ impl CloseError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::StillRunning(_) => "close_failed",
-            Self::TimedOut(_) | Self::StartInFlight(_) => "close_in_progress",
+            Self::TimedOut(_) => "close_in_progress",
             Self::Unavailable(_) => "close_unavailable",
         }
     }
@@ -137,8 +131,7 @@ impl CloseError {
         let reason = match self {
             Self::StillRunning(reason)
             | Self::TimedOut(reason)
-            | Self::Unavailable(reason)
-            | Self::StartInFlight(reason) => reason,
+            | Self::Unavailable(reason) => reason,
         };
         if reason.len() <= CLOSE_REASON_MAX {
             return reason.clone();
@@ -230,11 +223,8 @@ pub struct ReplaySnapshot {
 pub(super) type SharedChild = Arc<Mutex<Box<dyn Child + Send + Sync>>>;
 
 /// What `tile_infos` copies out under the sessions lock: id, child, harness,
-/// folder, last-output clock, seat role, explicit close in flight.
+/// folder, last-output clock, terminal role, explicit close in flight.
 pub(super) type TileSnapshot = (String, SharedChild, String, String, Arc<AtomicU64>, Option<String>, bool);
-
-/// A session's replay buffer, shared with its reader thread.
-pub(super) type SharedBuffer = Arc<Mutex<Vec<u8>>>;
 
 pub(super) struct PtySession {
     // Lock order: sessions (released after cloning) -> writer -> master (resize) -> ownership.
@@ -249,19 +239,15 @@ pub(super) struct PtySession {
     pub(super) harness: String,
     pub(super) folder: String,
     pub(super) model: String,
-    pub(super) seat_role: Option<String>,
+    pub(super) terminal_role: Option<String>,
     /// Profile the tile was launched under (account routing); echoed to the UI so a
-    /// reattached or resurrected tile can restart under the same account.
+    /// reattached tile can restart under the same account.
     pub(super) profile_id: Option<String>,
     /// Account the tile was launched under (claude_personal, codex_work_1, ...).
     pub(super) account_id: Option<String>,
-    /// Comparison form of `folder`, computed at spawn so scans under the
-    /// sessions mutex never canonicalize paths.
-    pub(super) folder_key: String,
-    /// Explicit registered/freeform identity, or legacy absence.
-    pub(super) identity: SessionIdentity,
-    /// Effective nonsecret launch options stored once at creation; a reuse
-    /// answers with these, never the losing request.
+    /// Optional freeform marker echoed on session listings and manifest rows.
+    pub(super) terminal_kind: Option<String>,
+    /// Effective nonsecret launch options stored once at creation.
     pub(super) launch: SafeWinningLaunch,
     pub(super) lifecycle: SessionLifecycle,
     /// The one viewer allowed to write/resize. Fenced effects snapshot this
@@ -280,8 +266,6 @@ pub(super) struct SessionTable {
     pub(super) next_reservation: u64,
     /// The one explicit close in flight per id. Later closes join it.
     pub(super) closing: HashMap<String, Arc<CloseAttempt>>,
-    /// Registered-seat claims keyed by (canonical project folder, worker id).
-    pub(super) seat_claims: HashMap<SeatKey, SeatClaim>,
 }
 
 impl SessionTable {
@@ -291,7 +275,6 @@ impl SessionTable {
             reserved: HashMap::new(),
             next_reservation: 1,
             closing: HashMap::new(),
-            seat_claims: HashMap::new(),
         }
     }
 }
@@ -318,14 +301,11 @@ pub struct SessionInfo {
     pub harness: String,
     pub folder: String,
     pub model: String,
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    /// Explicit registered identity, when the session was started with one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registered_seat: Option<RegisteredSeatInfo>,
     /// Explicit freeform identity, when the session was started with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_kind: Option<String>,
@@ -335,16 +315,11 @@ pub struct SessionInfo {
     /// Bounded nonsecret launch snapshot, when stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<SafeWinningLaunch>,
-    /// The replay buffer, only when the caller asked (`/pty/list_sessions?buffers=1`).
-    /// Absent from the JSON otherwise; replay reaches the UI over the WebSocket.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub buffer_b64: Option<String>,
     pub alive: bool,
 }
 
-/// Lightweight on-disk resurrection record (no buffer). Written to
-/// `%LOCALAPPDATA%\com.smelterlabs.meridian\sessions-manifest.json` so a daemon restart
-/// can put the fleet back.
+/// Lightweight on-disk session record (no buffer). Written to
+/// `%LOCALAPPDATA%\com.smelterlabs.meridian\sessions-manifest.json`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
     pub id: String,
@@ -352,42 +327,23 @@ pub struct ManifestEntry {
     pub folder: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seat_role: Option<String>,
+    pub terminal_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    /// Explicit registered identity, when the row was started with one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registered_seat: Option<RegisteredSeatWire>,
     /// Explicit freeform identity, when the row was started with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_kind: Option<String>,
-    /// The saved execution's process incarnation (a restored process gets a new one).
+    /// The saved execution's process incarnation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
-    /// Bounded nonsecret launch snapshot of the winning start.
+    /// Bounded nonsecret launch snapshot of the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<SafeWinningLaunch>,
 }
 
-/// Registered-seat identity on the start result, request and disk manifest
-/// (snake_case surfaces).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RegisteredSeatWire {
-    pub project_folder: String,
-    pub seat_id: String,
-}
-
-/// Registered-seat identity as it appears in camelCase session-list rows.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RegisteredSeatInfo {
-    pub project_folder: String,
-    pub seat_id: String,
-}
-
-/// The bounded nonsecret launch snapshot of a winning session: a fixed safe
+/// The bounded nonsecret launch snapshot of a session: a fixed safe
 /// field set (camelCase on every surface). Never env, home paths, tokens,
 /// kickoff or transcript content.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -402,206 +358,14 @@ pub struct SafeWinningLaunch {
     pub fast: bool,
     pub profile_id: Option<String>,
     pub account_id: Option<String>,
-    pub seat_role: Option<String>,
-}
-
-/// Structured result of a registered-worker start. Created and reused
-/// responses both carry the winning session's stored values; a reuse never
-/// echoes the losing request.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct RegisteredStartResult {
-    pub id: String,
-    pub reused: bool,
-    pub generation: String,
-    pub registered_seat: RegisteredSeatWire,
-    pub launch: SafeWinningLaunch,
-}
-
-/// One start's outcome: the plain JSON id (legacy and explicit freeform) or
-/// the structured registered result.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StartOutcome {
-    Plain(String),
-    Registered(Box<RegisteredStartResult>),
-}
-
-impl StartOutcome {
-    /// The committed session id, whichever shape the start took.
-    pub fn into_id(self) -> String {
-        match self {
-            Self::Plain(id) => id,
-            Self::Registered(result) => result.id,
-        }
-    }
-}
-
-/// Frozen admission failure codes (status pairs in the task appendix).
-pub const CODE_INVALID_SEAT_INTENT: &str = "invalid_seat_intent";
-pub const CODE_REGISTERED_SEAT_IDENTITY_REQUIRED: &str = "registered_seat_identity_required";
-pub const CODE_REGISTERED_SEAT_UNAVAILABLE: &str = "registered_seat_unavailable";
-pub const CODE_REGISTERED_SEAT_REGISTRY_UNAVAILABLE: &str = "registered_seat_registry_unavailable";
-pub const CODE_SEAT_START_IN_PROGRESS: &str = "seat_start_in_progress";
-pub const CODE_SEAT_CLOSING: &str = "seat_closing";
-pub const CODE_SEAT_LEGACY_CONFLICT: &str = "seat_legacy_conflict";
-
-/// Typed start failure. An empty `code` keeps the existing plain 500
-/// `{"error"}` envelope; a frozen code carries its table status.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StartError {
-    pub status: u16,
-    pub code: &'static str,
-    pub reason: String,
-}
-
-impl StartError {
-    /// The pre-existing spawn-failure shape (500, no code).
-    pub fn plain(reason: impl Into<String>) -> Self {
-        Self { status: 500, code: "", reason: reason.into() }
-    }
-
-    pub(super) fn typed(status: u16, code: &'static str, reason: &str) -> Self {
-        Self { status, code, reason: reason.to_string() }
-    }
-
-    pub fn invalid_seat_intent(reason: &str) -> Self {
-        Self::typed(400, CODE_INVALID_SEAT_INTENT, reason)
-    }
-
-    pub fn identity_required() -> Self {
-        Self::typed(
-            409,
-            CODE_REGISTERED_SEAT_IDENTITY_REQUIRED,
-            "the requested cwd is a registered worker folder; supply registered_seat or terminal_kind",
-        )
-    }
-
-    pub fn seat_unavailable(reason: &str) -> Self {
-        Self::typed(409, CODE_REGISTERED_SEAT_UNAVAILABLE, reason)
-    }
-
-    pub fn registry_unavailable() -> Self {
-        Self::typed(
-            503,
-            CODE_REGISTERED_SEAT_REGISTRY_UNAVAILABLE,
-            "the projects registry could not be read or validated; no seat admission",
-        )
-    }
-
-    pub fn start_in_progress() -> Self {
-        Self::typed(
-            409,
-            CODE_SEAT_START_IN_PROGRESS,
-            "another start for this registered seat is still in progress; retry",
-        )
-    }
-
-    pub fn seat_closing() -> Self {
-        Self::typed(
-            409,
-            CODE_SEAT_CLOSING,
-            "the registered seat's previous process is closing or failed to close and is not yet replaceable",
-        )
-    }
-
-    pub fn legacy_conflict() -> Self {
-        Self::typed(
-            409,
-            CODE_SEAT_LEGACY_CONFLICT,
-            "a live legacy session already runs at this registered worker seat; resolve it manually",
-        )
-    }
-}
-
-/// Explicit start intent, already validated by the caller against the
-/// authoritative registry before it reaches the supervisor.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SpawnIntent {
-    /// No explicit intent: the legacy compatibility path.
-    Legacy,
-    /// Explicit freeform terminal: bypasses seat admission, keeps the
-    /// existing session-id collision protection.
-    Freeform,
-    /// Registered worker seat: one live process per seat.
-    Registered(RegisteredSeatAdmission),
-}
-
-/// Registry-resolved identity for a registered start. The key components use
-/// the registry's canonical identity, not unchecked caller strings.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RegisteredSeatAdmission {
-    /// Registered project-folder spelling (wire and metadata).
-    pub project_folder: String,
-    /// Exact registry worker id.
-    pub seat_id: String,
-    /// Comparison form of the registered project folder (seat-key component).
-    pub project_folder_key: String,
-    /// Comparison form of the registered worker folder.
-    pub worker_folder_key: String,
-}
-
-/// Explicit identity persisted with a session and its resurrection record.
-/// Exactly one discriminator is ever recorded; `Legacy` rows stay legacy.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SessionIdentity {
-    Legacy,
-    Freeform,
-    Registered {
-        wire: RegisteredSeatWire,
-        key: SeatKey,
-        worker_folder_key: String,
-    },
-}
-
-impl SessionIdentity {
-    pub(super) fn registered_seat_wire(&self) -> Option<&RegisteredSeatWire> {
-        match self {
-            Self::Registered { wire, .. } => Some(wire),
-            _ => None,
-        }
-    }
-
-    pub(super) fn registered_seat_info(&self) -> Option<RegisteredSeatInfo> {
-        self.registered_seat_wire().map(|wire| RegisteredSeatInfo {
-            project_folder: wire.project_folder.clone(),
-            seat_id: wire.seat_id.clone(),
-        })
-    }
-
-    pub(super) fn freeform_terminal_kind(&self) -> Option<String> {
-        match self {
-            Self::Freeform => Some("freeform".to_string()),
-            _ => None,
-        }
-    }
-}
-
-/// Registered uniqueness key: (canonical registered project folder, exact
-/// registered worker id).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct SeatKey {
-    pub(super) project_folder: String,
-    pub(super) seat_id: String,
-}
-
-/// One seat's admission claim, held from reservation through close. A stale
-/// reservation, drop, watcher or close finisher only ever touches the claim
-/// whose reservation generation and stream gate it captured.
-#[derive(Clone)]
-pub(super) struct SeatClaim {
-    pub(super) id: String,
-    /// The reservation generation that created the claim.
-    pub(super) generation: u64,
-    /// The live session's stream gate once committed.
-    pub(super) gate: Option<Arc<Mutex<StreamGate>>>,
-    /// A failed close retains admission: the seat stays unavailable.
-    pub(super) retained: bool,
+    pub terminal_role: Option<String>,
 }
 
 pub(super) const SESSIONS_MANIFEST_FILE: &str = "sessions-manifest.json";
 pub(super) static SESSIONS_MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
 
-/// Lightweight fleet listing for the control bus (NO buffer — keep it cheap).
+/// Lightweight terminal listing for internal Runtime bookkeeping (NO buffer).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TileInfo {
@@ -617,14 +381,8 @@ pub struct TileInfo {
 /// changes; claim and owner responses echo it so clients can fail safe.
 pub const VIEWER_PROTOCOL_VERSION: u32 = 1;
 
-/// Reserved writer id for PM automation (dispatch/keys/note). It may write
-/// and submit without holding ownership and never adopts, claims, or disturbs
-/// ownership. Cooperative coordination, NOT a security boundary: every caller
-/// shares the daemon token, so any local caller can use this id.
-pub const PM_AUTOMATION_VIEWER: &str = "pm-automation";
-
 /// One PTY's resize/input owner. `owner` is the holding viewer id, or `None`
-/// when the seat is free; `epoch` bumps on every holder change so a late
+/// when unowned; `epoch` bumps on every holder change so a late
 /// message from a former owner is recognizable as stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerState {
@@ -674,10 +432,5 @@ impl SessionOwnership {
             epoch: self.epoch,
         }
     }
-}
-
-/// A session's scrollback as listed to clients.
-pub(super) fn encode_buffer(buffer: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(buffer)
 }
 

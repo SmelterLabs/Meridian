@@ -14,16 +14,15 @@ import {
  * In-process simulation of the two-viewer story (slice F-E) — NOT a
  * two-browser acceptance. A desktop owner and a phone observer drive the
  * REAL client ownership functions against an in-memory server that mirrors
- * the runtime gate rules (pty/mod.rs claim_owner/authorize_write: first claim
+ * the runtime gate rules (pty/input.rs claim_owner/authorize_write: first claim
  * wins, takeover is explicit, epochs bump, every change broadcasts). No
  * live Runtime, no network, no production PTY, no second browser.
- * The PM runs the real isolated two-browser acceptance after integration.
  *
  * The runtime half of each rule is pinned by the cargo ownership tests; this
  * file pins the client half against the simulated protocol.
  */
 
-const SEAT = "seat-1";
+const TERMINAL = "terminal-1";
 
 function conflict(holder: string, epoch: number): HttpTransportError {
   return new HttpTransportError(`owned by ${holder}`, 409, {
@@ -40,7 +39,7 @@ class FakeOwnershipServer {
   private listeners = new Set<(payload: unknown) => void>();
 
   private broadcast(): void {
-    const payload = { id: SEAT, owner: this.owner, epoch: this.epoch };
+    const payload = { id: TERMINAL, owner: this.owner, epoch: this.epoch };
     for (const cb of [...this.listeners]) cb(payload);
   }
 
@@ -79,8 +78,8 @@ class FakeOwnershipServer {
   }
 
   private gate(viewer: string | undefined): void {
-    // Mirrors authorize_write: untagged is refused, pm-automation bypasses
-    // without adopting, the first identified writer adopts a free seat.
+    // Mirrors authorize_write: untagged is refused, the first identified writer
+    // adopts an unowned terminal, and any non-holder viewer conflicts.
     if (!viewer) {
       throw new HttpTransportError("viewer_required: writes need a viewer id", 409, {
         code: "viewer_required",
@@ -88,7 +87,6 @@ class FakeOwnershipServer {
         epoch: this.epoch,
       });
     }
-    if (viewer === "pm-automation") return;
     if (this.owner === null) {
       this.owner = viewer;
       this.epoch += 1;
@@ -165,10 +163,10 @@ describe("F-E two-viewer simulation (in-process, not two-browser)", () => {
     await bus.subscribe(OWNER_EVENT, (p) => desktop.onBroadcast(p as never));
     await bus.subscribe(OWNER_EVENT, (p) => phone.onBroadcast(p as never));
 
-    desktop.onSnapshot(await claimOwnership(bus, SEAT, desktop.viewer));
+    desktop.onSnapshot(await claimOwnership(bus, TERMINAL, desktop.viewer));
     expect(desktop.role()).toBe("owner");
 
-    await expect(claimOwnership(bus, SEAT, phone.viewer)).rejects.toThrowError(
+    await expect(claimOwnership(bus, TERMINAL, phone.viewer)).rejects.toThrowError(
       expect.objectContaining({ message: expect.stringContaining("viewer-desktop") }),
     );
     phone.onSnapshot({ owner: "viewer-desktop", epoch: 1 });
@@ -184,18 +182,18 @@ describe("F-E two-viewer simulation (in-process, not two-browser)", () => {
       { cols: 50, rows: 90 },
     ]) {
       expect(phone.mayWrite()).toBe(false);
-      await expect(bus.call("pty_resize", { id: SEAT, viewer: phone.viewer, ...grid })).rejects.toThrowError(
+      await expect(bus.call("pty_resize", { id: TERMINAL, viewer: phone.viewer, ...grid })).rejects.toThrowError(
         expect.objectContaining({ status: 409 }),
       );
       await expect(
-        bus.call("pty_write", { id: SEAT, viewer: phone.viewer, data: "x" }),
+        bus.call("pty_write", { id: TERMINAL, viewer: phone.viewer, data: "x" }),
       ).rejects.toThrowError(expect.objectContaining({ status: 409 }));
     }
     expect(server.ptySize).toEqual(sizeBefore);
 
     // The owner still writes and resizes throughout.
-    await bus.call("pty_write", { id: SEAT, viewer: desktop.viewer, data: "x" });
-    await bus.call("pty_resize", { id: SEAT, viewer: desktop.viewer, cols: 120, rows: 40 });
+    await bus.call("pty_write", { id: TERMINAL, viewer: desktop.viewer, data: "x" });
+    await bus.call("pty_resize", { id: TERMINAL, viewer: desktop.viewer, cols: 120, rows: 40 });
     expect(server.ptySize).toEqual({ cols: 120, rows: 40 });
   });
 
@@ -207,69 +205,73 @@ describe("F-E two-viewer simulation (in-process, not two-browser)", () => {
     await bus.subscribe(OWNER_EVENT, (p) => desktop.onBroadcast(p as never));
     await bus.subscribe(OWNER_EVENT, (p) => phone.onBroadcast(p as never));
 
-    desktop.onSnapshot(await claimOwnership(bus, SEAT, desktop.viewer));
-    const firstEpoch = (await fetchOwner(bus, SEAT)).epoch;
+    desktop.onSnapshot(await claimOwnership(bus, TERMINAL, desktop.viewer));
+    const firstEpoch = (await fetchOwner(bus, TERMINAL)).epoch;
 
     // A plain claim never steals.
-    await expect(claimOwnership(bus, SEAT, phone.viewer)).rejects.toSatisfy(isOwnerConflictError);
+    await expect(claimOwnership(bus, TERMINAL, phone.viewer)).rejects.toSatisfy(isOwnerConflictError);
 
     // Explicit takeover transfers with a bumped epoch.
-    phone.onSnapshot(await claimOwnership(bus, SEAT, phone.viewer, { takeover: true }));
+    phone.onSnapshot(await claimOwnership(bus, TERMINAL, phone.viewer, { takeover: true }));
     expect(phone.role()).toBe("owner");
-    expect((await fetchOwner(bus, SEAT)).epoch).toBeGreaterThan(firstEpoch);
+    expect((await fetchOwner(bus, TERMINAL)).epoch).toBeGreaterThan(firstEpoch);
 
     // The desktop learns it from the broadcast and its late writes refuse.
     expect(desktop.role()).toBe("observer");
     await expect(
-      bus.call("pty_write", { id: SEAT, viewer: desktop.viewer, data: "late" }),
+      bus.call("pty_write", { id: TERMINAL, viewer: desktop.viewer, data: "late" }),
     ).rejects.toSatisfy(isOwnerConflictError);
     await expect(
-      bus.call("pty_resize", { id: SEAT, viewer: desktop.viewer, cols: 10, rows: 10 }),
+      bus.call("pty_resize", { id: TERMINAL, viewer: desktop.viewer, cols: 10, rows: 10 }),
     ).rejects.toSatisfy(isOwnerConflictError);
   });
 
-  it("owner disconnect keeps the seat; release frees it; reconnect reclaims", async () => {
+  it("owner disconnect keeps the terminal; release frees it; reconnect reclaims", async () => {
     const server = new FakeOwnershipServer();
     const bus = server.asTransport();
     const desktop = trackViewer("viewer-desktop");
     const phone = trackViewer("viewer-phone");
 
-    await claimOwnership(bus, SEAT, desktop.viewer);
-    // Disconnect without release: the seat stays owned, nobody else writes.
-    await expect(claimOwnership(bus, SEAT, phone.viewer)).rejects.toSatisfy(isOwnerConflictError);
+    await claimOwnership(bus, TERMINAL, desktop.viewer);
+    // Disconnect without release: the terminal stays owned, nobody else writes.
+    await expect(claimOwnership(bus, TERMINAL, phone.viewer)).rejects.toSatisfy(isOwnerConflictError);
     // Same viewer reconnecting reclaims without a takeover.
-    desktop.onSnapshot(await claimOwnership(bus, SEAT, desktop.viewer));
+    desktop.onSnapshot(await claimOwnership(bus, TERMINAL, desktop.viewer));
     expect(desktop.role()).toBe("owner");
 
     // Clean close releases; the waiting observer promotes on re-claim.
-    await releaseOwnership(bus, SEAT, desktop.viewer);
-    expect((await fetchOwner(bus, SEAT)).owner).toBeNull();
-    phone.onSnapshot(await claimOwnership(bus, SEAT, phone.viewer));
+    await releaseOwnership(bus, TERMINAL, desktop.viewer);
+    expect((await fetchOwner(bus, TERMINAL)).owner).toBeNull();
+    phone.onSnapshot(await claimOwnership(bus, TERMINAL, phone.viewer));
     expect(phone.role()).toBe("owner");
   });
 
-  it("PM automation writes under its identity; untagged writers are refused", async () => {
+  it("non-holder and untagged writers are refused; version mismatch fails safe", async () => {
     const server = new FakeOwnershipServer();
     const bus = server.asTransport();
-    await claimOwnership(bus, SEAT, "viewer-desktop");
+    await claimOwnership(bus, TERMINAL, "viewer-desktop");
 
-    // A script caller identifies as pm-automation.
-    await bus.call("pty_write", { id: SEAT, data: "dispatch text", viewer: "pm-automation" });
-    await bus.call("pty_resize", { id: SEAT, rows: 30, cols: 100, viewer: "pm-automation" });
-    expect((await fetchOwner(bus, SEAT)).owner).toBe("viewer-desktop");
+    // Any non-holder viewer is refused, holder undisturbed.
+    await expect(
+      bus.call("pty_write", { id: TERMINAL, data: "other", viewer: "viewer-other" }),
+    ).rejects.toSatisfy(isOwnerConflictError);
+    await expect(
+      bus.call("pty_resize", { id: TERMINAL, rows: 30, cols: 100, viewer: "viewer-other" }),
+    ).rejects.toSatisfy(isOwnerConflictError);
+    expect((await fetchOwner(bus, TERMINAL)).owner).toBe("viewer-desktop");
 
     // No viewer at all: refused, holder undisturbed.
-    await expect(bus.call("pty_write", { id: SEAT, data: "x" })).rejects.toThrowError(
+    await expect(bus.call("pty_write", { id: TERMINAL, data: "x" })).rejects.toThrowError(
       expect.objectContaining({ status: 409 }),
     );
-    expect((await fetchOwner(bus, SEAT)).owner).toBe("viewer-desktop");
+    expect((await fetchOwner(bus, TERMINAL)).owner).toBe("viewer-desktop");
 
     // An incompatible version fails safe with the supported version named.
     await expect(
-      bus.call("pty_claim", { id: SEAT, viewer: "viewer-old", version: 99, takeover: false }),
+      bus.call("pty_claim", { id: TERMINAL, viewer: "viewer-old", version: 99, takeover: false }),
     ).rejects.toThrowError(
       expect.objectContaining({ message: expect.stringContaining(String(VIEWER_PROTOCOL_VERSION)) }),
     );
-    expect((await fetchOwner(bus, SEAT)).owner).toBe("viewer-desktop");
+    expect((await fetchOwner(bus, TERMINAL)).owner).toBe("viewer-desktop");
   });
 });

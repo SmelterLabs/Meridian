@@ -147,15 +147,15 @@ describe("reattachOnMount generation guard and partitioning", () => {
     expect(opts).toMatchObject({
       sessionId: "a",
       attach: true,
-      seatRole: undefined,
+      terminalRole: undefined,
     });
     expect(opts.serialized).toBeUndefined();
   });
 
-  it("threads seatRole through reattach so router dedup sees the reattached router", async () => {
+  it("threads terminalRole through reattach so router dedup sees the reattached router", async () => {
     const stage = { addTerminal: vi.fn() };
     invokeMock.mockResolvedValue([
-      { id: "router-1", harness: "claude", folder: "C:/x", model: "opus", bufferB64: "", seatRole: "router" },
+      { id: "router-1", harness: "claude", folder: "C:/x", model: "opus", bufferB64: "", terminalRole: "router" },
     ]);
 
     await reattachOnMount(stage, new Set(), () => true, projects, "C:/x");
@@ -164,7 +164,7 @@ describe("reattachOnMount generation guard and partitioning", () => {
     expect(opts).toMatchObject({
       sessionId: "router-1",
       attach: true,
-      seatRole: "router",
+      terminalRole: "router",
     });
     expect(opts.serialized).toBeUndefined();
   });
@@ -324,7 +324,7 @@ describe("reattachOnMount generation guard and partitioning", () => {
     expect(orphanOpts).toMatchObject({
       sessionId: "orphan",
       attach: true,
-      seatRole: undefined,
+      terminalRole: undefined,
     });
     expect(orphanOpts.serialized).toBeUndefined();
 
@@ -382,49 +382,6 @@ describe("reattachOnMount routing", () => {
     await reattachOnMount(homeStage, new Set(), () => true, [atlas], HOME_BASE_FOLDER);
     expect(homeStage.addTerminal).toHaveBeenCalledTimes(1);
     expect(homeStage.addTerminal.mock.calls[0][3]).toMatchObject({ sessionId: "free-2" });
-  });
-
-  it("shows a running registered session like any other: by folder, else under Home Base, identity carried", async () => {
-    const atlas = {
-      name: "Atlas", key: "atlas", folder: "C:/Projects/Atlas", createdAt: "", lastActiveAt: "",
-    };
-    invokeMock.mockResolvedValue([
-      {
-        id: "ghost-1",
-        harness: "claude",
-        folder: "C:/Projects/Ghost/w1",
-        model: "",
-        bufferB64: "",
-        registeredSeat: { projectFolder: "C:/Projects/Ghost", seatId: "ghost-w1" },
-      },
-      {
-        id: "registered",
-        harness: "claude",
-        folder: "C:/Projects/Atlas",
-        model: "",
-        bufferB64: "",
-        registered_seat: { project_folder: "C:/Projects/Atlas", seat_id: "atlas-9" },
-      },
-    ]);
-    const homeStage = { addTerminal: vi.fn() };
-    await reattachOnMount(homeStage, new Set(), () => true, [atlas], HOME_BASE_FOLDER);
-    expect(homeStage.addTerminal).toHaveBeenCalledTimes(1);
-    expect(homeStage.addTerminal.mock.calls[0][3]).toMatchObject({
-      sessionId: "ghost-1",
-      attach: true,
-      attachmentIntent: "observe",
-      registeredSeat: { projectFolder: "C:/Projects/Ghost", seatId: "ghost-w1" },
-    });
-
-    const atlasStage = { addTerminal: vi.fn() };
-    await reattachOnMount(atlasStage, new Set(), () => true, [atlas], "C:/Projects/Atlas");
-    expect(atlasStage.addTerminal).toHaveBeenCalledTimes(1);
-    expect(atlasStage.addTerminal.mock.calls[0][3]).toMatchObject({
-      sessionId: "registered",
-      attach: true,
-      attachmentIntent: "observe",
-      registeredSeat: { projectFolder: "C:/Projects/Atlas", seatId: "atlas-9" },
-    });
   });
 
   it("reattaches a session this cockpit opened with normal control, never as an observer", async () => {

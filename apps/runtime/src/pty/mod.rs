@@ -24,12 +24,8 @@ pub use sessions::{atomic_write_file, read_sessions_manifest};
 pub use spawn::SpawnSessionRequest;
 pub use types::{
     CloseError, EventSink, GatedWriteError, ManifestEntry, OwnerReject, OwnerState,
-    RegisteredSeatAdmission, RegisteredSeatInfo, RegisteredSeatWire, RegisteredStartResult,
-    ReplaySnapshot, SafeWinningLaunch, SessionInfo, SpawnIntent, StartError, StartOutcome,
-    TileInfo, WriteLease, CODE_INVALID_SEAT_INTENT, CODE_REGISTERED_SEAT_IDENTITY_REQUIRED,
-    CODE_REGISTERED_SEAT_REGISTRY_UNAVAILABLE, CODE_REGISTERED_SEAT_UNAVAILABLE,
-    CODE_SEAT_CLOSING, CODE_SEAT_LEGACY_CONFLICT, CODE_SEAT_START_IN_PROGRESS,
-    PM_AUTOMATION_VIEWER, VIEWER_PROTOCOL_VERSION,
+    ReplaySnapshot, SafeWinningLaunch, SessionInfo, TileInfo, WriteLease,
+    VIEWER_PROTOCOL_VERSION,
 };
 pub(crate) use types::{now_ms, TRUNCATED_STREAM};
 

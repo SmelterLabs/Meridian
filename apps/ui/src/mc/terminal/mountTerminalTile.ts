@@ -13,10 +13,6 @@ import { watchColorSchemeMode } from "../colorSchemeReport";
 import { createTerminalLayout, DEFAULT_FONT_SIZE } from "./terminalLayout";
 import { bindTerminalInput, connectTerminalOwnership, subscribeTerminalOutput, transport } from "./terminalConnection";
 import { releaseOwnership } from "../viewerOwnership";
-import {
-  isSameRegisteredSeat,
-  validateRegisteredStartResult,
-} from "../registeredSeat";
 import type { HeldTerminalReplies } from "../heldTerminalReplies";
 
 import type { TerminalTileProps, TileOwnership } from "../TerminalTile";
@@ -25,9 +21,9 @@ import type { TerminalTileProps, TileOwnership } from "../TerminalTile";
 export const TERMINAL_SCROLLBACK = 2000;
 
 type LaunchProps = Pick<TerminalTileProps,
-  "id" | "program" | "cwd" | "model" | "effort" | "permissionMode" | "resume" | "seatRole" |
+  "id" | "program" | "cwd" | "model" | "effort" | "permissionMode" | "resume" | "terminalRole" |
   "profileId" | "accountId" | "kickoff" | "serialized" | "panelApi" | "onAutoClose" |
-  "onStatusChange" | "registeredSeat" | "terminalKind" | "onAdoptSession" | "onNotice">;
+  "onStatusChange" | "terminalKind" | "onNotice">;
 
 export type MountTerminalTileOptions = LaunchProps & {
   fast: boolean;
@@ -55,9 +51,9 @@ export type MountTerminalTileOptions = LaunchProps & {
 };
 
 export function mountTerminalTile({
-  id, program, cwd, model, effort, permissionMode, resume, seatRole, profileId, accountId,
-  fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange, registeredSeat,
-  terminalKind, onAdoptSession, onNotice, hostRef, hasStartedRef, generationRef, termRef,
+  id, program, cwd, model, effort, permissionMode, resume, terminalRole, profileId, accountId,
+  fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
+  terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
   searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, ownershipRef, heldRepliesRef,
   sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
   demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,
@@ -73,7 +69,7 @@ export function mountTerminalTile({
 
   const term = new Terminal({
     fontFamily: "Consolas, 'Cascadia Mono', monospace",
-    fontSize: terminalFontSize(cwd, DEFAULT_FONT_SIZE, seatRole),
+    fontSize: terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole),
     scrollback: TERMINAL_SCROLLBACK,
     theme: terminalThemeFor(getTheme()),
     minimumContrastRatio: 4.5,
@@ -131,7 +127,7 @@ export function mountTerminalTile({
 
   const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout } =
     createTerminalLayout({
-      id, cwd, seatRole, host, term, attach, seed, browserViewer, clearSeedParam,
+      id, cwd, terminalRole, host, term, attach, seed, browserViewer, clearSeedParam,
       demoteOnConflict, isReadOnly, isDisposed: () => disposed, hasStartLatchFired: () => startLatchFired,
       fireStartLatch: (grid) => fireStartLatch(grid),
     });
@@ -176,7 +172,7 @@ export function mountTerminalTile({
           effort: effort ?? "",
           permissionMode: permissionMode ?? "",
           resume: resume ?? "",
-          ...(seatRole ? { seatRole } : {}),
+          ...(terminalRole ? { terminalRole } : {}),
           // Optional: the profile whose account the Bridge launches under.
           ...(profileId ? { profileId } : {}),
           ...(accountId ? { accountId } : {}),
@@ -185,52 +181,16 @@ export function mountTerminalTile({
           cols: chosenGrid.cols,
           kickoff: kickoff ?? "",
         };
-        if (registeredSeat) {
-          startArgs.registeredSeat = registeredSeat;
-        }
         if (terminalKind) {
           startArgs.terminalKind = terminalKind;
         }
         const rawResult = await transport().call("pty_start", startArgs);
         if (disposed) {
-          let isCreated = false;
-          let processId = id;
-          if (registeredSeat) {
-            const validated = validateRegisteredStartResult(rawResult);
-            if (validated && !validated.reused) {
-              isCreated = true;
-              processId = validated.id;
-            }
-          } else if (typeof rawResult === "string") {
-            isCreated = true;
-            processId = rawResult;
-          } else if (typeof rawResult === "object" && rawResult !== null && !(rawResult as Record<string, unknown>).reused) {
-            isCreated = true;
-            processId = ((rawResult as Record<string, unknown>).id as string) ?? id;
-          }
-          if (isCreated) {
-            onNotice?.(
-              `Terminal ${program} started after panel was closed (session ${processId})`,
-            );
-          }
+          const processId = typeof rawResult === "string" ? rawResult : id;
+          onNotice?.(
+            `Terminal ${program} started after panel was closed (session ${processId})`,
+          );
           return;
-        }
-        if (registeredSeat) {
-          const validated = validateRegisteredStartResult(rawResult);
-          if (!validated) {
-            throw new Error(`Invalid registered start result: ${JSON.stringify(rawResult)}`);
-          }
-          if (!isSameRegisteredSeat(registeredSeat, validated.registered_seat)) {
-            throw new Error(
-              `Registered seat mismatch: requested ${registeredSeat.projectFolder}/${registeredSeat.seatId}, got ${validated.registered_seat.project_folder}/${validated.registered_seat.seat_id}`,
-            );
-          }
-          if (validated.reused || validated.id !== id) {
-            onAdoptSession?.(validated);
-            return;
-          }
-          // Created registered result with unchanged id: update parent identity
-          onAdoptSession?.(validated);
         }
         if (browserViewer && !attach && !isObservingOnly()) runClaim(false);
         repaintNudge.ptySized(chosenGrid);

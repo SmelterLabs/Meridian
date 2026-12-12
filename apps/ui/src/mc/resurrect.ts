@@ -3,12 +3,7 @@ import { projectForCwd, normPath, type Project } from "./projectModel";
 import { HOME_BASE_FOLDER } from "./homeBase";
 import { resolveSessionProject } from "./reattach";
 import { harnessLaunchSpec } from "./launchDefaults";
-import {
-  type RegisteredSeatIdentity,
-  type TerminalKind,
-  type SafeWinningLaunch,
-  parseSeatIntent,
-} from "./registeredSeat";
+import type { TerminalKind } from "./TerminalPanel";
 
 const transport = getTransport();
 
@@ -24,14 +19,11 @@ export type ManifestEntry = {
   profile_id?: string | null;
   accountId?: string | null;
   account_id?: string | null;
-  seatRole?: string | null;
-  seat_role?: string | null;
+  terminalRole?: string | null;
+  terminal_role?: string | null;
   generation?: string | null;
-  registeredSeat?: RegisteredSeatIdentity | { projectFolder: string; seatId: string } | null;
-  registered_seat?: { project_folder: string; seat_id: string } | null;
   terminalKind?: TerminalKind | null;
   terminal_kind?: TerminalKind | null;
-  launch?: SafeWinningLaunch | null;
 };
 
 export type LiveSessionLike = {
@@ -53,8 +45,7 @@ export type ResurrectStage = {
       permissionMode?: string;
       profileId?: string;
       accountId?: string;
-      seatRole?: string;
-      registeredSeat?: RegisteredSeatIdentity;
+      terminalRole?: string;
       terminalKind?: TerminalKind;
       generation?: string;
     },
@@ -178,33 +169,25 @@ export async function resurrectWorkspace(
     if (!isCurrent()) return;
 
     const panels = stage.getApi()?.panels ?? [];
-    const intent = parseSeatIntent(entry as Record<string, unknown>);
-
-    if (intent.invalid) {
+    const rawKind = entry.terminalKind ?? entry.terminal_kind;
+    if (rawKind !== undefined && rawKind !== null && rawKind !== "freeform") {
       consumedRecoveryIds.add(entry.id);
       continue;
     }
 
-    // 1. Registered intent: the cockpit shows such a session while it runs
-    // (reattach) but never starts one, so a dead record is dropped.
-    if (intent.registeredSeat) {
-      consumedRecoveryIds.add(entry.id);
-      continue;
-    }
-
-    // 2. Explicit freeform intent
-    if (intent.terminalKind === "freeform") {
+    // 1. Explicit freeform intent
+    if (rawKind === "freeform") {
       const { model, opts } = harnessLaunchSpec(entry.harness);
       const profileId = entry.profileId ?? entry.profile_id ?? undefined;
       const profileOpts = profileId ? { profileId } : {};
-      const seatRole = entry.seatRole ?? entry.seat_role ?? undefined;
+      const terminalRole = entry.terminalRole ?? entry.terminal_role ?? undefined;
       const accountId = entry.accountId ?? entry.account_id ?? undefined;
 
       stage.addTerminal(entry.harness, entry.folder, model, {
         ...opts,
         ...profileOpts,
         ...(accountId ? { accountId } : {}),
-        ...(seatRole ? { seatRole } : {}),
+        ...(terminalRole ? { terminalRole } : {}),
         terminalKind: "freeform",
         ...(entry.generation ? { generation: entry.generation } : {}),
       });
@@ -212,7 +195,7 @@ export async function resurrectWorkspace(
       continue;
     }
 
-    // 3. Legacy entry (neither registeredSeat nor terminalKind present)
+    // 2. Legacy entry (no terminalKind present)
     if (hasPanelForFolderHarness(panels, entry.harness, entry.folder)) {
       consumedRecoveryIds.add(entry.id);
       continue;
@@ -221,14 +204,14 @@ export async function resurrectWorkspace(
     const { model, opts } = harnessLaunchSpec(entry.harness);
     const profileId = entry.profileId ?? entry.profile_id ?? undefined;
     const profileOpts = profileId ? { profileId } : {};
-    const seatRole = entry.seatRole ?? entry.seat_role ?? undefined;
+    const terminalRole = entry.terminalRole ?? entry.terminal_role ?? undefined;
     const accountId = entry.accountId ?? entry.account_id ?? undefined;
 
     stage.addTerminal(entry.harness, entry.folder, model, {
       ...opts,
       ...profileOpts,
       ...(accountId ? { accountId } : {}),
-      ...(seatRole ? { seatRole } : {}),
+      ...(terminalRole ? { terminalRole } : {}),
       ...(entry.generation ? { generation: entry.generation } : {}),
     });
     consumedRecoveryIds.add(entry.id);

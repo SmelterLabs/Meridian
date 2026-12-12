@@ -1,17 +1,17 @@
 //! OpenCode harness: the open-source `opencode` terminal agent (sst/opencode),
 //! run as an interactive TUI tile. Its model is a `provider/model` pair supplied
-//! by the seat/caller (e.g. `llama.cpp/qwen3.8-27b` for the local Qwen server, or
+//! by the caller (e.g. `llama.cpp/qwen3.8-27b` for the local Qwen server, or
 //! an `opencode-go/*` cloud model) — this adapter never hardcodes a default id.
 //!
-//! Per-seat isolation: OpenCode stores its global config under `XDG_CONFIG_HOME`
+//! Per-folder isolation: OpenCode stores its global config under `XDG_CONFIG_HOME`
 //! and its auth/storage (`auth.json`) under `XDG_DATA_HOME`
 //! (`~/.local/share/opencode/auth.json` by default), per the opencode.ai docs.
 //! We point every XDG home — plus OpenCode's own `OPENCODE_CONFIG_DIR` — at a
-//! dedicated per-seat directory keyed by the worktree, so seats do NOT share auth
-//! by default and one seat's login can never leak into another. The seat's
-//! project-level `opencode.json` still lives in the worktree (read from cwd),
-//! which is where per-seat provider config is committed; secrets stay in the
-//! isolated data home, never in Git and never on argv.
+//! dedicated per-folder directory keyed by the worktree, so folders do NOT share auth
+//! by default and one folder's login can never leak into another. The project's
+//! `opencode.json` still lives in the worktree (read from cwd), which is where
+//! project-level provider config is committed; secrets stay in the isolated data
+//! home, never in Git and never on argv.
 //!
 use std::{
     path::{Path, PathBuf},
@@ -45,7 +45,7 @@ impl OpencodeAdapter {
         }
         // OpenCode 2 reads the same theme file format as 1.x, and its own `system` theme leaves a
         // fresh tile black (measured live 2026-11-21: the startup colour query is not answered in
-        // time). So a V2 seat gets the same `meridian` theme: written every launch, and named in
+        // time). So a V2 tile gets the same `meridian` theme: written every launch, and named in
         // `cli.json` when that file is missing or is still the `system` seed an earlier build wrote.
         // Any other `cli.json` is the user's and is kept.
         let dir = home.join("config").join("opencode");
@@ -62,7 +62,7 @@ impl OpencodeAdapter {
                 Err(error) => Err(error),
             });
         if let Err(error) = result {
-            eprintln!("[opencode] seat theme in {}: {error}", dir.display());
+            eprintln!("[opencode] theme in {}: {error}", dir.display());
         }
     }
 
@@ -93,8 +93,8 @@ const V2_CLI_SEED: &str = "{\n  \"$schema\": \"https://opencode.ai/v2/cli.json\"
 /// What builds before 2026-11-22 seeded; replaced on sight because it draws a black tile.
 const V2_SYSTEM_SEED: &str = "{\n  \"$schema\": \"https://opencode.ai/v2/cli.json\",\n  \"theme\": {\"name\": \"system\", \"mode\": \"system\"}\n}\n";
 
-/// Base directory holding each seat's isolated OpenCode home. Under `~/.meridian`
-/// (the same Meridian-owned root as the worker registry), never the real user home,
+/// Base directory holding each folder's isolated OpenCode home. Under `~/.meridian`
+/// (the Meridian-owned state root), never the real user home,
 /// so isolation holds even if a spawn arrives without a cwd.
 fn opencode_homes_base() -> PathBuf {
     let home = std::env::var("USERPROFILE")
@@ -105,7 +105,7 @@ fn opencode_homes_base() -> PathBuf {
 
 /// Filesystem-safe key for a worktree path (mirrors the antigravity cwd keying):
 /// keep alphanumerics, `.` and `-`; map everything else to `_`.
-pub(crate) fn seat_key(cwd: &str) -> String {
+pub(crate) fn folder_key(cwd: &str) -> String {
     cwd.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
@@ -117,12 +117,12 @@ pub(crate) fn seat_key(cwd: &str) -> String {
         .collect()
 }
 
-/// The dedicated per-seat OpenCode home for a worktree. A missing/empty cwd
-/// falls back to a stable `default` seat that is STILL under the isolated base —
+/// The dedicated per-folder OpenCode home for a worktree. A missing/empty cwd
+/// falls back to a stable `default` home that is STILL under the isolated base —
 /// never the real `~/.local/share/opencode`, so auth is never silently shared.
-pub(crate) fn seat_home(cwd: Option<&str>) -> PathBuf {
+pub(crate) fn folder_home(cwd: Option<&str>) -> PathBuf {
     let key = cwd
-        .map(seat_key)
+        .map(folder_key)
         .filter(|k| !k.is_empty())
         .unwrap_or_else(|| "default".to_string());
     opencode_homes_base().join(key)
@@ -159,7 +159,7 @@ pub(crate) fn seed_tui_theme(home: &std::path::Path) {
             )
         });
     if let Err(error) = result {
-        eprintln!("[opencode] seat theme in {}: {error}", dir.display());
+        eprintln!("[opencode] theme in {}: {error}", dir.display());
     }
 }
 
@@ -201,11 +201,11 @@ impl super::HarnessAdapter for OpencodeAdapter {
     }
 
     fn before_spawn(&self, cwd: &str) {
-        self.seed_theme(&seat_home(Some(cwd)));
+        self.seed_theme(&folder_home(Some(cwd)));
 
-        // The seat's isolated home starts with no provider logins. Copy the
+        // The folder's isolated home starts with no provider logins. Copy the
         // user's real auth.json (Nous, OpenRouter, Zen, Z.ai) into it on every
-        // launch so a seat is always as logged in as the main install; the old
+        // launch so a terminal is always as logged in as the main install; the old
         // Bridge did this per spawn and the copies had gone stale without it.
         let user_home = std::env::var("USERPROFILE")
             .or_else(|_| std::env::var("HOME"))
@@ -218,30 +218,30 @@ impl super::HarnessAdapter for OpencodeAdapter {
         if !global.exists() {
             return;
         }
-        let seat_auth_dir = seat_home(Some(cwd)).join("data").join("opencode");
-        if let Err(error) = std::fs::create_dir_all(&seat_auth_dir) {
+        let home_auth_dir = folder_home(Some(cwd)).join("data").join("opencode");
+        if let Err(error) = std::fs::create_dir_all(&home_auth_dir) {
             eprintln!(
-                "[opencode] seat auth dir {}: {error}",
-                seat_auth_dir.display()
+                "[opencode] auth dir {}: {error}",
+                home_auth_dir.display()
             );
             return;
         }
-        if let Err(error) = std::fs::copy(&global, seat_auth_dir.join("auth.json")) {
+        if let Err(error) = std::fs::copy(&global, home_auth_dir.join("auth.json")) {
             eprintln!(
-                "[opencode] seat auth copy into {}: {error}",
-                seat_auth_dir.display()
+                "[opencode] auth copy into {}: {error}",
+                home_auth_dir.display()
             );
         }
     }
 
     fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
-        // Isolate config/auth to a per-seat home derived from the worktree (set
+        // Isolate config/auth to a per-folder home derived from the worktree (set
         // by the spawn boundary via cmd.cwd before this runs).
         let cwd = cmd
             .get_cwd()
             .and_then(|c| c.to_str())
             .map(|s| s.to_string());
-        let home = seat_home(cwd.as_deref());
+        let home = folder_home(cwd.as_deref());
         let config = home.join("config");
         let data = home.join("data");
         cmd.env("XDG_CONFIG_HOME", &config);
@@ -251,7 +251,7 @@ impl super::HarnessAdapter for OpencodeAdapter {
         // OpenCode's own explicit config-dir override, pinned to the same home.
         cmd.env("OPENCODE_CONFIG_DIR", config.join("opencode"));
 
-        // Billing/routing discipline: strip API-key-shaped env so the seat uses
+        // Billing/routing discipline: strip API-key-shaped env so the terminal uses
         // its own per-home auth.json, never an ambient metered key. Nothing here
         // (or in model_args) ever places a secret on argv.
         super::strip_api_key_env(cmd, &[]);
@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_seat_launch_merges_config_resumes_and_seeds_cli_once() {
+    fn v2_launch_merges_config_resumes_and_seeds_cli_once() {
         let home = std::env::temp_dir().join(format!("meridian-oc-{}", uuid::Uuid::new_v4()));
         let root = home.join("node_modules");
         let v2 = root.join("@opencode/cli/bin/opencode.exe");
@@ -349,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_seat_keeps_legacy_argv_and_theme() {
+    fn v1_keeps_legacy_argv_and_theme() {
         let home = std::env::temp_dir().join(format!("meridian-oc-{}", uuid::Uuid::new_v4()));
         let root = home.join("node_modules");
         let v1 = root.join("opencode-ai/bin/opencode.exe");
@@ -471,18 +471,18 @@ mod tests {
     }
 
     #[test]
-    fn seat_key_sanitizes_and_seat_homes_are_disjoint() {
+    fn folder_key_sanitizes_and_folder_homes_are_disjoint() {
         assert_eq!(
-            seat_key("C:\\Projects\\Meridian-opencode"),
+            folder_key("C:\\Projects\\Meridian-opencode"),
             "C__Projects_Meridian-opencode"
         );
         // Two different worktrees resolve to different homes — no auth sharing.
-        let a = seat_home(Some("C:\\Projects\\Meridian-opencode"));
-        let b = seat_home(Some("C:\\Projects\\Meridian-opencode2"));
+        let a = folder_home(Some("C:\\Projects\\Meridian-opencode"));
+        let b = folder_home(Some("C:\\Projects\\Meridian-opencode2"));
         assert_ne!(a, b);
         assert!(a.ends_with("C__Projects_Meridian-opencode"));
         // A missing cwd still isolates under the base, never the real user home.
-        let none = seat_home(None);
+        let none = folder_home(None);
         assert!(none.ends_with("default"));
         assert!(none.to_string_lossy().contains(&format!(
             ".meridian{}opencode-homes",
@@ -497,7 +497,7 @@ mod tests {
         v1_adapter().apply_env_policy(&mut cmd);
 
         // Both the config home and the auth/data home are set and point into the
-        // seat's isolated home keyed by the worktree.
+        // folder's isolated home keyed by the worktree.
         let data = cmd
             .get_env("XDG_DATA_HOME")
             .expect("XDG_DATA_HOME set")
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn apply_env_policy_never_shares_the_real_home_without_a_cwd() {
         // Truthful isolation: with no cwd we still isolate to the base `default`
-        // seat rather than silently falling back to the real shared OpenCode home.
+        // home rather than silently falling back to the real shared OpenCode home.
         let mut cmd = CommandBuilder::new("opencode");
         v1_adapter().apply_env_policy(&mut cmd);
         let data = cmd

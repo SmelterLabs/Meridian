@@ -79,13 +79,13 @@ describe("mcSessionFromPanel", () => {
           folder: "C:\\dev\\Atlas-w2",
           sessionId: "pty-2",
           profileId: "codex",
-          seatRole: "router",
+          terminalRole: "router",
         },
       },
       new Set(),
     );
     expect(session.profileId).toBe("codex");
-    expect(session.seatRole).toBe("router");
+    expect(session.terminalRole).toBe("router");
   });
 });
 
@@ -188,7 +188,7 @@ describe("terminalTabTitle", () => {
   });
 
   it("uses a distinct title for the Home Base router tile", () => {
-    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base", seatRole: "router" })).toBe(
+    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base", terminalRole: "router" })).toBe(
       "Router - Home Base",
     );
   });

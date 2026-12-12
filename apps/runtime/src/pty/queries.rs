@@ -3,7 +3,7 @@
 //! portable-pty opens ConPTY with `PSEUDOCONSOLE_INHERIT_CURSOR`. The console
 //! host then writes a cursor-position request and blocks in its input thread
 //! until a report arrives, so the child produces nothing until something
-//! answers. A restored seat has no browser terminal yet, so the reader answers
+//! answers. A headless terminal has no browser viewer yet, so the reader answers
 //! that request and primary device attributes on the PTY input. The bytes the
 //! child wrote stay in the output stream unchanged.
 

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn closing_only_live_session_preserves_unresurrected_manifest_entries() {
+fn closing_only_live_session_preserves_other_manifest_entries() {
     with_temp_data_dir(|_dir| {
         let sup = PtySupervisor::default();
         sup.insert_test_session("a", &[]);
@@ -564,16 +564,15 @@ fn closing_a_real_disposable_shell_confirms_it_exited() {
             resume: String::new(),
             rows: 24,
             cols: 80,
-            seat_role: None,
+            terminal_role: None,
             profile_id: None,
             account_id: None,
+            terminal_kind: None,
             kickoff: String::new(),
             fast: false,
             env: std::collections::HashMap::new(),
-            intent: SpawnIntent::Legacy,
         })
-        .expect("spawn a disposable cmd.exe")
-        .into_id();
+        .expect("spawn a disposable cmd.exe");
         let child = {
             let table = sup.sessions.lock().unwrap();
             Arc::clone(&table.get(&id).expect("spawned").child)
@@ -650,7 +649,7 @@ fn close_all_sessions_then_exit_watchers_do_not_clear_manifest() {
                 .iter()
                 .find(|e| e.id == "keep-me-too")
                 .unwrap()
-                .seat_role
+                .terminal_role
                 .as_deref(),
             Some("coder")
         );
@@ -714,184 +713,6 @@ fn close_removes_only_its_own_manifest_entry_under_the_sessions_lock() {
         let current = lookup_generation(sup.sessions.as_ref(), "tile").expect("new generation");
         remove_manifest_if_current(sup.sessions.as_ref(), "tile", &current);
         assert!(read_sessions_manifest().iter().all(|entry| entry.id != "tile"));
-    });
-}
-
-#[test]
-fn close_of_an_in_flight_registered_reservation_is_refused_until_it_settles() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("pending");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        // Hold the seat's reservation without committing a spawn.
-        let held = match sup
-            .admit_registered_seat("pending-holder", &admission)
-            .expect("reserve the seat")
-        {
-            SeatAdmission::Reserved(reservation) => reservation,
-            SeatAdmission::Reuse(_) => panic!("nothing is live yet"),
-        };
-        // Close of the in-flight registered reservation is a typed
-        // non-success; both the reservation and the seat claim survive,
-        // so no replacement can admit while the spawn may still commit.
-        let refused = sup
-            .close_session("pending-holder")
-            .expect_err("an in-flight registered reservation refuses close");
-        assert_eq!((refused.status(), refused.code()), (409, "close_in_progress"));
-        assert!(
-            sup.reserve_session_id("pending-holder").is_err(),
-            "the reservation was not revoked"
-        );
-        // A legacy (unregistered) pending reservation keeps the
-        // established revoke-on-close behavior.
-        let legacy_held = sup.reserve_session_id("legacy-pending").expect("legacy reserve");
-        sup.close_session("legacy-pending").expect("legacy pending close revokes quietly");
-        drop(legacy_held);
-        assert!(sup.reserve_session_id("legacy-pending").is_ok());
-
-        // Once the registered spawn settles (here: the reservation is
-        // dropped without committing), the close becomes a no-op and the
-        // seat admits fresh.
-        drop(held);
-        sup.close_session("pending-holder").expect("close after settling is a no-op");
-        let created = registered(spawn_registered(&sup, "pending-fresh", &cwd, "m", &admission));
-        assert!(!created.reused);
-        sup.close_session(&created.id).expect("close");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn closing_legacy_session_blocks_registered_replacement_until_death_is_proven() {
-    with_temp_data_dir(|_| {
-        let sup = PtySupervisor::default();
-        let root = temp_seat_root("legacy-closing");
-        let legacy_cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&legacy_cwd, "atlas-w1", &legacy_cwd);
-
-        insert_meta_session(&sup, "old-tile", "cmd", &legacy_cwd, "", None);
-        // A close whose teardown is held mid-kill: the id sits in the
-        // closing map while the child is still demonstrably alive.
-        let script = CloseScript::default();
-        sup.replace_child_for_test("old-tile", Box::new(ScriptedChild(script.clone())));
-        script.hold_kills();
-        let sup_close = sup.clone();
-        let closer = std::thread::spawn(move || sup_close.close_session("old-tile"));
-        script.wait_for_kills(1);
-
-        let err = spawn_registered(&sup, "replacement", &legacy_cwd, "m", &admission)
-            .expect_err("a closing but still-live legacy child blocks the seat");
-        assert_eq!((err.status, err.code), (409, CODE_SEAT_LEGACY_CONFLICT));
-        assert_eq!(live_session_count(&sup), 1, "no replacement spawned");
-
-        // Death proven: the close completes and the seat admits fresh.
-        script.exited.store(true, Ordering::SeqCst);
-        script.release_kills();
-        closer.join().expect("closer thread").expect("held close completes after release");
-        let created = registered(spawn_registered(&sup, "replacement", &legacy_cwd, "m", &admission));
-        assert!(!created.reused);
-        sup.close_session(&created.id).expect("close");
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn successful_close_and_natural_exit_free_the_seat_for_a_new_generation() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("free-seat");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-
-        // Explicit close releases the claim; a new generation may start.
-        let first = registered(spawn_registered(&sup, "gen-a", &cwd, "m", &admission));
-        sup.close_session(&first.id).expect("confirmed close");
-        let second = registered(spawn_registered(&sup, "gen-b", &cwd, "m", &admission));
-        assert!(!second.reused);
-        assert_ne!(second.id, first.id);
-        assert_ne!(second.generation, first.generation);
-
-        // Natural exit releases the claim without an explicit close.
-        #[derive(Debug)]
-        struct ExitedChild;
-        impl portable_pty::ChildKiller for ExitedChild {
-            fn kill(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-            fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-                Box::new(Self)
-            }
-        }
-        impl Child for ExitedChild {
-            fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
-                Ok(Some(portable_pty::ExitStatus::with_exit_code(0)))
-            }
-            fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
-                Ok(portable_pty::ExitStatus::with_exit_code(0))
-            }
-            fn process_id(&self) -> Option<u32> {
-                None
-            }
-            #[cfg(windows)]
-            fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
-                None
-            }
-        }
-        // Keep the real child reachable so the test never leaks it after
-        // swapping in the fake.
-        let real_second = real_child_of(&sup, &second.id);
-        sup.replace_child_for_test(&second.id, Box::new(ExitedChild));
-        handle_session_exit(&second.id, sup.sessions.as_ref(), &NoopEventSink);
-        let third = registered(spawn_registered(&sup, "gen-c", &cwd, "m", &admission));
-        assert!(!third.reused, "the exited generation no longer holds the seat");
-        assert_ne!(third.id, second.id);
-
-        // A stale finisher of the already-freed second generation must not
-        // remove the third generation's claim.
-        sup.replace_child_for_test(&third.id, Box::new(ExitedChild));
-        handle_session_exit(&second.id, sup.sessions.as_ref(), &NoopEventSink);
-        let fourth = registered(spawn_registered(&sup, "gen-d", &cwd, "m", &admission));
-        assert!(fourth.reused, "the live third generation still owns the seat");
-        assert_eq!(fourth.id, third.id);
-        sup.close_session(&third.id).expect("close");
-        let _ = lock_child(&real_second).kill();
-        let _ = std::fs::remove_dir_all(&root);
-    });
-}
-
-#[test]
-fn failed_close_retains_registered_seat_admission_until_the_close_completes() {
-    with_temp_data_dir(|_| {
-        let root = temp_seat_root("failed-close");
-        let cwd = root.to_string_lossy().into_owned();
-        let admission = seat_admission(&cwd, "atlas-w1", &cwd);
-        let sup = PtySupervisor::default();
-        sup.set_close_deadline_for_test(Duration::from_millis(300));
-        let created = registered(spawn_registered(&sup, "stuck", &cwd, "m", &admission));
-        // The next kill is denied, so the close fails and the child lives.
-        let real_child = real_child_of(&sup, &created.id);
-        let script = CloseScript::default();
-        script.deny_kills.store(1, Ordering::SeqCst);
-        sup.replace_child_for_test(&created.id, Box::new(ScriptedChild(script.clone())));
-
-        let failed = sup.close_session(&created.id);
-        assert!(
-            matches!(failed, Err(CloseError::StillRunning(_))),
-            "the scripted denial fails the close"
-        );
-        let err = spawn_registered(&sup, "replacement", &cwd, "m", &admission)
-            .expect_err("a failed close retains admission");
-        assert_eq!((err.status, err.code), (409, CODE_SEAT_CLOSING));
-        assert_eq!(live_session_count(&sup), 1, "no replacement spawned");
-
-        // Once a retry confirms the exit, the seat is free again.
-        sup.close_session(&created.id).expect("retry closes the scripted child");
-        let fresh = registered(spawn_registered(&sup, "replacement", &cwd, "m", &admission));
-        assert!(!fresh.reused);
-        sup.close_session(&fresh.id).expect("close");
-        let _ = lock_child(&real_child).kill();
-        let _ = std::fs::remove_dir_all(&root);
     });
 }
 
