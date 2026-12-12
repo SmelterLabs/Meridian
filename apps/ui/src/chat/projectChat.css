@@ -3185,6 +3185,14 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-record::before { content: "\2713\00a0"; }
 
+.project-chat-record[data-status="pending"] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+}
+.project-chat-record[data-status="pending"]::before { content: none; }
+
 .project-chat-record[data-status="failed"] { color: var(--err); }
 
 .project-chat-record[data-status="failed"]::before { content: "\26A0\00a0"; }

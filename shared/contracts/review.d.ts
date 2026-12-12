@@ -64,6 +64,8 @@ export interface TaskReviewRun {
   model: string;
   authorModel: string | null;
   status: "running" | "completed" | "failed" | "canceled";
+  /** A read-only question is active. In a summary this covers any round of the task. */
+  followUpRunning?: boolean;
   verdict: TaskReviewVerdict | null;
   summary: string;
   findings: TaskReviewFinding[];
@@ -112,6 +114,8 @@ export interface TaskReviewSummary {
   commitSha: string;
   model: string;
   status: TaskReviewRun["status"];
+  /** A read-only question is active. In a summary this covers any round of the task. */
+  followUpRunning?: boolean;
   verdict: TaskReviewVerdict | null;
   /** Count of actionable findings (blockers + warnings; nits excluded). */
   findingCount: number;

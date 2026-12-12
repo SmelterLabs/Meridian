@@ -989,6 +989,8 @@ async function mountMainWorkspace(opts: {
     branch: "task/shot-1", folder: "C:/Tasks/project-a/shot-1", running: false, commits: 0, pr: null, landed: false,
     createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z",
   };
+  let reviewWriter!: ReadableStreamDefaultController<Uint8Array>;
+  let taskWriter!: ReadableStreamDefaultController<Uint8Array>;
   let firstStreamUsed = false;
   let liveSessions: Array<Record<string, unknown>> = [mainSession, ...(opts.tasks as Array<Record<string, unknown>> ?? [])];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1067,6 +1069,7 @@ async function mountMainWorkspace(opts: {
       const reviewStream = new ReadableStream<Uint8Array>({
         // Left open, like the Bridge's: a stream that ends is reopened by the page.
         start(controller) {
+          reviewWriter = controller;
           controller.enqueue(new TextEncoder().encode(line));
         },
       });
@@ -1080,7 +1083,9 @@ async function mountMainWorkspace(opts: {
         firstStreamUsed = true;
         return new Response(streamBody);
       }
-      return new Response(new ReadableStream<Uint8Array>({ start: () => {} }));
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        taskWriter = controller;
+      } }));
     }
     if (url.endsWith("/project-chat/session/create")) {
       const req = body as { title?: string; projectChat?: boolean; draft?: boolean; prompt?: string; model?: string } | undefined;
@@ -1199,6 +1204,8 @@ async function mountMainWorkspace(opts: {
     window,
     fire,
     setSessions: (next: Array<Record<string, unknown>>) => { liveSessions = next; },
+    emitTask: (event: object) => act(async () => { taskWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
+    emitReview: (event: object) => act(async () => { reviewWriter.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n")); }),
     tickPoll: () => act(async () => { await vi.advanceTimersByTimeAsync(4000); }),
     click: (node: TestNode) => fire(node, "onClick"),
     submit: (node: TestNode) => fire(node, "onSubmit"),
@@ -3883,6 +3890,85 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   const idleSection = chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Idle");
   expect(idleSection?.textContent).toContain("Calm idle task");
   expect(idleSection?.textContent).not.toContain("Audit sidebar state");
+});
+
+it.each(["reviewer-answer", "reviewer-error"])("keeps Ask reviewer in the selected Needs you chat through live updates, polls and %s", async (status) => {
+  const summary = {
+    id: "review-1", revision: 1, commitSha: "abc1234", model: "claude:review", status: "completed",
+    verdict: "changes_requested", findingCount: 1, blockerCount: 1, stale: false, finishedAt: "2026-01-02T00:00:00Z",
+  };
+  const run = {
+    ...summary, summary: "Check the guard", findings: [{ severity: "blocker", title: "Guard", detail: "Missing" }],
+    authorModel: "codex:gpt", startedAt: summary.finishedAt, messages: [], screenshots: [],
+  };
+  const task = {
+    id: "ask", title: "Guard input", model: run.authorModel, provider: "codex", kind: "task",
+    branch: "task/ask", folder: "task-copy", running: false, commits: 1, landed: false,
+    pr: null, createdAt: null, updatedAt: null, latestReview: summary,
+  };
+  const chat = await mountMainWorkspace({
+    projects: [{ key: "project-a", name: "Alpha", folder: "project" }],
+    tasks: [task],
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: task.id }),
+      "meridian.taskDetailsOpen": "1",
+    },
+    reviewSnapshot: { latest: run, history: [run], suggestedModel: run.model, authorModel: run.authorModel,
+      headSha: run.commitSha, uiFilesTouched: false, stale: false },
+  });
+  await chat.emitTask({ ...snapshot, turnId: null });
+  await pickSidebarView(chat, "Grouping", "Status");
+  const section = (label: string) => chat.find((n) => n.nodeName === "SECTION" && n.attributes.get("aria-label") === label);
+  const transcript = chat.find(byClass("project-chat-transcript"))!;
+  function checkSelection() {
+    expect(section("Needs you")?.textContent).toContain(task.title);
+    expect(section("Working")?.textContent ?? "").not.toContain(task.title);
+    expect(chat.find(byClass("project-chat-transcript"))).toBe(transcript);
+    expect(JSON.parse(chat.storage.get("meridian.selectedTask")!)).toMatchObject({ sessionId: task.id });
+  }
+  checkSelection();
+  const question = "Why is this blocked?";
+  await chat.fire(chat.find(byClass("task-review-followup-input"))!, "onChange", { currentTarget: { value: question } });
+  await chat.submit(chat.find(byClass("task-review-followup"))!);
+  expect(chat.requests.find((r) => r.url.endsWith("/review/reply"))?.body).toEqual({
+    project: "project-a", session: task.id, reviewId: run.id, text: question,
+  });
+  expect(chat.requests.some((r) => /\/(send|review\/start)$/.test(r.url))).toBe(false);
+  checkSelection();
+  const updateReview = (followUpRunning: boolean) => chat.emitReview({
+    type: "status", status: run.status, reviewId: run.id, run: { ...run, followUpRunning, revision: followUpRunning ? 2 : 3 },
+  });
+  await updateReview(true);
+  checkSelection();
+  expect(chat.find((n) => n.attributes.get("data-testid") === "review-stop-btn")).toBeDefined();
+  const q = { id: "q", role: "notice", status: "reviewer-question", text: question };
+  const pending = { id: "a", role: "notice", status: "reviewer-pending", text: "Answering…" };
+  await chat.emitTask({ type: "message", mode: "replace", message: q });
+  await chat.emitTask({ type: "message", mode: "replace", message: pending });
+  expect(transcript.textContent).toContain("To reviewer" + question);
+  expect(transcript.textContent).toContain("Answering…");
+  chat.setSessions([{ ...task, latestReview: { ...summary, revision: 2, followUpRunning: true } }]);
+  await chat.tickPoll();
+  checkSelection();
+  expect(chat.find((n) => n.attributes.get("data-testid") === "review-stop-btn")).toBeDefined();
+  const answer = { ...pending, status, text: status === "reviewer-answer" ? "A guard is missing." : "Reviewer unavailable." };
+  await chat.emitTask({ type: "message", mode: "replace", message: answer });
+  await updateReview(false);
+  checkSelection();
+  chat.setSessions([{ ...task, latestReview: { ...summary, revision: 3 } }]);
+  await chat.tickPoll();
+  checkSelection();
+  expect(transcript.textContent).toContain("Reviewer");
+  expect(transcript.textContent).toContain(answer.text);
+  expect(transcript.textContent).not.toContain("Answering…");
+  await chat.emitTask({ ...snapshot, turnId: null, messages: [q, answer] });
+  expect(transcript.textContent.split(answer.text)).toHaveLength(2);
+  checkSelection();
+
+  // The reviewer flag cannot cover up a real task turn.
+  chat.setSessions([{ ...task, running: true, latestReview: { ...summary, revision: 4, followUpRunning: true } }]);
+  await chat.tickPoll();
+  expect(section("Working")?.textContent).toContain(task.title);
 });
 
 it("syncs Review tab running state to the sidebar immediately without overriding a newer session poll", async () => {
