@@ -1218,8 +1218,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
 }
 
-/* The one advice line above a group of decision buttons. Single line with ellipsis in a narrow
-   rail; the tooltip carries the whole sentence. */
+/* Keep the action readable even when only a few words fit across the rail. */
 .project-chat-recommendation {
   display: block;
   margin: 0 0 6px;
@@ -1227,17 +1226,25 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-chat-recommendation .task-review-deadlock {
+  margin-top: 6px;
 }
 
 .project-chat-recommendation-rail-top {
+  flex: 0 1 auto;
+  max-height: 42%;
+  overflow-y: auto;
   margin: 0 0 8px;
   padding: 0 2px;
 }
 
 .project-chat-recommendation-label {
+  display: block;
+  font-size: 13px;
   color: var(--text);
   font-weight: 600;
 }

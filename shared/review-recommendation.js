@@ -13,8 +13,10 @@
  * No imports and no model call.
  */
 
-/** Every action a recommendation can name. Each one is a real button in the rail. */
+/** Rail buttons and manual decisions. */
 export const REVIEW_NEXT_ACTIONS = Object.freeze([
+  "decide",
+  "check_work",
   "run_review",
   "re_review",
   "send_findings",
@@ -114,6 +116,13 @@ export function recommendNextAction(state) {
   if (review?.status === "running") return null;
   if (state.taskRunning || state.merging || state.resolvingConflicts) return null;
   if (state.commits <= 0 && !prOpen) return null;
+  if (state.workUnknown) {
+    return rec("check_work", "Verify the current commit and review before acting. Refresh task details.");
+  }
+  if (state.hasUncommitted && !conflicted) {
+    return rec("check_work", "Ask the task to commit or discard its edits. Review only checks committed work.");
+  }
+  if (state.commits <= 0 && !conflicted) return null;
 
   /** @param {"run_review" | "re_review"} action @param {string} reason */
   const reviewRec = (action, reason) => {
@@ -140,14 +149,29 @@ export function recommendNextAction(state) {
   // A finished, current review with findings nobody has sent yet: send them before anything else,
   // because resolving a conflict changes the code and the findings could no longer be sent.
   if (fresh && !sentBack && hasFindingsToSend) {
-    if (review?.repeatedFindings) {
-      return rec(
-        "send_findings",
-        "The same problems came back after another round, so add your own decision to the message before sending it.",
-      );
+    const decision = review?.decision ?? (review?.repeatedFindings ? "repeat" : null);
+    const round = review?.round ? "Round " + review.round : "This review";
+    const issue = review?.issue;
+    if (decision) {
+      const point = issue ? "“" + issue + "”" : "the requested change";
+      if (decision === "verify") {
+        return rec("decide", round + " still requests changes. Verify the exact trigger before asking for another fix.");
+      }
+      if (decision === "changed") {
+        return rec("decide", round + " raised a different issue. Verify " + point + " is in scope before asking for a fix.");
+      }
+      if (decision === "dispute") {
+        return rec("decide", round + " still flags " + point + ". Check the disputed behavior and tell the task which outcome is required.");
+      }
+      return rec("decide", round + " still flags " + point + ". Verify the trigger and tell the task whether to fix it or accept the behavior.");
+    }
+    if (state.sendAvailable === false) {
+      return rec("check_work", "Check the open findings in Review. Sending them to the task is unavailable.");
     }
     const suggested = review?.recommendation ?? null;
-    if (suggested && suggested.action === "send_findings" && reviewerRecommendationAllowed("send_findings", {
+    // On later rounds the current finding is more specific than generic resend wording.
+    const preferFinding = issue && (review?.round ?? 0) > 1;
+    if (!preferFinding && !conflicted && !behind && suggested && suggested.action === "send_findings" && reviewerRecommendationAllowed("send_findings", {
       verdict: review?.verdict ?? null, blockerCount: blockers, warningCount: warnings,
     }) && suggested.reason) {
       return rec("send_findings", suggested.reason, "reviewer");
@@ -169,6 +193,7 @@ export function recommendNextAction(state) {
         suggested.reason ? "reviewer" : "rule",
       );
     }
+    if (issue) return rec("send_findings", round + " flags “" + issue + "” for correction.");
     if (blockers > 0) {
       return rec(
         "send_findings",
@@ -214,11 +239,11 @@ export function recommendNextAction(state) {
   }
 
   if (sentBack) {
-    if (review.stale || (state.hasUncommitted && state.repliedAfterSendBack)) {
+    if (review.stale) {
       return reviewRec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
     }
     if (state.repliedAfterSendBack) {
-      return reviewRec("re_review", "The task answered the findings without changing any code, so a fresh review settles whether they still stand.");
+      return reviewRec("re_review", "The task answered without a new commit. Check its reply against the open findings.");
     }
     // Sent, and the task has not answered yet: the next move is the task's, not a button's.
     return null;
@@ -235,7 +260,7 @@ export function recommendNextAction(state) {
 
   // An inconclusive or incomplete verdict (such as `comment` or a malformed verdict block) never
   // authorizes merging: re-review so the changes actually get checked.
-  if (review.verdict !== "approve") {
+  if (!completed || review.verdict !== "approve") {
     return reviewRec("re_review", "The last review could not be completed, so these changes still need a full check.");
   }
 
