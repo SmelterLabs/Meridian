@@ -280,7 +280,7 @@ fn owner_disconnect_retains_ownership_and_reconnect_reclaims() {
     // Same viewer reconnecting reclaims without a takeover.
     let again = claim(&sup, "tile", "viewer-a").expect("reconnect reclaims");
     assert_eq!(again.owner.as_deref(), Some("viewer-a"));
-    // Explicit release frees the seat; the next claim wins outright.
+    // Explicit release frees the terminal; the next claim wins outright.
     let freed = sup
         .release_owner("tile", "viewer-a")
         .expect("writer lock available")
@@ -353,7 +353,7 @@ fn empty_viewer_claim_is_rejected_without_touching_ownership() {
 fn untagged_writes_are_refused_and_leave_ownership_untouched() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
-    // Even a free seat refuses an untagged writer: an old client fails
+    // Even a free terminal refuses an untagged writer: an old client fails
     // safe instead of silently bypassing ownership.
     for untagged in [None, Some(""), Some("   ")] {
         let reject = sup
@@ -371,7 +371,7 @@ fn untagged_writes_are_refused_and_leave_ownership_untouched() {
     claim(&sup, "tile", "viewer-a").expect("first claim wins");
     let reject = sup
         .authorize_write("tile", None)
-        .expect_err("untagged write on an owned seat must fail");
+        .expect_err("untagged write on an owned terminal must fail");
     assert_eq!(reject.code, "viewer_required");
     assert_eq!(
         reject.current.as_ref().and_then(|s| s.owner.as_deref()),

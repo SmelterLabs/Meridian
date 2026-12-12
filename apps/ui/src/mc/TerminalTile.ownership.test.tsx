@@ -700,7 +700,7 @@ describe("TerminalTile viewer ownership", () => {
     await emitOwner({ id: "own-1", owner: "viewer-phone", epoch: 2 });
     expect(term().options.disableStdin).toBe(true);
     expect(byClass(container, "mc-observer-banner")).toHaveLength(1);
-    // Another seat's broadcast is none of this tile's business.
+    // Another terminal's broadcast is none of this tile's business.
     await emitOwner({ id: "other", owner: "viewer-phone", epoch: 2 });
     await emitOwner({ id: "own-1", owner: "viewer-test", epoch: 3 });
     expect(calls("pty_claim")).toHaveLength(2);
@@ -861,7 +861,7 @@ describe("TerminalTile viewer ownership", () => {
     expect(calls("pty_write")).toHaveLength(1);
   });
 
-  it("a 404 naming the missing seat blocks instead of assuming legacy", async () => {
+  it("a 404 naming the missing terminal blocks instead of assuming legacy", async () => {
     transportHarness.claimImpl = () => {
       throw new HttpTransportError("no such session", 404, { code: "no_such_session" });
     };
@@ -975,7 +975,7 @@ describe("TerminalTile viewer ownership", () => {
       resolveClaim({ ok: true, owner: "viewer-test", epoch: 1, version: 1 });
     });
     await settle();
-    // Stale epoch: ignored, the observer seat stands.
+    // Stale epoch: ignored, the observer view stands.
     expect(term().options.disableStdin).toBe(true);
     expect(byClass(container, "mc-observer-banner")).toHaveLength(1);
     expect(byClass(container, "mc-observer-banner")[0].textContent).toContain("viewer-phone");

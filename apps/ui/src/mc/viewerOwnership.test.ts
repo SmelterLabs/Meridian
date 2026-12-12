@@ -212,7 +212,7 @@ describe("viewerOwnership", () => {
     expect(taken.epoch).toBe(2);
   });
 
-  it("fetches the owner snapshot for one seat", async () => {
+  it("fetches the owner snapshot for one terminal", async () => {
     const transport = mockTransport(async (name, args) => {
       expect(name).toBe("pty_owner");
       expect(args).toEqual({ id: "tile-1" });
@@ -251,7 +251,7 @@ describe("viewerOwnership", () => {
     expect(claimFailureKind(new HttpTransportError("busy", 503, {}))).toBe("blocked");
     expect(claimFailureKind(new TypeError("fetch failed"))).toBe("blocked");
     expect(claimFailureKind(new Error("unparsable owner snapshot"))).toBe("blocked");
-    // A 404 that names the missing seat is a NEW server: blocked, not legacy.
+    // A 404 that names the missing terminal is a NEW server: blocked, not legacy.
     expect(
       claimFailureKind(new HttpTransportError("gone", 404, { code: "no_such_session" })),
     ).toBe("blocked");

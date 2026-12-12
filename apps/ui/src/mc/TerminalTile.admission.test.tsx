@@ -429,7 +429,7 @@ describe("TerminalTile admission and observation-only policy", () => {
     const writes = transportHarness.calls.filter((c) => c.name === "pty_write");
     expect(writes.length).toBe(0);
 
-    // Unowned broadcast (seat becomes free)
+    // Unowned broadcast (terminal becomes free)
     currentEpoch = 3;
     const ownerSubs = transportHarness.subscribers.get("pty:owner") ?? [];
     await act(async () => {
