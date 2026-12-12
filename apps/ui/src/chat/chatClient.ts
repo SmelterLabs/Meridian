@@ -743,7 +743,7 @@ export async function createChatSession(
     title,
     ...(model ? { model } : {}),
     ...(opts?.projectChat ? { projectChat: true } : {}),
-    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : {}),
+    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);

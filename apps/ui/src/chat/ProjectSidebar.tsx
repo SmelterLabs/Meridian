@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { groupTaskSeries, indexTaskSeries, type SeriesMember } from "./taskSeries";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
@@ -199,6 +201,102 @@ function computeDropPlacement(
   const rect = event.currentTarget?.getBoundingClientRect?.();
   if (!rect || typeof event.clientY !== "number" || rect.height <= 0) return fallback;
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+function sidebarState(row: ChatSessionSummary, unread = false) {
+  if (isTaskDone(row)) return "Done";
+  switch (taskStatus(row, { unread }).kind) {
+    case "working": case "reviewing": case "merging": return "Working";
+    case "draft": return "Draft";
+    case "done": return "Merged";
+    case "idle": return "Idle";
+    default: return "Needs you";
+  }
+}
+
+function TaskStepChip({ current, series, stateOf, onSelect }: {
+  current: SeriesMember;
+  series: SeriesMember[];
+  stateOf: (row: ChatSessionSummary) => string;
+  onSelect: (id: string) => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    if (!anchor) return;
+    const dismiss = () => setAnchor(null);
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!panel.current?.contains(target) && !button.current?.contains(target)) dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      dismiss();
+      button.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("scroll", outside, true);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("scroll", outside, true);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [anchor]);
+
+  const { name, label } = current.step;
+  const above = anchor && anchor.top > window.innerHeight - anchor.bottom;
+  const width = anchor ? Math.min(320, window.innerWidth - 16) : 0;
+  return (
+    <>
+      <button
+        type="button"
+        ref={button}
+        className="project-chat-step-chip"
+        aria-label={`Show steps for ${name}, step ${label}`}
+        aria-haspopup="dialog"
+        aria-expanded={Boolean(anchor)}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget.getBoundingClientRect())}
+      >
+        {label}
+      </button>
+      {anchor && createPortal(
+        <div
+          className="project-chat-group-menu project-chat-step-list"
+          role="dialog"
+          aria-label={`Steps for ${name}`}
+          ref={panel}
+          style={{
+            width,
+            left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)),
+            ...(above ? { bottom: window.innerHeight - anchor.top + 4 } : { top: anchor.bottom + 4 }),
+            maxHeight: (above ? anchor.top : window.innerHeight - anchor.bottom) - 12,
+          }}
+        >
+          <strong>{name}</strong>
+          {series.map(({ step, row }) => (
+            <button
+              key={row.id}
+              type="button"
+              aria-current={row === current.row ? "step" : undefined}
+              autoFocus={row === current.row}
+              onClick={() => { setAnchor(null); onSelect(row.id); }}
+            >
+              <b>{step.label}</b>
+              <span>{step.description}</span>
+              <span>{stateOf(row)}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 }
 
 export function ProjectSidebar({
@@ -434,6 +532,9 @@ export function ProjectSidebar({
 
   let activeTotalCount = 0;
   let needsYouTotalCount = 0;
+  const seriesIndex = indexTaskSeries(sessionsByProject);
+  const groupRows = (rows: ChatSessionSummary[]) => groupTaskSeries(rows, (row) => row, seriesIndex, recentTimestamp);
+  const groupItems = (items: TaskWithProject[]) => groupTaskSeries(items, (item) => item.row, seriesIndex, recentTimestamp);
   const projectEntries = projects.map((proj) => {
     const rawRows = sessionsByProject[proj.key] ?? [];
     const rows = sidebarSessionRows(rawRows);
@@ -667,7 +768,8 @@ export function ProjectSidebar({
                 : status.kind === "merging"
                   ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
                   : taskStatusText(status, progress);
-              const displayTitle = opts?.projectChatRow ? proj.name : row.title;
+              const entry = seriesIndex.get(row);
+              const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
               const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
               const rowTooltip = opts?.projectChatRow
@@ -706,6 +808,7 @@ export function ProjectSidebar({
                           // The pencil is the start button below: a button cannot sit inside this one, so this keeps its place.
                           ? <span className="project-chat-task-status" aria-hidden="true" />
                           : <TaskStatusIcon row={row} unread={unread} />}
+                        {entry && <span className="project-chat-step-space" aria-hidden="true" data-step={entry.step.label} />}
                         <span className="project-chat-session-title">{displayTitle}</span>
                         {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
                         {hasPr && row.pr && (
@@ -756,6 +859,14 @@ export function ProjectSidebar({
                         )}
                       </span>
                     </button>
+                    {entry && (
+                      <TaskStepChip
+                        current={{ row, step: entry.step }}
+                        series={entry.series}
+                        stateOf={(item) => sidebarState(item, isRowUnread(proj.key, item))}
+                        onSelect={(id) => onSelectTask(proj.key, id, proj.folder)}
+                      />
+                    )}
                     {isDraft && (
                       <button
                         type="button"
@@ -933,7 +1044,7 @@ export function ProjectSidebar({
                     </div>
                     {!folded && (
                       <ul className="project-chat-session-list">
-                        {items.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                        {groupItems(items).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                       </ul>
                     )}
                   </section>
@@ -942,31 +1053,17 @@ export function ProjectSidebar({
 
               let taskSections: ReactNode = null;
               if (groupBy === "status") {
-                const workingTasks = allVisibleActiveTasks.filter(({ row }) =>
-                  Boolean(row.merging || ((row.running || isTaskReviewing(row)) && !row.needsAttention)),
-                );
-                const mergedTasks = allVisibleActiveTasks.filter(({ row }) =>
-                  !row.merging && !row.running && !isTaskReviewing(row) && !row.needsAttention && isTaskMerged(row),
-                ).sort((a, b) => compareFinishedTasks(a.row, b.row));
-                const needsYouTasks = allVisibleActiveTasks.filter(({ row, unread }) => {
-                  if (row.merging || isTaskMerged(row)) return false;
-                  if (row.needsAttention) return true;
-                  if (row.running || isTaskReviewing(row)) return false;
-                  const kind = taskStatus(row, { unread }).kind;
-                  return Boolean(row.pr?.conflicted) || kind === "waiting" || kind === "pr" || kind === "replied";
-                });
-                const draftTasks = allVisibleActiveTasks.filter(({ row }) => Boolean(row.draft));
-                const idleTasks = allVisibleActiveTasks.filter(({ row, unread }) => {
-                  if (row.merging || row.running || isTaskReviewing(row) || row.needsAttention || isTaskMerged(row) || row.draft) return false;
-                  const kind = taskStatus(row, { unread }).kind;
-                  return kind === "idle";
-                });
+                const groups: Record<ReturnType<typeof sidebarState>, TaskWithProject[]> = {
+                  Working: [], "Needs you": [], Draft: [], Idle: [], Merged: [], Done: [],
+                };
+                for (const item of allVisibleActiveTasks) groups[sidebarState(item.row, item.unread)].push(item);
+                const mergedTasks = groups.Merged.sort((a, b) => compareFinishedTasks(a.row, b.row));
                 taskSections = (
                   <>
-                    {renderBucketSection("s:working", "Working", workingTasks)}
-                    {renderBucketSection("s:needs-you", "Needs you", needsYouTasks)}
-                    {renderBucketSection("s:drafts", "Drafts", draftTasks)}
-                    {renderBucketSection("s:idle", "Idle", idleTasks)}
+                    {renderBucketSection("s:working", "Working", groups.Working)}
+                    {renderBucketSection("s:needs-you", "Needs you", groups["Needs you"])}
+                    {renderBucketSection("s:drafts", "Drafts", groups.Draft)}
+                    {renderBucketSection("s:idle", "Idle", groups.Idle)}
                     {renderBucketSection(
                       "s:merged",
                       "Merged",
@@ -1000,7 +1097,7 @@ export function ProjectSidebar({
                 taskSections = allVisibleActiveTasks.length > 0 ? (
                   <section key="flat-tasks" className="project-chat-group project-chat-flat-group" aria-label="Tasks">
                     <ul className="project-chat-session-list project-chat-flat-list">
-                      {allVisibleActiveTasks.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                      {groupItems(allVisibleActiveTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                     </ul>
                   </section>
                 ) : null;
@@ -1019,7 +1116,7 @@ export function ProjectSidebar({
                   </button>
                   {isAllCompletedOpen && (
                     <ul className="project-chat-session-list project-chat-session-list-completed">
-                      {allVisibleCompletedTasks.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                      {groupItems(allVisibleCompletedTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                     </ul>
                   )}
                 </div>
@@ -1164,7 +1261,7 @@ export function ProjectSidebar({
                   </div>
                   {!folded && (
                     <ul className="project-chat-session-list">
-                      {visiblePrimaryRows.map((row) => renderRow(proj, row, projectChatTabCount))}
+                      {groupRows(visiblePrimaryRows).map((row) => renderRow(proj, row, projectChatTabCount))}
                     </ul>
                   )}
                   {!folded && visibleCompleted.length > 0 && (
@@ -1179,7 +1276,7 @@ export function ProjectSidebar({
                       </button>
                       {isCompletedOpen && (
                         <ul className="project-chat-session-list project-chat-session-list-completed">
-                          {visibleCompleted.map((row) => renderRow(proj, row, projectChatTabCount))}
+                          {groupRows(visibleCompleted).map((row) => renderRow(proj, row, projectChatTabCount))}
                         </ul>
                       )}
                     </div>
