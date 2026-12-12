@@ -175,6 +175,9 @@ import { MissionControl } from "./MissionControl";
 import { HOME_BASE_FOLDER } from "./homeBase";
 import { buildProjectRows } from "./projectRows";
 import { normPath } from "./projectModel";
+import { ProjectsSettings } from "../settings/ProjectsSettings";
+import { SettingsWindow } from "../settings/SettingsWindow";
+import { openSettings, settingsStoreForTests } from "../settings/settingsStore";
 
 const MERIDIAN_FOLDER = "C:\\Projects\\Meridian";
 const NEXT_FOLDER = "C:\\dev\\Next";
@@ -1069,6 +1072,75 @@ describe("MissionControl workspace refresh seam", () => {
       ]);
       tree = renderWithStages({});
       expect(projectDot(tree, MERIDIAN_FOLDER)).toBe("working");
+    });
+  });
+  describe("what mounts, and where", () => {
+    const PROJECTS = [
+      { name: "Meridian", key: "meridian", folder: MERIDIAN_FOLDER, createdAt: "", lastActiveAt: "" },
+      { name: "Next", key: "next", folder: NEXT_FOLDER, createdAt: "", lastActiveAt: "" },
+    ];
+
+    it("holds back every terminal stage and the terminal socket until terminals are wanted", () => {
+      const mount = (terminals?: boolean) => {
+        resetHooks();
+        useTerminalLifecycleSpy.mockClear();
+        const tree = MissionControl({ active: false, surfaceView: "projects", ...(terminals === undefined ? {} : { terminals }) });
+        runPendingEffects();
+        return tree;
+      };
+
+      const held = mount(false);
+      expect(stageFlags(held)).toEqual([]);
+      expect(useTerminalLifecycleSpy.mock.calls[0][0]).toMatchObject({ enabled: false });
+      // The rail and the rest of the cockpit still mount: Settings lives here.
+      expect(railProps(held)).toBeTruthy();
+
+      const opened = mount(true);
+      expect(stageFlags(opened).map(({ key }) => key)).toEqual([MERIDIAN_FOLDER]);
+      expect(useTerminalLifecycleSpy.mock.calls[0][0]).toMatchObject({ enabled: true });
+
+      // A caller that says nothing gets its stages.
+      expect(stageFlags(mount()).map(({ key }) => key)).toEqual([MERIDIAN_FOLDER]);
+      expect(useTerminalLifecycleSpy.mock.calls[0][0]).toMatchObject({ enabled: true });
+    });
+
+    it("portals Settings to the document body and opens Projects first", async () => {
+      const body = { nodeType: 1 };
+      vi.stubGlobal("document", { body });
+      settingsStoreForTests.reset();
+      updateProjects(PROJECTS);
+      try {
+        renderWithStages({});
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        openSettings();
+        let portal: any;
+        walk(renderWithStages({}), (node) => {
+          if (node.children?.type === SettingsWindow) portal = node;
+        });
+        expect(portal?.containerInfo).toBe(body);
+        expect(portal?.children.props.projects.type).toBe(ProjectsSettings);
+        expect(portal?.children.props.projects.props.projects).toEqual(PROJECTS);
+        expect(portal?.children.props.projects.props.activeFolder).toBe(MERIDIAN_FOLDER);
+
+        const settingsTree = SettingsWindow(portal.children.props);
+        let first: string | undefined;
+        let current: string | undefined;
+        // The section list is a mapped array inside its parent's children.
+        const walkDeep = (node: any): void => {
+          if (!node) return;
+          if (Array.isArray(node)) return node.forEach(walkDeep);
+          const section = node.props?.["data-settings-section"];
+          if (section) first ??= section;
+          if (node.props?.["aria-current"] === "true") current = section;
+          walkDeep(node.props?.children);
+        };
+        walkDeep(settingsTree);
+        expect(first).toBe("projects");
+        expect(current).toBe("projects");
+      } finally {
+        settingsStoreForTests.reset();
+        vi.unstubAllGlobals();
+      }
     });
   });
 });

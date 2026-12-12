@@ -133,7 +133,7 @@ const fixture = `
       <div class="panel-probe" data-notice="${notice.kind}" style="width:400px;height:${height}px;overflow:hidden">
         <div class="mc-panel-body"><div class="mc-panel-terminal">
           <div class="mc-terminal-tile" style="position:relative;width:100%;height:100%">
-            <div class="panel-host" style="width:100%;height:100%"><div style="height:384px">rows
+            <div class="mc-terminal-host panel-host" style="width:100%;height:100%"><div style="position:relative;height:384px"><span class="panel-row" style="display:block;height:16px">first row</span>
               <div class="panel-canvas" style="position:absolute;inset:0;z-index:1"></div></div></div>
             ${notice.html}
           </div>
@@ -167,11 +167,23 @@ function measure() {
     const hit = buttonBox
       ? document.elementFromPoint(buttonBox.left + buttonBox.width / 2, buttonBox.top + buttonBox.height / 2)
       : null;
+    const hostBox = panel.querySelector<HTMLElement>(".panel-host")!.getBoundingClientRect();
+    const rowBox = panel.querySelector<HTMLElement>(".panel-row")!.getBoundingClientRect();
+    const rowHit = document.elementFromPoint(rowBox.left + 40, rowBox.top + rowBox.height / 2);
+    const noticeBox = panel.querySelector<HTMLElement>(".mc-observer-banner, .mc-blocked-banner")?.getBoundingClientRect();
     const result = {
       notice: panel.dataset.notice!,
       panel: panel.getBoundingClientRect().height,
       tile: tileBox.height,
-      host: panel.querySelector<HTMLElement>(".panel-host")!.getBoundingClientRect().height,
+      host: hostBox.height,
+      // The host ends at the tile's bottom padding, whatever sits above it.
+      hostToTileBottom: tileBox.bottom - hostBox.bottom,
+      noticeBottom: noticeBox ? noticeBox.bottom : null,
+      firstRow: {
+        top: rowBox.top,
+        // The terminal's own surface is what a point on the first row reaches.
+        uncovered: Boolean(rowHit && panel.querySelector(".panel-host")!.contains(rowHit)),
+      },
       button: button && buttonBox ? {
         label: button.textContent,
         height: buttonBox.height,
@@ -593,10 +605,22 @@ describe("cockpit styles in Chromium", () => {
 
   it("sizes the terminal host from its panel, taller or shorter than the content inside it", () => {
     expect(wide.panelHosts.map(({ panel }) => panel)).toEqual(panelHeights.flatMap((height) => panelNotices.map(() => height)));
-    for (const { panel, tile, host } of wide.panelHosts) {
-      // The tile fills the panel; the host is the tile minus its 4px padding.
+    for (const { notice, panel, tile, host, hostToTileBottom } of wide.panelHosts) {
+      // The tile fills the panel; the host is the tile minus its 4px padding,
+      // and shorter again by whatever notice is drawn above it.
       expect(tile).toBe(panel);
-      expect(host).toBe(panel - 8);
+      expect(hostToTileBottom).toBe(4);
+      if (notice === "none") expect(host).toBe(panel - 8);
+      else expect(host).toBeLessThan(panel - 8 - 24);
+      expect(host).toBeGreaterThan(panel / 2);
+    }
+  });
+
+  it("keeps the first terminal row readable under a read-only notice", () => {
+    for (const { notice, panel, noticeBottom, firstRow } of wide.panelHosts) {
+      const where = `${notice} at ${panel}px`;
+      expect(firstRow.uncovered, where).toBe(true);
+      if (noticeBottom !== null) expect(firstRow.top, where).toBeGreaterThanOrEqual(noticeBottom);
     }
   });
 

@@ -307,7 +307,7 @@ export function TerminalChrome({
       style={{ position: "relative", width: "100%", height: "100%" }}
       onKeyDown={onTileKeyDown}
     >
-      <div ref={hostRef} style={{ width: "100%", height: "100%" }} />
+      <div ref={hostRef} className="mc-terminal-host" style={{ width: "100%", height: "100%" }} />
       {searchOpen && (
         <TerminalSearchBar
           getScanTarget={getScanTarget}

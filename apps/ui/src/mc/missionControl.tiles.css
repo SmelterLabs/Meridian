@@ -264,18 +264,25 @@
   width: 100%;
 }
 
-/* Read-only notices: a strip across the top of the tile, over the terminal.
-   The terminal host already fills the tile, so a notice left in the flow lands
-   below it and the tile's paint containment clips it away; and it has to sit
-   above the terminal's canvas (z-index ~1) for its button to take a click. It
-   stays under the search bar (10), which is opened on purpose and closes again. */
+/* Read-only notices: a strip above the terminal, inside the tile. The tile is
+   a column: the notice takes its own height and the terminal host the rest, so
+   a reader sees every row without taking control (a notice drawn over the
+   terminal hid the first rows, and search scrolls its match to the first row).
+   The notice comes after the host in the markup, hence the order. The search
+   bar and the ended-terminal overlay are positioned and take no part. */
+.mc-terminal-tile {
+  display: flex;
+  flex-direction: column;
+}
+.mc-terminal-tile > .mc-terminal-host {
+  flex: 1 1 0;
+  min-height: 0;
+}
 .mc-observer-banner,
 .mc-blocked-banner {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  right: 4px;
-  z-index: 9;
+  order: -1;
+  flex: 0 0 auto;
+  margin-bottom: 4px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
