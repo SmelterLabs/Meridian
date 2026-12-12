@@ -53,10 +53,10 @@ export interface ModelSelection {
 }
 
 export interface ModelDefaultsHarnessEntry {
-  readonly worker: ModelSelection;
-  readonly workerFallback: ModelSelection | null;
+  readonly primary: ModelSelection;
+  readonly fallback: ModelSelection | null;
   /** Effective primary before the last save — kept for the settings view. */
-  readonly previousWorker: ModelSelection;
+  readonly previousPrimary: ModelSelection;
 }
 
 export type ModelDefaultsHarnesses = Record<
@@ -71,8 +71,8 @@ export interface ModelDefaultsDocument {
 }
 
 export interface ModelDefaultsBaselineEntry {
-  readonly worker: ModelSelection;
-  readonly workerFallback: ModelSelection | null;
+  readonly primary: ModelSelection;
+  readonly fallback: ModelSelection | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -133,8 +133,8 @@ function sharedDefault(harness: ModelDefaultsHarness): ModelSelection {
   return { model: entry.model, effort: entry.effort };
 }
 
-/** Worker launch defaults per harness (the ids the CLIs accept today). */
-export const DEFAULT_CLAUDE_WORKER_MODEL = sharedDefault("claude").model;
+/** Launch defaults per harness (the ids the CLIs accept today). */
+export const DEFAULT_CLAUDE_MODEL = sharedDefault("claude").model;
 export const CODEX_MODEL = sharedDefault("codex").model;
 export const CODEX_EFFORT = sharedDefault("codex").effort;
 export const GROK_MODEL = sharedDefault("grok").model;
@@ -168,19 +168,6 @@ export function legacyModelUpgrade(harness: string, model: string | undefined): 
   return selection ? SHARED_MODELS.harnesses[key]?.legacy[selection] ?? model : model;
 }
 
-/**
- * The upgrade for a seat with no harness of its own (a generic slot seat):
- * whichever harness's table names the id. Legacy ids are unique across
- * harnesses (asserted by the policy tests).
- */
-export function legacyModelUpgradeAnyHarness(model: string): string {
-  for (const table of Object.values(SHARED_MODELS.harnesses)) {
-    const current = table.legacy[model.trim()];
-    if (current !== undefined) return current;
-  }
-  return model;
-}
-
 export function normalizePersistedModel(
   harness: ModelDefaultsHarness,
   model: string,
@@ -193,20 +180,20 @@ export const MODEL_DEFAULTS_BASELINE: Record<
   ModelDefaultsHarness,
   ModelDefaultsBaselineEntry
 > = {
-  claude: { worker: sharedDefault("claude"), workerFallback: null },
-  codex: { worker: sharedDefault("codex"), workerFallback: null },
-  grok: { worker: sharedDefault("grok"), workerFallback: null },
-  antigravity: { worker: sharedDefault("antigravity"), workerFallback: null },
-  opencode: { worker: sharedDefault("opencode"), workerFallback: null },
+  claude: { primary: sharedDefault("claude"), fallback: null },
+  codex: { primary: sharedDefault("codex"), fallback: null },
+  grok: { primary: sharedDefault("grok"), fallback: null },
+  antigravity: { primary: sharedDefault("antigravity"), fallback: null },
+  opencode: { primary: sharedDefault("opencode"), fallback: null },
   // Muse is subscription-only. BOTH fallbacks are null and must stay null: a
-  // non-null fallback would reroute a Muse seat onto a model outside the
+  // non-null fallback would reroute Muse onto a model outside the
   // browser subscription. There is also nothing to fall back TO.
   muse: {
-    worker: {
+    primary: {
       model: MUSE_SUBSCRIPTION_PROFILE_MODEL,
       effort: MUSE_SUBSCRIPTION_EFFORT,
     },
-    workerFallback: null,
+    fallback: null,
   },
 };
 
@@ -253,7 +240,7 @@ export function isModelSelectable(
 }
 
 /**
- * Derive the model-defaults view from a profile list. The worker primary is
+ * Derive the model-defaults view from a profile list. The primary is
  * the harness-id profile (falling back to the first profile on the harness);
  * the fallback follows `fallbackProfileId`.
  */
@@ -294,14 +281,14 @@ export function policyViewFromProfiles(
   const harnesses = {} as ModelDefaultsHarnesses;
   for (const harness of MODEL_DEFAULTS_HARNESSES) {
     const baseline = MODEL_DEFAULTS_BASELINE[harness];
-    const worker =
+    const primary =
       profiles.find((p) => p.id === harness) ??
       profiles.find((p) => p.harness === harness);
-    const workerSel = selectionOf(worker, baseline.worker);
+    const selection = selectionOf(primary, baseline.primary);
     harnesses[harness] = {
-      worker: workerSel,
-      workerFallback: fallbackOf(worker),
-      previousWorker: { ...workerSel },
+      primary: selection,
+      fallback: fallbackOf(primary),
+      previousPrimary: { ...selection },
     };
   }
   return { schemaVersion: 1, revision: 1, harnesses };

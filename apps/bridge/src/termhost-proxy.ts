@@ -28,8 +28,8 @@ export const TERMHOST_PROXY_TIMEOUT_MS = 10_000;
 export const TERMHOST_PICK_FOLDER_PATH = "/dialog/pick-folder";
 export const TERMHOST_PICK_FOLDER_TIMEOUT_MS = 10 * 60 * 1000;
 /**
- * `POST /projects/delete` with files removes every seat worktree and the
- * checkout synchronously; a multi-seat project takes well over a minute on
+ * `POST /projects/delete` with files removes each linked worktree and the
+ * checkout synchronously; a project with several worktrees takes well over a minute on
  * Windows. A short budget reported a 504 while the delete completed anyway.
  */
 export const TERMHOST_PROJECT_DELETE_PATH = "/projects/delete";

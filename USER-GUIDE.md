@@ -54,6 +54,8 @@ A terminal opened in a task is remembered by the browser you opened it in. Reloa
 - **Close a tile:** Click the **✕** button on the tile tab. The terminal process stops and the tile disappears from the screen. Nothing in the folder it ran in is touched.
 - **Restart a tile:** Click the **↻** button on the tile tab to restart the terminal process in place.
 
+Reloading the browser reconnects to running terminals. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
+
 If stopping a process cannot be confirmed, Meridian keeps the terminal tracked and shows the failure so you can retry Close. A successful API request alone is not treated as proof that the process stopped.
 
 ---

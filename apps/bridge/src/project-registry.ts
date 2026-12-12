@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { withRegistryLock } from "./registry-lock.js";
+import { replaceRegistry, stripRetiredFields } from "./registry-writer.js";
 import { join } from "node:path";
 
 /** `%USERPROFILE%\.meridian\projects.json`, shared with the runtime. */
@@ -20,7 +22,7 @@ export type ProjectRegistryFailure =
   | "unparseable"
   | "not-an-array"
   | "row-not-an-object"
-  | "corrupt-schema";
+  | "migration-failed";
 
 /** Machine-readable discriminator on the fail-closed error body. */
 export const PROJECT_REGISTRY_ERROR_CODE = "project_registry_unavailable";
@@ -53,7 +55,7 @@ export type ProjectRegistryRow = Record<string, unknown>;
  * Read the project registry for the rail, fail-closed. Fresh `readFile` on
  * every call — no cache, because the rail must not keep answering from memory
  * after the file moves out from under it. Validation stops at "a JSON array of
- * JSON objects"; rows travel verbatim.
+ * JSON objects"; only retired fields are removed.
  */
 export async function readProjectRegistryRows(
   registryPath: string | undefined,
@@ -66,6 +68,26 @@ export async function readProjectRegistryRows(
     );
   }
 
+  const snapshot = await loadRows(registryPath);
+  if (!snapshot.changed) return snapshot.rows;
+
+  // A concurrent pin, reorder or scaffold could have won since our read.
+  // Re-read under the same lock as mutations, and never replace an invalid document.
+  try {
+    return await withRegistryLock(registryPath, async () => {
+      const { raw, rows, changed } = await loadRows(registryPath);
+      if (changed) await replaceRegistry(registryPath, raw, JSON.stringify(rows, null, 2));
+      return rows;
+    });
+  } catch (error) {
+    if (error instanceof ProjectRegistryUnavailableError) throw error;
+    throw new ProjectRegistryUnavailableError(
+      "migration-failed", registryPath, 'Could not update the project registry at ' + registryPath + '.',
+    );
+  }
+}
+
+async function loadRows(registryPath: string) {
   let raw: string;
   try {
     raw = await readFile(registryPath, "utf8");
@@ -106,6 +128,7 @@ export async function readProjectRegistryRows(
   }
 
   const rows: ProjectRegistryRow[] = [];
+  let changed = false;
   for (const [index, entry] of parsed.entries()) {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
       throw new ProjectRegistryUnavailableError(
@@ -115,48 +138,10 @@ export async function readProjectRegistryRows(
       );
     }
     const row = entry as Record<string, unknown>;
-    if ("workers" in row && row.workers !== undefined) {
-      if (!Array.isArray(row.workers)) {
-        throw new ProjectRegistryUnavailableError(
-          "corrupt-schema",
-          registryPath,
-          `Project registry at ${registryPath} has corrupt workers at index ${index}: expected array or omitted, got ${row.workers === null ? "null" : typeof row.workers}.`,
-        );
-      }
-      for (const [wIndex, worker] of row.workers.entries()) {
-        if (worker === null || typeof worker !== "object" || Array.isArray(worker)) {
-          throw new ProjectRegistryUnavailableError(
-            "corrupt-schema",
-            registryPath,
-            `Project registry at ${registryPath} has non-object worker at index ${index}.${wIndex}.`,
-          );
-        }
-      }
-    }
-    if ("fleet_order" in row && row.fleet_order !== undefined && !Array.isArray(row.fleet_order)) {
-      throw new ProjectRegistryUnavailableError(
-        "corrupt-schema",
-        registryPath,
-        `Project registry at ${registryPath} has corrupt fleet_order at index ${index}: expected array or omitted.`,
-      );
-    }
-    if ("fleet_disabled" in row && row.fleet_disabled !== undefined && !Array.isArray(row.fleet_disabled)) {
-      throw new ProjectRegistryUnavailableError(
-        "corrupt-schema",
-        registryPath,
-        `Project registry at ${registryPath} has corrupt fleet_disabled at index ${index}: expected array or omitted.`,
-      );
-    }
-    if ("seat_eligibility" in row && row.seat_eligibility !== undefined && !Array.isArray(row.seat_eligibility)) {
-      throw new ProjectRegistryUnavailableError(
-        "corrupt-schema",
-        registryPath,
-        `Project registry at ${registryPath} has corrupt seat_eligibility at index ${index}: expected array or omitted.`,
-      );
-    }
-    rows.push(row as ProjectRegistryRow);
+    if (stripRetiredFields(row)) changed = true;
+    rows.push(row);
   }
-  return rows;
+  return { raw, rows, changed };
 }
 
 /**

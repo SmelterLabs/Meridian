@@ -248,7 +248,7 @@ describe("probeCodexModels", () => {
 
     const json = await probeCodexModels(fake.home, {
       spawnAppServer: fake.spawnAppServer,
-      env: { ...process.env, MERIDIAN_SEAT: "w1" },
+      env: { ...process.env, MERIDIAN_TEST: "fixture" },
       now: () => new Date("2026-12-11T22:00:00.000Z"),
     });
 

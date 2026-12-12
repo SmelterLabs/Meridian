@@ -308,7 +308,7 @@ function newestMuseBinary(env: NodeJS.ProcessEnv): string | null {
   return newest ? join(dir, newest.name) : null;
 }
 
-/** The same OpenCode install Meridian's terminal seats use (runtime harness/mod.rs `installed_opencode`). */
+/** The same OpenCode install Meridian's terminals use (runtime harness/mod.rs `installed_opencode`). */
 export function openCodeBinary(env: NodeJS.ProcessEnv): string {
   const override = env.OPENCODE_BIN || process.env.OPENCODE_BIN;
   if (override && existsSync(override)) return override;

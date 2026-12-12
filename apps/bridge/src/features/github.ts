@@ -75,27 +75,20 @@ export function createGitHubFeature({ options, requireAuth }: FeatureContext) {
             sendJson(res, 400, { error: "name must be a string.", code: "invalid_request" });
             return true;
           }
-          const { writer, setupDeps, devRoot } = options.registryRouteDeps;
-          const entry = await cloneGitHubRepo({
+          const { writer, git, now, devRoot } = options.registryRouteDeps;
+          const project = await cloneGitHubRepo({
             writer,
-            git: setupDeps.git,
+            git,
             runner,
-            now: setupDeps.now,
+            now,
             devRoot,
             repo: body.repo,
             parentFolder: typeof body.parentFolder === "string" ? body.parentFolder : undefined,
             name: typeof body.name === "string" ? body.name : undefined,
           });
-          const { workers, seat_eligibility, next_worker_number, ...project } = entry;
           sendJson(res, 200, {
             ...project,
             order: project.order ?? null,
-            fleet_order: project.fleet_order ?? [],
-            fleet_disabled: project.fleet_disabled ?? [],
-            ...(workers?.length ? { workers } : {}),
-            ...(seat_eligibility?.length ? { seat_eligibility } : {}),
-            ...(typeof next_worker_number === "number" || (next_worker_number && Object.keys(next_worker_number).length)
-              ? { next_worker_number } : {}),
           });
           return true;
         }

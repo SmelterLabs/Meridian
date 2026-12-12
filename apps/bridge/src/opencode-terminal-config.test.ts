@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { opencodeSeatHome } from "./child-env.js";
+import { opencodeHome } from "./child-env.js";
 import { ensureOpencodeTerminalConfig, opencodeTerminalConfigPath } from "./opencode-terminal-config.js";
 
 const MERIDIAN_SETTINGS = '{"provider":{"local":{}},"permission":"allow"}\n';
@@ -55,7 +55,7 @@ describe("OpenCode provider settings for a terminal", () => {
 
   it("puts the config in the private home the Runtime derives from the folder", () => {
     expect(opencodeTerminalConfigPath(folder, env)).toBe(
-      join(opencodeSeatHome(folder, env), "config", "opencode", "opencode.json"),
+      join(opencodeHome(folder, env), "config", "opencode", "opencode.json"),
     );
   });
 

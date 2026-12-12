@@ -1,4 +1,4 @@
-import { mkdtemp, rename, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -96,18 +96,22 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     await expect(readProjectRegistryRows(path)).rejects.toThrow(/index 1/);
   });
 
-  it("throws `corrupt-schema` on explicit workers: null, string, or object", async () => {
-    const dir = await registryDir();
-    const path = join(dir, "projects.json");
-    for (const badWorkers of [null, "broken", {}, [null], ["not-an-object"]]) {
-      await writeFile(path, JSON.stringify([{ key: "atlas", workers: badWorkers }]), "utf8");
-      await expect(readProjectRegistryRows(path)).rejects.toMatchObject({
-        failure: "corrupt-schema",
-      });
-    }
+  it("removes retired fields on load, preserving unrelated data and the original backup", async () => {
+    const path = join(await registryDir(), "projects.json");
+    const keep = { key: "example", pinned: false, custom: { order: 4 } };
+    const raw = JSON.stringify([
+      { ...keep, workers: null, fleet_order: [], fleet_disabled: true },
+      { key: "second", next_worker_number: 2, seat_eligibility: [], conductor_harness: "old" },
+    ]);
+    await writeFile(path, raw);
+    const expected = [keep, { key: "second" }];
+    await Promise.all([readProjectRegistryRows(path), readProjectRegistryRows(path)]);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(expected);
+    expect(await readProjectRegistryRows(path)).toEqual(expected);
+    expect(await readFile(path + ".bak", "utf8")).toBe(raw);
   });
 
-  it("permits legitimate missing workers field on legacy project rows", async () => {
+  it("leaves clean registry bytes alone", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
     const legacy = [{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas" }];
@@ -159,13 +163,13 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
       name: "Atlas",
       key: "atlas",
       folder: "C:\\dev\\Atlas",
-      workers: [{ label: "Worker 2", id: "atlas-w2", folder: "C:\\dev\\Atlas-w2" }],
+      items: [{ label: "Example", id: "example", folder: "C:\\dev\\Example" }],
     });
     expect(Object.keys(shaped)).toEqual([
-      "folder", "key", "name", "permanent", "pinned", "workers",
+      "folder", "items", "key", "name", "permanent", "pinned",
     ]);
-    const worker = (shaped.workers as Record<string, unknown>[])[0]!;
-    expect(Object.keys(worker)).toEqual(["folder", "id", "label"]);
+    const item = (shaped.items as Record<string, unknown>[])[0]!;
+    expect(Object.keys(item)).toEqual(["folder", "id", "label"]);
   });
 
   it("adds no field of its own and drops none", () => {
@@ -177,9 +181,8 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
       last_active_at: "2026-09-18T01:35:03.105046500+00:00",
       layout: "nested",
       order: 4,
-      next_worker_number: 12,
-      seat_eligibility: [{ id: "meridian-w1" }],
-      workers: [{ id: "meridian-w1", folder: "C:\\Projects\\Meridian\\w1", harness: "claude" }],
+      custom: [{ id: "example" }],
+      items: [{ id: "sample", folder: "C:\\Projects\\Sample", harness: "claude" }],
     };
     const shaped = toDaemonProjectRow(row);
     expect(new Set(Object.keys(shaped))).toEqual(

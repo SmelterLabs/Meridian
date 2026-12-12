@@ -71,24 +71,11 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/projects", methods: ["GET"], proxyDenied: true },
   { path: "/projects/reload", methods: ["POST"], proxyDenied: true },
   ...PROJECT_MUTATION_PATHS.map((path) => ({ path, methods: ["POST"], proxyDenied: true })),
-  { path: "/projects/workers", methods: ["GET"], proxyDenied: true },
-  { path: "/projects/workers/add", methods: ["POST"], proxyDenied: true },
-  { path: "/projects/workers/cancel", methods: ["POST"], proxyDenied: true },
-  { path: "/projects/workers/remove", methods: ["POST"], proxyDenied: true },
-  { path: "/projects/workers/prepare", methods: ["POST"], proxyDenied: true },
-  { path: "/projects/seat-eligibility", methods: ["POST"], proxyDenied: true },
-  { path: "/seats/open", methods: ["POST"], proxyDenied: true },
-  { path: "/seats/launch-prefs", methods: ["GET", "PUT"], proxyDenied: true },
-  { path: "/seats/restore", methods: ["GET"], proxyDenied: true },
-  { path: "/seats/restore/settings", methods: ["PUT"], proxyDenied: true },
-  { path: "/worker-activity", methods: ["GET", "POST"] },
-  { path: "/seat-changes", methods: ["GET"] },
   { path: "/diagnostics", methods: ["GET"] },
   { path: "/diagnostics/task-disk", methods: ["GET"] },
   { path: "/diagnostics/sweep-tasks", methods: ["POST"] },
   { path: "/insights/collect", methods: ["POST"] },
   { path: "/insights", methods: ["GET"], prefix: true },
-  { path: "/project-overlaps", methods: ["GET"] },
   { path: "/cli-updates", methods: ["GET"] },
   { path: "/cli-updates/refresh", methods: ["POST"] },
   { path: "/cli-updates/run", methods: ["POST"] },
@@ -120,10 +107,8 @@ export const TERMHOST_PROXY_PREFIXES = [
   "/pty",
   "/tiles",
   "/opencode",
-  "/seats",
   "/dialog",
   "/external-apps",
-  "/fleet",
 ] as const;
 
 /** Paths the Bridge serves natively under a proxied prefix (defense in depth). */
@@ -134,7 +119,7 @@ export const TERMHOST_PROXY_DENIED_PATHS: readonly string[] = [
   "/projects/upsert",
 ];
 
-/** True when a path enters the authenticated Runtime/registry dispatcher. */
+/** True when a path enters the authenticated Runtime proxy. */
 export function isTermhostProxyPath(path: string): boolean {
   return TERMHOST_PROXY_PREFIXES.some(
     (prefix) => path === prefix || path.startsWith(prefix + "/"),

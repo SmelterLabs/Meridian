@@ -225,7 +225,7 @@ describe("static-ui: missing directory", () => {
 describe("static-ui: reserved routes are never SPA-fallback", () => {
   it("refuses index.html for reserved Bridge API paths even when a colliding file exists", async () => {
     const handler = createStaticUiHandler(uiDir);
-    for (const reserved of ["/health", "/projects", "/projects/workers", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/token-bootstrap", "/accounts", "/accounts/policy", "/profiles", "/usage", "/usage/refresh", "/worker-activity", "/seat-changes", "/diagnostics", "/diagnostics/x", "/insights", "/insights/overview", "/project-overlaps", "/cli-updates"]) {
+    for (const reserved of ["/health", "/projects", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/token-bootstrap", "/accounts", "/accounts/policy", "/profiles", "/usage", "/usage/refresh", "/diagnostics", "/diagnostics/x", "/insights", "/insights/overview", "/cli-updates"]) {
       const res = new FakeRes();
       await handler(res, reserved);
       expect(res.status, reserved).toBe(404);
@@ -235,7 +235,7 @@ describe("static-ui: reserved routes are never SPA-fallback", () => {
 
   it("refuses index.html for proxied prefixes", async () => {
     const handler = createStaticUiHandler(uiDir);
-    for (const reserved of ["/projects/meridian", "/pty/3", "/tiles/1", "/opencode/models", "/seats/1", "/dialog/d1", "/external-apps/a", "/fleet/members"]) {
+    for (const reserved of ["/projects/meridian", "/pty/3", "/tiles/1", "/opencode/models", "/dialog/d1", "/external-apps/a"]) {
       const res = new FakeRes();
       await handler(res, reserved);
       expect(res.status, reserved).toBe(404);
@@ -246,7 +246,7 @@ describe("static-ui: reserved routes are never SPA-fallback", () => {
 
 describe("static-ui: isBridgeApiPath", () => {
   it("matches exact API routes and their subpaths", () => {
-    for (const p of ["/health", "/projects", "/projects/workers", "/projects/workers/add", "/accounts", "/accounts/policy", "/token-bootstrap", "/models/policy", "/models/catalog", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/profiles", "/usage", "/usage/refresh"]) {
+    for (const p of ["/health", "/projects", "/accounts", "/accounts/policy", "/token-bootstrap", "/models/policy", "/models/catalog", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/profiles", "/usage", "/usage/refresh"]) {
       expect(isBridgeApiPath(p), p).toBe(true);
     }
     for (const p of ["/", "/stage", "/assets/app.js", "/projectsx", "/chat", "/session/new", "/turns"]) {

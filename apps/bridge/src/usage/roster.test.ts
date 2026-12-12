@@ -59,7 +59,6 @@ function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness">): P
     accountRef: null,
     fallbackProfileId: null,
     rank: 1,
-    standby: false,
     capabilities: [],
     limits: {},
     ...partial,
@@ -309,8 +308,8 @@ describe("UsageRosterService", () => {
   it("derives profile accountId from accountRef else policy primary; local Qwen never meters", async () => {
     const { service, homes, root } = await setup({
       profiles: [
-        profile({ id: "claude-worker", harness: "claude", accountRef: "claude_work" }),
-        profile({ id: "codex-worker", harness: "codex", accountRef: null }),
+        profile({ id: "claude-profile", harness: "claude", accountRef: "claude_work" }),
+        profile({ id: "codex-profile", harness: "codex", accountRef: null }),
         profile({
           id: "qwen-local",
           harness: "opencode",
@@ -325,14 +324,14 @@ describe("UsageRosterService", () => {
       expect(roster.profiles).toEqual(
         expect.arrayContaining([
           {
-            profileId: "claude-worker",
+            profileId: "claude-profile",
             accountId: "claude_work",
             nearCap: false,
             reason: null,
             unknownWindows: [],
           },
           {
-            profileId: "codex-worker",
+            profileId: "codex-profile",
             accountId: "codex_personal",
             nearCap: false,
             reason: null,
@@ -355,7 +354,7 @@ describe("UsageRosterService", () => {
 
   it("sets nearCap from weekly/five-hour thresholds", async () => {
     const { service, homes, root } = await setup({
-      profiles: [profile({ id: "claude-worker", harness: "claude", accountRef: "claude_personal" })],
+      profiles: [profile({ id: "claude-profile", harness: "claude", accountRef: "claude_personal" })],
       fetch: async (url) => {
         if (String(url).includes("anthropic")) {
           return jsonResponse({
@@ -369,7 +368,7 @@ describe("UsageRosterService", () => {
     try {
       await writeClaudeCreds(homes.find((row) => row.accountId === "claude_personal")!.home);
       const roster = await service.get();
-      const row = roster.profiles.find((item) => item.profileId === "claude-worker");
+      const row = roster.profiles.find((item) => item.profileId === "claude-profile");
       expect(row?.nearCap).toBe(true);
       expect(row?.reason).toBe("weekly 91% >= 90% (resets 2026-09-16T00:00:00Z)");
     } finally {
@@ -379,7 +378,7 @@ describe("UsageRosterService", () => {
 
   it("reports an absent five-hour window as unknown, never as 0% and never as headroom", async () => {
     const { service, homes, root } = await setup({
-      profiles: [profile({ id: "codex-worker", harness: "codex", accountRef: "codex_personal" })],
+      profiles: [profile({ id: "codex-profile", harness: "codex", accountRef: "codex_personal" })],
       fetch: async (url) => {
         if (String(url).includes("chatgpt.com")) return jsonResponse(CODEX_WEEKLY_ONLY);
         return jsonResponse(CLAUDE_FIXTURE);
@@ -394,7 +393,7 @@ describe("UsageRosterService", () => {
       expect(meter.fiveHour).toBeNull();
       expect(meter.unknownWindows).toEqual(["fiveHour"]);
       expect(unknownWindowsFor(meter)).toEqual(["fiveHour"]);
-      const row = roster.profiles.find((item) => item.profileId === "codex-worker")!;
+      const row = roster.profiles.find((item) => item.profileId === "codex-profile")!;
       expect(row.nearCap).toBe(false);
       expect(row.unknownWindows).toEqual(["fiveHour"]);
     } finally {

@@ -41,7 +41,7 @@ export interface PersistedSessionMeta {
   folder?: string;
   branch?: string;
   base?: string;
-  /** What seat preparation put in the task's worktree: copied files with the hash they had then
+  /** What task preparation put in the task's worktree: copied files with the hash they had then
    *  (`seeded`), and linked shared folders (`linked`). */
   seeded?: SeededFile[];
   linked?: string[];
@@ -63,7 +63,7 @@ export interface PersistedSessionMeta {
   doneAt?: string;
   /** Lightweight draft task saved in the sidebar with no worktree, branch, or CLI child yet. */
   draft?: boolean;
-  /** Saved prompt for a draft task, dispatched automatically when started. */
+  /** Saved prompt for a draft task, sent automatically when started. */
   draftPrompt?: string;
   draftWait?: DraftWait;
   /** A supplied, recovered or manually edited title is never a recovery candidate. */

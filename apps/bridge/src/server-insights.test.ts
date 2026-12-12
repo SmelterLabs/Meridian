@@ -320,29 +320,7 @@ describe("GET /insights routes integration", () => {
   }, 60_000);
 
   it("ignores caller paths on POST /insights/collect and does not echo them", async () => {
-    const seat = join(root, "seat-w8");
-    await mkdir(seat, { recursive: true });
-    const longFolder = `C:\\${"a".repeat(5000)}`;
-    const registryPath = await writeRegistry([
-      {
-        key: "meridian",
-        name: "Meridian",
-        folder: join(root, "proj"),
-        workers: [
-          { id: "w8", folder: seat, harness: "grok" },
-          { id: "rel", folder: "relative-seat", harness: "grok" },
-          { id: "blank", folder: seat, harness: "" },
-          { id: "x".repeat(129), folder: seat, harness: "grok" },
-          { id: "long-folder", folder: longFolder, harness: "claude" },
-        ],
-      },
-      {
-        key: "",
-        workers: [{ id: "w1", folder: seat, harness: "claude" }],
-      },
-    ]);
     const base = await startBridge({
-      registryPath,
       insightsCollectOnStart: true,
       insightsSynthetic: { mode: "seed" },
     });
@@ -357,9 +335,7 @@ describe("GET /insights routes integration", () => {
     });
     expect(res.status).toBe(200);
     const text = await res.text();
-    expect(text).not.toContain("seat-w8");
     expect(text).not.toContain("caller-supplied");
-    expect(text).not.toContain(longFolder);
   }, 60_000);
 
   it("a failed startup collect does not fail readiness", async () => {

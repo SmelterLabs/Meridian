@@ -5,10 +5,9 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSeatDiagnostics } from "../features/seat-diagnostics.js";
+import { createDiagnostics } from "../features/diagnostics.js";
 import { ProjectChat } from "../project-chat.js";
 import { TaskDiskMonitor } from "../task-disk.js";
-import { createWorkerActivityStore } from "../worker-activity.js";
 import { TaskWorktreeSweeper } from "./sweep.js";
 import { runGit, type GitRunner, type ProcessCheckResult, type ProcessInFolder } from "./worktree.js";
 
@@ -470,7 +469,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     }
   });
 
-  it("exposes POST /diagnostics/sweep-tasks via seatDiagnostics and rejects non-POST methods", async () => {
+  it("exposes POST /diagnostics/sweep-tasks via diagnostics and rejects non-POST methods", async () => {
     const headers: Record<string, string> = {};
     let statusCode = 0;
     let body = "";
@@ -490,7 +489,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       cleaned: [],
       skipped: [],
     };
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: {} as never,
         config: { appDataDir: dataDir, maxBodyBytes: 4096 } as never,
@@ -498,11 +497,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       undefined,
       async () => fakeReport,
     );
@@ -572,7 +568,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       };
     };
 
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: { taskDiskMonitor: monitor } as never,
         config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
@@ -580,11 +576,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       async () => ({
         sweptTasks: 1,
         prunedDirs: 2,
@@ -678,7 +671,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       end(chunk?: string) { if (chunk) body += chunk; fakeResObj.writableEnded = true; },
     };
 
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: { taskDiskMonitor: monitor } as never,
         config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
@@ -686,11 +679,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       async () => ({
         sweptTasks: 1,
         prunedDirs: 1,

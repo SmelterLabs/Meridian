@@ -1831,7 +1831,7 @@ describe("Bridge /review/settings HTTP routes", () => {
     gitExec(["commit", "-m", "update"]);
 
     const registryPath = join(appDataDir, "projects.json");
-    writeFileSync(registryPath, JSON.stringify([{ key: "demo", folder: repoDir, seats: [] }]));
+    writeFileSync(registryPath, JSON.stringify([{ key: "demo", folder: repoDir }]));
 
     // Seed a persisted task session in project-chat.json pointing at repoDir.
     const sessionId = "sess-rev-1";

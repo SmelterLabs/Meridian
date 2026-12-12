@@ -68,7 +68,7 @@ async function startHarness(opts: {
   const registryPath = join(root, "projects.json");
   writeFileSync(
     registryPath,
-    JSON.stringify([{ key: "demo", name: "Demo", folder: projectDir, workers: [] }]),
+    JSON.stringify([{ key: "demo", name: "Demo", folder: projectDir }]),
     "utf8",
   );
 

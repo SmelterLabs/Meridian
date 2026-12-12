@@ -581,7 +581,7 @@ export async function taskOnlyCommits({ root, folder, branch }: TaskPlace, git: 
 /** Takes back whatever an unfinished create made: the folder, forced, and the branch. This is the one
  *  forced removal of a folder here, and it rests on what the caller guarantees: the task's row was hidden
  *  from the moment it was saved, so no CLI ever ran in the folder and nothing in it is anyone's work (git, a
- *  hook and seat preparation wrote all of it), and the name was free when the create took it
+ *  hook and task preparation wrote all of it), and the name was free when the create took it
  *  (`reserveSessionNames`), so the folder and branch by that name are this create's and nobody else's.
  *  The folder is deleted with `rmSync`, which removes a link (a shared folder, the links pnpm's node_modules
  *  is made of) without following it; the tests hold it to that with a link that leaves the task.
@@ -1257,10 +1257,10 @@ export async function settleClosedFolder(
 }
 
 /* ------------------------------------------------------------------ */
-/*  What seat preparation put in the worktree                          */
+/*  What task preparation put in the worktree                          */
 /* ------------------------------------------------------------------ */
 
-/** A file seat preparation copied in, with the hash it had then. Only a file that still has that hash
+/** A file task preparation copied in, with the hash it had then. Only a file that still has that hash
  *  is Meridian's to delete; an edited one is the task's work. */
 export interface SeededFile { path: string; sha256: string }
 
@@ -1419,7 +1419,7 @@ export async function checkSessionClose(
   return { dirty, extraIgnored };
 }
 
-/** Removes the task's folder: unlinks the shared folders seat preparation linked (so nothing behind a link
+/** Removes the task's folder: unlinks the shared folders task preparation linked (so nothing behind a link
  *  is touched), pre-clears disposable build/cache directories when `opts.removeCacheDirs` is set (so git
  *  does not choke or time out on multi-GB `target` / `node_modules` / `dist` trees), then runs plain
  *  `git worktree remove`, never forced. If git refuses, the links are put back. One attempt only: the
@@ -1461,7 +1461,7 @@ export async function removeSessionWorktree(
       // Back to where it pointed, not where a fresh link would point.
       symlinkSync(target, join(folder, rel), process.platform === "win32" ? "junction" : "dir");
     } catch {
-      // The task stays usable without the shared folder; seat preparation relinks it.
+      // The task stays usable without the shared folder; task preparation relinks it.
     }
   }
   return {
@@ -1473,7 +1473,7 @@ export async function removeSessionWorktree(
 }
 
 /** Recreates shared-folder links an interrupted close removed. Only a path that is missing is linked,
- *  and only to the project's own folder of the same name, which is where seat preparation points it. */
+ *  and only to the project's own folder of the same name, which is where task preparation points it. */
 export function relinkShared(projectFolder: string, folder: string, linked: readonly string[]): void {
   for (const rel of linked) {
     const path = join(folder, rel);
@@ -1487,7 +1487,7 @@ export function relinkShared(projectFolder: string, folder: string, linked: read
     try {
       if (existsSync(target)) symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
     } catch {
-      // The task works without it; preparing the seat again links it.
+      // The task works without it; preparing the task again links it.
     }
   }
 }

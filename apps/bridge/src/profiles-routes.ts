@@ -21,7 +21,6 @@ function documentBody(doc: ProfilesDocument): Record<string, unknown> {
   return {
     revision: doc.revision,
     profiles: doc.profiles,
-    defaultFleet: doc.defaultFleet,
   };
 }
 
@@ -86,7 +85,7 @@ export async function handleProfilesRoute(
   }
   const record = parsed as Record<string, unknown>;
   const unknown = Object.keys(record).find(
-    (key) => key !== "revision" && key !== "profiles" && key !== "defaultFleet",
+    (key) => key !== "revision" && key !== "profiles",
   );
   if (unknown !== undefined) {
     sendJson(res, 400, {
@@ -100,7 +99,6 @@ export async function handleProfilesRoute(
     const saved = await store.save(
       record.profiles,
       record.revision as number,
-      record.defaultFleet,
     );
     sendJson(res, 200, documentBody(saved));
   } catch (err) {
@@ -113,7 +111,6 @@ export async function handleProfilesRoute(
         error: err.message,
         revision: err.current.revision,
         profiles: err.current.profiles,
-        defaultFleet: err.current.defaultFleet,
       });
       return true;
     }

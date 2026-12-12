@@ -2,8 +2,8 @@
 
 The Node host on `127.0.0.1:8740`. It serves the built UI, proxies the runtime's HTTP routes and
 terminal WebSocket, and owns the pieces the runtime does not: profiles, accounts and their
-credential homes, usage meters, the worker add/prepare/cancel/remove flow and the seat-eligibility
-save. One new feature over the previous Bridge: account injection on `POST /pty/start`.
+credential homes, usage meters, Tasks & Chat, project registration and account injection on
+`POST /pty/start`.
 
 ```
 pnpm --filter @meridian/bridge typecheck
@@ -24,25 +24,21 @@ Every route except `GET /health` and `GET /token-bootstrap` requires `Authorizat
 | `GET /token-bootstrap` | bridge | Hands the daemon token to a same-origin loopback page (loopback peer + loopback Host + allowlisted Origin or `Sec-Fetch-Site: same-origin`); 403 otherwise |
 | `GET /accounts` | bridge | `{policy, accounts}`; refreshes account identity (runs `claude auth status` / `codex login status` per home, 5-minute staleness) |
 | `PUT /accounts/policy` | bridge | Revisioned account policy save (`{expectedRevision, policy}`), 409 on conflict |
-| `GET /profiles`, `PUT /profiles` | bridge | `{revision, profiles, defaultFleet}`; PUT carries the current `revision`, 409 with the live document on conflict |
-| `GET /models/policy` | bridge | View derived from the profile document: `{state:"active", revision, harnesses, baseline}`; harness entries carry `worker`, `workerFallback`, `previousWorker` |
+| `GET /profiles`, `PUT /profiles` | bridge | `{revision, profiles}`; PUT carries the current `revision`, 409 with the live document on conflict |
+| `GET /models/policy` | bridge | View derived from the profile document: `{state:"active", revision, harnesses, baseline}`; harness entries carry `primary`, `fallback`, `previousPrimary` |
 | `PUT /models/policy` | bridge | Always 409 `policy is derived from profiles; PUT /profiles` |
 | `GET /models/catalog[?refresh=1]` | bridge | OpenCode Zen (via the runtime's `/opencode/models`), OpenRouter and Nous Portal model lists, cached 15 min |
 | `GET /models/inventory` | bridge | Stored live/static model inventory per harness, saved launch defaults, and recent model changes (`ModelFleetSnapshot`) |
-| `POST /models/inventory/refresh` | bridge | Re-reads live CLI/cache inventories, applies supersessions to profiles and worker rows, and returns the updated snapshot |
-| `PUT /models/defaults` | bridge | Sets a harness default (`{harness, model, effort}`), moves following worker seats, and returns the updated snapshot |
+| `POST /models/inventory/refresh` | bridge | Re-reads live CLI/cache inventories, applies supersessions to profiles, and returns the updated snapshot |
+| `PUT /models/defaults` | bridge | Sets a harness default (`{harness, model, effort}`) and returns the updated snapshot |
 | `GET /usage`, `POST /usage/refresh` | bridge | One meter per known account fetched with the credentials in its home, plus a near-cap reading per profile; cached 5 min |
 | `GET /projects` | bridge | The registry file's rows, shaped as the runtime shapes them; 503 with `code: project_registry_unavailable` when unreadable |
 | `POST /projects/reload` | bridge | `{ok: true, projects}` with the same rows (the file is re-read on every `GET`, so there is nothing to invalidate) |
-| `GET /projects/workers?projectFolder=` | bridge | Seats, fleet order and disabled list for one project |
-| `POST /projects/workers/add` | bridge | Reserve a number, create the `slot/wN` worktree, run seat seeding (`.seatinclude` copy, `meridian.yaml` links and `seat.setup`), write the row |
-| `POST /projects/workers/prepare` | bridge | Re-seed a seat for a profile's harness and record `lastProfileId` (the seat keeps its own model unless `adoptProfileModel`) |
-| `POST /projects/workers/cancel` | bridge | Abort an in-flight add by `operationId` |
-| `POST /projects/workers/remove` | bridge | Refuses dirty or unmerged seats; removes the worktree and slot branch, then the row |
-| `POST /projects/seat-eligibility` | bridge | Save `{projectFolder, seats:[{id, standby?, reviewer?}]}`. Allow one `"primary"` and one `"backup"` per project. Omission keeps a seat's role, `null` clears it, and an explicit assignment replaces a kept role. Store ordinary seats in request order, followed by the backup and then the primary. |
+| `POST /project-chat/session/create` | bridge | Creates a task copy and prepares project files and shared directories, or saves a draft |
+| `POST /projects/scaffold`, `/projects/delete`, `/projects/pinned`, `/projects/order`, `/projects/touch` | bridge | Project registry mutations |
+| `GET /projects/recent-sessions` | proxy | Recent CLI sessions |
 | `POST /pty/start` | proxy + injection | See below |
-| `/pty/*`, `/tiles/*`, `/kanban/*`, `/desk/*`, `/dashboard/*`, `/seats/*`, `/artifacts/*`, `/vault/*`, `/mc/*`, `/dialog/*`, `/external-apps/*`, `/daemon/*`, `/gpus`, `/fleet/*`, `/opencode/*` | proxy | Forwarded verbatim to the runtime with the daemon token, `Origin: <runtime origin>` and `X-Meridian-Client: cockpit`; browser cookies stripped |
-| `/projects/upsert`, `/delete`, `/pinned`, `/order`, `/touch`, `/scaffold`, `/fleet`, `/recent-sessions` | proxy | Registry mutations the runtime owns |
+| `/pty/*`, `/tiles/*`, `/dialog/*`, `/external-apps/*`, `/opencode/*` | proxy | Forwarded verbatim to the runtime with the daemon token, `Origin: <runtime origin>` and `X-Meridian-Client: cockpit`; browser cookies stripped |
 | `/termhost-ws?token=<daemon-token>` | proxy (WebSocket) | Byte pipe to the runtime's terminal WebSocket on `127.0.0.1:8850` |
 
 Gone with the factory (never served): the build-ledger, admission, review, board, release-policy
@@ -83,7 +79,7 @@ renamed.
 | Profiles | `%APPDATA%\com.smelterlabs.meridian\profiles.json` |
 | Account policy and health | `%APPDATA%\com.smelterlabs.meridian\accounts\policy.json`, `health.json` |
 | Model catalog cache | `%APPDATA%\com.smelterlabs.meridian\models-catalog.json` |
-| Projects and seats | `%USERPROFILE%\.meridian\projects.json` (written under `projects.json.lock`, shared with the runtime) |
+| Projects | `%USERPROFILE%\.meridian\projects.json` (written under `projects.json.lock`, shared with the runtime) |
 
 ## Environment variables
 

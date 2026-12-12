@@ -10,7 +10,6 @@ import { ModelChangeApplyError } from "./model-defaults-apply.js";
 import { createModelFleet, validateModelDefaultsBody, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ProfilesStore } from "./profiles.js";
-import { RegistryWriter, type ProjectEntry } from "./registry-writer.js";
 
 const tempDirs: string[] = [];
 
@@ -77,8 +76,6 @@ describe("validateModelDefaultsBody", () => {
 describe("createModelFleet", () => {
   it("reports snapshot shape, tracks validationInventory, filters retired ids, and retains dropped-known ids", async () => {
     const dir = await makeTempDir();
-    const registryPath = join(dir, "projects.json");
-    await writeFile(registryPath, "[]", "utf8");
 
     let codexList = [
       { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high"] },
@@ -98,9 +95,7 @@ describe("createModelFleet", () => {
     let fleetRef: ModelFleet | null = null;
     const profilesStore = new ProfilesStore(dir, {
       inventory: () => fleetRef?.validationInventory() ?? null,
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
-    const registryWriter = new RegistryWriter(registryPath);
     const inventory = createModelInventoryService({
       appDataDir: dir,
       platform: "win32",
@@ -120,7 +115,6 @@ describe("createModelFleet", () => {
       appDataDir: dir,
       inventory,
       profilesStore,
-      registryWriter,
     });
     fleetRef = fleet;
 
@@ -148,7 +142,7 @@ describe("createModelFleet", () => {
     const updatedProfiles = docBeforeDrop.profiles.map((p) =>
       p.id === "codex" ? { ...p, model: "gpt-custom-beta", effort: "high" } : p,
     );
-    await profilesStore.save(updatedProfiles, docBeforeDrop.revision, docBeforeDrop.defaultFleet);
+    await profilesStore.save(updatedProfiles, docBeforeDrop.revision);
 
     // Refresh 2: CLI drops gpt-custom-beta, but known set keeps it valid in validationInventory().
     codexList = [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high"] }];
@@ -165,29 +159,12 @@ describe("createModelFleet", () => {
     const savedAgain = await profilesStore.save(
       docAfterDrop.profiles,
       docAfterDrop.revision,
-      docAfterDrop.defaultFleet,
     );
     expect(savedAgain.profiles.find((p) => p.id === "codex")?.model).toBe("gpt-custom-beta");
   });
 
-  it("refresh applies supersessions to profiles and worker rows, and repeat refresh is a no-op", async () => {
+  it("refresh applies supersessions to profiles, and repeat refresh is a no-op", async () => {
     const dir = await makeTempDir();
-    const registryPath = join(dir, "projects.json");
-    const projects: ProjectEntry[] = [
-      {
-        key: "p1",
-        name: "P1",
-        folder: join(dir, "p1"),
-        created_at: "2026-11-18T00:00:00.000Z",
-        last_active_at: "2026-11-18T00:00:00.000Z",
-        workers: [
-          { id: "w1", label: "w1", folder: join(dir, "p1", "w1"), harness: "codex", model: "gpt-6.2-sol" },
-          { id: "w2", label: "w2", folder: join(dir, "p1", "w2"), harness: "codex", model: "gpt-6.2-sol-900k" },
-          { id: "w3", label: "w3", folder: join(dir, "p1", "w3"), harness: "codex", model: "gpt-5.5" },
-        ],
-      },
-    ];
-    await writeFile(registryPath, JSON.stringify(projects, null, 2), "utf8");
 
     let codexList = [
       { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high"] },
@@ -198,9 +175,7 @@ describe("createModelFleet", () => {
     let fleetRef: ModelFleet | null = null;
     const profilesStore = new ProfilesStore(dir, {
       inventory: () => fleetRef?.validationInventory() ?? null,
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
-    const registryWriter = new RegistryWriter(registryPath);
     const inventory = createModelInventoryService({
       appDataDir: dir,
       platform: "win32",
@@ -227,7 +202,6 @@ describe("createModelFleet", () => {
       appDataDir: dir,
       inventory,
       profilesStore,
-      registryWriter,
       commitChanges: commitSpy,
     });
     fleetRef = fleet;
@@ -248,14 +222,6 @@ describe("createModelFleet", () => {
     expect(r2.defaults.codex).toEqual({ model: "gpt-6.3-sol", effort: "medium" });
     expect(r2.lastChanges.map((c) => `${c.from}->${c.to}`)).toEqual([
       "gpt-6.2-sol->gpt-6.3-sol",
-      "gpt-6.2-sol-900k->gpt-6.3-sol-900k",
-    ]);
-
-    const updatedRegistry = JSON.parse(await readFile(registryPath, "utf8")) as ProjectEntry[];
-    expect(updatedRegistry[0]!.workers.map((w) => ({ id: w.id, harness: w.harness, model: w.model }))).toEqual([
-      { id: "w1", harness: "codex", model: "gpt-6.3-sol" },
-      { id: "w2", harness: "codex", model: "gpt-6.3-sol-900k" },
-      { id: "w3", harness: "codex", model: "gpt-5.5" },
     ]);
 
     // Repeat refresh: no new supersessions -> commitModelChanges skipped, lastChanges unchanged.
@@ -264,30 +230,13 @@ describe("createModelFleet", () => {
     expect(r3.lastChanges).toEqual(r2.lastChanges);
   });
 
-  it("setDefault moves following workers, leaves custom workers alone, and surfaces ModelChangeApplyError", async () => {
+  it("setDefault changes the profile and surfaces ModelChangeApplyError", async () => {
     const dir = await makeTempDir();
-    const registryPath = join(dir, "projects.json");
-    const projects: ProjectEntry[] = [
-      {
-        key: "p1",
-        name: "P1",
-        folder: join(dir, "p1"),
-        created_at: "2026-11-18T00:00:00.000Z",
-        last_active_at: "2026-11-18T00:00:00.000Z",
-        workers: [
-          { id: "w1", label: "w1", folder: join(dir, "p1", "w1"), harness: "codex", model: "gpt-6.2-sol" },
-          { id: "w2", label: "w2", folder: join(dir, "p1", "w2"), harness: "codex", model: "gpt-6.2-astra" },
-        ],
-      },
-    ];
-    await writeFile(registryPath, JSON.stringify(projects, null, 2), "utf8");
 
     let fleetRef: ModelFleet | null = null;
     const profilesStore = new ProfilesStore(dir, {
       inventory: () => fleetRef?.validationInventory() ?? null,
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
-    const registryWriter = new RegistryWriter(registryPath);
     const inventory = createModelInventoryService({
       appDataDir: dir,
       platform: "win32",
@@ -313,7 +262,6 @@ describe("createModelFleet", () => {
       appDataDir: dir,
       inventory,
       profilesStore,
-      registryWriter,
     });
     fleetRef = fleet;
 
@@ -336,25 +284,10 @@ describe("createModelFleet", () => {
     });
     expect(updated.defaults.codex).toEqual({ model: "gpt-6.2-astra", effort: "high" });
 
-    const registry = JSON.parse(await readFile(registryPath, "utf8")) as ProjectEntry[];
-    expect(registry[0]!.workers.map((w) => ({ id: w.id, harness: w.harness, model: w.model }))).toEqual([
-      { id: "w1", harness: "codex", model: "gpt-6.2-astra" },
-      { id: "w2", harness: "codex", model: "gpt-6.2-astra" },
-    ]);
-
-    // Move default to gpt-6.1-terra: both w1 and w2 were on gpt-6.2-astra, so both follow.
-    await fleet.setDefault({ harness: "codex", model: "gpt-6.1-terra", effort: "medium" });
-    const registry2 = JSON.parse(await readFile(registryPath, "utf8")) as ProjectEntry[];
-    expect(registry2[0]!.workers.map((w) => ({ id: w.id, harness: w.harness, model: w.model }))).toEqual([
-      { id: "w1", harness: "codex", model: "gpt-6.1-terra" },
-      { id: "w2", harness: "codex", model: "gpt-6.1-terra" },
-    ]);
   });
 
   it("coalesces concurrent refresh() calls and serializes refresh() against setDefault()", async () => {
     const dir = await makeTempDir();
-    const registryPath = join(dir, "projects.json");
-    await writeFile(registryPath, "[]", "utf8");
 
     const order: string[] = [];
     let releaseGrok!: () => void;
@@ -387,9 +320,7 @@ describe("createModelFleet", () => {
     });
 
     const profilesStore = new ProfilesStore(dir, {
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
-    const registryWriter = new RegistryWriter(registryPath);
     const inventory = createModelInventoryService({
       appDataDir: dir,
       platform: "win32",
@@ -404,7 +335,6 @@ describe("createModelFleet", () => {
       appDataDir: dir,
       inventory,
       profilesStore,
-      registryWriter,
       commitChanges: async (d, req) => {
         order.push("setDefault");
         return origCommit(d, req);
@@ -426,20 +356,6 @@ describe("createModelFleet", () => {
 
   it("retains pending supersessions when commit throws on first refresh, applies on retry, and yields nothing on third", async () => {
     const dir = await makeTempDir();
-    const registryPath = join(dir, "projects.json");
-    const projects: ProjectEntry[] = [
-      {
-        key: "p1",
-        name: "P1",
-        folder: join(dir, "p1"),
-        created_at: "2026-11-18T00:00:00.000Z",
-        last_active_at: "2026-11-18T00:00:00.000Z",
-        workers: [
-          { id: "w1", label: "w1", folder: join(dir, "p1", "w1"), harness: "codex", model: "gpt-6.2-sol" },
-        ],
-      },
-    ];
-    await writeFile(registryPath, JSON.stringify(projects, null, 2), "utf8");
 
     let codexList = [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high"] }];
     let tick = 0;
@@ -447,9 +363,7 @@ describe("createModelFleet", () => {
     let fleetRef: ModelFleet | null = null;
     const profilesStore = new ProfilesStore(dir, {
       inventory: () => fleetRef?.validationInventory() ?? null,
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
-    const registryWriter = new RegistryWriter(registryPath);
     const inventory = createModelInventoryService({
       appDataDir: dir,
       platform: "win32",
@@ -482,7 +396,6 @@ describe("createModelFleet", () => {
       appDataDir: dir,
       inventory,
       profilesStore,
-      registryWriter,
       commitChanges: commitMock,
     });
     fleetRef = fleet;
@@ -504,8 +417,6 @@ describe("createModelFleet", () => {
     expect(commitMock).toHaveBeenCalledTimes(2);
     expect(r2.defaults.codex.model).toBe("gpt-6.3-sol");
     expect(r2.lastChanges.map((c) => `${c.from}->${c.to}`)).toEqual(["gpt-6.2-sol->gpt-6.3-sol"]);
-    const updatedRegistry = JSON.parse(await readFile(registryPath, "utf8")) as ProjectEntry[];
-    expect(updatedRegistry[0]!.workers[0]!.model).toBe("gpt-6.3-sol");
 
     // Refresh 3: nothing pending -> commit is skipped, lastChanges unchanged.
     const r3 = await fleet.refresh();
