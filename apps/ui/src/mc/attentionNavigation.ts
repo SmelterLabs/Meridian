@@ -17,6 +17,7 @@ import {
 import { workersFromProject } from "./builderFolders";
 import type { RegisteredSeatIdentity, TerminalKind } from "./registeredSeat";
 import type { AttentionSessionRow } from "./attentionSummaryModel";
+import { terminalPlaceFor } from "./terminalPlaces";
 
 /** Minimal session shape the routing resolves; a real `PtySessionLite` fits. */
 export type AttentionRoutableSession = {
@@ -71,7 +72,14 @@ export function resolveSessionProject(
   }
   const folder = typeof session.folder === "string" ? session.folder : "";
   if (!folder.trim()) return null;
-  return projectForCwd(folder, [...(projects ?? [])]);
+  const owner = projectForCwd(folder, [...(projects ?? [])]);
+  if (owner) return owner;
+  // A terminal opened in a task's copy: no project owns that folder, so the
+  // project it was opened from is the one remembered for it (terminalPlaces).
+  const place = terminalPlaceFor(folder);
+  if (!place) return null;
+  const target = normPath(place.projectFolder);
+  return (projects ?? []).find((project) => project && normPath(project.folder) === target) ?? null;
 }
 
 /**

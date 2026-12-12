@@ -58,7 +58,7 @@ const BlankWatermark = () => null;
 
 /** Shown when the stage has no tiles. */
 export const STAGE_EMPTY_GUIDANCE =
-  "No tiles yet — use + Add worker, or open a worker from the rail.";
+  "No terminals open. Use + New terminal on the left to open one.";
 
 /**
  * The local line a restart writes into the tile when it comes back under a

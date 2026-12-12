@@ -289,6 +289,44 @@ describe("injectAccountIntoPtyStart", () => {
     expect(parsed.registered_seat).toBeUndefined();
   });
 
+  /* New terminal: a start with no registered folder behind it, in a project folder or in a task's copy.
+   * The account goes on exactly as it does for any other start, and a CLI without accounts is forwarded
+   * with its profile and nothing added. */
+  describe.each([
+    ["a project folder", "C:\\Projects\\Atlas"],
+    ["a task's copy", "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4"],
+  ])("a terminal_kind freeform start in %s", (_where, cwd) => {
+    const start = (extra: Record<string, unknown>) =>
+      injectAccountIntoPtyStart(body({ cwd, terminal_kind: "freeform", ...extra }), deps());
+    const parse = (out: Buffer) => JSON.parse(out.toString("utf8")) as Record<string, unknown>;
+
+    it("attaches the picked Claude account", async () => {
+      const parsed = parse(await start({ program: "claude", account_id: "claude_work" }));
+      expect(parsed).toMatchObject({ cwd, terminal_kind: "freeform", account_id: "claude_work" });
+      expect(parsed.env).toEqual({ DISABLE_AUTOUPDATER: "1", CLAUDE_CONFIG_DIR: claudeHome });
+    });
+
+    it("attaches the picked Codex account", async () => {
+      const parsed = parse(await start({ program: "codex", model: "gpt-6.2-sol", account_id: "codex_personal" }));
+      expect(parsed).toMatchObject({ cwd, terminal_kind: "freeform", account_id: "codex_personal" });
+      expect(parsed.env).toEqual({ CODEX_HOME: codexHome });
+    });
+
+    it.each([
+      ["grok", "grok-4.7", "grok"],
+      ["opencode", "zen/gemini-2.5-flash", "opencode"],
+      ["muse", "", "muse"],
+      ["antigravity", ANTIGRAVITY_MODEL, undefined],
+      ["cmd", "", undefined],
+    ])("forwards %s with no account and no environment added", async (program, model, profileId) => {
+      const sent = body({
+        cwd, terminal_kind: "freeform", program, model,
+        ...(profileId ? { profile_id: profileId } : {}),
+      });
+      expectForwarded(await injectAccountIntoPtyStart(sent, deps()), sent);
+    });
+  });
+
   it("forwards explicit intent bytes unchanged when no account is requested", async () => {
     const registered = body({ registered_seat: { project_folder: "C:\\Projects\\Atlas", seat_id: "atlas-w1" } });
     expectForwarded(await injectAccountIntoPtyStart(registered, deps()), registered);

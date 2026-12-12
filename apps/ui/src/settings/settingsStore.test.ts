@@ -30,10 +30,10 @@ describe("settings store", () => {
   });
 
   it("remembers the last section across a close and reopen with no argument", () => {
-    openSettings("workers");
+    openSettings("review");
     closeSettings();
     openSettings();
-    expect(getSettingsState()).toEqual({ open: true, section: "workers" });
+    expect(getSettingsState()).toEqual({ open: true, section: "review" });
   });
 
   it("showSettingsSection opens on the named section and switches while open", () => {

@@ -42,6 +42,7 @@ import { reloadProjectsBridge } from "../settings/bridgeClient";
 import { eligibleSeats, supportsWorkerSeats, workersFromProject, type SeatReviewerRole, type WorkerSeatLite } from "./builderFolders";
 import { WorkerEligibility } from "./WorkerEligibility";
 import { RETIRE_SEAT_EVENT } from "./TerminalTab";
+import { NewTerminalDialog, type NewTerminalLaunch } from "./NewTerminalDialog";
 import {
   CLEAN_CHECK_REFUSAL_CODES,
   parseWorkerServiceFailure,
@@ -59,8 +60,8 @@ import "./railFastBadge.css";
 const transport = getTransport();
 
 /** The left control rail: what is used all day. The projects, the Attention
- *  summary, the error or notice line, the action row (+ Add worker, Default
- *  fleet, Arrange grid), the active project's plain Workers list, and the Apps
+ *  summary, the error or notice line, the action row (+ New terminal, + Add
+ *  worker, Default fleet, Arrange grid), the active project's plain Workers list, and the Apps
  *  launchers as one row at the foot. Setup (Accounts, Fast, the full worker
  *  eligibility controls) lives in the settings window. */
 export function McRail({
@@ -80,6 +81,7 @@ export function McRail({
   onDeleteProject,
   onRefreshProjects,
   onOpenWorker,
+  onNewTerminal,
   onWorkerRemoved,
   onResumeConversation,
   fleetProject,
@@ -115,6 +117,8 @@ export function McRail({
   onDeleteProject?: (folder: string) => void;
   onRefreshProjects?: () => unknown | Promise<unknown>;
   onOpenWorker?: (worker: WorkerSeatLite) => void;
+  /** Open a plain terminal in the active project's folder or one of its tasks' copies. */
+  onNewTerminal?: (launch: NewTerminalLaunch) => void;
   onWorkerRemoved?: (worker: WorkerSeatLite) => void;
   onResumeConversation?: (folder: string, claudeSessionId: string) => void;
   /** Active workspace project — the rail ranks/stands-by its registered worker seats. */
@@ -143,6 +147,7 @@ export function McRail({
   attentionNotice?: string | null;
 }) {
   const [workerRosterOpen, setWorkerRosterOpen] = useState(false);
+  const [newTerminalOpen, setNewTerminalOpen] = useState(false);
   // Start from the shared cache so a mount never republishes a blank
   // snapshot over identities another surface already loaded; the poll
   // refreshes from here, and only successful reads land.
@@ -438,6 +443,17 @@ export function McRail({
 
   const workerLaunch = (
     <div className="mc-rail-actions">
+      {onNewTerminal && fleetProject ? (
+        <button
+          type="button"
+          className="mc-new mc-new-terminal"
+          data-testid="mc-new-terminal"
+          title="Open a CLI or a shell in this project's folder or in one of its tasks"
+          onClick={() => setNewTerminalOpen(true)}
+        >
+          + New terminal
+        </button>
+      ) : null}
       {addWorkerButton}
       <button
         type="button"
@@ -500,7 +516,7 @@ export function McRail({
     <div className="mc-rail-list">
       {rows.length === 0 ? (
         <div className="mc-rail-empty" data-testid="mc-rail-empty">
-          No open terminals. Use + Add worker to launch one.
+          No open terminals. Use + New terminal to open one.
         </div>
       ) : (
         rows.map((s) => (
@@ -656,6 +672,15 @@ export function McRail({
           </div>
         </div>
       )}
+      {newTerminalOpen && onNewTerminal && fleetProject ? (
+        <NewTerminalDialog
+          project={fleetProject}
+          profiles={badgeProfiles}
+          accounts={fetchedAccounts}
+          onOpen={onNewTerminal}
+          onClose={() => setNewTerminalOpen(false)}
+        />
+      ) : null}
       {workerRosterOpen && supportsWorkerSeats(fleetProject) ? (
         <WorkerRosterDialog
           project={fleetProject}

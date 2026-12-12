@@ -71,7 +71,7 @@ describe("Shell — Stage only", () => {
   it("leaves the Settings mount to MissionControl", () => {
     settingsStoreForTests.reset();
     expect(findAll(Shell() as any, (n) => n.type === SettingsWindow)).toHaveLength(0);
-    openSettings("workers");
+    openSettings("review");
     expect(findAll(Shell() as any, (n) => n.type === SettingsWindow)).toHaveLength(0);
     expect(findAll(Shell() as any, (n) => n.type === MissionControl)).toHaveLength(1);
     closeSettings();
