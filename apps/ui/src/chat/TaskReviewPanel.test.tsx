@@ -374,7 +374,7 @@ describe("TaskReviewPanel helpers", () => {
     expect(describeReviewLifecycle(makeSnapshot({ latest: r1SentBack, history: [r1SentBack], headSha: "b95258d1111", stale: false }), { taskRunning: false, repliedAfterSendBack: true })).toMatchObject({
       stage: "replied_no_commits",
       title: "Task replied (no new commits)",
-      detail: "Check the task reply — re-review or merge if satisfied",
+      detail: "Check the task reply against the open findings.",
       rerunLabel: "Review updates",
       showRerun: true,
     });
@@ -2092,7 +2092,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     expect(getReviewSpy).toHaveBeenCalledTimes(2);
     expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("replied_no_commits");
     expect(byTestId(container, "review-lifecycle-title").textContent).toBe("Task replied (no new commits)");
-    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe("Check the task reply — re-review or merge if satisfied");
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toBe("Check the task reply against the open findings.");
     expect(byTestId(container, "review-stale-rerun-btn").textContent).toBe("Review updates");
     // Send-back button remains locked as "Sent back ✓" so it cannot be sent twice
     const lockedBtn = byTestId(container, "review-send-findings-btn");
@@ -2646,6 +2646,11 @@ describe("Review deadlock detection & stale send-back protection", () => {
     });
     expect(detectReviewDeadlock([r2Different, r1])).toBeNull();
 
+    // Line proximity and a shared file do not prove the new trigger repeats the earlier one.
+    expect(detectReviewDeadlock([{ ...r2Different, findings: [
+      { ...r2Different.findings[0]!, file: "src/auth.ts", line: 42 },
+    ] }, r1])).toBeNull();
+
     // Round 2 with an overlapping blocker triggers repeating_blockers deadlock
     const r2Repeat = makeRun({
       id: "r2-repeat", commitSha: "c2",
@@ -2723,8 +2728,10 @@ describe("Review deadlock detection & stale send-back protection", () => {
     await flush();
 
     const callout = byTestId(container, "review-deadlock-callout");
-    expect(callout.textContent).toContain("Deadlock — needs your decision");
-    expect(callout.textContent).toContain("read the chat and reply with your decision");
+    const advice = byTestId(container, "next-action-recommendation");
+    expect(advice.textContent).toContain("Recommended: Decide in chat.");
+    expect(advice.textContent).toContain("Round 2 still flags");
+    expect(callout.textContent).toContain("No matching reply is available.");
     expect(callout.textContent).toContain("Restore deleted legacy endpoint");
     // Replaces the softer churn notice
     expect(byTestIdOptional(container, "review-churn-notice")).toBeUndefined();
