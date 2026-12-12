@@ -28,7 +28,7 @@ The browser normally talks to one origin. Chat and review read newline-delimited
 - [Accounts, models and Insights](docs/providers.md): identity and usage sources, provider differences, model changes, CLI updates and attribution limits.
 - [Bridge and project registry](apps/bridge/README.md): route ownership, origin and credential boundaries, project creation, clone, removal and service diagnostics.
 
-For specific contracts see [assessment measures](docs/specs/2026-10-03-insights-and-scoring.md), [collector coverage](apps/bridge/src/insights/collectors/CAPABILITIES.md), [CLI updates](docs/specs/2026-10-11-cli-updates.md), [model defaults](docs/specs/2026-11-18-fleet-model-defaults.md) and [OpenCode compatibility](docs/specs/2026-11-21-opencode-2.md). When tracing old terminology, distinguish [jobs from turns](docs/specs/2026-11-21-job-runs.md) and [task actions from a scheduler](docs/specs/2026-11-21-line-controller.md). For performance work see the [renderer measurement notes](apps/ui/tools/rendererCpu/FINDINGS.md).
+For specific contracts see [collector coverage](apps/bridge/src/insights/collectors/CAPABILITIES.md), [CLI updates](docs/specs/2026-10-11-cli-updates.md), [model defaults](docs/specs/2026-11-18-fleet-model-defaults.md) and [OpenCode compatibility](docs/specs/2026-11-21-opencode-2.md). For performance work see the [renderer measurement notes](apps/ui/tools/rendererCpu/FINDINGS.md).
 
 ## Configuration and first run
 
@@ -84,18 +84,19 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm gate
 node --test scripts/gate.test.mjs scripts/hooks.test.mjs
+python -m unittest discover -s scripts/pm -p "*_test.py"
 ```
 
 For focused development, `pnpm --filter @meridian/ui dev` runs Vite on 1420 with a partial proxy. Its [prefix list](apps/ui/vite.config.ts) omits `/project-chat`: relative session requests can return HTML or 404 instead of JSON. Use the built UI served by the Bridge for end-to-end chat. The command `pnpm --filter @meridian/bridge dev` runs TypeScript directly instead of the compiled Bridge. Don't run a second Bridge on the same ports or against live state. Development UI requests can still perform real operations.
 
-[The gate](scripts/gate.mjs) stops at the first failure. Both modes typecheck, discover `scripts/pm` Python tests, run the private-terms check and validate a local score record if present. `pnpm gate --quick` omits UI and Bridge Vitest suites and Rust. The full gate runs UI and Bridge tests with bounded concurrency. Rust runs when Runtime differs from `origin/main` or detection is uncertain. To exercise it independently:
+[The gate](scripts/gate.mjs) stops at the first failure. Both modes typecheck and run the private-terms check. `pnpm gate --quick` omits UI and Bridge Vitest suites and Rust. The full gate runs UI and Bridge tests with bounded concurrency. Rust runs when Runtime differs from `origin/main` or detection is uncertain. To exercise it independently:
 
 ```powershell
 cargo test --locked --manifest-path apps/runtime/Cargo.toml -- --test-threads=1
 cargo clippy --locked --manifest-path apps/runtime/Cargo.toml --all-targets -- -D warnings
 ```
 
-Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
+Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. The gate does not run the Python tests for the task helper and the service scripts: run the `unittest` command above after changing anything under `scripts/pm`. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
 
 ### Choosing regression checks
 
@@ -112,7 +113,7 @@ For a new endpoint, update the [route table](apps/bridge/src/routes-table.ts), o
 
 Use a current branch from `origin/main` and a pull request. Review the complete staged diff, run the full gate and build, check the [security workflow](.github/workflows/security.yml) on the pushed head, then squash through the PR. The workflow scans the PR range with Gitleaks and the baseline diff with Semgrep. A skipped or unavailable job is not a pass.
 
-When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-file and message hooks check a local hashed denylist. [The checker](scripts/check_private_terms.py) looks under the common Git directory or at `MERIDIAN_PRIVATE_TERMS_FILE`; without a list it does not enforce any terms. Post-commit **and post-merge** can push in the background. Inspect `autopush.log` and `autopush.failed` in the worktree Git directory; confirm the remote head. Manual pushes changing `apps/` normally invoke the full gate; automatic and seat pushes use the quick gate. The hook can install missing dependencies. Do not rely on a background push to verify the change.
+When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-file and message hooks check a local hashed denylist. [The checker](scripts/check_private_terms.py) looks under the common Git directory or at `MERIDIAN_PRIVATE_TERMS_FILE`; without a list it does not enforce any terms. Post-commit **and post-merge** can push in the background. Inspect `autopush.log` and `autopush.failed` in the worktree Git directory; confirm the remote head. Manual pushes changing `apps/` normally invoke the full gate; automatic pushes use the quick gate. The hook can install missing dependencies. Do not rely on a background push to verify the change.
 
 ## Updates and service boundaries
 

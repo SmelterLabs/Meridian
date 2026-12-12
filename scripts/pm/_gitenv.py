@@ -1,4 +1,4 @@
-"""Keep PM test Git commands independent of the invoking Git hook."""
+"""Keep Git commands run by script tests independent of the invoking Git hook."""
 import os
 import subprocess
 from functools import cache

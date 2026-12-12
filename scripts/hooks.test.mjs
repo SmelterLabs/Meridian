@@ -138,32 +138,6 @@ test('a fast-forward in a worktree reaches the remote through the hook', async (
   }
 });
 
-test('a fast-forward of a seat branch pushes with force-with-lease', async () => {
-  const w = await world();
-  try {
-    git(w.work, ['checkout', '-q', '-b', 'slot/w8']);
-    await writeFile(join(w.work, 'seat.txt'), 'old\n');
-    git(w.work, ['add', 'seat.txt']);
-    git(w.work, ['commit', '-qm', 'seat']);
-    git(w.work, ['push', '-q', '-u', 'origin', 'slot/w8']);
-    const old = tip(w.work);
-    git(w.work, ['checkout', '-q', 'integration']);
-    git(w.work, ['branch', '-f', 'slot/w8', 'integration']);
-    await writeFile(join(w.work, 'c.txt'), 'baseline\n');
-    git(w.work, ['add', 'c.txt']);
-    git(w.work, ['commit', '-qm', 'baseline']);
-    const baseline = tip(w.work);
-    await enableHooks(w.main, w.work);
-    git(w.work, ['checkout', '-q', 'slot/w8']);
-    git(w.work, ['merge', '--ff-only', '-q', 'integration']);
-    assert.equal(tip(w.work), baseline);
-    assert.notEqual(old, baseline);
-    assert.equal(await waitForTip(w.remote, 'slot/w8', baseline), baseline);
-  } finally {
-    await rm(w.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  }
-});
-
 test('an unresolved merge logs one line and does not push', async () => {
   const w = await world();
   try {

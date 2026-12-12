@@ -214,8 +214,7 @@ Two data sets answer five read-only views (overview, models, work, usage, qualit
 
 - **Assessments**: each registered project's `docs/model-performance.jsonl`, loaded read-only with
   supersession chains resolved ([`insights/store.ts`](../apps/bridge/src/insights/store.ts),
-  [`insights/records.ts`](../apps/bridge/src/insights/records.ts)). The rubric is
-  [`specs/2026-10-03-insights-and-scoring.md`](specs/2026-10-03-insights-and-scoring.md).
+  [`insights/records.ts`](../apps/bridge/src/insights/records.ts)).
 - **Usage facts**: token counts read from each CLI's own session logs by per-harness collectors
   ([`insights/collectors/`](../apps/bridge/src/insights/collectors/), capabilities in
   [`CAPABILITIES.md`](../apps/bridge/src/insights/collectors/CAPABILITIES.md)). Claude, Codex and

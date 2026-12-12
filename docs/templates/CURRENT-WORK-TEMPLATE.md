@@ -7,11 +7,11 @@
 
 (what is being built right now and why; empty when nothing is in motion)
 
-## Slices
+## Tasks in motion
 
-| Slice | Branch | Owner | State | Notes |
-|---|---|---|---|---|
+| Task | Branch or pull request | State | Notes |
+|---|---|---|---|
 
 ## Open with the maintainer
 
-- (decisions waiting on him; delete each line once settled)
+- (decisions waiting on the maintainer; delete each line once settled)

@@ -1,6 +1,5 @@
 /**
  * Derived aggregates per (observed_model, harness, role).
- * Matches scripts/pm/score.py summary calculations.
  */
 import {
   DIMENSIONS,
