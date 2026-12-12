@@ -4,14 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McRail } from "./McRail";
 import { ProjectsRail } from "./ProjectsRail";
 import { ProjectsSettings } from "../settings/ProjectsSettings";
-import type { WorkerRosterDialogProps } from "./WorkerRosterDialog";
 import type { Project } from "./projectModel";
 import { HttpTransportError } from "../transport/types";
 import type { WorkspaceState } from "./workspaces";
-import {
-  publishSeatRoster,
-  resetSeatRosterForTesting,
-} from "./seatPresentation";
+import { resetLaunchRosterForTesting } from "./launchRoster";
 import {
   publishUsageRoster,
   resetUsageRosterStoreForTesting,
@@ -32,11 +28,6 @@ vi.mock("../transport/profiles", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(),
-}));
-
-vi.mock("./WorkerRosterDialog", async (original) => ({
-  ...await original<typeof import("./WorkerRosterDialog")>(),
-  WorkerRosterDialog: ({ project }: WorkerRosterDialogProps) => <div role="dialog">Workers · {project.name}</div>,
 }));
 
 // ProjectsRail needs real React state and event handling, but cockpit deliberately
@@ -455,14 +446,9 @@ function mountRail(initialProjects = baseProjects, withSettings = false) {
           {withSettings && <ProjectsSettings
             projects={projects}
             activeFolder={workspaceState.activeFolder}
-            sessionsByWorkspace={new Map()}
             onRefreshProjects={callbacks.onRefreshProjects}
             onCloseProject={callbacks.onCloseProject}
             onDeleteProject={callbacks.onDeleteProject}
-            onSaveEligibility={async () => {}}
-            onOpenWorker={() => {}}
-            onWorkerRemoved={() => {}}
-            onSeatAccountChange={() => {}}
           />}
         </>,
       );
@@ -567,28 +553,6 @@ describe("ProjectsRail production interactions", () => {
 
       await live.render(baseProjects);
       both(["Alpha", "Beta", "Gamma"]);
-    } finally {
-      await live.unmount();
-    }
-  });
-
-  it("keeps the worker roster on its opening project and closes it when that project disappears", async () => {
-    const live = mountRail(baseProjects, true);
-    const dialog = () => findAll(document.body as unknown as FakeElement, (el) => el.getAttribute("role") === "dialog")[0];
-    try {
-      await live.ready();
-      const manage = findAll(live.container, (el) => el.tagName === "BUTTON" && el.textContent === "Add or remove workers")[0]!;
-      await fire(manage, "click");
-      expect(dialog()?.textContent).toBe("Workers · Alpha");
-
-      await fire(byClass(live.container, "settings-project-pick")[1]!, "click");
-      expect(byClass(live.container, "settings-project-page-top")[0]?.textContent).toBe("Beta");
-      expect(dialog()?.textContent).toBe("Workers · Alpha");
-
-      await live.render(baseProjects.slice(1));
-      expect(dialog()).toBeUndefined();
-      await live.render(baseProjects);
-      expect(dialog()).toBeUndefined();
     } finally {
       await live.unmount();
     }
@@ -1015,113 +979,59 @@ const MUSE_MODEL = "opencode/muse-spark-1.3-contributor-free";
 const QWEN_MODEL = "llama.cpp/qwen3.8-27b";
 const CLAUDE_MODEL = "opus[1m]";
 
-const identityProfiles = [
-  {
-    id: "muse",
-    label: "Muse Spark",
-    harness: "opencode",
-    model: MUSE_MODEL,
-  },
-  {
-    id: "opencode",
-    label: "Local Qwen 3.8",
-    harness: "opencode",
-    model: QWEN_MODEL,
-  },
-  {
-    id: "claude",
-    label: "Claude",
-    harness: "claude",
-    model: CLAUDE_MODEL,
-  },
-];
-
 const identityProject: Project = {
   name: "Atlas",
   folder: "C:\\dev\\Atlas",
   createdAt: "2026-07-01",
   lastActiveAt: "2026-07-01",
-  workers: [
-    {
-      id: "atlas-w5",
-      number: 5,
-      folder: "C:\\dev\\Atlas-w5",
-      label: "Worker 5",
-      lastProfileId: "muse",
-      harness: "opencode",
-      model: MUSE_MODEL,
-    },
-    {
-      id: "atlas-w6",
-      number: 6,
-      folder: "C:\\dev\\Atlas-w6",
-      label: "Worker 6",
-      lastProfileId: "opencode",
-      harness: "opencode",
-      model: QWEN_MODEL,
-    },
-    {
-      id: "atlas-w2",
-      number: 2,
-      folder: "C:\\dev\\Atlas-w2",
-      label: "Worker 2",
-      lastProfileId: "claude",
-      harness: "claude",
-      model: CLAUDE_MODEL,
-    },
-  ],
 };
 
 describe("showProjects primary rail identity", () => {
   afterEach(() => {
-    resetSeatRosterForTesting();
+    resetLaunchRosterForTesting();
     resetUsageRosterStoreForTesting();
   });
 
-  it("renders the shared identity live through McRail showProjects → ProjectsRail, ignoring a frozen harness-first label", async () => {
-    // Stale strings MissionControl currently freezes without context
-    // (`railLabel(s, combinedRaw)` → `${harness} · ${folder leaf}`).
+  it("names each terminal by its CLI, model and folder through McRail showProjects → ProjectsRail, ignoring a frozen harness-first label", async () => {
+    // Stale strings a caller may have frozen without the live model names.
     const staleSessions = [
       {
-        id: "chat:w5",
-        label: "opencode · Atlas-w5",
+        id: "term:1",
+        label: "opencode · Atlas",
         status: "live",
-        folder: "C:\\dev\\Atlas-w5",
+        folder: "C:\\dev\\Atlas",
         harness: "opencode",
         model: MUSE_MODEL,
       },
       {
-        id: "chat:w6",
-        label: "opencode · Atlas-w6",
+        id: "term:2",
+        label: "opencode · Atlas-site",
         status: "live",
-        folder: "C:\\dev\\Atlas-w6",
+        folder: "C:\\dev\\Atlas-site",
         harness: "opencode",
         model: QWEN_MODEL,
       },
       {
-        id: "chat:w2",
-        label: "claude · Atlas-w2",
+        id: "term:3",
+        label: "claude · Atlas",
         status: "live",
-        folder: "C:\\dev\\Atlas-w2",
+        folder: "C:\\dev\\Atlas",
+        harness: "claude",
+        model: CLAUDE_MODEL,
+        profileId: "claude",
+      },
+      {
+        id: "term:4",
+        label: "claude · Atlas",
+        status: "live",
+        folder: "C:\\dev\\Atlas",
         harness: "claude",
         model: CLAUDE_MODEL,
       },
+      // A row with no CLI of its own keeps the label it was given.
+      { id: "term:5", label: "Recovered terminal", status: "live", folder: "C:\\dev\\Atlas" },
     ];
     const sessionsByWorkspace = new Map([["C:\\dev\\Atlas", staleSessions]]);
-    const profiles = identityProfiles;
-    // Configured seats: the registry row (harness + model) names the row.
-    publishSeatRoster({
-      workers: identityProject.workers!.map((worker) => ({
-        id: worker.id as string,
-        folder: worker.folder,
-        number: worker.number,
-        label: worker.label,
-        lastProfileId: worker.lastProfileId,
-        harness: worker.harness,
-        model: worker.model,
-      })),
-      profiles,
-    });
     publishUsageRoster(section3Fixture());
     callMock.mockResolvedValue([]);
 
@@ -1136,7 +1046,6 @@ describe("showProjects primary rail identity", () => {
           onFocus={vi.fn()}
           onClose={vi.fn()}
           onTidy={vi.fn()}
-          onSpawnAll={vi.fn()}
           projects={[identityProject]}
           sessionsByWorkspace={sessionsByWorkspace}
           workspaceState={{
@@ -1148,8 +1057,7 @@ describe("showProjects primary rail identity", () => {
           onDeleteProject={vi.fn()}
           onRefreshProjects={vi.fn()}
           onResumeConversation={vi.fn()}
-          fleetProject={identityProject}
-          profiles={profiles}
+          activeProject={identityProject}
         />,
       );
     });
@@ -1161,158 +1069,36 @@ describe("showProjects primary rail identity", () => {
     const primaries = byClass(container, "mc-project-subprimary").map(
       (element) => element.textContent,
     );
-    const secondaries = byClass(container, "mc-project-subsecondary").map(
-      (element) => element.textContent,
-    );
     expect(primaries).toEqual([
-      "Worker 5 · Muse Spark",
-      "Worker 6 · Local Qwen 3.8",
-      "Worker 2 · Claude · Opus",
-    ]);
-    expect(secondaries).toEqual([
-      "Muse Spark 1.3 · Idle",
-      "Qwen3.8 27B · Idle",
-      "Claude · Idle",
+      "Muse Spark 1.3 · Atlas",
+      "Qwen3.8 27B · Atlas-site",
+      "Claude · Opus · Atlas #1",
+      "Claude · Opus · Atlas #2",
+      "Recovered terminal",
     ]);
     const labels = primaries.join("\n");
-    expect(labels).not.toContain("opencode · Atlas-w5");
-    expect(labels).not.toContain("opencode · Atlas-w6");
-    expect(labels).not.toContain("claude · Atlas-w2");
-    expect(labels).not.toContain("Codex · Codex");
+    expect(labels).not.toContain("opencode · Atlas");
+    expect(labels).not.toContain("claude · Atlas");
+    expect(labels).not.toMatch(/contributor|free|llama\.cpp/i);
 
-    const details = byClass(container, "mc-project-sublabel").map(
-      (element) =>
-        `${element.title} ${element.getAttribute("aria-label") ?? ""}`,
-    );
-    expect(details[0]).toContain(MUSE_MODEL);
-    expect(details[1]).toContain(QWEN_MODEL);
-    expect(details[2]).toContain(CLAUDE_MODEL);
-    expect(details[2]).toContain("Claude Personal");
-    expect(details[0]).not.toMatch(/muse spark 1\.3 contributor/i);
-    expect(details[1]).not.toMatch(/Claude|Personal|\bWork\b/i);
-
-    await act(async () => {
-      publishSeatRoster({
-        workers: identityProject.workers!.map((worker) => ({
-          id: worker.id as string,
-          folder: worker.folder,
-          number: worker.number,
-          label: worker.label,
-          lastProfileId: worker.lastProfileId,
-          harness: worker.harness,
-          model: worker.model,
-        })),
-        profiles: profiles.map((profile) =>
-          profile.id === "muse"
-            ? { ...profile, label: "Muse Spark Hosted" }
-            : profile,
-        ),
-      });
-    });
-    expect(byClass(container, "mc-project-subprimary")[0].textContent).toBe(
-      "Worker 5 · Muse Spark Hosted",
-    );
-
-    await act(async () => root.unmount());
-  });
-
-  it("keeps Worker N and the model visible on all six Zen primaries, with raw ids in details", async () => {
-    const zenProfiles = [
-      { id: "antigravity", label: "Antigravity", harness: "antigravity", model: "gemini-3.8-flash-high" },
-      { id: "claude", label: "Claude", harness: "claude", model: "opus[1m]" },
-      { id: "grok", label: "Grok", harness: "grok", model: "grok-4.7" },
-      { id: "codex", label: "Codex", harness: "codex", model: "gpt-5.3-codex-spark" },
-      { id: "opencode", label: "Opencode", harness: "opencode", model: QWEN_MODEL },
-      {
-        id: "muse-spark-1-3-contributor-free",
-        label: "opencode/muse-spark-1.3-contributor-free",
-        harness: "opencode",
-        model: MUSE_MODEL,
-      },
-    ];
-    const seats = [
-      { id: "atlas-w4", number: 4, folder: "C:\\dev\\Atlas-w4", label: "Worker 4", lastProfileId: "antigravity", harness: "antigravity", model: "gemini-3.8-flash-high" },
-      { id: "atlas-w1", number: 1, folder: "C:\\dev\\Atlas-w1", label: "Worker 1", lastProfileId: "claude", harness: "claude", model: "opus[1m]" },
-      { id: "atlas-w2", number: 2, folder: "C:\\dev\\Atlas-w2", label: "Worker 2", lastProfileId: "grok", harness: "grok", model: "grok-4.7" },
-      { id: "atlas-w3", number: 3, folder: "C:\\dev\\Atlas-w3", label: "Worker 3", lastProfileId: "codex", harness: "codex", model: "gpt-5.3-codex-spark" },
-      { id: "atlas-w6", number: 6, folder: "C:\\dev\\Atlas-w6", label: "Worker 6", lastProfileId: "opencode", harness: "opencode", model: QWEN_MODEL },
-      { id: "atlas-w5", number: 5, folder: "C:\\dev\\Atlas-w5", label: "Worker 5", lastProfileId: "muse-spark-1-3-contributor-free", harness: "opencode", model: MUSE_MODEL },
-    ];
-    const expected = [
-      { primary: "Worker 4 · Antigravity 3.8 Flash", model: "gemini-3.8-flash-high" },
-      { primary: "Worker 1 · Claude · Opus", model: "opus[1m]" },
-      { primary: "Worker 2 · Grok 4.7", model: "grok-4.7" },
-      { primary: "Worker 3 · Codex Spark", model: "gpt-5.3-codex-spark" },
-      { primary: "Worker 6 · Qwen3.8 27B", model: QWEN_MODEL },
-      { primary: "Worker 5 · Muse Spark 1.3", model: MUSE_MODEL },
-    ];
-    const project: Project = {
-      name: "Atlas",
-      folder: "C:\\dev\\Atlas",
-      createdAt: "2026-07-01",
-      lastActiveAt: "2026-07-01",
-      workers: seats,
-    };
-    const sessions = seats.map((seat, index) => ({
-      id: `chat:w${seat.number}`,
-      label: `${zenProfiles[index].harness} · Atlas-w${seat.number}`,
-      status: "live",
-      folder: seat.folder,
-      harness: zenProfiles[index].harness,
-      model: zenProfiles[index].model,
+    // The tooltip repeats the row and adds the account's usage title for a
+    // terminal launched under a profile; the others say only what the row says.
+    const details = byClass(container, "mc-project-sublabel").map((element) => ({
+      title: element.title,
+      aria: element.getAttribute("aria-label"),
     }));
-    publishSeatRoster({
-      workers: seats,
-      profiles: zenProfiles,
-    });
-    publishUsageRoster(section3Fixture());
-    callMock.mockResolvedValue([]);
+    for (const [index, detail] of details.entries()) {
+      expect(detail.aria).toBe(detail.title);
+      expect(detail.title.startsWith(primaries[index]!)).toBe(true);
+    }
+    expect(details[2]!.title).toContain("Claude Personal");
+    expect(details[2]!.title).not.toBe(primaries[2]);
+    for (const index of [0, 1, 3, 4]) expect(details[index]!.title).toBe(primaries[index]);
 
-    installDom();
-    const container = document.createElement("div") as unknown as FakeElement;
-    const root: Root = createRoot(container as any);
-    await act(async () => {
-      root.render(
-        <ProjectsRail
-          projects={[project]}
-          sessionsByWorkspace={new Map([[project.folder, sessions]])}
-          workspaceState={{
-            activeFolder: project.folder,
-            openFolders: [project.folder],
-          }}
-          onSwitch={vi.fn()}
-          onFocusSession={vi.fn()}
-          onCloseSession={vi.fn()}
-          onCloseProject={vi.fn()}
-          onDeleteProject={vi.fn()}
-          onRefreshProjects={vi.fn()}
-          onResumeConversation={vi.fn()}
-        />,
-      );
-    });
-
-    await fire(byClass(container, "mc-project-expand-btn")[0], "click");
     const closeButton = byClass(container, "mc-project-subclose")[0];
     expect(closeButton.title).toMatch(/ends this terminal/i);
     expect(closeButton.title).not.toMatch(/keeps running/i);
-    expect(closeButton.getAttribute("aria-label")).toMatch(/ends this terminal/i);
-    const primaries = byClass(container, "mc-project-subprimary").map(
-      (element) => element.textContent,
-    );
-    const details = byClass(container, "mc-project-sublabel").map(
-      (element) =>
-        `${element.title} ${element.getAttribute("aria-label") ?? ""}`,
-    );
-    expect(primaries).toEqual(expected.map((row) => row.primary));
-    for (let index = 0; index < expected.length; index += 1) {
-      expect(primaries[index]).toMatch(/^Worker \d+/);
-      expect(primaries[index]).toContain("·");
-      expect(details[index]).toContain(expected[index].model);
-    }
-    expect(primaries[2]).toBe("Worker 2 · Grok 4.7");
-    expect(primaries.join("\n")).not.toMatch(/Worker 2 · Grok$/m);
-    expect(details[5]).toContain("opencode/muse-spark-1.3-contributor-free");
-    expect(details[4]).toContain("llama.cpp/qwen3.8-27b");
+    expect(closeButton.getAttribute("aria-label")).toBe("Close Muse Spark 1.3 · Atlas — ends this terminal");
 
     await act(async () => root.unmount());
   });

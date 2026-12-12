@@ -1,7 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Readable } from "node:stream";
 import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
@@ -15,10 +13,6 @@ import type { ModelsCatalog } from "./models-catalog.js";
 import { type CollectorSource } from "./insights/collector-sources.js";
 import type { InsightsSynthetic } from "./insights/worker-protocol.js";
 import { type ProfilesStore } from "./profiles.js";
-import { createBoundedGitRunner, type ProjectOverlapsGit } from "./project-overlaps.js";
-import { type SeatChangesDeps } from "./seat-changes.js";
-import { SeatLaunchPrefsStore } from "./seat-launch-prefs.js";
-import { type SeatOpenDeps } from "./seat-open.js";
 import { type RegistryRouteDeps } from "./registry-routes.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
@@ -28,11 +22,9 @@ import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesMa
 import { detectInstalledClis } from "./cli-update-providers.js";
 import type { FeatureContext } from "./features/context.js";
 import { createCliUpdates } from "./features/cli-updates.js";
-import { createWorkerActivity } from "./features/worker-activity.js";
-import { createSeatLaunch } from "./features/seat-launch.js";
-import { createSeatRestoreFeature } from "./features/seat-restore.js";
-import { createSeatDiagnostics } from "./features/seat-diagnostics.js";
-export { encodeProjectOverlapsHttp, PROJECT_OVERLAPS_HTTP_RESPONSE_MAX_BYTES, probeTcpPort, seatChangesErrorResponse } from "./features/seat-diagnostics.js";
+import { createTerminalLaunch } from "./features/terminal-launch.js";
+import { createDiagnostics } from "./features/diagnostics.js";
+export { probeTcpPort } from "./features/diagnostics.js";
 import { createInsights } from "./features/insights.js";
 import { createAccounts } from "./features/accounts.js";
 import { createProfiles } from "./features/profiles.js";
@@ -51,8 +43,6 @@ export interface BridgeServerOptions {
   readonly config: BridgeConfig;
   /** The daemon bearer token, already loaded. Never logged or echoed. */
   readonly token: string;
-  /** Separate PM-only credential; never bootstrapped or forwarded to Runtime. */
-  readonly pmToken?: string;
   readonly accountManager: AccountManager;
   readonly accountBindings?: AccountBindingRegistry;
   readonly refreshIdentities?: () => Promise<void>;
@@ -64,17 +54,6 @@ export interface BridgeServerOptions {
   readonly uiDir?: string;
   readonly termhostOrigin?: string;
   readonly log?: (message: string) => void;
-  /**
-   * Git runner for GET /seat-changes. Defaults to the worker-setup runner
-   * (`registryRouteDeps.setupDeps.git`: execFile, argument arrays, no shell).
-   */
-  readonly seatChangesGit?: SeatChangesDeps["git"];
-  /**
-   * Git runner for GET /project-overlaps. Defaults to the accepted bounded
-   * runner (async execFile, argument arrays, no shell, timeout, output cap,
-   * abort signal). Tests pass a fixture runner.
-   */
-  readonly projectOverlapsGit?: ProjectOverlapsGit;
   /** Runtime WebSocket probe for GET /diagnostics; defaults to a bounded TCP connect. */
   readonly diagnosticsProbeRuntimeWs?: () => Promise<PortProbe>;
   /** Optional clock for GET /insights routes; defaults to `() => new Date()`. */
@@ -94,10 +73,6 @@ export interface BridgeServerOptions {
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
-  /** `seat-launch-prefs.json`; defaults to the file in `config.appDataDir`. */
-  readonly seatLaunchPrefs?: SeatLaunchPrefsStore;
-  /** Server-side registered start for POST /seats/open; defaults to the Runtime. */
-  readonly seatOpenStartPty?: SeatOpenDeps["startPty"];
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly projectChatSpawn?: import("./project-chat/cli-drivers.js").ChatSpawnFn;
   /** Post-merge build tracker for `/deploy/*`; tests inject one with fake runners. */
@@ -142,31 +117,19 @@ export function normalizeRoutePath(pathname: string): string {
 
 export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const { config, token } = options;
-  let pmToken = options.pmToken;
-  if (pmToken === undefined) {
-    try { pmToken = readFileSync(join(config.appDataDir, "pm-token"), "utf8").trim(); } catch { /* Unprovisioned: confirmation fails closed. */ }
-  }
-  const pmCredential = pmToken && pmToken !== token ? pmToken : null;
   const log = options.log ?? ((message: string) => console.log(message));
   const uiDir = options.uiDir ?? resolveUiDir();
   const staticUi = createStaticUiHandler(uiDir);
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
   const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token });
   const context: FeatureContext = {
-    options, config, token, termhostOrigin, log, requireAuth, originInput, isClosing: () => closing,
+    options, config, token, termhostOrigin, log, requireAuth, isClosing: () => closing,
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
-  const activity = createWorkerActivity(context, pmCredential, () => listLiveSessions(), termhostProxy);
-  const { workerActivity, stopObserved } = activity;
-  const seatLaunch = createSeatLaunch(context, cliUpdatesManager, termhostProxy);
-  const { seatOpenDeps, seatOpenUnavailable, listLiveSessions } = seatLaunch;
-  const projectOverlapsGit = options.projectOverlapsGit ?? createBoundedGitRunner();
-  const seatRestore = createSeatRestoreFeature(context, seatOpenDeps);
-  const seatDiagnostics = createSeatDiagnostics(
+  const terminalLaunch = createTerminalLaunch(context, cliUpdatesManager, termhostProxy);
+  const diagnostics = createDiagnostics(
     context,
-    projectOverlapsGit,
-    workerActivity,
     (projectKey) => projectChat.chat.sweepIdleTaskCaches(projectKey),
     () => taskSweeper.sweepNow(),
   );
@@ -191,7 +154,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     context,
     deploy.onLanded,
     deploy.onChatIdle,
-    () => seatDiagnostics.invalidateTaskDisk(),
+    () => diagnostics.invalidateTaskDisk(),
   );
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
@@ -255,13 +218,9 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["deploy", deploy.handle],
     ["appUpdate", appUpdate.handle],
     ["github", github.handle],
-    ["activity", activity.handle],
-    ["seatDiagnostics", seatDiagnostics.handle],
+    ["diagnostics", diagnostics.handle],
     ["insights", insights.handle],
-    ["seatDiagnostics", seatDiagnostics.handleOverlaps],
     ["cliUpdates", cliUpdates.handle],
-    ["seatLaunch", seatLaunch.handle],
-    ["seatRestore", seatRestore.handle],
   ];
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -294,9 +253,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       return;
     }
 
-    // Existing JSON handlers consume a replay of this bounded buffer. This
-    // ingress reader owns size rejection for ordinary JSON and worker reports.
-    if ((method === "POST" || method === "PUT") && (path === "/profiles" || path.startsWith("/accounts/") || path.startsWith("/projects/workers/") || path === "/projects/seat-eligibility")) {
+    // Existing JSON handlers consume a replay of this bounded buffer.
+    if ((method === "POST" || method === "PUT") && (path === "/profiles" || path.startsWith("/accounts/"))) {
       if (!requireAuth(req, res)) return;
       const body = await readBodyBuffer(req, config.maxBodyBytes);
       if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
@@ -329,8 +287,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       // The runtime's contract is verbatim: raw pathname plus the original query.
       const pathWithSearch = `${url.pathname}${url.search}`;
       if (await projects.handleRuntime(req, res, method, path, pathWithSearch)) return;
-      if (await seatLaunch.handleRuntime(req, res, method, path, pathWithSearch)) return;
-      if (await activity.handleRuntime(req, res, method, path, pathWithSearch)) return;
+      if (await terminalLaunch.handleRuntime(req, res, method, path, pathWithSearch)) return;
       await termhostProxy(req, res, pathWithSearch);
       return;
     }
@@ -373,7 +330,6 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       });
     });
   }
-  if (!process.env.VITEST) server.once("listening", seatRestore.start);
   if (options.taskSweepOnStart === true || !process.env.VITEST) {
     server.once("listening", () => taskSweeper.start());
   }
@@ -393,14 +349,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     },
     close(): Promise<void> {
       closing = true;
-      stopObserved();
       const stopPostUpdateRefresh = profiles.stop();
       wsHandler.dispose();
       const stopWorker = insights.stop();
       const stopUpdater = cliUpdates.stop();
-      const stopSeatRestore = seatRestore.stop();
       const stopTaskSweeper = taskSweeper.dispose();
-      return Promise.all([stopWorker, stopUpdater, stopPostUpdateRefresh, stopSeatRestore, stopTaskSweeper, review.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      return Promise.all([stopWorker, stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }));

@@ -1,16 +1,13 @@
 import { getTransport } from "../transport";
 import { projectForCwd, normPath, type Project } from "./projectModel";
 import { HOME_BASE_FOLDER } from "./homeBase";
+import { resolveSessionProject } from "./reattach";
 import { harnessLaunchSpec } from "./launchDefaults";
-import { readRememberedAccountId } from "./accountChoice";
-import { resolveSeatLaunch } from "./seatLaunch";
-import type { TermParams } from "./TerminalPanel";
 import {
   type RegisteredSeatIdentity,
   type TerminalKind,
   type SafeWinningLaunch,
   parseSeatIntent,
-  isSameRegisteredSeat,
 } from "./registeredSeat";
 
 const transport = getTransport();
@@ -97,7 +94,9 @@ function belongsToWorkspace(
   workspaceFolder: string,
   projects: Project[],
 ): boolean {
-  const target = projectForCwd(sessionFolder, projects);
+  // The same owner reattach uses, so a terminal in a task's copy counts as
+  // live on its project's screen and not as a Home Base orphan.
+  const target = resolveSessionProject({ folder: sessionFolder }, projects);
   if (target) {
     return pathKey(target.folder) === pathKey(workspaceFolder);
   }
@@ -148,7 +147,6 @@ export async function resurrectWorkspace(
   projects: Project[],
   liveSessions: LiveSessionLike[],
   isCurrent: () => boolean = () => true,
-  onNotice?: (message: string) => void,
 ): Promise<void> {
   // A later empty open of another project memoizes the boot list. Live rows
   // already in that cache must be consumed now, or closing them and reopening
@@ -176,17 +174,10 @@ export async function resurrectWorkspace(
       !consumedRecoveryIds.has(e.id),
   );
 
-  const workspaceProject =
-    projects.find((p) => pathKey(p.folder) === pathKey(workspaceFolder)) ??
-    projectForCwd(workspaceFolder, projects);
-
-  let hasNoticedLegacySkip = false;
-
   for (const entry of mine) {
     if (!isCurrent()) return;
 
     const panels = stage.getApi()?.panels ?? [];
-    const project = workspaceProject ?? projectForCwd(entry.folder, projects);
     const intent = parseSeatIntent(entry as Record<string, unknown>);
 
     if (intent.invalid) {
@@ -194,58 +185,9 @@ export async function resurrectWorkspace(
       continue;
     }
 
-    const matchingWorker = project?.workers?.find(
-      (w) => typeof w.folder === "string" && pathKey(w.folder) === pathKey(entry.folder),
-    );
-    const isWorkerFolder = Boolean(matchingWorker);
-
-    // 1. Explicit registered intent
+    // 1. Registered intent: the cockpit shows such a session while it runs
+    // (reattach) but never starts one, so a dead record is dropped.
     if (intent.registeredSeat) {
-      const seatAlreadyOpen = panels.some((p) => {
-        const pSeat = (p.params as TermParams | undefined)?.registeredSeat;
-        return pSeat && isSameRegisteredSeat(pSeat, intent.registeredSeat!);
-      });
-      if (seatAlreadyOpen) {
-        consumedRecoveryIds.add(entry.id);
-        continue;
-      }
-
-      const registeredWorker = project?.workers?.find(
-        (w) => w.id === intent.registeredSeat!.seatId,
-      ) ?? matchingWorker;
-
-      const seatLaunch = registeredWorker
-        ? resolveSeatLaunch(registeredWorker, project)
-        : null;
-
-      const harness = seatLaunch?.harness ?? entry.harness;
-      const profileId =
-        seatLaunch?.profileId ?? entry.profileId ?? entry.profile_id ?? undefined;
-      const profileOpts = profileId ? { profileId } : {};
-      const seatRole = entry.seatRole ?? entry.seat_role ?? undefined;
-      const accountId =
-        entry.accountId ?? entry.account_id ?? readRememberedAccountId(entry.folder, harness) ?? undefined;
-
-      if (seatLaunch) {
-        stage.addTerminal(seatLaunch.harness, entry.folder, seatLaunch.model, {
-          ...(seatLaunch.effort !== undefined ? { effort: seatLaunch.effort } : {}),
-          ...profileOpts,
-          ...(accountId ? { accountId } : {}),
-          ...(seatRole ? { seatRole } : {}),
-          registeredSeat: intent.registeredSeat,
-          ...(entry.generation ? { generation: entry.generation } : {}),
-        });
-      } else {
-        const { model, opts } = harnessLaunchSpec(harness);
-        stage.addTerminal(harness, entry.folder, model, {
-          ...opts,
-          ...profileOpts,
-          ...(accountId ? { accountId } : {}),
-          ...(seatRole ? { seatRole } : {}),
-          registeredSeat: intent.registeredSeat,
-          ...(entry.generation ? { generation: entry.generation } : {}),
-        });
-      }
       consumedRecoveryIds.add(entry.id);
       continue;
     }
@@ -256,8 +198,7 @@ export async function resurrectWorkspace(
       const profileId = entry.profileId ?? entry.profile_id ?? undefined;
       const profileOpts = profileId ? { profileId } : {};
       const seatRole = entry.seatRole ?? entry.seat_role ?? undefined;
-      const accountId =
-        entry.accountId ?? entry.account_id ?? readRememberedAccountId(entry.folder, entry.harness) ?? undefined;
+      const accountId = entry.accountId ?? entry.account_id ?? undefined;
 
       stage.addTerminal(entry.harness, entry.folder, model, {
         ...opts,
@@ -272,20 +213,6 @@ export async function resurrectWorkspace(
     }
 
     // 3. Legacy entry (neither registeredSeat nor terminalKind present)
-    if (isWorkerFolder) {
-      console.warn(
-        `[resurrect] skipping legacy manifest entry ${entry.id} at registered worker folder ${entry.folder}; use Open / Reopen worker action to start.`,
-      );
-      if (!hasNoticedLegacySkip) {
-        hasNoticedLegacySkip = true;
-        onNotice?.(
-          `Skipped legacy session at registered worker folder ${entry.folder}; use Open / Reopen worker action to start.`,
-        );
-      }
-      consumedRecoveryIds.add(entry.id);
-      continue;
-    }
-
     if (hasPanelForFolderHarness(panels, entry.harness, entry.folder)) {
       consumedRecoveryIds.add(entry.id);
       continue;
@@ -295,8 +222,7 @@ export async function resurrectWorkspace(
     const profileId = entry.profileId ?? entry.profile_id ?? undefined;
     const profileOpts = profileId ? { profileId } : {};
     const seatRole = entry.seatRole ?? entry.seat_role ?? undefined;
-    const accountId =
-      entry.accountId ?? entry.account_id ?? readRememberedAccountId(entry.folder, entry.harness) ?? undefined;
+    const accountId = entry.accountId ?? entry.account_id ?? undefined;
 
     stage.addTerminal(entry.harness, entry.folder, model, {
       ...opts,

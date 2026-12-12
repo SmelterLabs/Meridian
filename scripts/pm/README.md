@@ -1,15 +1,27 @@
-These scripts are how the PM (the session at a project root that hands out and reviews slices) drives worker tiles through the Bridge on port 8740. `--project` is the project folder and defaults to the current directory. A seat is matched to a live tile by folder: an absolute path as given, otherwise `<project>\<seat>` (a seat nested inside the project), otherwise `<project>-<seat>` (a sibling worktree). Shared Bridge access lives in `_bridge.py`.
+# Meridian command-line helpers
 
-- `dispatch.py` — send Esc, wait 1.5 seconds, then the standard kickoff text. `python scripts/pm/dispatch.py --project C:\dev\Atlas w2`. A second interactive dispatch to a busy seat is refused unless `--force` is passed.
-  The kickoff carries the Ready and needs-input reporting commands only when the running Bridge would accept them: it must mint a report token at begin, and both commands must pass a dry run against the activity snapshot (`activity.py report ... --dry-run` does the same check by hand and sends nothing). Otherwise the kickoff's first line says "Kickoff without reporting commands: <why>" and the worker is told to commit, print the SHA and stop. `--no-report` forces that form, `--report` forces the commands (a command that fails its dry run is still not sent).
-- `score.py` — validate, append, resolve, summarize `docs/model-performance.jsonl`.
-- `seatwatch.py` — print when a seat commits, starts editing, goes quiet for 3 minutes, or shows a prompt that needs a human. `python scripts/pm/seatwatch.py w5`
-- `wait_commits.py` — block until a seat is done: a commit not in the base, a clean worktree and a head unmoved for 150 seconds; then one line per seat (head, commits ahead, clean or dirty) and the ready ones. `python scripts/pm/wait_commits.py --project C:\Dev\Meridian --base main w3 w5@abc1234` (`seat@sha` ignores a head the seat already had; the base defaults to the project folder's branch). Git only, no service.
-- `note.py` — submit one note to one or more seats. `python scripts/pm/note.py "check the gate" w3`. Ordinary notes preserve the activity row; use `--fixing` to start a guarded execution before sending text.
-- `keys.py` — send raw keys to a seat. `python scripts/pm/keys.py w3 "\x1b"`
-- `grepscreen.py` — count words on a seat's screen and print the collapsed tail. `python scripts/pm/grepscreen.py w8 SKIPPED`. It calls the Runtime with `?buffers=1`; a plain `/pty/list_sessions` carries no terminal buffers, buffers are sent only when asked.
-- `list_sessions.py` — print how many tiles are live, plus the Atlas ones. `python scripts/pm/list_sessions.py`
-- `count_tokens.py` — token count of a file via Anthropic, key read inside the process and never printed. `python scripts/pm/count_tokens.py AGENT-TASK.md`
-- `next_seat.py` — print a project's seats in the maintainer's eligibility order and say which are free. `python scripts/pm/next_seat.py [--project C:\dev\Atlas] [--base <integration branch>] [--count N]`. The PM dispatches to the first FREE seat in this order, every time. `--base` names the branch seats are measured against for unmerged commits; the default is the branch checked out in the project folder, which is wrong when the arc integrates on another branch, and a base that does not resolve is refused. The designated reviewer (`reviewer: "primary"`) is listed last, marked REVIEWER, and never offered for coding; the backup reviewer (`"backup"`) is marked and still codes; two lines after the list name both with their state. `--review <author seat>` prints where that seat's finished slice goes for review: the reviewer if free, else the backup if free, never the author itself, otherwise it waits (a review never interrupts work); with no roles set the PM reviews.
-- `swap_runtime.ps1` — swap the staged runtime build into the live one and restart it; if the new build is not fully ready it restores the backup, restarts that, and fails. `powershell -File scripts/pm/swap_runtime.ps1`
-- `service-readiness.ps1` — dot-source for `Test-MeridianServiceReady -Service bridge|runtime [-StartedAfter] [-ExpectedExe]`: ready only when every port of the service (Bridge 8740; Runtime 8750 and 8850) is listening, every listener is the freshly started service process, `/health` reports the name and version the sources declare, and (Runtime) 8850 accepts a connection. It never proves PTYs work (`ptyVerified` is always false). `scripts/restart-service.ps1` and `swap_runtime.ps1` both require it and fail on partial recovery.
+These tools serve two different workflows. [Project Chat and tasks](../../docs/chat.md) do not require a numbered seat. The legacy terminal tools below describe earlier installations. Commands that require registered copies, execution reports or launch preferences no longer work with the current Bridge. They do not control task reviews. Run paths below from the repository root. Local helpers use [the Bridge client](_bridge.py) and the same OS user as the running services. They are not interchangeable with a browser on a remote device.
+
+## Task entry
+
+`python scripts/pm/spawn_task.py --help` lists the supported inputs without creating work. The [task helper](spawn_task.py) resolves a registered project key or folder (`--project`, by default the current folder) and takes `--title` plus `--prompt` or `--prompt-file`. A prompt of `-` reads standard input. Without a model override it uses the project's main chat selection.
+
+By default it creates a task and submits its first turn. `--draft` saves the prompt without a working copy or CLI process. Repeated `--after` values identify prerequisite task sessions in that project; `--condition` records checks for a person. Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request.
+
+## Registered terminal tools
+
+These scripts can act on live processes. A seat argument can identify an absolute folder, a nested seat or a sibling working copy. Check the project and live identity before interpreting a result. The optional PM credential is distinct from the daemon credential. Do not include either in prompts or logs.
+
+| Tool | Scope and limits |
+| --- | --- |
+| [next_seat.py](next_seat.py) | Reports eligibility, role and Git state against a base. A primary reviewer is not a coding candidate. `--review` excludes the author. An unresolved base is not a clean result. |
+| [open_seat.py](open_seat.py) | Resolves the registered launch via the Bridge. `--dry-run` previews without starting a process. |
+| [list_sessions.py](list_sessions.py), [grepscreen.py](grepscreen.py) | Session counts and selected details, or matches in requested terminal buffers. Terminal text may contain private data. |
+| [seatwatch.py](seatwatch.py), [wait_commits.py](wait_commits.py) | Observe activity or wait for a clean, stable Git head ahead of a base. Quiet or committed is not reviewed. The latter works without the service. |
+| [activity.py](activity.py), [dispatch.py](dispatch.py), [note.py](note.py), [keys.py](keys.py) | Execution-bound reporting, initial instructions, follow-up messages and raw terminal input respectively. Delivery is not a completion signal. Activity reporting may be unavailable even when a terminal accepts input. |
+| [score.py](score.py) | Validate, append, resolve supersessions or summarize an optional local assessment log. [Metric definitions](../../docs/specs/2026-10-03-insights-and-scoring.md) distinguish review attempts from accepted changes. |
+| [count_tokens.py](count_tokens.py) | Sends file content to an external token-counting provider. Check data-sharing permission before use. |
+
+## Service checks
+
+[Readiness](service-readiness.ps1) checks port ownership, expected process and health identity, including the second Runtime listener. It does not test an interactive terminal. [Runtime replacement](swap_runtime.ps1) is disruptive and can restore a prior executable on failure. See [service boundaries](../../TECHNICAL-GUIDE.md#updates-and-service-boundaries). Neither operation is part of task creation.

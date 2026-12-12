@@ -192,7 +192,6 @@ describe("CLI updates HTTP routes & admission integration", () => {
       join(appDataDir, "profiles.json"),
       JSON.stringify({
         revision: 1,
-        defaultFleet: ["claude"],
         profiles: [
           {
             id: "claude",
@@ -203,7 +202,6 @@ describe("CLI updates HTTP routes & admission integration", () => {
             accountRef: null,
             fallbackProfileId: null,
             rank: 1,
-            standby: false,
             capabilities: ["code"],
             limits: {},
           },

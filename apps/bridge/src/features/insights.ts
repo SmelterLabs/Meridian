@@ -1,9 +1,7 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { isAbsolute } from "node:path";
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { INSIGHTS_ROUTE_TABLE, type InsightsWorkerRef } from "../insights/routes.js";
+import { INSIGHTS_ROUTE_TABLE } from "../insights/routes.js";
 import { publicIngestReport, type IngestReport } from "../insights/ingest.js";
-import type { RegisteredSeatWorktree } from "../insights/collectors/types.js";
 import { snapshotCollectorSources } from "../insights/collector-sources.js";
 import { InsightsWorkerHost } from "../insights/worker-host.js";
 import {
@@ -14,58 +12,6 @@ import {
 } from "../project-registry.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
-const MAX_REGISTERED_WORKTREES = 256;
-const MAX_PROJECT_KEY_CHARS = 256;
-const MAX_SEAT_ID_CHARS = 128;
-const MAX_WORKTREE_FOLDER_CHARS = 4_096;
-const MAX_HARNESS_CHARS = 64;
-
-function boundedRegistryString(value: unknown, maxLength: number): string | null {
-  if (typeof value !== "string" || value.length === 0 || value.length > maxLength) return null;
-  return value;
-}
-
-/** One seat per registry worker. Drops relative paths, blanks, and over-long fields. */
-function registeredWorktreesFromRows(rows: readonly ProjectRegistryRow[]): RegisteredSeatWorktree[] {
-  const worktrees: RegisteredSeatWorktree[] = [];
-  for (const row of rows) {
-    const projectKey = boundedRegistryString(row.key, MAX_PROJECT_KEY_CHARS);
-    const workers = row.workers;
-    if (!projectKey || !Array.isArray(workers)) continue;
-    for (const worker of workers) {
-      if (worktrees.length >= MAX_REGISTERED_WORKTREES) return worktrees;
-      if (worker === null || typeof worker !== "object" || Array.isArray(worker)) continue;
-      const seat = worker as Record<string, unknown>;
-      const seatId = boundedRegistryString(seat.id, MAX_SEAT_ID_CHARS);
-      const folder = boundedRegistryString(seat.folder, MAX_WORKTREE_FOLDER_CHARS);
-      const harness = boundedRegistryString(seat.harness, MAX_HARNESS_CHARS);
-      if (!seatId || !folder || !harness || !isAbsolute(folder)) continue;
-      worktrees.push({ projectKey, seatId, folder, harness });
-    }
-  }
-  return worktrees;
-}
-
-function registryWorkersFromRows(rows: readonly ProjectRegistryRow[]): InsightsWorkerRef[] {
-  const workers: InsightsWorkerRef[] = [];
-  for (const row of rows) {
-    const projectKey = boundedRegistryString(row.key, MAX_PROJECT_KEY_CHARS);
-    if (!projectKey || !Array.isArray(row.workers)) continue;
-    for (const worker of row.workers) {
-      if (workers.length >= MAX_REGISTERED_WORKTREES) return workers;
-      if (worker === null || typeof worker !== "object" || Array.isArray(worker)) continue;
-      const seat = worker as Record<string, unknown>;
-      const id = boundedRegistryString(seat.id, MAX_SEAT_ID_CHARS);
-      if (!id) continue;
-      const rawNumber = seat.number;
-      const number = typeof rawNumber === "number" && Number.isSafeInteger(rawNumber) && rawNumber > 0 && rawNumber <= 9999
-        ? rawNumber
-        : null;
-      workers.push({ projectKey, id, number });
-    }
-  }
-  return workers;
-}
 export function createInsights({ options, config, log, requireAuth, isClosing }: FeatureContext) {
   const workerHost = new InsightsWorkerHost({
     appDataDir: config.appDataDir,
@@ -76,25 +22,14 @@ export function createInsights({ options, config, log, requireAuth, isClosing }:
     ...(options.insightsSynthetic !== undefined ? { synthetic: options.insightsSynthetic } : {}),
   });
 
-  function beginUsageCollect(): Promise<IngestReport> {
-    return loadRegisteredWorktrees().then((registeredWorktrees) => {
-      if (isClosing()) return { partial: true, harnesses: [] };
-      return workerHost.collect({
-        sources: options.insightsSources ?? snapshotCollectorSources(options.accountBindings),
-        worktrees: registeredWorktrees,
-      });
+  async function beginUsageCollect(): Promise<IngestReport> {
+    if (isClosing()) return { partial: true, harnesses: [] };
+    return workerHost.collect({
+      sources: options.insightsSources ?? snapshotCollectorSources(options.accountBindings),
+      worktrees: [],
     });
   }
 
-  /** Seat folders from the project registry only. Request bodies cannot add paths. */
-  function loadRegisteredWorktrees(): Promise<readonly RegisteredSeatWorktree[]> {
-    return Promise.resolve()
-      .then(() => readProjectRegistryRows(options.registryPath))
-      .then((rows) => registeredWorktreesFromRows(rows))
-      .catch(() => []);
-  }
-
-  /** Runtime /health on the origin the Bridge proxies to: reachability, identity and build stamp. */
   async function handleInsights(res: ServerResponse, path: string, url: URL): Promise<void> {
     const isInsights = INSIGHTS_ROUTE_TABLE.some((entry) => entry.path === path);
     if (!isInsights) {
@@ -131,14 +66,13 @@ export function createInsights({ options, config, log, requireAuth, isClosing }:
       (registeredProjectKeys.includes("meridian") ? "meridian" : (registeredProjectKeys[0] ?? ""));
 
     const clock = options.insightsClock ?? (() => new Date());
-    const workerRefs = registryWorkersFromRows(rows);
     const answer = await workerHost.query({
       path,
       search: url.search,
       now: clock().toISOString(),
       currentProjectKey,
       projects: registeredProjects.map((project) => ({ key: project.key, folder: project.folder })),
-      workers: workerRefs,
+      workers: [],
     });
     sendJson(res, answer.status, answer.body);
   }

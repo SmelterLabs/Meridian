@@ -62,7 +62,7 @@ describe("modelDisplayName", () => {
       const name = modelDisplayName(id) as string;
       // The rail is 159px; the raw MuseSpark id measured 352px in it. At the
       // rail's ~7px/char these all sit under 120px, leaving room for
-      // "Worker N · " ahead of them.
+      // the harness word ahead of them.
       expect(name.length).toBeLessThanOrEqual(17);
       expect(name.length).toBeLessThan(id.length);
       expect(name).not.toContain("/");
@@ -177,7 +177,7 @@ describe("profileDisplayLabel", () => {
     ["Claude", "claude", "claude-opus-5-5", "Claude Opus 5.5"],
     ["Codex", "codex", "gpt-6-sol", "Codex GPT-6 Sol"],
     ["Grok", "grok", "grok-4.7", "Grok 4.7"],
-  ])("shows the full worker model for %s (%s / %s)", (label, harness, model, expected) => {
+  ])("shows the full model for %s (%s / %s)", (label, harness, model, expected) => {
     expect(profileDisplayLabel(label, harness, model)).toBe(expected);
   });
 
@@ -257,7 +257,7 @@ describe("profileDisplayLabel", () => {
     );
   });
 
-  it("renders the six real worker models as distinct primary segments", () => {
+  it("renders the six real models as distinct primary segments", () => {
     // Character-for-character the served roster (86akh6k6z). No friendly fixtures.
     expect(profileDisplayLabel("Claude", "claude", "opus[1m]")).toBe("Claude · Opus");
     expect(profileDisplayLabel("Grok", "grok", "grok-4.7")).toBe("Grok 4.7");

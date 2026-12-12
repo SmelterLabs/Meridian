@@ -1,0 +1,85 @@
+import { type IncomingMessage, type ServerResponse } from "node:http";
+import { readBodyBuffer, sendJson } from "../http-util.js";
+import { ensureOpencodeTerminalConfig } from "../opencode-terminal-config.js";
+import { injectAccountIntoPtyStart, PtyAccountResolutionError } from "../pty-start.js";
+import { createTermhostProxy } from "../termhost-proxy.js";
+import { CliUpdatesManager } from "../cli-updates.js";
+import type { FeatureContext } from "./context.js";
+
+const MAX_PTY_START_BODY_BYTES = 256 * 1024;
+
+export function createTerminalLaunch({ options, log }: FeatureContext, cliUpdatesManager: CliUpdatesManager, termhostProxy: ReturnType<typeof createTermhostProxy>) {
+  async function handlePtyStart(req: IncomingMessage, res: ServerResponse, pathWithSearch: string): Promise<void> {
+    if (cliUpdatesManager.isUpdateRunning()) {
+      sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
+      return;
+    }
+    cliUpdatesManager.incrementInFlightStarts();
+    let definitive = false;
+    try {
+      const body = await readBodyBuffer(req, MAX_PTY_START_BODY_BYTES);
+      if (!Buffer.isBuffer(body)) {
+        sendJson(res, body.status, { error: body.message });
+        definitive = true;
+        return;
+      }
+      let forwarded: Buffer;
+      try {
+        forwarded = await injectAccountIntoPtyStart(body, {
+          loadProfiles: () => options.profilesStore.tryLoad(),
+          bindings: options.accountBindings,
+          log,
+        });
+      } catch (error) {
+        if (error instanceof PtyAccountResolutionError) {
+          sendJson(res, error.status, { error: error.message, code: error.code });
+          definitive = true;
+          return;
+        }
+        throw error;
+      }
+      await ensureOpencodeTerminalConfig(forwarded, { log });
+      await termhostProxy(req, res, pathWithSearch, forwarded);
+      if (res.statusCode >= 200 && res.statusCode < 500) {
+        definitive = true;
+      }
+    } finally {
+      cliUpdatesManager.decrementInFlightStarts();
+      if (!definitive) {
+        cliUpdatesManager.markUncertainStart();
+      }
+    }
+  }
+
+  async function handleOpencodeModels(req: IncomingMessage, res: ServerResponse, pathWithSearch: string): Promise<void> {
+    if (cliUpdatesManager.isUpdateRunning()) {
+      sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
+      return;
+    }
+    cliUpdatesManager.incrementInFlightStarts();
+    try {
+      await termhostProxy(req, res, pathWithSearch);
+    } finally {
+      cliUpdatesManager.decrementInFlightStarts();
+    }
+  }
+
+  return {
+    async handleRuntime(req: IncomingMessage, res: ServerResponse, method: string, path: string, pathWithSearch: string) {
+      if (method === "POST" && path === "/pty/start") {
+        await handlePtyStart(req, res, pathWithSearch);
+        return true;
+      }
+      if (path === "/opencode/models") {
+        if (method !== "POST") {
+          res.setHeader("Allow", "POST");
+          sendJson(res, 405, { error: "Method not allowed" });
+          return true;
+        }
+        await handleOpencodeModels(req, res, pathWithSearch);
+        return true;
+      }
+      return false;
+    },
+  };
+}

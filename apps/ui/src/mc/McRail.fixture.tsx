@@ -1,6 +1,6 @@
 /**
  * Shared setup for the McRail test files (McRail.<subject>.test.tsx): the
- * transport, profiles, accounts, AttentionSummary and React hook mocks, the
+ * transport, profiles, accounts and React hook mocks, the
  * recorded hook state, and the tree helpers. Import it FIRST in a test file,
  * before anything that loads McRail, so the mocks are registered in time.
  * The .fixture name keeps it test code (vitest does not run it; pnpm tidy
@@ -23,13 +23,6 @@ vi.mock("../transport/profiles", () => ({
 
 vi.mock("../transport/accounts", () => ({
   loadAccountOptions: vi.fn(async () => []),
-}));
-
-// Capture the props the rail feeds the attention summary; the summary's own
-// rendering is covered by AttentionSummary.test.tsx. Props are read from the
-// rendered element tree (this harness never invokes function components).
-vi.mock("./AttentionSummary", () => ({
-  AttentionSummary: (props: any) => ({ type: "AttentionSummaryMock", props }),
 }));
 
 export let stateCursor = 0;
@@ -68,8 +61,6 @@ vi.mock("react", async (importOriginal) => {
 });
 
 import { McRail } from "./McRail";
-import { resetPendingOrdersForTesting, WorkerEligibility } from "./WorkerEligibility";
-import { getCachedSeatRoster } from "./seatPresentation";
 
 export function resetHooks() {
   stateCursor = 0;
@@ -77,7 +68,6 @@ export function resetHooks() {
   refCursor = 0;
   refs = [];
   effects = [];
-  resetPendingOrdersForTesting();
 }
 
 export function walk(node: ReactNode, visit: (node: any) => void, throughPortals = true) {
@@ -117,20 +107,6 @@ export function textContent(node: ReactNode): string {
   return textContent(children);
 }
 
-/**
- * Render the rail's Worker eligibility list in place: the tests read its rows
- * from the tree, and this harness never runs child components. Its hooks take
- * the slots after the rail's. Other child components stay elements.
- */
-function renderEligibility(node: ReactNode): ReactNode {
-  if (Array.isArray(node)) return node.map(renderEligibility);
-  if (!node || typeof node !== "object" || !("props" in node)) return node;
-  const element = node as any;
-  if (element.type === WorkerEligibility) return renderEligibility(WorkerEligibility(element.props));
-  if (element.props?.children === undefined) return node;
-  return { ...element, props: { ...element.props, children: renderEligibility(element.props.children) } };
-}
-
 export function renderRail(overrides: Partial<Parameters<typeof McRail>[0]> = {}) {
   resetHooks();
   return rerenderRail(overrides);
@@ -139,38 +115,13 @@ export function renderRail(overrides: Partial<Parameters<typeof McRail>[0]> = {}
 export function rerenderRail(overrides: Partial<Parameters<typeof McRail>[0]> = {}) {
   stateCursor = 0;
   effects = [];
-  return renderEligibility(McRail({
+  return McRail({
     rows: [],
     activeId: null,
     onFocus: vi.fn(),
     onClose: vi.fn(),
     onTidy: vi.fn(),
-    onSpawnAll: vi.fn(),
     ...overrides,
-  }));
-}
-
-/**
- * Render the full Worker eligibility list (the settings window's, with its
- * drag, Role menu and standby switch) through the same hook harness, from the
- * rail-style props these tests already use: `fleetProject` is the project, and
- * the accounts are the ones the rail would hand it.
- */
-export function renderList(overrides: Partial<Parameters<typeof McRail>[0]> = {}) {
-  resetHooks();
-  return rerenderList(overrides);
-}
-
-export function rerenderList(overrides: Partial<Parameters<typeof McRail>[0]> = {}) {
-  stateCursor = 0;
-  effects = [];
-  return WorkerEligibility({
-    project: overrides.fleetProject!,
-    rows: overrides.rows ?? [],
-    profiles: overrides.profiles ?? [],
-    accounts: [...(getCachedSeatRoster().accounts ?? [])],
-    onSeatEligibilityChange: overrides.onSeatEligibilityChange ?? vi.fn(),
-    ...(overrides.onOpenWorker ? { onOpenWorker: overrides.onOpenWorker } : {}),
   });
 }
 
@@ -208,41 +159,10 @@ export function railChildren(tree: ReactNode): any[] {
   return list.flat(Infinity).filter(Boolean);
 }
 
-// Four registered seats whose ids double as their labels, so the row names read
-// Claude / Codex / Grok / Antigravity and drag payloads are the seat ids.
-export const fleetProject = {
+/** The project whose screen is showing in these tests. */
+export const activeProject = {
   name: "Atlas",
   folder: "C:\\dev\\Atlas",
   createdAt: "",
   lastActiveAt: "",
-  workers: [
-    { id: "claude", harness: "claude", folder: "C:\\dev\\Atlas-claude", label: "Claude" },
-    { id: "codex", harness: "codex", folder: "C:\\dev\\Atlas-codex", label: "Codex" },
-    { id: "grok", harness: "grok", folder: "C:\\dev\\Atlas-grok", label: "Grok" },
-    {
-      id: "antigravity",
-      harness: "antigravity",
-      folder: "C:\\dev\\Atlas-antigravity",
-      label: "Antigravity",
-    },
-  ],
-  seat_eligibility: [
-    { id: "claude", standby: false },
-    { id: "codex", standby: false },
-    { id: "grok", standby: true },
-    { id: "antigravity", standby: false },
-  ],
-} as any;
-
-/** The per-seat persist payload for an ordered id list plus the standby set. */
-export function seatList(
-  order: string[],
-  standby: string[],
-  reviewers: Record<string, "primary" | "backup"> = {},
-) {
-  return order.map((id) => ({
-    id,
-    standby: standby.includes(id),
-    reviewer: reviewers[id] ?? null,
-  }));
-}
+};

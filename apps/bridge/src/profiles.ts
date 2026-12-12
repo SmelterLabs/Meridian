@@ -20,8 +20,6 @@ import {
   OPENCODE_ZEN_FREE_QUOTA_GROUP,
   quotaGroupForCatalogModel,
 } from "./models-catalog.js";
-import { defaultProjectRegistryPath } from "./project-registry.js";
-import { inheritGlobalFleetPrefs, type ProjectEntry } from "./registry-writer.js";
 
 /**
  * Revisioned profile store.
@@ -49,7 +47,6 @@ export interface Profile {
   readonly accountRef: string | null;
   readonly fallbackProfileId: string | null;
   readonly rank: number;
-  readonly standby: boolean;
   readonly capabilities: readonly string[];
   readonly limits: ProfileLimits;
 }
@@ -57,19 +54,7 @@ export interface Profile {
 export interface ProfilesDocument {
   readonly revision: number;
   readonly profiles: readonly Profile[];
-  readonly defaultFleet: readonly string[];
 }
-
-export interface RegisteredSeat {
-  readonly harness: string;
-  readonly model?: string;
-}
-
-export interface RegistrySnapshot {
-  readonly fleetOrder: readonly string[];
-  readonly seats: readonly RegisteredSeat[];
-}
-
 
 export class ProfilesRevisionConflictError extends Error {
   readonly current: ProfilesDocument;
@@ -120,7 +105,6 @@ export interface ProfilesStoreIo {
 export interface ProfilesStoreOptions {
   now?: () => number;
   io?: Partial<ProfilesStoreIo>;
-  loadRegistry?: () => Promise<RegistrySnapshot>;
   log?: (message: string) => void;
   /** Current live inventory, called at each use; the Bridge's inventory changes while it runs. */
   inventory?: () => FleetInventory | null;
@@ -137,20 +121,11 @@ const PROFILE_KEYS = [
   "accountRef",
   "fallbackProfileId",
   "rank",
-  "standby",
   "capabilities",
   "limits",
 ] as const;
 
-const DOCUMENT_KEYS = ["revision", "profiles", "defaultFleet"] as const;
-
-export const DEFAULT_FLEET_PROFILE_IDS = [
-  "claude",
-  "grok",
-  "codex",
-  "antigravity",
-  "opencode",
-] as const;
+const DOCUMENT_KEYS = ["revision", "profiles"] as const;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -275,9 +250,6 @@ export function validateProfiles(
     ) {
       return fail("rank must be an integer >= 1.", `${prefix}.rank`);
     }
-    if (typeof raw.standby !== "boolean") {
-      return fail("standby must be a boolean.", `${prefix}.standby`);
-    }
 
     if (
       !Array.isArray(raw.capabilities) ||
@@ -305,7 +277,6 @@ export function validateProfiles(
       accountRef: raw.accountRef,
       fallbackProfileId: raw.fallbackProfileId,
       rank: raw.rank,
-      standby: raw.standby,
       capabilities: [...raw.capabilities],
       limits:
         typeof raw.limits.sharedQuotaGroup === "string"
@@ -333,10 +304,9 @@ export function validateProfiles(
   const ranks = new Set<number>();
   for (let i = 0; i < parsed.length; i++) {
     const profile = parsed[i]!;
-    if (profile.standby) continue;
     if (ranks.has(profile.rank)) {
       return fail(
-        "rank must be unique among non-standby profiles.",
+        "rank must be unique among profiles.",
         `profiles[${i}].rank`,
       );
     }
@@ -346,36 +316,13 @@ export function validateProfiles(
   return { ok: true, profiles: parsed };
 }
 
-export function validateDefaultFleet(
-  value: unknown,
-):
-  | { ok: true; defaultFleet: string[] }
-  | { ok: false; error: string; field: string } {
-  if (!Array.isArray(value)) {
-    return fail("defaultFleet must be an array of non-empty strings.", "defaultFleet");
-  }
-  const defaultFleet: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    if (typeof item !== "string" || item.length === 0) {
-      return fail("defaultFleet must be an array of non-empty strings.", "defaultFleet");
-    }
-    if (seen.has(item)) continue;
-    seen.add(item);
-    defaultFleet.push(item);
-  }
-  return { ok: true, defaultFleet };
-}
-
 function validateDocument(
   value: unknown,
   inventory?: FleetInventory | null,
   allowUnselectable = false,
 ): ProfilesDocument | null {
   if (
-    !isPlainObject(value) ||
-    !hasOnlyKeys(value, DOCUMENT_KEYS) ||
-    ("defaultFleet" in value && !Array.isArray(value.defaultFleet))
+    !isPlainObject(value) || !hasOnlyKeys(value, DOCUMENT_KEYS)
   ) return null;
   if (
     typeof value.revision !== "number" ||
@@ -386,15 +333,9 @@ function validateDocument(
   }
   const parsed = validateProfiles(value.profiles, inventory, { allowUnselectable });
   if (!parsed.ok) return null;
-  const defaultFleet =
-    value.defaultFleet === undefined
-      ? { ok: true as const, defaultFleet: [...DEFAULT_FLEET_PROFILE_IDS] }
-      : validateDefaultFleet(value.defaultFleet);
-  if (!defaultFleet.ok) return null;
   return {
     revision: value.revision,
     profiles: parsed.profiles,
-    defaultFleet: defaultFleet.defaultFleet,
   };
 }
 
@@ -405,11 +346,18 @@ function normalizePersistedProfilesDocument(value: unknown): {
   if (!isPlainObject(value) || !Array.isArray(value.profiles)) {
     return { value, migrated: false };
   }
-  let migrated = false;
-  // Profiles used to carry a role: "worker", or the heavier planner role (which
-  // the previous Meridian stored under yet another name). The planner tile is
-  // gone, so a stored planner profile is dropped on read and the field is
-  // stripped from every other profile.
+  const { defaultFleet: _retired, ...document } = value;
+  let migrated = "defaultFleet" in value;
+  // Older profiles outside the active list could share ranks. Keep all
+  // account bindings and models, moving only conflicting ranks to the end.
+  let lastRank = 0;
+  const reserved = new Set<number>();
+  for (const profile of value.profiles) {
+    if (isPlainObject(profile) && profile.standby !== true && typeof profile.rank === "number") {
+      lastRank = Math.max(lastRank, profile.rank);
+      reserved.add(profile.rank);
+    }
+  }
   const dropped = new Set<string>();
   const kept: unknown[] = [];
   for (const profile of value.profiles) {
@@ -425,6 +373,17 @@ function normalizePersistedProfilesDocument(value: unknown): {
         continue;
       }
       const { role: _role, ...rest } = next;
+      next = rest;
+    }
+    if ("standby" in next) {
+      migrated = true;
+      const { standby, ...rest } = next;
+      if (standby === true && typeof rest.rank === "number" && Number.isSafeInteger(rest.rank) && rest.rank > 0) {
+        const rank = reserved.has(rest.rank) ? ++lastRank : rest.rank;
+        rest.rank = rank;
+        reserved.add(rank);
+        lastRank = Math.max(lastRank, rank);
+      }
       next = rest;
     }
     if (isHarness(next.harness) && typeof next.model === "string") {
@@ -443,41 +402,12 @@ function normalizePersistedProfilesDocument(value: unknown): {
       ? { ...profile, fallbackProfileId: null }
       : profile,
   );
-  return migrated ? { value: { ...value, profiles }, migrated } : { value, migrated };
-}
-
-function harnessOrder(fleetOrder: readonly string[]): ModelDefaultsHarness[] {
-  const seen = new Set<ModelDefaultsHarness>();
-  const ordered: ModelDefaultsHarness[] = [];
-  for (const item of fleetOrder) {
-    if (!isHarness(item) || seen.has(item)) continue;
-    ordered.push(item);
-    seen.add(item);
-  }
-  for (const harness of MODEL_DEFAULTS_HARNESSES) {
-    if (seen.has(harness)) continue;
-    ordered.push(harness);
-    seen.add(harness);
-  }
-  return ordered;
+  return migrated ? { value: { ...document, profiles }, migrated } : { value, migrated };
 }
 
 function capitalize(harness: string): string {
   if (harness.length === 0) return harness;
   return harness[0]!.toUpperCase() + harness.slice(1);
-}
-
-function profileIdFromModel(model: string): string {
-  if (model === "llama.cpp/qwen3.8-27b") return "qwen-local";
-  const last = model.split("/").pop() ?? model;
-  const slug = last
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  if (slug.length === 0) return "model";
-  if (!/^[a-z0-9]/.test(slug)) return `m-${slug}`.slice(0, 64);
-  return slug;
 }
 
 function uniqueId(base: string, used: Set<string>): string {
@@ -497,7 +427,6 @@ function makeProfile(input: {
   effort: string | null;
   fallbackProfileId?: string | null;
   rank: number;
-  standby?: boolean;
 }): Profile {
   return {
     id: input.id,
@@ -508,7 +437,6 @@ function makeProfile(input: {
     accountRef: null,
     fallbackProfileId: input.fallbackProfileId ?? null,
     rank: input.rank,
-    standby: input.standby ?? false,
     capabilities: ["code"],
     limits: {},
   };
@@ -538,58 +466,8 @@ function withDerivedQuotaGroup(profile: Profile): Profile {
   };
 }
 
-export function seedProfilesFromBaseline(
-  registry: RegistrySnapshot = { fleetOrder: [], seats: [] },
-): Profile[] {
-  const order = harnessOrder(registry.fleetOrder);
-  const profiles: Profile[] = [];
-  const used = new Set<string>();
-  const covered = new Set<string>();
-
-  for (let i = 0; i < order.length; i++) {
-    const harness = order[i]!;
-    const baseline = MODEL_DEFAULTS_BASELINE[harness];
-    const workerId = harness;
-    used.add(workerId);
-    covered.add(`${harness}\0${baseline.worker.model}`);
-    profiles.push(
-      makeProfile({
-        id: workerId,
-        label: capitalize(harness),
-        harness,
-        model: baseline.worker.model,
-        effort: baseline.worker.effort,
-        rank: i + 1,
-      }),
-    );
-  }
-
-  let nextWorkerRank = order.length + 1;
-  for (const seat of registry.seats) {
-    if (!isHarness(seat.harness)) continue;
-    const model = seat.model?.trim();
-    if (!model) continue;
-    if (!isProfileModelAllowed(seat.harness, model)) continue;
-    const key = `${seat.harness}\0${model}`;
-    if (covered.has(key)) continue;
-    covered.add(key);
-    const id = uniqueId(profileIdFromModel(model), used);
-    used.add(id);
-    const effortOptions = effortOptionsForModel(seat.harness, model);
-    profiles.push(
-      makeProfile({
-        id,
-        label: model,
-        harness: seat.harness,
-        model,
-        effort: effortOptions[0] ?? null,
-        rank: nextWorkerRank,
-      }),
-    );
-    nextWorkerRank += 1;
-  }
-
-  return profiles;
+export function seedProfilesFromBaseline(): Profile[] {
+  return backfillBaselineHarnesses([]);
 }
 
 /** Highest `rank` already used, or 0 when there are no profiles. */
@@ -601,37 +479,23 @@ function maxRank(profiles: readonly Profile[]): number {
   return max;
 }
 
-/**
- * Baseline backfill for an ALREADY-POPULATED store.
- *
- * `seedProfilesFromBaseline` only runs when `getDocument` finds no file at all,
- * so a harness appended to `MODEL_DEFAULTS_HARNESSES` after the store was first
- * written would never reach `GET /profiles` — and the cockpit's `+ Add worker`
- * derives its harness choices purely from the harnesses that endpoint returns.
- *
- * This appends the missing baseline worker profiles and NOTHING
- * else. Every profile already in the store is passed through untouched — same
- * id, rank, model, effort, standby flag, fallback and limits — and new ranks
- * start above the highest rank already in use, so no existing rank is
- * renumbered and no non-standby rank collides. Idempotent: a store that already
- * covers every baseline harness comes back unchanged.
- */
+/** Append missing harnesses after existing ranks without changing saved profiles. */
 export function backfillBaselineHarnesses(
   profiles: readonly Profile[],
 ): Profile[] {
-  const workerHarnesses = new Set<ModelDefaultsHarness>();
+  const covered = new Set<ModelDefaultsHarness>();
   const used = new Set<string>();
   for (const profile of profiles) {
     used.add(profile.id);
-    workerHarnesses.add(profile.harness);
+    covered.add(profile.harness);
   }
 
-  let nextWorkerRank = maxRank(profiles) + 1;
+  let nextRank = maxRank(profiles) + 1;
   const added: Profile[] = [];
 
   for (const harness of MODEL_DEFAULTS_HARNESSES) {
     const baseline = MODEL_DEFAULTS_BASELINE[harness];
-    if (!workerHarnesses.has(harness)) {
+    if (!covered.has(harness)) {
       const id = uniqueId(harness, used);
       used.add(id);
       added.push(
@@ -639,12 +503,12 @@ export function backfillBaselineHarnesses(
           id,
           label: capitalize(harness),
           harness,
-          model: baseline.worker.model,
-          effort: baseline.worker.effort,
-          rank: nextWorkerRank,
+          model: baseline.primary.model,
+          effort: baseline.primary.effort,
+          rank: nextRank,
         }),
       );
-      nextWorkerRank += 1;
+      nextRank += 1;
     }
   }
 
@@ -660,35 +524,6 @@ export function resolveProfileOrder(profiles: readonly Profile[]): Profile[] {
   return [...profiles].sort(byRankThenId);
 }
 
-async function defaultLoadRegistry(): Promise<RegistrySnapshot> {
-  const path = defaultProjectRegistryPath();
-  if (!path) return { fleetOrder: [], seats: [] };
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return { fleetOrder: [], seats: [] };
-    const list = parsed as ProjectEntry[];
-    const hasFleetOrder = list.some(
-      (entry) => Array.isArray(entry.fleet_order) && entry.fleet_order.length > 0,
-    );
-    const fleetOrder = hasFleetOrder ? inheritGlobalFleetPrefs(list)[0] : [];
-    const seats: RegisteredSeat[] = [];
-    for (const entry of list) {
-      const workers = Array.isArray(entry.workers) ? entry.workers : [];
-      for (const worker of workers) {
-        if (!worker || typeof worker !== "object") continue;
-        const harness = typeof worker.harness === "string" ? worker.harness : "";
-        const model = typeof worker.model === "string" ? worker.model : undefined;
-        if (!harness) continue;
-        seats.push({ harness, ...(model !== undefined ? { model } : {}) });
-      }
-    }
-    return { fleetOrder, seats };
-  } catch {
-    return { fleetOrder: [], seats: [] };
-  }
-}
-
 export class ProfilesStore {
   readonly filePath: string;
 
@@ -696,7 +531,6 @@ export class ProfilesStore {
   private tmpSeq = 0;
   private readonly now: () => number;
   private readonly io: ProfilesStoreIo;
-  private readonly loadRegistry: () => Promise<RegistrySnapshot>;
   private readonly log: (message: string) => void;
   private readonly inventoryGetter: (() => FleetInventory | null) | undefined;
 
@@ -704,7 +538,6 @@ export class ProfilesStore {
     this.filePath = join(appDataDir, PROFILES_FILENAME);
     this.now = options.now ?? Date.now;
     this.io = { ...DEFAULT_IO, ...options.io };
-    this.loadRegistry = options.loadRegistry ?? defaultLoadRegistry;
     this.log = options.log ?? ((message) => console.log(message));
     this.inventoryGetter = options.inventory;
   }
@@ -778,8 +611,7 @@ export class ProfilesStore {
         }
         return this.backfill(loaded.doc);
       }
-      const registry = await this.loadRegistry();
-      const profiles = seedProfilesFromBaseline(registry);
+      const profiles = seedProfilesFromBaseline();
       const validated = validateProfiles(profiles.map(withDerivedQuotaGroup), this.currentInventory());
       if (!validated.ok) {
         throw new ProfilesValidationError(validated.error, validated.field);
@@ -787,7 +619,6 @@ export class ProfilesStore {
       const doc: ProfilesDocument = {
         revision: 1,
         profiles: validated.profiles,
-        defaultFleet: [...DEFAULT_FLEET_PROFILE_IDS],
       };
       await this.writeAtomic(
         this.filePath,
@@ -810,9 +641,6 @@ export class ProfilesStore {
    * contract as any other write) and never again, because the backfill is
    * idempotent.
    *
-   * `defaultFleet` is carried over verbatim: which profiles spawn by default is
-   * the maintainer's setting, not something a schema migration gets to change.
-   *
    * Fail-safe: if the backfilled list would not validate, the stored document
    * is returned untouched. A migration must never be able to break a working
    * store.
@@ -831,7 +659,6 @@ export class ProfilesStore {
     const doc: ProfilesDocument = {
       revision: existing.revision + 1,
       profiles: validated.profiles,
-      defaultFleet: existing.defaultFleet,
     };
     await this.writeAtomic(this.filePath, `${JSON.stringify(doc, null, 2)}
 `);
@@ -844,7 +671,6 @@ export class ProfilesStore {
   async save(
     profiles: unknown,
     expectedRevision: number,
-    defaultFleet?: unknown,
     inventory?: FleetInventory | null,
   ): Promise<ProfilesDocument> {
     const run = async (): Promise<ProfilesDocument> => {
@@ -866,7 +692,7 @@ export class ProfilesStore {
       }
       if (currentRevision !== expectedRevision) {
         throw new ProfilesRevisionConflictError(
-          current ?? { revision: 0, profiles: [], defaultFleet: [] },
+          current ?? { revision: 0, profiles: [] },
           expectedRevision,
         );
       }
@@ -878,17 +704,9 @@ export class ProfilesStore {
       if (!validated.ok) {
         throw new ProfilesValidationError(validated.error, validated.field);
       }
-      const fleet =
-        defaultFleet === undefined
-          ? current?.defaultFleet ?? [...DEFAULT_FLEET_PROFILE_IDS]
-          : validateDefaultFleet(defaultFleet);
-      if ("ok" in fleet && !fleet.ok) {
-        throw new ProfilesValidationError(fleet.error, fleet.field);
-      }
       const doc: ProfilesDocument = {
         revision: currentRevision + 1,
         profiles: validated.profiles.map(withDerivedQuotaGroup),
-        defaultFleet: "defaultFleet" in fleet ? fleet.defaultFleet : fleet,
       };
       await this.writeAtomic(
         this.filePath,

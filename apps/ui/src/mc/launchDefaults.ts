@@ -1,5 +1,5 @@
 /**
- * The one source of truth for a *fresh* coding process on a worker seat.
+ * The one source of truth for a *fresh* coding process in a terminal tile.
  * Reattach/pop/redock preserve the already-live model —
  * only call this when creating a new CLI process.
  *
@@ -31,7 +31,7 @@ const CODING_DEFAULTS: Record<string, LaunchSpec> = {
   muse: { model: "", opts: { effort: "n/a" } },
 };
 
-/** Resolve model + launch opts for a fresh Builder coding seat. Unknown/literal → empty. */
+/** Resolve model + launch opts for a fresh coding terminal. Unknown/literal → empty. */
 export function harnessLaunchSpec(harness: string): LaunchSpec {
   return CODING_DEFAULTS[harness] ?? { model: "", opts: {} };
 }

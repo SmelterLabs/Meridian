@@ -1,7 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-import { reloadProjectsBridge } from "./bridgeClient";
-import { getTransport } from "../transport";
+import { useRef, useState } from "react";
 import {
   formatDiskBytes,
   notifyTaskDiskChanged,
@@ -11,27 +8,16 @@ import {
 import { describeSweep, useTaskDisk } from "../diagnostics/TaskDiskPanel";
 import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { isProtectedProject, normPath, orderProjects, type Project } from "../mc/projectModel";
-import { supportsWorkerSeats, workersFromProject, type SeatReviewerRole, type WorkerSeatLite } from "../mc/builderFolders";
-import type { McSession } from "../mc/railLabel";
-import { getCachedSeatRoster, subscribeSeatRoster } from "../mc/seatPresentation";
 import { useProjectActions } from "../mc/projectActions";
-import { WorkerEligibility } from "../mc/WorkerEligibility";
-import { WorkerRosterDialog } from "../mc/WorkerRosterDialog";
 
-type SeatOrder = { id: string; standby: boolean; reviewer?: SeatReviewerRole | null }[];
 type Props = {
   projects: Project[];
   activeFolder: string;
-  sessionsByWorkspace: ReadonlyMap<string, McSession[]>;
   loadError?: string | null;
   actionError?: string | null;
   onRefreshProjects: () => unknown;
   onCloseProject: (folder: string) => void;
   onDeleteProject: (folder: string) => void;
-  onSaveEligibility: (folder: string, seats: SeatOrder) => Promise<void>;
-  onOpenWorker: (worker: WorkerSeatLite) => void;
-  onWorkerRemoved: (worker: WorkerSeatLite) => void;
-  onSeatAccountChange: (worker: WorkerSeatLite, accountId: string) => void;
 };
 
 function ProjectPin({ project, onToggle }: { project: Project; onToggle: () => void }) {
@@ -48,20 +34,17 @@ function ProjectPin({ project, onToggle }: { project: Project; onToggle: () => v
 }
 
 export function ProjectsSettings({
-  projects, activeFolder, sessionsByWorkspace, loadError, actionError, onRefreshProjects, onCloseProject,
-  onDeleteProject, onSaveEligibility, onOpenWorker, onWorkerRemoved, onSeatAccountChange,
+  projects, activeFolder, loadError, actionError, onRefreshProjects, onCloseProject, onDeleteProject,
 }: Props) {
   const [selectedFolder, setSelectedFolder] = useState(activeFolder);
   const [addMode, setAddMode] = useState<"menu" | "create" | null>(null);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
-  const [rosterFolder, setRosterFolder] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const { data: taskDisk, reload: reloadTaskDisk, applyDisk: applyTaskDisk } = useTaskDisk();
   const [sweepingDisk, setSweepingDisk] = useState(false);
   const [diskSweepStatus, setDiskSweepStatus] = useState<{ projectKey: string; tone: "ok" | "error"; text: string } | null>(null);
   const dragSource = useRef<string | null>(null);
-  const roster = useSyncExternalStore(subscribeSeatRoster, getCachedSeatRoster, getCachedSeatRoster);
 
   const diskEntryFor = (project: Project): TaskDiskProjectEntry | undefined => {
     if (!taskDisk || !project.key) return undefined;
@@ -104,11 +87,6 @@ export function ProjectsSettings({
   const selected = ordered.find((project) => normPath(project.folder) === normPath(selectedFolder))
     ?? ordered.find((project) => normPath(project.folder) === normPath(activeFolder))
     ?? ordered[0];
-  const isActive = !!selected && normPath(selected.folder) === normPath(activeFolder);
-  const rosterProject = ordered.find((project) => rosterFolder === normPath(project.folder));
-  useEffect(() => {
-    if (!rosterProject && rosterFolder) setRosterFolder(null);
-  }, [rosterProject, rosterFolder]);
 
   function pick(folder: string) {
     actions.setPendingDelete(null);
@@ -162,7 +140,7 @@ export function ProjectsSettings({
         )}
         <div className="settings-project-list" role="group" aria-label="Project list">
           {ordered.map((project) => {
-            const count = workersFromProject(project).length;
+            const disk = diskEntryFor(project);
             return (
               <div key={project.folder} className="settings-project-row"
                 data-selected={project === selected} data-drop={dragOver === project.folder}
@@ -191,13 +169,7 @@ export function ProjectsSettings({
                 <button type="button" className="settings-project-pick" aria-current={project === selected ? "true" : undefined}
                   onClick={() => pick(project.folder)}>
                   <strong>{project.name}</strong>
-                  <small>
-                    {count ? `${count} ${count === 1 ? "worker" : "workers"}` : "No workers yet"}
-                    {(() => {
-                      const disk = diskEntryFor(project);
-                      return disk ? ` · ~${formatDiskBytes(disk.bytes)}` : "";
-                    })()}
-                  </small>
+                  {disk ? <small>~{formatDiskBytes(disk.bytes)}</small> : null}
                 </button>
               </div>
             );
@@ -228,7 +200,7 @@ export function ProjectsSettings({
                 const status = diskSweepStatus?.projectKey === disk.projectKey ? diskSweepStatus : null;
                 return (
                   <div data-testid="settings-project-disk">
-                    <div className="settings-project-worker-head">
+                    <div className="settings-project-disk-head">
                       <span className="settings-note">
                         Task copies: {disk.copyCount} (~{formatDiskBytes(disk.bytes)} apparent)
                       </span>
@@ -254,22 +226,6 @@ export function ProjectsSettings({
                 );
               })()}
             </header>
-            {supportsWorkerSeats(selected) && (
-              <section className="settings-project-workers" aria-label="Workers">
-                <div className="settings-project-worker-head">
-                  <h4>Workers</h4>
-                  <button type="button" className="settings-project-button" onClick={() => setRosterFolder(normPath(selected.folder))}>Add or remove workers</button>
-                </div>
-                <WorkerEligibility
-                  project={selected}
-                  rows={sessionsByWorkspace.get(normPath(selected.folder)) ?? []}
-                  profiles={roster.profiles}
-                  accounts={roster.accounts ?? []}
-                  onSeatEligibilityChange={(seats) => onSaveEligibility(selected.folder, seats)}
-                  {...(isActive ? { onOpenWorker } : {})}
-                />
-              </section>
-            )}
             <footer className="settings-project-footer">
               <div className="settings-project-actions">
                 <button type="button" className="settings-project-button" onClick={() => onCloseProject(selected.folder)}>Close project</button>
@@ -284,21 +240,6 @@ export function ProjectsSettings({
           </>
         ) : <p className="settings-note">No projects yet.</p>}
       </div>
-      {rosterProject && createPortal(
-        <WorkerRosterDialog
-          project={rosterProject}
-          onClose={() => setRosterFolder(null)}
-          accounts={roster.accounts ?? []}
-          services={{
-            call: (command, args) => getTransport().call(command, args),
-            reloadBridge: reloadProjectsBridge,
-            refreshProjects: onRefreshProjects,
-            ...(rosterFolder === normPath(activeFolder) ? { openWorker: onOpenWorker } : {}),
-            workerRemoved: onWorkerRemoved,
-            accountChanged: onSeatAccountChange,
-          }}
-        />, document.body,
-      )}
     </div>
   );
 }

@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSeatDiagnostics } from "../features/seat-diagnostics.js";
+import { createDiagnostics } from "../features/diagnostics.js";
+import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "../project-chat/store.js";
 import { ProjectChat } from "../project-chat.js";
 import { TaskDiskMonitor } from "../task-disk.js";
-import { createWorkerActivityStore } from "../worker-activity.js";
 import { TaskWorktreeSweeper } from "./sweep.js";
 import { runGit, type GitRunner, type ProcessCheckResult, type ProcessInFolder } from "./worktree.js";
 
@@ -48,6 +48,175 @@ afterEach(() => {
 });
 
 describe("task worktree cleanup, process-in-use guard, and reconciliation sweep", () => {
+  it("cleans generated files on landing and retries old merged copies without closing their chat", async () => {
+    writeFileSync(join(projectRoot, ".git", "info", "exclude"), ".impeccable/\noutput/\n");
+    const project = { key: "demo", folder: projectRoot };
+    const deps = { taskHome, findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }) };
+    const chat = new ProjectChat(dataDir, deps);
+    const pr = { number: 7, url: "https://example.test/pull/7", state: "merged" as const };
+    const cache = JSON.stringify({ version: 1, sessions: { scan: {
+      updatedAt: 100, files: { "page.tsx": { editCount: 1, findings: [], cleanAcked: true,
+        stopBaseline: { version: 1, engine: "0.1.33", counts: {} } } }, footerShown: true,
+    } } });
+    const addCaches = (folder: string) => {
+      for (const dir of [".impeccable", "apps/ui/.impeccable", "output/test/.impeccable"]) {
+        mkdirSync(join(folder, dir), { recursive: true });
+        writeFileSync(join(folder, dir, "hook.cache.json"), cache);
+      }
+    };
+    try {
+      const immediate = await chat.createSession(project, { title: "Immediate" });
+      addCaches(immediate.folder!);
+      const landed = await chat.landExternallyMergedTask("demo", immediate.id, pr);
+      expect(landed).toEqual({ landed: true, didCleanup: true });
+      expect(existsSync(immediate.folder!)).toBe(false);
+
+      const mixed = await chat.createSession(project, { title: "Mixed" });
+      const folder = mixed.folder!;
+      addCaches(folder);
+      const config = join(folder, ".impeccable", "config.json");
+      const snapshot = join(folder, "output", "review.png");
+      writeFileSync(config, '{"detector":{"ignoreRules":["example"]}}');
+      writeFileSync(snapshot, "deliverable");
+      const held = await chat.landExternallyMergedTask("demo", mixed.id, { ...pr, number: 8 });
+      expect(held.landed).toBe(false);
+      expect(held.cleanupError).toMatch(/Files retained.*Move.*\.impeccable\/config.json.*output\/review.png/);
+      expect(readFileSync(snapshot, "utf8")).toBe("deliverable");
+      expect(readFileSync(join(folder, ".impeccable", "hook.cache.json"), "utf8")).toBe(cache);
+      const key = "demo\u0000" + mixed.id;
+      const transcript = join(dataDir, TRANSCRIPTS_DIR_NAME, transcriptFileName(key));
+      const original = JSON.parse(readFileSync(transcript, "utf8"));
+      expect(original[0].text).toContain("Pull request #8 was merged.");
+      await chat.dispose();
+      // Simulate a previously checked-off row with the old warning and an interrupted automatic close.
+      const file = join(dataDir, "project-chat.json");
+      const rows = JSON.parse(readFileSync(file, "utf8"));
+      Object.assign(rows[key], { cleanupError: "its copy holds ignored files that are not in git", done: true, closing: true });
+      writeFileSync(file, JSON.stringify(rows));
+      const reloaded = new ProjectChat(dataDir, deps);
+      const sweeper = new TaskWorktreeSweeper({ projectChat: reloaded, ...deps, listProjects: async () => [project] });
+      try {
+        const first = await sweeper.sweepNow();
+        expect(first.skipped.find((item) => item.session === mixed.id)?.reason).toContain("output/review.png");
+        expect(JSON.parse(readFileSync(transcript, "utf8"))).toEqual(original);
+        expect(readFileSync(config, "utf8")).toContain("ignoreRules");
+        rmSync(config);
+        rmSync(snapshot);
+        const next = await sweeper.sweepNow();
+        expect(next.cleaned).toContainEqual(expect.objectContaining({ kind: "merged-pr", prNumber: 8 }));
+        expect(existsSync(folder)).toBe(false);
+        expect(git(["branch", "--list", mixed.branch!]).trim()).toBe("");
+        const row = (await reloaded.listSessions("demo")).find((item) => item.id === mixed.id);
+        expect(row).toMatchObject({ landed: true, done: true, pr: { state: "merged" } });
+        expect(row?.cleanupError).toBeUndefined();
+        expect(JSON.parse(readFileSync(transcript, "utf8"))).toEqual([...original, expect.objectContaining({ text: expect.stringContaining("cleaned up") })]);
+        // A leftover with no .git is also inspected file by file.
+        addCaches(folder);
+        writeFileSync(snapshot, "late");
+        await sweeper.sweepNow();
+        expect(readFileSync(snapshot, "utf8")).toBe("late");
+        expect(existsSync(join(folder, ".impeccable", "hook.cache.json"))).toBe(false);
+        expect((await reloaded.listSessions("demo")).find((item) => item.id === mixed.id)?.cleanupError).toContain("output/review.png");
+        // A reused branch name does not belong to the remnants.
+        git(["branch", mixed.branch!, "HEAD"]);
+        rmSync(snapshot);
+        await sweeper.sweepNow();
+        expect(existsSync(folder)).toBe(false);
+        expect(git(["branch", "--list", mixed.branch!]).trim()).toBe(mixed.branch!);
+        expect((await reloaded.listSessions("demo")).find((item) => item.id === mixed.id)?.cleanupError).toBeUndefined();
+      } finally {
+        await sweeper.dispose();
+        await reloaded.dispose();
+      }
+    } finally {
+      await chat.dispose();
+    }
+  }, 60_000);
+
+  it.each(["immediate", "retry"])("deletes the remote branch once even when %s landing leaves files behind", async (mode) => {
+    let deletes = 0;
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (args[0] === "push" && args.includes("--delete")) deletes++;
+      const result = await runGit(args, cwd, timeout);
+      if (args[0] === "worktree" && args[1] === "remove" && result.code === 0) {
+        // Simulate a late file after git released the worktree, before the remnant check.
+        mkdirSync(args[2]!, { recursive: true });
+        writeFileSync(join(args[2]!, "late.txt"), "keep me");
+      }
+      return result;
+    };
+    const project = { key: "demo", folder: projectRoot };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: runner, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    try {
+      const task = await chat.createSession(project, { title: "Late file" });
+      git(["push", "-q", "origin", task.branch!]);
+      const remoteBranch = () => git(["branch", "--list", task.branch!], remoteBare).trim();
+      expect(remoteBranch()).toBe(task.branch);
+      const dirty = join(task.folder!, "unsaved.txt");
+      if (mode === "retry") writeFileSync(dirty, "work");
+      let result = await chat.landExternallyMergedTask("demo", task.id, {
+        number: 31, url: "https://example.test/pull/31", state: "merged",
+      });
+      if (mode === "retry") {
+        expect(result.landed).toBe(false);
+        expect(deletes).toBe(0);
+        expect(remoteBranch()).toBe(task.branch);
+        rmSync(dirty);
+        result = await chat.retryMergedTaskCleanup("demo", task.id);
+      }
+      expect(result.landed).toBe(true);
+      expect(result.cleanupError).toContain("late.txt");
+      expect(readFileSync(join(task.folder!, "late.txt"), "utf8")).toBe("keep me");
+      expect(git(["branch", "--list", task.branch!]).trim()).toBe("");
+      expect(remoteBranch()).toBe("");
+      expect(deletes).toBe(1);
+      await chat.retryMergedTaskCleanup("demo", task.id);
+      expect(deletes).toBe(1);
+      const row = (await chat.listSessions("demo")).find((item) => item.id === task.id);
+      expect(row?.cleanupError).toContain("late.txt");
+      expect(row?.messageCount).toBeGreaterThan(0);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("keeps a real git cleanup failure visible until a successful retry", async () => {
+    let fail = "worktree";
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (fail === "worktree" && args[0] === "worktree" && args[1] === "remove") {
+        return { code: 1, stdout: "", stderr: "git refused this worktree" };
+      }
+      if (fail === "branch" && args[0] === "branch" && args[1] === "-D") {
+        return { code: 1, stdout: "", stderr: "git refused branch removal" };
+      }
+      return runGit(args, cwd, timeout);
+    };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: runner, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    try {
+      const task = await chat.createSession({ key: "demo", folder: projectRoot }, { title: "Git refusal" });
+      const result = await chat.landExternallyMergedTask("demo", task.id, {
+        number: 22, url: "https://example.test/pull/22", state: "merged",
+      });
+      expect(result).toMatchObject({ landed: false, cleanupError: "git refused this worktree" });
+      expect(existsSync(task.folder!)).toBe(true);
+      fail = "branch";
+      const partial = await chat.retryMergedTaskCleanup("demo", task.id);
+      expect(partial.landed).toBe(false);
+      expect(partial.cleanupError).toContain("Git could not confirm");
+      expect(existsSync(task.folder!)).toBe(false);
+      expect((await chat.listSessions("demo")).find((row) => row.id === task.id)?.cleanupError).toBe(partial.cleanupError);
+      fail = "";
+      expect(await chat.retryMergedTaskCleanup("demo", task.id)).toEqual({ landed: true, didCleanup: true });
+      expect(existsSync(task.folder!)).toBe(false);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
   it("refuses closing or landing a copy when a process is running or unknown, and surfaces cleanupError only for landing/sweep", async () => {
     const runningProcs = new Map<string, ProcessCheckResult>();
     const chat = new ProjectChat(dataDir, {
@@ -285,7 +454,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         expect(existsSync(orphanDirty)).toBe(true);
         expect(existsSync(orphanUnpushed)).toBe(true);
         expect(report.skipped).toHaveLength(6);
-        expect(report.skipped.find((s) => s.folder === orphanWithFile)?.reason).toMatch(/non-disposable/);
+        expect(report.skipped.find((s) => s.folder === orphanWithFile)?.reason).toMatch(/Files retained.*keep-me\.txt/);
         expect(report.skipped.find((s) => s.folder === orphanBusy)?.reason).toMatch(/vite\.exe \(PID 9001\)/);
         expect(report.skipped.find((s) => s.folder === orphanNonTaskBranch)?.reason).toMatch(/not a task\/ branch/);
         expect(report.skipped.find((s) => s.folder === standaloneRepo)?.reason).toMatch(/not a registered worktree of this project/);
@@ -470,7 +639,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     }
   });
 
-  it("exposes POST /diagnostics/sweep-tasks via seatDiagnostics and rejects non-POST methods", async () => {
+  it("exposes POST /diagnostics/sweep-tasks via diagnostics and rejects non-POST methods", async () => {
     const headers: Record<string, string> = {};
     let statusCode = 0;
     let body = "";
@@ -490,7 +659,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       cleaned: [],
       skipped: [],
     };
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: {} as never,
         config: { appDataDir: dataDir, maxBodyBytes: 4096 } as never,
@@ -498,11 +667,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       undefined,
       async () => fakeReport,
     );
@@ -572,7 +738,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       };
     };
 
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: { taskDiskMonitor: monitor } as never,
         config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
@@ -580,11 +746,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       async () => ({
         sweptTasks: 1,
         prunedDirs: 2,
@@ -678,7 +841,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
       end(chunk?: string) { if (chunk) body += chunk; fakeResObj.writableEnded = true; },
     };
 
-    const feature = createSeatDiagnostics(
+    const feature = createDiagnostics(
       {
         options: { taskDiskMonitor: monitor } as never,
         config: { appDataDir: dataDir, taskHome, maxBodyBytes: 4096 } as never,
@@ -686,11 +849,8 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         termhostOrigin: "http://127.0.0.1:8750",
         log: () => {},
         requireAuth: () => true,
-        originInput: () => ({} as never),
         isClosing: () => false,
       },
-      async () => ({ ok: true, stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false } as never),
-      createWorkerActivityStore(dataDir),
       async () => ({
         sweptTasks: 1,
         prunedDirs: 1,

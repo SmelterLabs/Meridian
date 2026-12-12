@@ -9,6 +9,7 @@ import type {
 } from "../../../../shared/contracts/project-chat.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
+import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
 import { fields, limitedString } from "./acp.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 
@@ -40,7 +41,7 @@ export interface PersistedSessionMeta {
   folder?: string;
   branch?: string;
   base?: string;
-  /** What seat preparation put in the task's worktree: copied files with the hash they had then
+  /** What task preparation put in the task's worktree: copied files with the hash they had then
    *  (`seeded`), and linked shared folders (`linked`). */
   seeded?: SeededFile[];
   linked?: string[];
@@ -62,8 +63,11 @@ export interface PersistedSessionMeta {
   doneAt?: string;
   /** Lightweight draft task saved in the sidebar with no worktree, branch, or CLI child yet. */
   draft?: boolean;
-  /** Saved prompt for a draft task, dispatched automatically when started. */
+  /** Saved prompt for a draft task, sent automatically when started. */
   draftPrompt?: string;
+  draftWait?: DraftWait;
+  /** A supplied, recovered or manually edited title is never a recovery candidate. */
+  titleProtected?: boolean;
   /** Set on disk before a close deletes anything, and only after every check and agreement the close needs.
    *  After a restart, a marked row whose folder git no longer holds as a worktree is finished (branch deleted,
    *  row dropped); one git still holds is an ordinary task again. */
@@ -71,7 +75,7 @@ export interface PersistedSessionMeta {
   /** Set on disk before git makes the task's worktree, cleared when the task is ready. A marked row that
    *  no create still owns is an unfinished create: it is undone and the row dropped. */
   creating?: boolean;
-  /** True once the task's title has been auto-generated from the first prompt or edited manually. */
+  /** True once the title is settled by creation, draft start, manual rename or the first reply. */
   autoTitled?: boolean;
   /** Model id (`<provider>:<modelId>`) that authored the task's latest committed changes. */
   lastCommitModel?: string;
@@ -113,7 +117,13 @@ export function appendRestartNoticeIfMissing(messages: ProjectChatMessage[]): vo
  *  `dispose()` ran) to `interrupted` and appends the restart notice if not already at the end. */
 export function recoverOrphanedRunningTools(messages: PersistedMessage[]): boolean {
   let recovered = false;
+  let reviewerInterrupted = false;
   for (const message of messages) {
+    if (message.role === "notice" && message.status === "reviewer-pending") {
+      message.status = "reviewer-error";
+      message.text = "The Bridge restarted before the reviewer finished answering.";
+      reviewerInterrupted = true;
+    }
     if (message.role === "tool" && (message.status === "running" || message.status === "pending")) {
       message.status = "interrupted";
       recovered = true;
@@ -125,7 +135,7 @@ export function recoverOrphanedRunningTools(messages: PersistedMessage[]): boole
       messages.splice(0, messages.length - MAX_PERSISTED_MESSAGES);
     }
   }
-  return recovered;
+  return recovered || reviewerInterrupted;
 }
 
 /** Deterministic, filesystem-safe, collision-free filename for a session's transcript JSON file. */
@@ -149,6 +159,7 @@ export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
     const msg: PersistedMessage = { id: obj.id, role: obj.role, text: obj.text.slice(0, MAX_MESSAGE) };
     if (typeof obj.title === "string") msg.title = obj.title.slice(0, 1024);
     if (typeof obj.status === "string") msg.status = obj.status.slice(0, 64);
+    if (msg.role === "user" && limitedString(obj.reviewId, 128)) msg.reviewId = obj.reviewId;
     if (limitedString(obj.model, 512)) msg.model = obj.model;
     if (msg.role === "user" && Array.isArray(obj.images)) {
       const images: ProjectChatAttachment[] = [];
@@ -406,7 +417,11 @@ export class ProjectChatStore {
               }
               if (obj.landed === true) row.landed = true;
               if (typeof obj.done === "boolean") row.done = obj.done;
-              if (obj.draft === true) row.draft = true;
+              if (obj.draft === true) {
+                row.draft = true;
+                if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
+              }
+              if (obj.titleProtected === true) row.titleProtected = true;
               if (typeof obj.draftPrompt === "string") row.draftPrompt = obj.draftPrompt.slice(0, 32_768);
               if (obj.closing === true) row.closing = true;
               if (obj.creating === true) row.creating = true;
@@ -464,12 +479,10 @@ export class ProjectChatStore {
     return map;
   }
 
-  /** Lazily reads and caches a session's transcript messages. Missing or corrupt files fall back to `[]`. */
-  getMessages(key: string): PersistedMessage[] {
-    this.load();
+  /** Read migration evidence without populating the live cache or rewriting a transcript. */
+  readHistory(key: string): PersistedMessage[] {
     const cached = this.transcriptCache.get(key);
     if (cached) return cached.map(cloneMessage);
-
     let loaded: PersistedMessage[] = [];
     const filePath = this.transcriptPath(key);
     try {
@@ -483,6 +496,16 @@ export class ProjectChatStore {
     } catch {
       loaded = [];
     }
+    return loaded;
+  }
+
+  /** Lazily reads and caches a session's transcript messages. Missing or corrupt files fall back to `[]`. */
+  getMessages(key: string): PersistedMessage[] {
+    this.load();
+    const cached = this.transcriptCache.get(key);
+    if (cached) return cached.map(cloneMessage);
+
+    const loaded = this.readHistory(key);
     const recovered = recoverOrphanedRunningTools(loaded);
     this.trackImageOrders(loaded);
     this.transcriptCache.set(key, loaded);
@@ -537,6 +560,7 @@ export class ProjectChatStore {
   saveIndex(): boolean {
     if (!this.index) return true;
     const maxIndex = this.opts.maxIndexBytes ?? MAX_INDEX_BYTES;
+    refreshDraftWaits(this.index);
     const rows = Object.fromEntries(this.index);
     const json = JSON.stringify(rows);
     if (Buffer.byteLength(json) > maxIndex) return false;
@@ -559,6 +583,7 @@ export class ProjectChatStore {
   deleteSession(key: string): boolean {
     const index = this.load();
     const previous = index.get(key);
+    refreshDraftWaits(index);
     index.delete(key);
     if (!this.trySaveIndex()) {
       if (previous) index.set(key, previous);

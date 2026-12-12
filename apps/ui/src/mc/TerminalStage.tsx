@@ -2,7 +2,6 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { DockviewReact } from "dockview-react";
 import { getTransport } from "../transport";
 import { readFastMode } from "./fastMode";
-import { normPath, type Project } from "./projectModel";
 import type {
   DockviewApi,
   DockviewReadyEvent,
@@ -24,8 +23,8 @@ import { mcSessionFromPanel, terminalTabTitle, type McSession } from "./railLabe
 import { tileColumns } from "./tileColumns";
 import { findPanelBySessionId } from "./panelLookup";
 import { accountLabel, type AccountOption } from "./accountChoice";
-import { getCachedSeatRoster, requestSeatOpen } from "./seatPresentation";
-import { resolveHomeBaseSeatResume, resolveRestartResume, restartSpecWithProjects } from "./restartTile";
+import { getCachedLaunchRoster } from "./launchRoster";
+import { resolveHomeBaseSeatResume, resolveRestartResume, restartSpecForSession } from "./restartTile";
 import { refreshStageTiles } from "./refreshSeam";
 import { MIN_TILE_LAYOUT_WIDTH, type LayoutSize } from "./reflowGuard";
 import {
@@ -34,11 +33,6 @@ import {
   onTerminalRegistered,
   TERMINAL_OUTPUT_QUIET_MS,
 } from "./terminalRegistry";
-import {
-  clearWorkerActivity,
-  dispatchWorkerActivity,
-} from "./workerActivity";
-import { startWorkerActivityPoll } from "./workerActivityPoll";
 import type { RegisteredSeatIdentity, TerminalKind, RegisteredStartResult } from "./registeredSeat";
 import "dockview-react/dist/styles/dockview.css";
 import "./missionControl.css";
@@ -58,7 +52,7 @@ const BlankWatermark = () => null;
 
 /** Shown when the stage has no tiles. */
 export const STAGE_EMPTY_GUIDANCE =
-  "No tiles yet — use + Add worker, or open a worker from the rail.";
+  "No terminals open. Use + New terminal on the left to open one.";
 
 /**
  * The local line a restart writes into the tile when it comes back under a
@@ -178,25 +172,6 @@ export function shouldSuppressOverlayMutation(suppressing: boolean): boolean {
   return suppressing;
 }
 
-/**
- * Worker tiles in the project's Worker eligibility order (row 1 leftmost);
- * tiles whose folder is not a seat follow, in the order they were opened.
- */
-export function orderTilesBySeat<P extends { params?: unknown }>(
-  tiles: readonly P[],
-  seatOrder: readonly string[],
-): P[] {
-  const rank = new Map(seatOrder.map((folder, index) => [normPath(folder), index]));
-  return tiles
-    .map((tile, index) => {
-      const folder = (tile.params as { folder?: string } | undefined)?.folder;
-      const seatRank = folder ? rank.get(normPath(folder)) : undefined;
-      return { tile, key: seatRank === undefined ? seatOrder.length + index : seatRank, index };
-    })
-    .sort((a, b) => a.key - b.key || a.index - b.index)
-    .map((entry) => entry.tile);
-}
-
 export function TerminalStage(props: {
   /** False when this workspace (or the whole MC surface) is dormant/offscreen. */
   active?: boolean;
@@ -206,13 +181,9 @@ export function TerminalStage(props: {
   /** Shown on the rail. Restart uses this when a close is refused. */
   onStageError?: (message: string) => void;
   bootstrap?: (h: TerminalStageHandle, ctx: { isCurrent: () => boolean }) => void;
-  /** Seat folders (normalized) in the project's Worker eligibility order: tidy lays worker tiles out left to right in this order. */
-  seatOrder?: readonly string[];
   checkOtherWorkspaceCollision?: (sessionId: string) => boolean;
 }): React.JSX.Element {
-  const { active = true, stageRef, onSessionsChange, onActiveChange, onStageError, bootstrap, seatOrder, checkOtherWorkspaceCollision } = props;
-  const seatOrderRef = useRef<readonly string[]>(seatOrder ?? []);
-  seatOrderRef.current = seatOrder ?? [];
+  const { active = true, stageRef, onSessionsChange, onActiveChange, onStageError, bootstrap, checkOtherWorkspaceCollision } = props;
   const checkOtherWorkspaceCollisionRef = useRef(checkOtherWorkspaceCollision);
   checkOtherWorkspaceCollisionRef.current = checkOtherWorkspaceCollision;
   const apiRef = useRef<DockviewApi | null>(null);
@@ -315,7 +286,6 @@ export function TerminalStage(props: {
       positions.current.set(winnerSessionId, pos);
     }
     if (provSessionId !== winnerSessionId) {
-      clearWorkerActivity(provSessionId);
       outputActiveSessionIds.current.delete(provSessionId);
     }
 
@@ -458,13 +428,7 @@ export function TerminalStage(props: {
         onRespawn,
         onAutoClose,
         onStatusChange: (s) => {
-          const livePanel = apiRef.current?.getPanel(id);
-          const currentSid = (livePanel?.params as TermParams)?.sessionId ?? sessionId;
-          if (s === "dead") {
-            deadIds.current.add(id);
-            // Death is not a finished slice. Drop the working flag only.
-            dispatchWorkerActivity(currentSid, { type: "process-dead" });
-          }
+          if (s === "dead") deadIds.current.add(id);
           syncSessions();
         },
         onAdoptSession: (result: RegisteredStartResult) => {
@@ -538,7 +502,7 @@ export function TerminalStage(props: {
     if (!api || disposingRef.current) return;
     const container = readStageSize();
     if (!container || api.panels.length === 0) return;
-    const tidyTiles = orderTilesBySeat(api.panels, seatOrderRef.current);
+    const tidyTiles = api.panels;
     if (tidyTiles.length === 0) return;
     cancelTidy();
     const rects = tileColumns(tidyTiles.length, container, 0);
@@ -575,15 +539,7 @@ export function TerminalStage(props: {
 
     void (async () => {
       try {
-        // Restart resolves the seat exactly as Open does: its project's profile
-        // policy (UI-10), and for a registered worker seat the Bridge's
-        // POST /seats/open resolution (UI-9).
-        const spec = await restartSpecWithProjects(
-          api.panels,
-          sessionId,
-          () => transport.call<Project[]>("projects_list"),
-          (seat) => requestSeatOpen((name, args) => transport.call(name, args), seat),
-        );
+        const spec = restartSpecForSession(api.panels, sessionId);
         if (!spec) {
           resolveRun();
           return;
@@ -606,7 +562,7 @@ export function TerminalStage(props: {
         const announce = restartAnnounceLine(
           previousAccountId,
           nextAccountId,
-          getCachedSeatRoster().accounts,
+          getCachedLaunchRoster().accounts,
         );
 
         try {
@@ -651,8 +607,6 @@ export function TerminalStage(props: {
           initialRect,
           registeredSeat: spec.registeredSeat,
           terminalKind: spec.terminalKind,
-          // The Bridge's fast lane, unless the restart swaps the harness.
-          ...(spec.fast !== undefined && !override?.harness ? { fast: spec.fast } : {}),
           ...(override?.title ? { title: override.title } : {}),
         });
         resolveRun();
@@ -704,19 +658,6 @@ export function TerminalStage(props: {
       disposeStage();
     };
   }, []);
-
-  // The Worker eligibility list is the tile order: a reorder saved from the
-  // rail re-tidies the stage so the tiles follow it.
-  const seatOrderKey = (seatOrder ?? []).join("|");
-  const seatOrderMounted = useRef(false);
-  useEffect(() => {
-    if (!seatOrderMounted.current) {
-      seatOrderMounted.current = true;
-      return;
-    }
-    tidy();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seatOrderKey]);
 
   useEffect(() => {
     const onRestart = (e: Event) => {
@@ -801,12 +742,10 @@ export function TerminalStage(props: {
     });
     readyDisposablesRef.current.push(d1, d2, d3);
 
-    // Live terminal output → working pulse. TerminalTile already calls
-    // recordOutputBytes on PTY data; we mark that session working immediately,
-    // keep it working while output continues, and return to live after
-    // TERMINAL_OUTPUT_QUIET_MS of silence. Silence is not completion: the
-    // worker frame goes idle, or back to a ready / needs-input state that
-    // was reported explicitly. It never invents ready.
+    // Live terminal output → the project's working dot. TerminalTile already
+    // calls recordOutputBytes on PTY data; we mark that session working
+    // immediately, keep it working while output continues, and return to live
+    // after TERMINAL_OUTPUT_QUIET_MS of silence.
     const outputQuietTimers = new Map<string, number>();
     const clearOutputQuietTimer = (sessionId: string) => {
       const t = outputQuietTimers.get(sessionId);
@@ -821,7 +760,6 @@ export function TerminalStage(props: {
       if (!targetPanel) return;
       const wasActive = outputActiveSessionIds.current.has(sessionId);
       outputActiveSessionIds.current.add(sessionId);
-      dispatchWorkerActivity(sessionId, { type: "output" });
       clearOutputQuietTimer(sessionId);
       outputQuietTimers.set(
         sessionId,
@@ -831,12 +769,10 @@ export function TerminalStage(props: {
           if (disposingRef.current) return;
           if (!findPanelBySessionId(apiRef.current?.panels ?? [], sessionId)) {
             outputActiveSessionIds.current.delete(sessionId);
-            dispatchWorkerActivity(sessionId, { type: "silence" });
             return;
           }
           if (!outputActiveSessionIds.current.has(sessionId)) return;
           outputActiveSessionIds.current.delete(sessionId);
-          dispatchWorkerActivity(sessionId, { type: "silence" });
           syncSessions();
         }, TERMINAL_OUTPUT_QUIET_MS),
       );
@@ -847,9 +783,6 @@ export function TerminalStage(props: {
         unsubOutput();
         outputQuietTimers.forEach((t) => window.clearTimeout(t));
         outputQuietTimers.clear();
-        for (const sessionId of outputActiveSessionIds.current) {
-          dispatchWorkerActivity(sessionId, { type: "silence" });
-        }
         outputActiveSessionIds.current.clear();
       },
     });
@@ -1043,7 +976,6 @@ export function TerminalStage(props: {
         // Drop output-active state so a late quiet timer cannot resurrect.
         clearOutputQuietTimer(sessionId);
         outputActiveSessionIds.current.delete(sessionId);
-        clearWorkerActivity(sessionId);
       }
       subs.get(id)?.dispose(); subs.delete(id);
       subs.get(`params:${id}`)?.dispose(); subs.delete(`params:${id}`);
@@ -1071,10 +1003,6 @@ export function TerminalStage(props: {
       }
     });
     readyDisposablesRef.current.push({ dispose: unsub });
-
-    if (typeof window !== "undefined" && typeof window.setInterval === "function") {
-      readyDisposablesRef.current.push({ dispose: startWorkerActivityPoll() });
-    }
 
     syncSessions();
 

@@ -3,6 +3,8 @@ import { join, resolve } from "node:path";
 import type { ProjectChat } from "../project-chat.js";
 import {
   checkSessionClose,
+  cleanupBlocker,
+  cleanupCommitBlocker,
   clearRemnants,
   forgetTask,
   formatProcessesInFolder,
@@ -11,11 +13,11 @@ import {
   matchProcessesInFolder,
   pullRequestState,
   removeSessionWorktree,
+  retainedFiles,
   runGh,
   runGit,
   snapshotRunningProcesses,
   taskFolderUnreachable,
-  taskOnlyCommits,
   type GitRunner,
   type ProcessCheckResult,
   type ProcessFinder,
@@ -219,9 +221,9 @@ export class TaskWorktreeSweeper {
       projectsScanned++;
 
       const snapshot = this.deps.projectChat.getSweepSnapshot(project.key);
-      // Clear stale cleanupError on any row whose copy is already gone (e.g. deleted by hand) while reachable.
+      // Clear stale cleanupError on a landed row whose copy is already gone (e.g. deleted by hand) while reachable.
       for (const row of snapshot.rows) {
-        if (row.cleanupError && !existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
+        if (row.landed && row.cleanupError && !existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
           this.deps.projectChat.setTaskCleanupError(project.key, row.session, null);
           delete row.cleanupError;
         }
@@ -290,12 +292,16 @@ export class TaskWorktreeSweeper {
             }
 
             let cleared = false;
+            let reason = "Could not remove the task folder.";
             for (let attempt = 1; attempt <= SWEEP_REMOVE_ATTEMPTS; attempt++) {
               try {
-                cleared = await clearRemnants(full, true);
+                const retained: string[] = [];
+                cleared = await clearRemnants(full, true, retained);
+                if (!cleared) reason = retainedFiles(retained);
                 // Returned cleanly (true = removed, false = non-disposable files remain); only retry on thrown locks.
                 break;
-              } catch {
+              } catch (error) {
+                reason = String(error);
                 cleared = false;
               }
               if (attempt < SWEEP_REMOVE_ATTEMPTS && retryDelayMs > 0) {
@@ -305,7 +311,8 @@ export class TaskWorktreeSweeper {
 
             if (cleared && !existsSync(full)) {
               if (row?.landed) {
-                await forgetTask({ root: project.folder, folder: full, branch: row.branch }, git, keepSiblingsForSweep).catch(() => {});
+                // A landed row already gave up its branch. A newly created branch of the same name
+                // is unrelated to the loose files we just cleared.
                 this.deps.projectChat.setTaskCleanupError(project.key, row.session, null);
               }
               cleaned.push({
@@ -315,7 +322,6 @@ export class TaskWorktreeSweeper {
                 ...(row ? { branch: row.branch } : {}),
               });
             } else {
-              const reason = "folder contains non-disposable files or locked entries";
               skipped.push({
                 project: project.key,
                 folder: full,
@@ -410,8 +416,8 @@ export class TaskWorktreeSweeper {
               continue;
             }
 
-            if (closeCheck.dirty.length > 0) {
-              const reason = `uncommitted changes (${closeCheck.dirty.slice(0, 5).join(", ")})`;
+            const reason = cleanupBlocker(closeCheck);
+            if (reason) {
               skipped.push({
                 project: project.key,
                 folder: full,
@@ -422,47 +428,18 @@ export class TaskWorktreeSweeper {
               continue;
             }
 
-            if (closeCheck.extraIgnored.length > 0) {
-              const reason = `ignored files not in git (${closeCheck.extraIgnored.slice(0, 5).map((e) => e.path).join(", ")})`;
-              skipped.push({
-                project: project.key,
-                folder: full,
-                reason,
-                ...(row ? { session: row.session, branch } : { branch }),
-              });
-              if (row) this.deps.projectChat.setTaskCleanupError(project.key, row.session, reason);
+            const commitBlock = await cleanupCommitBlocker({ root: project.folder, folder: full, branch }, row?.pr?.headSha, git);
+            if (commitBlock) {
+              if (row) this.deps.projectChat.setTaskCleanupError(project.key, row.session, commitBlock);
+              skipped.push({ project: project.key, folder: full, reason: commitBlock, branch });
               continue;
-            }
-
-            if (!row?.landed) {
-              try {
-                const only = await taskOnlyCommits({ root: project.folder, folder: full, branch }, git);
-                if (only.count > 0) {
-                  const reason = `${only.count} unpushed commit${only.count === 1 ? "" : "s"}`;
-                  skipped.push({
-                    project: project.key,
-                    folder: full,
-                    reason,
-                    branch,
-                  });
-                  continue;
-                }
-              } catch {
-                skipped.push({
-                  project: project.key,
-                  folder: full,
-                  reason: "could not verify unpushed commits",
-                  branch,
-                });
-                continue;
-              }
             }
 
             let removed = false;
             let lastReason = "could not remove worktree";
             for (let attempt = 1; attempt <= SWEEP_REMOVE_ATTEMPTS; attempt++) {
               const res = await removeSessionWorktree(project.folder, full, row?.linked ?? [], git, {
-                removeCacheDirs: true,
+                removeCacheDirs: true, seeded: row?.seeded ?? [],
               });
               if (res.removed) {
                 removed = true;
@@ -473,8 +450,11 @@ export class TaskWorktreeSweeper {
               if (retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
             }
 
+            if (removed && !await forgetTask({ root: project.folder, folder: full, branch }, git, keepSiblingsForSweep)) {
+              removed = false;
+              lastReason = "Git could not confirm removal of the task branch and worktree record.";
+            }
             if (removed) {
-              await forgetTask({ root: project.folder, folder: full, branch }, git, keepSiblingsForSweep).catch(() => {});
               if (row) this.deps.projectChat.setTaskCleanupError(project.key, row.session, null);
               cleaned.push({
                 project: project.key,
@@ -515,7 +495,7 @@ export class TaskWorktreeSweeper {
               branch: row.branch,
               prNumber: row.pr.number,
             });
-          } else if (!result.landed) {
+          } else if (!result.landed || result.cleanupError) {
             skipped.push({
               project: project.key,
               folder: row.folder,
@@ -588,7 +568,7 @@ export class TaskWorktreeSweeper {
             branch: candidate.branch,
             prNumber: candidate.pr.number,
           });
-        } else if (!result.landed) {
+        } else if (!result.landed || result.cleanupError) {
           skipped.push({
             project: candidate.projectKey,
             folder: candidate.folder,

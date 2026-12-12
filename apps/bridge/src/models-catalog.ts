@@ -2,14 +2,14 @@
  * Slice A — Bridge provider model catalog.
  *
  * Discovers the live model lineups for the three providers the OpenCode
- * harness can dispatch to — OpenCode Zen (`opencode/*`), OpenRouter
+ * harness can use — OpenCode Zen (`opencode/*`), OpenRouter
  * (`openrouter/*`), and Nous Portal (`nous/*`) — and serves them to the
  * grouped picker (Slice B1) via `GET /models/catalog`.
  *
  * Sources:
- * - OpenCode Zen: the dispatchable ids the runtime's `POST /opencode/models`
+ * - OpenCode Zen: the available ids the runtime's `POST /opencode/models`
  *   reports (it runs `opencode models`; that output IS the live Zen rotation)
- *   joined with the models.dev cache (`<seat-home>/cache/opencode/models.json`)
+ *   joined with the models.dev cache (`<private home>/cache/opencode/models.json`)
  *   for labels/context windows. Cache-only free ids are NOT listed.
  * - OpenRouter: public `GET https://openrouter.ai/api/v1/models` (no key).
  * - Nous Portal: `GET https://inference-api.nousresearch.com/v1/models`
@@ -30,7 +30,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { opencodeSeatHome } from "./child-env.js";
+import { opencodeHome } from "./child-env.js";
 
 export interface CatalogPricing {
   readonly prompt: number;
@@ -111,7 +111,7 @@ export function isFreeModel(
 }
 
 /**
- * Quota group derivation from the dispatchable id prefix and the free rule
+ * Quota group derivation from the available id prefix and the free rule
  * (`$0/$0` pricing, or suffix `:free` / `-free` without pricing). Paid models
  * and unknown prefixes have no shared group.
  */
@@ -151,7 +151,7 @@ function parsePricing(raw: unknown): CatalogPricing | undefined {
 
 /**
  * Strip one OpenRouter/Nous-shaped entry to the picker fields, prefixing the
- * provider-returned id with the dispatchable provider prefix. Ids are kept
+ * provider-returned id with the available provider prefix. Ids are kept
  * byte-for-byte (including Nous `~`-prefixed rolling aliases) — never
  * normalised, lowercased, or trimmed. Returns null for unusable entries.
  */
@@ -274,13 +274,13 @@ async function defaultFetchJson(
   return (await response.json()) as unknown;
 }
 
-function defaultSeatHome(projectDir: string | undefined): string {
-  return opencodeSeatHome(projectDir ?? "models-catalog");
+function defaultOpencodeHome(projectDir: string | undefined): string {
+  return opencodeHome(projectDir ?? "models-catalog");
 }
 
 /**
  * The runtime owns the `opencode` binary and its resolution; the Bridge asks
- * it for the dispatchable ids instead of spawning a second copy.
+ * it for the available ids instead of spawning a second copy.
  */
 async function defaultListOpencodeModels(
   runtime: { readonly origin: string; readonly token: string } | undefined,
@@ -330,7 +330,7 @@ async function defaultReadOpencodeModelMeta(
   let parsed: unknown;
   try {
     const raw = await readFile(
-      join(defaultSeatHome(projectDir), "cache", "opencode", "models.json"),
+      join(defaultOpencodeHome(projectDir), "cache", "opencode", "models.json"),
       "utf8",
     );
     parsed = JSON.parse(raw) as unknown;
@@ -367,7 +367,7 @@ async function defaultReadOpencodeModelMeta(
 
 /**
  * Read the `nous` entry from OpenCode's global auth.json — the same file
- * seats are copied from. Absent file, absent entry, or empty key all mean
+ * task configurations are copied from. Absent file, absent entry, or empty key all mean
  * "no Nous key" (the provider is `unavailable`), never an error, and the key
  * is returned only to the in-memory Authorization header.
  */
@@ -415,7 +415,7 @@ export interface ModelsCatalogDeps {
 }
 
 export interface ModelsCatalogOptions extends ModelsCatalogDeps {
-  /** Project dir used to locate the OpenCode seat home whose models.dev cache supplies labels. */
+  /** Project dir used to locate the OpenCode private home whose models.dev cache supplies labels. */
   readonly projectDir?: string;
   /** The runtime that lists OpenCode models (`POST /opencode/models`), with the token it requires. */
   readonly runtime?: { readonly origin: string; readonly token: string };
@@ -548,7 +548,7 @@ export class ModelsCatalog {
       return staleOrUnavailable(cached, "opencode");
     }
     // Best-effort enrichment: a missing cache still yields a live provider
-    // with labels derived from the dispatchable ids.
+    // with labels derived from the available ids.
     let meta: ReadonlyMap<string, OpencodeModelMeta>;
     try {
       meta = await this.readOpencodeModelMeta();

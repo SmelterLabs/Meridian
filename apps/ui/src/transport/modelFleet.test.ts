@@ -30,7 +30,7 @@ function snapshot(): ModelFleetSnapshot {
     harnesses,
     defaults,
     lastChanges: [{
-      harness: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", reason: "superseded", profiles: 1, workers: 9, at: "2026-11-18T15:04:00.000Z",
+      harness: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", reason: "superseded", profiles: 1, at: "2026-11-18T15:04:00.000Z",
     }],
   };
 }
@@ -134,7 +134,7 @@ describe("model fleet transport", () => {
       harnesses: { ...data.harnesses, codex: { ...data.harnesses.codex, models: [{ id: "m", label: "M", efforts: ["high", "high"] }] } },
     })).toThrow("invalid response");
     expect(() => parseModelFleetSnapshot({ ...data, lastChanges: Array.from({ length: 51 }, () => data.lastChanges[0]) })).toThrow("invalid response");
-    for (const patch of [{ profiles: -1 }, { profiles: 1.5 }, { workers: NaN }, { reason: "other" }, { harness: "nope" }, { at: 1 }]) {
+    for (const patch of [{ profiles: -1 }, { profiles: 1.5 }, { profiles: NaN }, { reason: "other" }, { harness: "nope" }, { at: 1 }]) {
       expect(() => parseModelFleetSnapshot({ ...data, lastChanges: [{ ...data.lastChanges[0], ...patch }] })).toThrow("invalid response");
     }
   });

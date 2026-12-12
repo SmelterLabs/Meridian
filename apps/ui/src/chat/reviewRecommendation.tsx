@@ -1,7 +1,9 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import {
+  normalizeReviewerRecommendation,
   recommendNextAction,
+  type RecommendationReviewState,
   type ReviewNextAction,
   type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
@@ -14,7 +16,22 @@ export interface ShownRecommendation extends ReviewRecommendation {
   readonly text: string;
 }
 
+/** Derived only from the latest full snapshot. Never copied from a list poll or a prior round. */
+export interface ReviewEvidence {
+  issue?: string;
+  decision?: RecommendationReviewState["decision"];
+  coder?: string;
+  priorOnly?: boolean;
+  unanswered?: boolean;
+  reviewer?: string;
+  needsVerification?: boolean;
+}
+
 export interface TaskRecommendationInput {
+  readonly evidence?: ReviewEvidence | undefined;
+  readonly sendAvailable?: boolean;
+  readonly workUnknown?: boolean;
+  readonly queued?: boolean;
   readonly commits: number;
   readonly taskRunning?: boolean | undefined;
   readonly merging?: boolean | undefined;
@@ -46,6 +63,10 @@ export function recommendedButtonLabel(
     if (action === "resolve_conflicts") return "Resolve conflicts in chat";
   }
   switch (action) {
+    case "decide":
+      return "Decide in chat";
+    case "check_work":
+      return "Check task changes";
     case "run_review":
       return "Run Review";
     case "re_review": {
@@ -59,6 +80,7 @@ export function recommendedButtonLabel(
     case "send_findings":
       return "Send findings to task";
     case "ship_merge":
+      if (input.queued) return input.pr?.state === "open" ? "Queue merge PR" : "Queue ship & merge";
       return input.pr?.state === "open" ? "Merge PR" : "Ship & Merge";
     case "resolve_conflicts":
       return "Resolve conflicts";
@@ -73,6 +95,8 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   const hasBreakdown = review?.blockerCount !== undefined || review?.warningCount !== undefined;
   const recommendation = recommendNextAction({
     commits: input.commits,
+    workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
+    sendAvailable: input.sendAvailable !== false,
     merged: Boolean(input.merged),
     taskRunning: Boolean(input.taskRunning),
     merging: Boolean(input.merging),
@@ -99,7 +123,10 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
         stale: review.stale,
         sentBack: Boolean(review.sentBackAt),
         repeatedFindings: Boolean(review.repeatedFindings),
-        recommendation: review.recommendation ?? null,
+        ...(review.round ? { round: review.round } : {}),
+        ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
+        ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
+        recommendation: normalizeReviewerRecommendation(review.recommendation),
       }
       : null,
   });
@@ -108,19 +135,21 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}` };
 }
 
-/** The single advice line above a group of decision buttons. One line; the tooltip carries the
- *  whole sentence when a narrow rail cuts it short. */
+/** One visible decision, including when the target section is collapsed. */
 export function RecommendationLine({
   recommendation,
   className,
+  evidence,
 }: {
+  evidence?: ReviewEvidence | undefined;
   recommendation: ShownRecommendation | null | undefined;
   className?: string | undefined;
 }) {
   if (!recommendation) return null;
   const cls = className ? `project-chat-recommendation ${className}` : "project-chat-recommendation";
   return (
-    <p
+    <div
+      role="status"
       className={cls}
       data-testid="next-action-recommendation"
       data-action={recommendation.action}
@@ -131,6 +160,18 @@ export function RecommendationLine({
       <span className="project-chat-recommendation-label">Recommended: {recommendation.label}.</span>
       {" "}
       <span className="project-chat-recommendation-reason">{recommendation.reason}</span>
-    </p>
+      {recommendation.action === "decide" && (
+        <div className="task-review-deadlock" data-testid="review-deadlock-callout">
+          {evidence?.coder ? (
+            <p className="task-review-deadlock-body"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
+          ) : (
+            <p className="task-review-deadlock-body"><strong>Reply history</strong> · {evidence?.unanswered
+              ? "No finished reply to the prior findings yet."
+              : "Missing or ambiguous history for the prior findings."}</p>
+          )}
+          <p className="task-review-deadlock-body"><strong>{evidence?.decision === "changed" ? "Reviewer · New finding this round" : "Reviewer"}</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
+        </div>
+      )}
+    </div>
   );
 }

@@ -514,6 +514,13 @@ export function isTaskMerged(
   return Boolean(row?.landed || row?.pr?.state === "merged");
 }
 
+/** Keep intentional retention distinct from operational failures, including older Bridge warnings. */
+export function cleanupNotice(error: string): string {
+  if (error.startsWith("Files retained for review.")) return "Merged. " + error;
+  if (error === "its copy holds ignored files that are not in git") return "Merged. Files retained for review. Cleanup retries automatically.";
+  return "Worktree cleanup failed: " + error;
+}
+
 /** A task has an automated PR/commit review actively running. */
 export function isTaskReviewing(row: Pick<ChatSessionSummary, "latestReview">): boolean {
   return row.latestReview?.status === "running";
@@ -549,6 +556,7 @@ const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   typeof value.commits === "number" && (value.pr === null || pullRequest(value.pr)) &&
   typeof value.landed === "boolean" && (value.done === undefined || typeof value.done === "boolean") &&
   (value.draft === undefined || typeof value.draft === "boolean") &&
+  (value.draftDependency === undefined || string(value.draftDependency)) &&
   (value.draftPrompt === undefined || string(value.draftPrompt)) &&
   (value.messageCount === undefined || typeof value.messageCount === "number") &&
   (value.lastAssistantMessageId === undefined || value.lastAssistantMessageId === null || string(value.lastAssistantMessageId)) &&
@@ -743,7 +751,7 @@ export async function createChatSession(
     title,
     ...(model ? { model } : {}),
     ...(opts?.projectChat ? { projectChat: true } : {}),
-    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : {}),
+    ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);

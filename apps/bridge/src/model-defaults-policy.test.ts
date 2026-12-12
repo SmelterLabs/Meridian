@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ANTIGRAVITY_MODEL,
-  DEFAULT_CLAUDE_WORKER_MODEL,
+  DEFAULT_CLAUDE_MODEL,
   CODEX_EFFORT,
   CODEX_MODEL,
   GROK_MODEL,
@@ -52,41 +52,41 @@ interface SharedModels {
 }
 
 describe("model-defaults baseline and seed", () => {
-  it("uses Opus 5.5 and the real GPT-6 Sol as fresh worker defaults without rewriting Sol", () => {
-    expect(DEFAULT_CLAUDE_WORKER_MODEL).toBe("claude-opus-5-5");
+  it("uses Opus 5.5 and the real GPT-6 Sol as fresh primary defaults without rewriting Sol", () => {
+    expect(DEFAULT_CLAUDE_MODEL).toBe("claude-opus-5-5");
     expect(CODEX_MODEL).toBe("gpt-6.2-sol");
     expect(isModelSelectable("claude", "claude-opus-5-5")).toBe(true);
     expect(isModelSelectable("codex", "gpt-6-sol")).toBe(true);
     expect(normalizePersistedModel("codex", "gpt-6-sol")).toBe("gpt-6-sol");
   });
-  it("anchors worker baselines to the launch constants", () => {
-    expect(MODEL_DEFAULTS_BASELINE.claude.worker).toEqual({
-      model: DEFAULT_CLAUDE_WORKER_MODEL,
+  it("anchors primary baselines to the launch constants", () => {
+    expect(MODEL_DEFAULTS_BASELINE.claude.primary).toEqual({
+      model: DEFAULT_CLAUDE_MODEL,
       effort: "high",
     });
-    expect(MODEL_DEFAULTS_BASELINE.codex.worker).toEqual({
+    expect(MODEL_DEFAULTS_BASELINE.codex.primary).toEqual({
       model: CODEX_MODEL,
       effort: CODEX_EFFORT,
     });
-    expect(MODEL_DEFAULTS_BASELINE.grok.worker).toEqual({ model: GROK_MODEL, effort: "high" });
-    expect(MODEL_DEFAULTS_BASELINE.antigravity.worker).toEqual({
+    expect(MODEL_DEFAULTS_BASELINE.grok.primary).toEqual({ model: GROK_MODEL, effort: "high" });
+    expect(MODEL_DEFAULTS_BASELINE.antigravity.primary).toEqual({
       model: ANTIGRAVITY_MODEL,
       effort: "high",
     });
-    expect(MODEL_DEFAULTS_BASELINE.opencode.worker).toEqual({
+    expect(MODEL_DEFAULTS_BASELINE.opencode.primary).toEqual({
       model: OPENCODE_MODEL,
       effort: "n/a",
     });
   });
 
-  it("anchors worker baselines to the shared coding-model-policy golden file", async () => {
+  it("anchors primary baselines to the shared coding-model-policy golden file", async () => {
     const policy = JSON.parse(await readFile(POLICY_PATH, "utf8")) as SharedPolicy;
     for (const harness of MODEL_DEFAULTS_HARNESSES) {
       // Muse is the one harness the golden file deliberately does NOT cover:
       // the browser subscription selects its model server-side.
       if (harness === "muse") {
         expect(policy.harnesses[harness]).toBeUndefined();
-        expect(MODEL_DEFAULTS_BASELINE.muse.worker).toEqual({
+        expect(MODEL_DEFAULTS_BASELINE.muse.primary).toEqual({
           model: MUSE_SUBSCRIPTION_PROFILE_MODEL,
           effort: MUSE_SUBSCRIPTION_EFFORT,
         });
@@ -94,18 +94,18 @@ describe("model-defaults baseline and seed", () => {
       }
       const shared = policy.harnesses[harness];
       expect(shared, `golden file missing harness ${harness}`).toBeDefined();
-      expect(MODEL_DEFAULTS_BASELINE[harness].worker).toEqual({
+      expect(MODEL_DEFAULTS_BASELINE[harness].primary).toEqual({
         model: shared!.model,
         effort: shared!.effort,
       });
     }
   });
 
-  it("keeps every worker fallback null — the codex primary IS gpt-6-sol, so a sol fallback would equal it", () => {
+  it("keeps every primary fallback null — the codex primary IS gpt-6-sol, so a sol fallback would equal it", () => {
     for (const harness of MODEL_DEFAULTS_HARNESSES) {
       expect(
-        MODEL_DEFAULTS_BASELINE[harness].workerFallback,
-        `${harness}.workerFallback should be null`,
+        MODEL_DEFAULTS_BASELINE[harness].fallback,
+        `${harness}.fallback should be null`,
       ).toBeNull();
     }
   });
@@ -122,7 +122,7 @@ describe("model-defaults baseline and seed", () => {
     expect(SELECTABLE_MODELS.codex).toContain("gpt-6-luna");
     expect(SELECTABLE_MODELS.codex).not.toContain("gpt-5.3-codex-spark");
     expect(SELECTABLE_MODELS.claude).toContain("claude-fable-5-2");
-    expect(SELECTABLE_MODELS.claude).toContain(DEFAULT_CLAUDE_WORKER_MODEL);
+    expect(SELECTABLE_MODELS.claude).toContain(DEFAULT_CLAUDE_MODEL);
     expect(SELECTABLE_MODELS.claude).toContain("claude-haiku-5-5");
     expect(SELECTABLE_MODELS.codex).toContain("gpt-6.2-sol");
     expect(SELECTABLE_MODELS.codex).toContain("gpt-6.2-astra-900k");
@@ -209,7 +209,6 @@ describe("policyViewFromProfiles", () => {
     const dir = await mkdtemp(join(tmpdir(), "meridian-model-defaults-"));
     try {
       const store = new ProfilesStore(dir, {
-        loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
         log: () => {},
       });
       const seeded = await store.getDocument();
@@ -218,9 +217,9 @@ describe("policyViewFromProfiles", () => {
       for (const harness of MODEL_DEFAULTS_HARNESSES) {
         const entry = view.harnesses[harness];
         const baseline = MODEL_DEFAULTS_BASELINE[harness];
-        expect(entry.worker).toEqual(baseline.worker);
-        expect(entry.workerFallback).toEqual(baseline.workerFallback);
-        expect(entry.previousWorker).toEqual(entry.worker);
+        expect(entry.primary).toEqual(baseline.primary);
+        expect(entry.fallback).toEqual(baseline.fallback);
+        expect(entry.previousPrimary).toEqual(entry.primary);
         expect(entry).not.toHaveProperty("planner");
         expect(entry).not.toHaveProperty("plannerFallback");
         expect(entry).not.toHaveProperty("previousPlanner");
@@ -230,7 +229,7 @@ describe("policyViewFromProfiles", () => {
     }
   });
 
-  it("picks the harness-id profile as the worker and follows its fallbackProfileId", () => {
+  it("picks the harness-id profile as the primary and follows its fallbackProfileId", () => {
     const view = policyViewFromProfiles([
       {
         id: "claude-heavy",
@@ -248,13 +247,13 @@ describe("policyViewFromProfiles", () => {
       },
     ]);
     // The harness-id profile wins even when another profile on the harness is listed first.
-    expect(view.harnesses.claude.worker).toEqual({ model: "claude-sonnet-5-5", effort: "medium" });
-    expect(view.harnesses.claude.workerFallback).toEqual({
+    expect(view.harnesses.claude.primary).toEqual({ model: "claude-sonnet-5-5", effort: "medium" });
+    expect(view.harnesses.claude.fallback).toEqual({
       model: "claude-fable-5-2",
       effort: "max",
     });
-    expect(view.harnesses.claude.previousWorker).toEqual(view.harnesses.claude.worker);
-    expect(view.harnesses.codex.worker).toEqual(MODEL_DEFAULTS_BASELINE.codex.worker);
+    expect(view.harnesses.claude.previousPrimary).toEqual(view.harnesses.claude.primary);
+    expect(view.harnesses.codex.primary).toEqual(MODEL_DEFAULTS_BASELINE.codex.primary);
   });
 
   it("falls back to the first profile on the harness when no profile carries the harness id", () => {
@@ -274,9 +273,9 @@ describe("policyViewFromProfiles", () => {
         fallbackProfileId: null,
       },
     ]);
-    expect(view.harnesses.claude.worker).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
+    expect(view.harnesses.claude.primary).toEqual({ model: "claude-sonnet-5-5", effort: "low" });
     // A dangling fallbackProfileId yields no fallback rather than a throw.
-    expect(view.harnesses.claude.workerFallback).toBeNull();
+    expect(view.harnesses.claude.fallback).toBeNull();
   });
 });
 
@@ -335,6 +334,6 @@ describe("muse as a native harness", () => {
   });
 
   it("keeps the muse fallback null", () => {
-    expect(MODEL_DEFAULTS_BASELINE.muse.workerFallback).toBeNull();
+    expect(MODEL_DEFAULTS_BASELINE.muse.fallback).toBeNull();
   });
 });

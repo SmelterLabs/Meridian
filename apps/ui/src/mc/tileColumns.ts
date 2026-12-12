@@ -42,10 +42,3 @@ export function tileColumns(
   return out;
 }
 
-/** One full-height column filling `container` — the focused worker's band. */
-export function focusedWorkerColumn(
-  container: { width: number; height: number },
-  gap = 8,
-): GridRect | undefined {
-  return tileColumns(1, container, gap)[0];
-}

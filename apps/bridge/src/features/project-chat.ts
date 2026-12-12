@@ -4,9 +4,10 @@ import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
+import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { allowedMethodsFor } from "../routes-table.js";
-import { prepareSeat } from "../seat-seed.js";
+import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const SEND_LIMIT = 8 * 1024 * 1024;
@@ -22,7 +23,6 @@ export function createProjectChatFeature(
   onChatIdle?: ProjectChatDeps["onChatIdle"],
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
 ) {
-  const setupDeps = options.registryRouteDeps?.setupDeps;
   const chat = new ProjectChat(config.appDataDir, {
     onLanded,
     onChatIdle,
@@ -34,12 +34,7 @@ export function createProjectChatFeature(
     findProcessesInFolder: options.findProcessesInFolder,
     taskHome: config.taskHome,
     log,
-    prepare: setupDeps
-      ? async (projectFolder, folder, harness) => {
-        const report = await prepareSeat(setupDeps, { projectFolder, seatFolder: folder, harness, skipSetup: true });
-        return { copied: [...report.copied, ...report.generated], linked: report.linked };
-      }
-      : undefined,
+    prepare: (projectFolder, taskFolder, harness) => prepareTask({ projectFolder, taskFolder, harness }),
   });
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
@@ -117,6 +112,12 @@ export function createProjectChatFeature(
         }
         const projectChat = body?.projectChat === true;
         const draft = body?.draft === true;
+        const after = body?.after;
+        const condition = body?.condition;
+        if ((after !== undefined && (!draft || !validPrerequisites(after))) ||
+            (condition !== undefined && (!draft || !limitedString(condition, 512) || !condition.trim()))) {
+          throw new ProjectChatError(400, "Draft dependencies require task session IDs and an optional condition up to 512 characters.");
+        }
         if (projectChat && draft) {
           throw new ProjectChatError(400, "A project chat tab cannot be a draft.");
         }
@@ -128,6 +129,8 @@ export function createProjectChatFeature(
           model: body?.model as string | undefined,
           projectChat,
           draft,
+          after,
+          condition,
           prompt: body?.prompt as string | undefined,
         });
         sendJson(res, 200, { ok: true, session });
@@ -246,7 +249,14 @@ export function createProjectChatFeature(
             if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
             attachments.push({ name, mediaType, base64 });
           }
-          chat.send(project, body.text, attachments);
+          if (body.reviewId !== undefined) {
+            if (!limitedString(body.reviewId, 128) || !body.reviewId || session === MAIN_SESSION) {
+              throw new ProjectChatError(400, "A task review id is required.");
+            }
+            await chat.sendReviewFindings(project, body.text, attachments, body.reviewId);
+          } else {
+            chat.send(project, body.text, attachments);
+          }
           break;
         }
         case "/project-chat/cancel":

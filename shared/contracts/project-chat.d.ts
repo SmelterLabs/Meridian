@@ -11,6 +11,7 @@ export interface ProjectChatFileRef {
   mediaType: string;
 }
 export interface ProjectChatSend {
+  reviewId?: string;
   project: string;
   text: string;
   attachments: ProjectChatAttachment[];
@@ -29,6 +30,10 @@ export interface ProjectChatMessage {
   role: "user" | "assistant" | "tool" | "notice";
   text: string;
   title?: string;
+  /** On a findings prompt, identifies the reviewed round. Its status tracks turn completion. */
+  reviewId?: string;
+  /** Reviewer notices use reviewer-question, reviewer-pending, reviewer-answer or reviewer-error.
+   * They belong to this transcript but are never coding requests or author replies. */
   status?: string;
   /** Model id (`<provider>:<modelId>`) that produced an assistant message or was switched to in a model-switch notice. */
   model?: string;
@@ -90,6 +95,8 @@ export interface ProjectChatSessionSummary {
   draft?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
   draftPrompt?: string;
+  /** Advisory, resolved against the entire project before sidebar filtering. */
+  draftDependency?: string | undefined;
   messageCount?: number;
   /** ID of the latest assistant message in this session's transcript, used by the UI to detect new unread replies. */
   lastAssistantMessageId?: string | null;
@@ -138,6 +145,8 @@ export interface ProjectChatStatus {
     folder: string | null;
     landed: boolean;
     pr: ProjectChatPullRequest | null;
+    /** HEAD at status read, null if the copy or its state could not be checked. */
+    headSha?: string | null;
     commits: Array<{ sha: string; subject: string }>;
     changedFiles: Array<{ status: string; path: string }>;
     uncommitted: string[];

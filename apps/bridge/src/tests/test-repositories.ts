@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { appendFile, cp, mkdir, readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { appendFile, mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 /** Runs git in a folder; null when git fails. */
 export type LineGit = (folder: string, args: string[]) => Promise<string | null>;
 
@@ -132,25 +132,4 @@ export async function initRepository(folder: string, branch: string, hooks: stri
     "[core]", "\thooksPath = " + JSON.stringify(hooks.replaceAll("\\", "/")), "\tautocrlf = false",
     "[commit]", "\tgpgsign = false", "",
   ].join("\n"));
-}
-
-export async function prepareLinkedFixture(template: string, projectName: string, seats: readonly string[]) {
-  const project = join(template, projectName);
-  for (const seat of seats) {
-    git(project, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-qb", "slot/" + seat, join(template, seat));
-  }
-  const pointer = (await readFile(join(template, seats[0]!, ".git"), "utf8")).trim().slice("gitdir: ".length);
-  const relocatable = !isAbsolute(pointer);
-  // Older Git ignores worktree.useRelativePaths and needs fresh links per copy.
-  if (!relocatable) {
-    for (const seat of seats) git(project, "worktree", "remove", join(template, seat));
-  }
-  return async (destination: string): Promise<void> => {
-    await cp(template, destination, { recursive: true });
-    if (!relocatable) {
-      for (const seat of seats) {
-        git(join(destination, projectName), "worktree", "add", "-q", join(destination, seat), "slot/" + seat);
-      }
-    }
-  };
 }

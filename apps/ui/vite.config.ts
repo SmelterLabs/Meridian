@@ -10,11 +10,10 @@ const WS_PATH = "/termhost-ws";
 
 // HTTP prefixes the Bridge serves (natively or proxied to the runtime). In dev
 // the vite server forwards them to the Bridge so the SPA is same-origin either
-// way. /project-overlaps and /insights complete the inventory for callers that
+// way. /insights completes the inventory for callers that
 // resolve through the Vite origin (loopback clients still hit the Bridge
 // directly via resolveBridgeUrl, so this entry is coverage, not a repair).
 const BRIDGE_HTTP_PREFIXES = [
-  "/worker-activity",
   "/pty",
   "/tiles",
   "/kanban",
@@ -37,7 +36,6 @@ const BRIDGE_HTTP_PREFIXES = [
   "/token-bootstrap",
   "/health",
   "/gpus",
-  "/project-overlaps",
   "/insights",
   "/cli-updates",
   // Fleet window. `/models` already proxies this prefix; these name the contract paths.

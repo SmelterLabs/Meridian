@@ -280,145 +280,6 @@ describe("HttpTransport.call — route mapping", () => {
     expect(fetchMock.mock.calls[0][1].method).toBe("GET");
   });
 
-  it("GETs list_workers with the frozen camelCase projectFolder query and unwraps result", async () => {
-    const result = {
-      projectFolder: "C:\\dev\\Atlas",
-      workers: [
-        {
-          id: "atlas-opencode2",
-          harness: "opencode",
-          folder: "C:\\dev\\Atlas-opencode2",
-        },
-      ],
-      fleetOrder: ["opencode"],
-      fleetDisabled: [],
-    };
-    const fetchMock = makeFetch(() => jsonResponse({ ok: true, result }));
-    const t = makeTransport(fetchMock);
-
-    await expect(
-      t.call("list_workers", { projectFolder: "C:\\dev\\Atlas" }),
-    ).resolves.toEqual(result);
-    expect(fetchMock.mock.calls[0][0]).toBe(
-      "/projects/workers?projectFolder=C%3A%5Cdev%5CAtlas",
-    );
-    expect(fetchMock.mock.calls[0][1].method).toBe("GET");
-  });
-
-  it("POSTs seats_open to the Bridge's /seats/open with a camelCase body (UI-9)", async () => {
-    const reply = { ok: true, dryRun: true, launch: { harness: "codex", accountId: null, fast: false } };
-    const fetchMock = makeFetch(() => jsonResponse(reply));
-    const t = makeTransport(fetchMock);
-    await expect(t.call("seats_open", { seatId: "atlas-w1", projectFolder: "C:\dev\Atlas", dryRun: true })).resolves.toEqual(reply);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/seats/open");
-    expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body as string)).toEqual({ seatId: "atlas-w1", projectFolder: "C:\dev\Atlas", dryRun: true });
-  });
-
-  it("reads seat launch prefs with GET and writes them with a JSON PUT", async () => {
-    const doc = { version: 1, revision: 2, seats: {}, fast: { codex: true } };
-    const fetchMock = makeFetch(() => jsonResponse(doc));
-    const t = makeTransport(fetchMock, 10);
-    await expect(t.call("seats_launch_prefs_get")).resolves.toEqual(doc);
-    expect(fetchMock.mock.calls[0][0]).toBe("/seats/launch-prefs");
-    expect(fetchMock.mock.calls[0][1].method).toBe("GET");
-    expect(fetchMock.mock.calls[0][1].body).toBeUndefined();
-
-    const patch = { seats: { "C:\dev\Atlas\w1": { accountId: "claude_work" } }, fillOnly: true };
-    await expect(t.call("seats_launch_prefs_put", patch)).resolves.toEqual(doc);
-    const [url, init] = fetchMock.mock.calls[1];
-    expect(url).toBe("/seats/launch-prefs");
-    expect(init.method).toBe("PUT");
-    expect((init.headers as Record<string, string>)["content-type"]).toBe("application/json");
-    expect(JSON.parse(init.body as string)).toEqual(patch);
-  });
-
-  it("POSTs add_worker to /projects/workers/add with the frozen camelCase body and unwraps result", async () => {
-    const result = {
-      worker: {
-        id: "atlas-opencode2",
-        harness: "opencode",
-        folder: "C:\\dev\\Atlas-opencode2",
-      },
-      workers: [],
-      fleetOrder: ["opencode"],
-      fleetDisabled: [],
-      folder: "C:\\dev\\Atlas-opencode2",
-      branch: "slot/opencode2",
-      adopted: false,
-    };
-    const fetchMock = makeFetch(() => jsonResponse({ ok: true, result }));
-    const t = makeTransport(fetchMock);
-
-    await expect(
-      t.call("add_worker", {
-        operationId: "op-123",
-        projectFolder: "C:\\dev\\Atlas",
-        harness: "opencode",
-        model: "gpt-4o",
-      }),
-    ).resolves.toEqual(result);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects/workers/add");
-    expect(init.method).toBe("POST");
-    const body = JSON.parse(init.body as string);
-    expect(body).toEqual({
-      operationId: "op-123",
-      projectFolder: "C:\\dev\\Atlas",
-      harness: "opencode",
-      model: "gpt-4o",
-    });
-    expect(body.operation_id).toBeUndefined();
-    expect(body.project_folder).toBeUndefined();
-  });
-
-  it("POSTs cancel_worker to /projects/workers/cancel with the frozen camelCase body and unwraps result", async () => {
-    const result = { cancelled: true };
-    const fetchMock = makeFetch(() => jsonResponse({ ok: true, result }));
-    const t = makeTransport(fetchMock);
-
-    await expect(
-      t.call("cancel_worker", { operationId: "op-123" }),
-    ).resolves.toEqual(result);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects/workers/cancel");
-    expect(init.method).toBe("POST");
-    const body = JSON.parse(init.body as string);
-    expect(body).toEqual({ operationId: "op-123" });
-    expect(body.operation_id).toBeUndefined();
-  });
-
-  it("POSTs remove_worker to /projects/workers/remove with the frozen camelCase body and unwraps result", async () => {
-    const result = {
-      removed: {
-        id: "atlas-codex",
-        harness: "codex",
-        folder: "C:\\dev\\Atlas-codex",
-      },
-      folder: "C:\\dev\\Atlas-codex",
-    };
-    const fetchMock = makeFetch(() => jsonResponse({ ok: true, result }));
-    const t = makeTransport(fetchMock);
-
-    await expect(
-      t.call("remove_worker", {
-        projectFolder: "C:\\dev\\Atlas",
-        workerId: "atlas-codex",
-      }),
-    ).resolves.toEqual(result);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects/workers/remove");
-    expect(init.method).toBe("POST");
-    const body = JSON.parse(init.body as string);
-    expect(body).toEqual({
-      projectFolder: "C:\\dev\\Atlas",
-      workerId: "atlas-codex",
-    });
-    expect(body.project_folder).toBeUndefined();
-    expect(body.worker_id).toBeUndefined();
-  });
-
   it("POSTs project_scaffold to /projects/scaffold with the conventional snake_case body", async () => {
     const project = { name: "Browser Project", folder: "C:/dev/Browser Project" };
     const fetchMock = makeFetch(() => jsonResponse(project));
@@ -439,37 +300,6 @@ describe("HttpTransport.call — route mapping", () => {
       folder: "C:/dev/Browser Project",
       create_folder: true,
     });
-  });
-
-
-  it("POSTs projects_set_seat_eligibility with the frozen {projectFolder, seats} body", async () => {
-    const rows = [
-      {
-        name: "Atlas",
-        folder: "C:/dev/Atlas",
-        seat_eligibility: [{ id: "atlas-opencode", standby: true }],
-      },
-    ];
-    const fetchMock = makeFetch(() => jsonResponse(rows));
-    const t = makeTransport(fetchMock);
-    const seats = [{ id: "atlas-opencode", standby: true }];
-
-    await expect(
-      t.call("projects_set_seat_eligibility", {
-        projectFolder: "C:/dev/Atlas",
-        seats,
-      }),
-    ).resolves.toEqual(rows);
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects/seat-eligibility");
-    expect(init.method).toBe("POST");
-    const body = JSON.parse(init.body as string);
-    expect(body).toEqual({
-      projectFolder: "C:/dev/Atlas",
-      seats,
-    });
-    expect(body.folder).toBeUndefined();
-    expect(body.project_folder).toBeUndefined();
   });
 
   it("POSTs projects_set_pinned to /projects/pinned and resolves void", async () => {
@@ -569,25 +399,23 @@ describe("HttpTransport.call — route mapping", () => {
     expect((thrown as HttpTransportError).body).toEqual(envelope);
   });
 
-  // The Bridge's worker-service refusals (POST /projects/workers/remove et al)
-  // answer with `error` as an OBJECT {code, message, folder?, branch?}. That
-  // message is the sentence a person reads; the code decides whether the
-  // keep-folder escape hatch renders in the retire dialog.
+  // Some Bridge refusals answer with `error` as an OBJECT {code, message, ...}.
+  // That message is the sentence a person reads.
   it("uses an object error's message as the sentence and keeps the full refusal envelope", async () => {
     const envelope = {
       ok: false,
       error: {
-        code: "worker_unmerged_commits",
+        code: "unmerged_commits",
         message:
-          "2 commits on this seat's branch are not yet in main — nothing was deleted",
-        branch: "slice/20260920-sampleapp-fix",
+          "2 commits on this branch are not yet in main — nothing was deleted",
+        branch: "task/20260920-sampleapp-fix",
       },
     };
     const fetchMock = makeFetch(() => jsonResponse(envelope, false, 409));
     const t = makeTransport(fetchMock);
 
     const thrown = (await t
-      .call("remove_worker", { projectFolder: "C:\\dev\\SampleApp", workerId: "sampleapp-w7" })
+      .call("projects_delete", { folder: "C:\\dev\\SampleApp", deleteFiles: true })
       .catch((err: unknown) => err)) as HttpTransportError;
     expect(thrown).toBeInstanceOf(HttpTransportError);
     expect(thrown.status).toBe(409);
@@ -600,14 +428,14 @@ describe("HttpTransport.call — route mapping", () => {
   it("an object error with an empty message falls through to the failure discriminator", async () => {
     const envelope = {
       ok: false,
-      error: { code: "worker_unmerged_commits", message: "" },
+      error: { code: "unmerged_commits", message: "" },
       failure: "busy",
     };
     const fetchMock = makeFetch(() => jsonResponse(envelope, false, 409));
     const t = makeTransport(fetchMock);
 
     const thrown = (await t
-      .call("remove_worker", { projectFolder: "C:\\dev\\SampleApp", workerId: "sampleapp-w7" })
+      .call("projects_delete", { folder: "C:\\dev\\SampleApp", deleteFiles: true })
       .catch((err: unknown) => err)) as HttpTransportError;
     expect(thrown.message).toBe("Daemon HTTP 409 (busy)");
     expect(thrown.body).toEqual(envelope);
@@ -2096,7 +1924,7 @@ describe("F-E viewer ownership", () => {
     }
   });
 
-  it("attaches the viewer to pty_start so the spawner owns its seat", async () => {
+  it("attaches the viewer to pty_start so the spawner owns its tile", async () => {
     const { getViewerId, clearViewerIdForTesting } = await import("../mc/viewerOwnership");
     clearViewerIdForTesting();
     try {

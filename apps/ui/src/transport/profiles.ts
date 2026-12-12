@@ -28,14 +28,12 @@ export interface ProfileListItem {
   readonly harness: string;
   readonly model: string;
   readonly role?: string;
-  readonly standby?: boolean;
-  readonly rank?: number;
 }
 
 /** GET /profiles — the profile roster the Bridge serves. */
 export async function getProfiles(
   options: ProfilesFetchOptions = {},
-): Promise<{ revision?: number; profiles: ProfileListItem[]; defaultFleet?: string[] }> {
+): Promise<{ revision?: number; profiles: ProfileListItem[] }> {
   const url = `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}/profiles`;
   const res = await requestBridge(url, { method: "GET" }, options).catch((error: unknown) => {
     if (error instanceof HttpTransportError) throw new ProfilesFetchError(error.message, error.status);
@@ -46,7 +44,6 @@ export async function getProfiles(
   const body = (await res.json()) as {
     revision?: number;
     profiles: ProfileListItem[];
-    defaultFleet?: string[];
     liveModels?: unknown;
   };
   // A Bridge from before `liveModels` sends none; that clears nothing useful

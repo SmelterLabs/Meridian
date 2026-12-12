@@ -1,6 +1,6 @@
 /**
  * Child-process environment helpers shared by account leasing and the identity
- * probe, plus the OpenCode seat-home path the model catalog reads. Extracted
+ * probe, plus the OpenCode private home path the model catalog reads. Extracted
  * from the legacy CLI launcher; nothing here spawns a harness.
  */
 import { existsSync } from "node:fs";
@@ -300,8 +300,8 @@ export function stripSecretEnvironment(
     "OPENAI_API_KEY_CODEX",
     "XAI_API_KEY",
     "GROK_API_KEY",
-    // BILLING GUARD: a META_API_KEY in a seat's environment would silently move
-    // that seat from the browser-signed-in subscription to pay-as-you-go.
+    // BILLING GUARD: a META_API_KEY in the CLI environment would silently move
+    // the CLI from the browser-signed-in subscription to pay-as-you-go.
     "META_API_KEY",
   ];
   for (const key of drop) {
@@ -421,24 +421,24 @@ export function cliChildEnvironment(base: NodeJS.ProcessEnv = process.env): Node
 }
 
 /* ------------------------------------------------------------------ */
-/*  OpenCode seat home (the model catalog reads its models.dev cache)  */
+/*  OpenCode private home (the model catalog reads its models.dev cache)  */
 /* ------------------------------------------------------------------ */
 
 /** Dedicated OpenCode home keyed by the project worktree, matching the runtime's PTY adapter. */
-export function opencodeSeatHome(
+export function opencodeHome(
   projectDir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
   const userHome = (env.USERPROFILE || env.HOME || "").trim();
   if (userHome.length === 0) {
-    throw new Error("OpenCode seat isolation requires USERPROFILE or HOME.");
+    throw new Error("OpenCode isolation requires USERPROFILE or HOME.");
   }
-  const seatKey =
+  const folderKey =
     projectDir
       .split("")
       .map((character) =>
         /[A-Za-z0-9.-]/.test(character) ? character : "_",
       )
       .join("") || "default";
-  return join(userHome, ".meridian", "opencode-homes", seatKey);
+  return join(userHome, ".meridian", "opencode-homes", folderKey);
 }

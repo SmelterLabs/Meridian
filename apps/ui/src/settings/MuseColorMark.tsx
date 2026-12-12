@@ -5,7 +5,7 @@ import { MUSE_MARK_PATH } from "./modelMarkPaths";
 // https://github.com/lobehub/lobe-icons/blob/master/packages/static-svg/icons/muse-color.svg
 // Copyright (c) 2023 LobeHub, MIT; full license in modelMarkPaths.ts.
 
-/** SVG children; useId keeps gradient references separate across worker tiles. */
+/** SVG children; useId keeps gradient references separate across tiles. */
 export function MuseColorMark() {
   const id = useId();
   return (

@@ -3,9 +3,8 @@ import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "nod
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { WorkerSetupDeps } from "./registry-setup.js";
 import {
-  getEntryList, inheritGlobalFleetPrefs, isValidProjectKey, normalizeFolder,
+  isValidProjectKey, normalizeFolder,
   type ProjectEntry, type RegistryWriter,
 } from "./registry-writer.js";
 
@@ -27,19 +26,20 @@ const ROOT_SEEDS = [
  *  out of the repository (the seeded `.gitignore` lists it). */
 const WORK_LIST = "current-work.md";
 
-type Git = WorkerSetupDeps["git"];
+export type ProjectCommand = (args: string[], cwd: string) =>
+  Promise<{ stdout: string; stderr: string; exitCode: number }>;
 
 export interface ScaffoldProjectOptions {
   readonly createGithubRepo?: boolean;
   readonly githubVisibility?: "private" | "public";
-  readonly gh?: Git;
+  readonly gh?: ProjectCommand;
 }
 
 export type ScaffoldProjectResult = ProjectEntry & {
   readonly githubWarning?: string;
 };
 
-const runGhCommand: Git = (args, cwd) => new Promise((resolveCommand) => {
+const runGhCommand: ProjectCommand = (args, cwd) => new Promise((resolveCommand) => {
   execFile("gh", args, { cwd, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const exitCode = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
@@ -85,7 +85,7 @@ export function touchProject(writer: RegistryWriter, folder: string, now: () => 
   }, { operation: "touch" });
 }
 
-async function gitOutput(git: Git, folder: string, args: string[]): Promise<string> {
+async function gitOutput(git: ProjectCommand, folder: string, args: string[]): Promise<string> {
   const result = await git(args, folder);
   if (result.exitCode !== 0) throw new Error("git " + args[0] + " failed in " + folder + ": " + result.stderr.trim());
   return result.stdout;
@@ -152,7 +152,7 @@ async function removeVerifiedDirectory(target: VerifiedDirectory): Promise<void>
   }
 }
 
-async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Git) {
+async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: ProjectCommand) {
   const root = await verifiedDirectory(entry.folder);
   const commonDir = (folder: string) => gitOutput(git, folder,
     ["rev-parse", "--path-format=absolute", "--git-common-dir"]).then((value) => realpath(value.trim()));
@@ -163,8 +163,7 @@ async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Git)
   if (!main || pathKey(await realpath(main)) !== pathKey(root.canonical)) {
     throw new Error("project folder is a linked Git worktree or its main checkout could not be verified");
   }
-  const protectedFolders = await Promise.all(others.flatMap((row) =>
-    [row.folder, ...getEntryList(row.workers).map((worker) => worker.folder)]).map(comparisonPath));
+  const protectedFolders = await Promise.all(others.map((row) => comparisonPath(row.folder)));
   const assertNoOverlap = (target: VerifiedDirectory) => {
     const conflict = protectedFolders.find((folder) => containsFolder(target.canonical, folder));
     if (conflict) throw new Error(target.path + " overlaps separately registered folder " + conflict);
@@ -180,17 +179,10 @@ async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Git)
     assertNoOverlap(target);
     worktrees.set(pathKey(target.canonical), target);
   }
-  for (const worker of getEntryList(entry.workers)) {
-    if (!await metadata(join(worker.folder, ".git"))) continue;
-    const target = await verifiedDirectory(worker.folder);
-    if (!worktrees.has(pathKey(target.canonical)) && !sameDirectory(root, target)) {
-      throw new Error("cannot prove Git ownership of registered worker folder: " + worker.folder);
-    }
-  }
   return { root, worktrees: [...worktrees.values()].sort((a, b) => b.canonical.length - a.canonical.length) };
 }
 
-export function deleteProject(writer: RegistryWriter, folder: string, deleteFiles: boolean, git: Git, now: () => number) {
+export function deleteProject(writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number) {
   return writer.rmw(async (list) => {
     const entry = findProject(list, folder);
     if (entry.permanent) throw new Error("cannot delete a permanent project");
@@ -268,7 +260,7 @@ function stripRelayWatcher(value: unknown): boolean {
   return true;
 }
 
-export async function seedCheckout(name: string, folder: string, git: Git): Promise<void> {
+export async function seedCheckout(name: string, folder: string, git: ProjectCommand): Promise<void> {
   const directory = await verifiedDirectory(folder);
   const fresh = !await metadata(join(folder, ".git"));
   const missing: (typeof ROOT_SEEDS)[number][] = [];
@@ -331,7 +323,7 @@ function builtinProjects(at: string): ProjectEntry[] {
   return [
     { key: "home-base", name: "Home Base", folder: HOME_BASE_FOLDER, permanent: true },
     { key: "meridian", name: "Meridian", folder: MERIDIAN_FOLDER, permanent: false },
-  ].map((row) => ({ ...row, created_at: at, last_active_at: at, layout: "sibling", workers: [] }));
+  ].map((row) => ({ ...row, created_at: at, last_active_at: at, layout: "sibling" }));
 }
 
 export function defaultBuiltinProjects(at: string): ProjectEntry[] {
@@ -349,11 +341,9 @@ export function buildRegisteredProjectEntry(
   timestamp: string,
 ): { entry: ProjectEntry; existing: ProjectEntry | undefined } {
   const { key, existing } = scaffoldIdentity(list, name, folder);
-  const [fleetOrder, fleetDisabled] = inheritGlobalFleetPrefs(list);
   const entry: ProjectEntry = {
-    created_at: timestamp, permanent: false, pinned: false, workers: [], conductor_harness: "claude",
-    ...(!existing ? { order: list.reduce((maximum, row) => Math.max(maximum, row.order ?? 0), 0) + 1,
-      fleet_order: fleetOrder, fleet_disabled: fleetDisabled } : {}),
+    created_at: timestamp, permanent: false, pinned: false,
+    ...(!existing ? { order: list.reduce((maximum, row) => Math.max(maximum, row.order ?? 0), 0) + 1 } : {}),
     ...existing,
     name, folder, key, last_active_at: timestamp, layout: "nested", dev_queue_tag: existing?.dev_queue_tag ?? key,
   };
@@ -372,7 +362,7 @@ function scaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
 }
 
 export async function scaffoldProject(
-  writer: RegistryWriter, name: string, folder: string, createFolder: boolean, git: Git,
+  writer: RegistryWriter, name: string, folder: string, createFolder: boolean, git: ProjectCommand,
   now: () => number, devRoot = PROJECTS_ROOT, options: ScaffoldProjectOptions = {},
 ): Promise<ScaffoldProjectResult> {
   if (!isAbsolute(folder)) throw new Error("project folder must be absolute: " + folder);
@@ -396,16 +386,7 @@ export async function scaffoldProject(
     }
     await seedCheckout(name, folder, git);
     entry = await writer.rmw((list) => {
-      const { key, existing } = scaffoldIdentity(list, name, folder);
-      const timestamp = new Date(now()).toISOString();
-      const [fleetOrder, fleetDisabled] = inheritGlobalFleetPrefs(list);
-      const result: ProjectEntry = {
-        created_at: timestamp, permanent: false, pinned: false, workers: [], conductor_harness: "claude",
-        ...(!existing ? { order: list.reduce((maximum, row) => Math.max(maximum, row.order ?? 0), 0) + 1,
-          fleet_order: fleetOrder, fleet_disabled: fleetDisabled } : {}),
-        ...existing,
-        name, folder, key, last_active_at: timestamp, layout: "nested", dev_queue_tag: existing?.dev_queue_tag ?? key,
-      };
+      const { entry: result, existing } = buildRegisteredProjectEntry(list, name, folder, new Date(now()).toISOString());
       if (existing) list[list.indexOf(existing)] = result;
       else list.push(result);
       return { list, result, afterCommit: async () => { created = undefined; } };

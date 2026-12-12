@@ -37,7 +37,6 @@ import { TerminalStage, type TerminalStageHandle } from "./TerminalStage";
 import type { McSession } from "./railLabel";
 import type { TermParams } from "./TerminalPanel";
 import type { RegisteredStartResult } from "./registeredSeat";
-import { mapDaemonPtySessions } from "./seatPresentation";
 
 function fakeApi() {
   const panels: any[] = [];
@@ -127,7 +126,7 @@ function renderStage(
   return { dockviewProps, stage: stageRef.current };
 }
 
-describe("TerminalStage admission, collision, adoption and roster discrimination", () => {
+describe("TerminalStage admission, collision and adoption", () => {
   beforeEach(() => {
     stageHooks.cursor = 0;
     stageHooks.refs = [];
@@ -335,55 +334,6 @@ describe("TerminalStage admission, collision, adoption and roster discrimination
     });
   });
 
-  it("discriminates between dead B, registered seat, and freeform in shared roster mapping", () => {
-    const rawSessions = [
-      {
-        id: "sess-dead",
-        alive: false,
-        folder: "C:/Projects/Meridian/w7",
-        generation: "g-1",
-        registeredSeat: { projectFolder: "C:/Projects/Meridian", seatId: "w7" },
-      },
-      {
-        id: "sess-live-registered",
-        alive: true,
-        folder: "C:/Projects/Meridian/w7",
-        generation: "g-2",
-        registeredSeat: { projectFolder: "C:/Projects/Meridian", seatId: "w7" },
-      },
-      {
-        id: "sess-live-freeform",
-        alive: true,
-        folder: "C:/Projects/Meridian/w7",
-        generation: "g-3",
-        terminalKind: "freeform",
-      },
-    ];
-
-    const mapped = mapDaemonPtySessions(rawSessions);
-    expect(mapped).toBeDefined();
-    expect(mapped!.length).toBe(3);
-
-    // sess-dead is alive: false
-    expect(mapped![0].alive).toBe(false);
-    expect(mapped![0].registeredSeat).toEqual({
-      projectFolder: "C:/Projects/Meridian",
-      seatId: "w7",
-    });
-
-    // sess-live-registered is alive: true with registeredSeat
-    expect(mapped![1].alive).toBe(true);
-    expect(mapped![1].registeredSeat).toEqual({
-      projectFolder: "C:/Projects/Meridian",
-      seatId: "w7",
-    });
-
-    // sess-live-freeform is alive: true with terminalKind freeform
-    expect(mapped![2].alive).toBe(true);
-    expect(mapped![2].terminalKind).toBe("freeform");
-    expect(mapped![2].registeredSeat).toBeUndefined();
-  });
-
   it("handles cross-workspace collision: rejects unexpected copy in sibling stage with visible conflict and removes provisional shell", () => {
     const onStageError = vi.fn();
     const checkOtherWorkspaceCollision = vi.fn((sessionId: string) => sessionId === "session-winner-b");
@@ -514,7 +464,7 @@ describe("TerminalStage admission, collision, adoption and roster discrimination
         fast: true,
         profileId: "prof-win",
         accountId: "acct-win",
-        seatRole: "worker",
+        seatRole: "desk",
       },
     });
 
@@ -534,7 +484,7 @@ describe("TerminalStage admission, collision, adoption and roster discrimination
     const api = fakeApi();
     (dockviewProps.onReady as (e: { api: unknown }) => void)({ api });
 
-    // 1. Fresh ordinary terminal (launched without registered seat or seatRole)
+    // 1. Fresh ordinary terminal (launched without a registered identity or seatRole)
     stage.addTerminal("claude", "C:/Projects/Meridian/w7", "claude-3-7-sonnet");
     const freshPanel = api.panels.find((p) => p.params.harness === "claude");
     expect(freshPanel).toBeDefined();
@@ -547,14 +497,14 @@ describe("TerminalStage admission, collision, adoption and roster discrimination
     expect(deskPanel).toBeDefined();
     expect(deskPanel!.params.terminalKind).toBeUndefined();
 
-    // 3. Registered worker terminal (has registeredSeat)
+    // 3. Registered terminal (has registeredSeat)
     stage.addTerminal("codex", "C:/Projects/Meridian/w7", "gpt-6", {
       registeredSeat: { projectFolder: "C:/Projects/Meridian", seatId: "w7" },
     });
-    const workerPanel = api.panels.find((p) => p.params.registeredSeat !== undefined);
-    expect(workerPanel).toBeDefined();
-    expect(workerPanel!.params.terminalKind).toBeUndefined();
-    expect(workerPanel!.params.registeredSeat).toEqual({
+    const registeredPanel = api.panels.find((p) => p.params.registeredSeat !== undefined);
+    expect(registeredPanel).toBeDefined();
+    expect(registeredPanel!.params.terminalKind).toBeUndefined();
+    expect(registeredPanel!.params.registeredSeat).toEqual({
       projectFolder: "C:/Projects/Meridian",
       seatId: "w7",
     });

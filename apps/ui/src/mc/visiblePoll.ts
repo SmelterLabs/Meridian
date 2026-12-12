@@ -11,8 +11,7 @@ export type SequencedTick = {
 };
 
 /**
- * Generation + single-flight guard for async poll work, mirroring the
- * worker-activity poll: `work` receives `isLatest` and must consult it
+ * Generation + single-flight guard for async poll work: `work` receives `isLatest` and must consult it
  * before applying results, so a slow response can never overwrite newer
  * state. Scheduled ticks use `runUnlessInflight`; on-demand refreshes
  * (saved settings, visibility return) use `run` so they always win.

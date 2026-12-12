@@ -103,13 +103,8 @@
     }
   ],
   "boundaries": {
-    "malformedActivityRejected": 3,
     "scheduledSingleFlight": true,
     "newestResponseWins": true,
-    "followupMalformedRetirement": {
-      "ok": true,
-      "blocked": false
-    },
     "followupConcurrentOnDemandRequests": 10
   },
   "errors": [],

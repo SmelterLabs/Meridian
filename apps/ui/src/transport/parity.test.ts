@@ -60,7 +60,9 @@ const BROWSER_NATIVE: ReadonlyMap<string, string> = new Map([
 // mc_send_terminal_to_window and mc_take_terminal_popout_seed (43 → 40).
 // Stage 0 UI-3: the 23 caller-less HTTP_ROUTES rows and their test-only call
 // sites were deleted (40 → 29); every remaining name is a live call.
-const MIN_DISCOVERED_COMMANDS = 29;
+// The rail and Settings screens removed with the terminal-only cockpit took
+// their commands with them (29 → 22, the count in non-test source).
+const MIN_DISCOVERED_COMMANDS = 22;
 
 /** Tauri plugins that only work over desktop IPC. Imported anywhere outside the
  * transport seam, they are a control that looks alive and silently throws in the
@@ -120,7 +122,6 @@ const FETCH_SITES = {
   "models/catalogClient.ts": 1,
   "models/codexModelsClient.ts": 1,
   "settings/accountClient.ts": 1,
-  "settings/bridgeClient.ts": 1,
   "staleBundle.ts": 1,
   "transport/http.ts": 2, // Token bootstrap and requestBridge.
 };
@@ -256,7 +257,7 @@ describe("transport parity — every call() has a browser path", () => {
     const names = new Set(sites.map((s) => s.command));
     expect(names.has("projects_list")).toBe(true);
     expect(names.has("pty_start")).toBe(true);
-    expect(names.has("prepare_worker")).toBe(true);
+    expect(names.has("pick_folder")).toBe(true);
   });
 
   it("the scanner still sees the whole codebase (no silent narrowing)", () => {

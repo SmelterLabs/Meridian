@@ -5,7 +5,11 @@ import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Atomically publish owner metadata across Bridge writers and older Runtime builds. */
-export async function withRegistryLock<T>(registryPath: string, run: () => Promise<T>): Promise<T> {
+export async function withRegistryLock<T>(
+  registryPath: string,
+  run: () => Promise<T>,
+  { waitMs = 3_000 } = {},
+): Promise<T> {
   const lockPath = `${registryPath}.lock`;
   const nonce = randomUUID();
   const staged = `${lockPath}.owner-${nonce}`;
@@ -17,7 +21,7 @@ export async function withRegistryLock<T>(registryPath: string, run: () => Promi
   await writeFile(staged, metadata, { flag: "wx" });
   let owned = false;
   try {
-    const deadline = Date.now() + 3_000;
+    const deadline = Date.now() + waitMs;
     while (!owned) {
       try { await link(staged, lockPath); owned = true; }
       catch (error) {

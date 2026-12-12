@@ -41,7 +41,7 @@ export const SHARED_LAUNCH_DEFAULTS: Readonly<Record<string, SharedLaunchDefault
  * The current id a retired model id launches as, or undefined when `model` is
  * not retired. With a harness, only that harness's table applies (a harness
  * carrying another harness's legacy id is a mismatch, left alone); without one
- * (a generic seat, or a label lookup) any harness's table may name it — legacy
+ * (a generic tile, or a label lookup) any harness's table may name it — legacy
  * ids are unique across harnesses. Same rule as the Bridge's
  * `legacyModelUpgrade` / `legacyModelUpgradeAnyHarness`.
  */

@@ -110,12 +110,6 @@ describe("Celestial Light in the glass shape", () => {
     expect(ratio("--glass-on-fill", "--glass-fill-hover")).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("keeps a working or waiting worker's edge visible on the tile", () => {
-    for (const edge of ["--glass-frame-working", "--glass-frame-needs", "--glass-frame-reviewing"]) {
-      expect(ratio(edge, "--glass-tile"), edge).toBeGreaterThanOrEqual(3);
-    }
-  });
-
   it("draws the terminal on the tile's own surface and uses one sans face", () => {
     expect(celestialTerminalTheme.background!.toLowerCase()).toBe(celestial.get("--glass-tile"));
     expect(tokensCss).toMatch(/--font-display:\s*"Inter"/u);

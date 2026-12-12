@@ -37,7 +37,7 @@ function rosterFor(account: AccountMeter): UsageRoster {
     refreshedAt: "2026-09-09T12:00:00.000Z",
     accounts: [account],
     profiles: [
-      { profileId: "grok-worker", accountId: account.accountId, nearCap: true, reason: "capped" },
+      { profileId: "grok-default", accountId: account.accountId, nearCap: true, reason: "capped" },
     ],
   };
 }
@@ -45,7 +45,7 @@ function rosterFor(account: AccountMeter): UsageRoster {
 /** The rendered account chip, exactly as the tile mounts it. */
 function renderChip(account: AccountMeter): string {
   return renderToStaticMarkup(
-    <TileAccountChip profileId="grok-worker" roster={rosterFor(account)} now={NOW} />,
+    <TileAccountChip profileId="grok-default" roster={rosterFor(account)} now={NOW} />,
   );
 }
 

@@ -38,7 +38,6 @@ const HARNESS_NESTING_ENV_NAMES: ReadonlySet<string> = new Set([
   "CLAUDE_AGENT_SDK",
   "CODEX_SHELL",
   "ANTIGRAVITY_AGENT",
-  "MERIDIAN_SEAT",
 ]);
 
 /**

@@ -1218,8 +1218,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
 }
 
-/* The one advice line above a group of decision buttons. Single line with ellipsis in a narrow
-   rail; the tooltip carries the whole sentence. */
+/* Keep the action readable even when only a few words fit across the rail. */
 .project-chat-recommendation {
   display: block;
   margin: 0 0 6px;
@@ -1227,17 +1226,25 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-chat-recommendation .task-review-deadlock {
+  margin-top: 6px;
 }
 
 .project-chat-recommendation-rail-top {
+  flex: 0 1 auto;
+  max-height: 42%;
+  overflow-y: auto;
   margin: 0 0 8px;
   padding: 0 2px;
 }
 
 .project-chat-recommendation-label {
+  display: block;
+  font-size: 13px;
   color: var(--text);
   font-weight: 600;
 }
@@ -1914,6 +1921,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat[data-wide="true"] .project-chat-sessions { width: 272px; }
+.project-chat[data-main="true"] .project-chat-sessions { max-width: 100%; }
 
 .project-chat-sidebar-resizer {
   position: absolute;
@@ -1959,8 +1967,9 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-filter-pills {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  container-type: inline-size;
+  display: flex;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--panel-border);
@@ -1970,12 +1979,13 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-filter-pill {
   display: inline-flex;
+  flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  height: 24px;
-  padding: 0 6px;
+  gap: 3px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 3px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -1986,6 +1996,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+/* Keep Draft and Idle together when the sidebar cannot comfortably fit all five. */
+@container (max-width: 340px) {
+  .project-chat-filter-pill:nth-last-child(-n+2) { flex-basis: 48%; }
+}
+
+@media (pointer: coarse) {
+  .project-chat-filter-pill { min-height: 40px; font-size: 13px; }
 }
 
 .project-chat-filter-pill:hover {
@@ -2663,6 +2682,20 @@ a.project-chat-pill-btn { text-decoration: none; }
   width: 100%;
 }
 
+.project-chat-draft-dependency {
+  padding: 3px 0 0 20px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text-dim);
+}
+
 .project-chat-row-line2 {
   display: flex;
   align-items: center;
@@ -2771,6 +2804,69 @@ a.project-chat-pill-btn { text-decoration: none; }
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.3;
+}
+
+/* Reserve the chip's exact width in line one. Like the draft pencil, its button is a sibling of the row button. */
+.project-chat-step-space,
+.project-chat-step-chip {
+  box-sizing: border-box;
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  font: 600 12px/1 var(--font-mono);
+  white-space: nowrap;
+}
+
+.project-chat-step-space { visibility: hidden; }
+.project-chat-step-space::before { content: attr(data-step); }
+
+.project-chat-step-chip {
+  position: absolute;
+  left: 29px;
+  top: 2px;
+  height: 24px;
+  cursor: pointer;
+  color: var(--text);
+  background: var(--panel-subtle);
+}
+
+.project-chat-step-chip:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--control-hover);
+  border-color: var(--accent);
+}
+
+.project-chat-step-list {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font: 13px/1.35 var(--font);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.project-chat-step-list strong { padding: 6px 9px; }
+.project-chat-step-list button {
+  flex: none;
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.project-chat-step-list b { font-family: var(--font-mono); }
+.project-chat-step-list button span:last-child { color: var(--text-dim); }
+.project-chat-step-list button[aria-current="step"] {
+  background: var(--panel-subtle);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .project-chat-step-list button { min-height: 44px; font-size: 13px; }
+  .project-chat-step-chip::after { content: ""; position: absolute; inset: -3px -2px -8px; }
 }
 
 .project-chat-task-status {
@@ -3088,6 +3184,14 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-record::before { content: "\2713\00a0"; }
+
+.project-chat-record[data-status="pending"] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-dim);
+}
+.project-chat-record[data-status="pending"]::before { content: none; }
 
 .project-chat-record[data-status="failed"] { color: var(--err); }
 

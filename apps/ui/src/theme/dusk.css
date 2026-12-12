@@ -190,12 +190,6 @@
   --glass-on-fill: #15141d;
   --glass-glow: rgba(144, 128, 248, 0.13);
   --glass-glow-soft: rgba(144, 128, 248, 0.06);
-  --glass-frame-working: #6f9bff;
-  --glass-frame-spark: #c9dbff;
-  --glass-frame-done: rgba(95, 211, 154, 0.26);
-  --glass-frame-needs: #ebb565;
-  --glass-frame-fixing: #d8b64a;
-  --glass-frame-reviewing: #a98be6;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -204,38 +198,3 @@
   }
 }
 
-/* Status pills: a tint of their own colour. The base pills are pastel chips
-   made for a light field, which Celestial keeps. */
-:root[data-theme="dusk"] .mc-worker-badge--working {
-  background: rgba(111, 155, 255, 0.18);
-  color: #a9c4ff;
-}
-
-:root[data-theme="dusk"] .mc-worker-badge--ready,
-:root[data-theme="dusk"] .mc-worker-badge--done,
-:root[data-theme="dusk"] .mc-attention-chip--ready.is-current {
-  background: rgba(95, 211, 154, 0.14);
-  color: var(--ok-text);
-}
-
-:root[data-theme="dusk"] .mc-worker-badge--needs-input,
-:root[data-theme="dusk"] .mc-attention-chip--needs-input {
-  background: rgba(235, 181, 101, 0.16);
-  color: var(--warn-text);
-}
-
-:root[data-theme="dusk"] .mc-worker-badge--fixing {
-  background: rgba(216, 182, 74, 0.16);
-  color: #ecd27f;
-}
-
-:root[data-theme="dusk"] .mc-worker-badge--reviewing {
-  background: rgba(169, 139, 230, 0.18);
-  color: #cdb9f5;
-}
-
-:root[data-theme="dusk"] .mc-worker-badge--unknown,
-:root[data-theme="dusk"] .mc-attention-chip--ready {
-  background: var(--glass-hover);
-  color: var(--text-dim);
-}

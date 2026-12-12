@@ -1,6 +1,5 @@
 import type { Terminal } from "@xterm/xterm";
 import { getTransport } from "../../transport";
-import { reportWorkerActivityConflict } from "../../transport/workerActivity";
 import { getTheme } from "../../theme/theme";
 import { colorSchemeReport } from "../colorSchemeReport";
 import { decodeB64 } from "../decodeB64";
@@ -28,7 +27,6 @@ import {
   ownerStateFromPayload,
   roleFor,
 } from "../viewerOwnership";
-import { getWorkerActivity, invalidateWorkerHandoff } from "../workerActivity";
 import { searchSelectingTiles } from "./TerminalChrome";
 import type { MountTerminalTileOptions } from "./mountTerminalTile";
 
@@ -360,12 +358,6 @@ export function bindTerminalInput({
         heldRepliesRef.current.hold(data);
       }
       return;
-    }
-    // Ordinary navigation/search keystrokes are not execution signals. A
-    // submitted line makes the previous handoff uncertain, never auto-Fixing.
-    if (/[\r\n]/.test(data) && getWorkerActivity(id).readyEvidence) {
-      const state = invalidateWorkerHandoff(id, "Input submitted; activity unverified");
-      void reportWorkerActivityConflict(id, state).catch(() => {}); // local Unknown is retained on failure
     }
     writeToPty(data);
   });

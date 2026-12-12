@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { staticOptionsForCatalog, catalogSelectionStatus } from "./ProviderModelPicker";
+import { staticOptionsForCatalog } from "./ProviderModelPicker";
 import type { Catalog } from "./catalogClient";
 
 const catalog: Catalog = {
@@ -36,15 +36,7 @@ describe("rotating provider choices", () => {
     ]);
   });
 
-  it("retains saved choices when the catalog is missing or a provider is stale", () => {
+  it("retains saved choices when the catalog is missing", () => {
     expect(staticOptionsForCatalog(staticOptions, null)).toEqual(staticOptions);
-    expect(catalogSelectionStatus("nous/saved", catalog, true)).toBe("available");
-  });
-
-  it("blocks removed or unexpectedly repriced free models but allows an intentional paid pick", () => {
-    expect(catalogSelectionStatus("opencode/rotated", catalog, true)).toBe("removed");
-    expect(catalogSelectionStatus("openrouter/vendor/now-paid", catalog, true)).toBe("repriced");
-    expect(catalogSelectionStatus("openrouter/vendor/now-paid", catalog, false)).toBe("available");
-    expect(catalogSelectionStatus("llama.cpp/qwen3.8-27b", catalog, false)).toBe("available");
   });
 });
