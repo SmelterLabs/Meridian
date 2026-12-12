@@ -269,7 +269,7 @@ function conversationHandoff(messages: readonly ProjectChatMessage[]): string {
   let total = 0;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.role === "tool" || (msg.role === "notice" && msg.status === "model") || !msg.text.trim()) continue;
+    if (msg.role === "tool" || (msg.role === "notice" && (msg.status === "model" || msg.status?.startsWith("reviewer-"))) || !msg.text.trim()) continue;
     const who = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : "Note";
     const entry = `${who}: ${msg.text.trim().slice(0, 3000)}`;
     if (total + entry.length > MAX_CHARS && lines.length > 0) break;
@@ -662,7 +662,8 @@ export class ProjectChat {
 
   private isReviewRunning(projectKey: string, sessionId: string): boolean {
     try {
-      return this.latestReviewProvider?.(projectKey, sessionId)?.status === "running";
+      const review = this.latestReviewProvider?.(projectKey, sessionId);
+      return review?.status === "running" || Boolean(review?.followUpRunning);
     } catch {
       return false;
     }
@@ -1035,31 +1036,49 @@ export class ProjectChat {
   /** Adds a line of Meridian's own to a chat's transcript, whether or not the chat is open, and shows it to
    *  whoever is looking. It saves the row, so a change made to the row just before it is saved with the line. */
   private async note(key: string, text: string, status?: "failed"): Promise<void> {
-    const message: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
+    return this.recordNotices(key, [{ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) }]);
+  }
+
+  /** Mirror a question and its answer without sending to the author or stamping a task turn. */
+  recordReviewerMessages(project: string, session: string, messages: ProjectChatMessage[]): Promise<void> {
+    return this.recordNotices(storeKey(project, session), messages, true);
+  }
+
+  private async recordNotices(key: string, notices: ProjectChatMessage[], preserveUpdatedAt = false): Promise<void> {
+    // Replace the pending line by id even when a coding turn has since appended its own messages.
+    function upsert(messages: ProjectChatMessage[]) {
+      for (const message of notices) {
+        const index = messages.findIndex((item) => item.id === message.id);
+        if (index < 0) messages.push(message);
+        else messages[index] = message;
+      }
+    }
     const state = this.projects.get(key);
     // A chat being opened copied its transcript before this line existed: it is waited for, and then has it.
     if (state?.opening) await state.opening.result.catch(() => {});
     if (state?.conversation) {
       // An open chat saves its own transcript over the row's: the line goes in there.
-      state.conversation.messages.push(message);
-      this.persistConversation(key, state.conversation);
+      upsert(state.conversation.messages);
+      const trimmed = trimHistory(state.conversation);
+      this.persistConversation(key, state.conversation, preserveUpdatedAt);
+      if (trimmed) return publish(state, snapshot(state));
     } else {
       const cached = this.evictedTranscripts.get(key);
-      if (cached) cached.messages.push(message);
+      if (cached) upsert(cached.messages);
       const row = this.loadStore().get(key);
       if (!row) return;
       const messages = this.chatStore.getMessages(key);
-      messages.push(message);
+      upsert(messages);
       const stats = summarizeMessages(messages);
       row.messageCount = stats.messageCount;
       row.lastAssistantMessageId = stats.lastAssistantMessageId;
-      row.updatedAt = new Date().toISOString();
+      if (!preserveUpdatedAt) row.updatedAt = new Date().toISOString();
       if (!this.chatStore.trySaveMessages(key, messages)) {
         this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
       }
       this.trySave();
     }
-    if (state) publish(state, { type: "message", message, mode: "replace" });
+    if (state) for (const message of notices) publish(state, { type: "message", message, mode: "replace" });
   }
 
   /** False when the store did not reach disk, whatever the reason. */
@@ -1102,7 +1121,7 @@ export class ProjectChat {
     this.trySave();
   }
 
-  private persistConversation(projectKey: string, conversation: Conversation): void {
+  private persistConversation(projectKey: string, conversation: Conversation, preserveUpdatedAt = false): void {
     this.clearSaveTimer(projectKey);
     const store = this.loadStore();
     const previous = store.get(projectKey);
@@ -1119,7 +1138,7 @@ export class ProjectChat {
     store.set(projectKey, {
       // Everything a task's row carries besides its conversation stays as it is.
       ...previous,
-      updatedAt: new Date().toISOString(),
+      ...(preserveUpdatedAt ? {} : { updatedAt: new Date().toISOString() }),
       ...(lastTurnAt ? { lastTurnAt } : {}),
       provider: conversation.provider,
       accountId: conversation.accountId,

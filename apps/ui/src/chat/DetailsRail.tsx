@@ -201,11 +201,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const effectiveReviewSummary = sessionKey in liveReviewBySession
     ? liveReviewBySession[sessionKey]
     : (task?.latestReview ?? null);
+  const lastTurn = task?.lastTurnAt ?? task?.updatedAt;
   const repliedAfterSendBack = Boolean(
     effectiveReviewSummary?.sentBackAt &&
     !task?.running &&
-    task?.updatedAt &&
-    Date.parse(task.updatedAt) > Date.parse(effectiveReviewSummary.sentBackAt) + 1000,
+    lastTurn &&
+    Date.parse(lastTurn) > Date.parse(effectiveReviewSummary.sentBackAt) + 1000,
   );
   const reviewStatus = isWorktreeTask
     ? describeReviewStatus(effectiveReviewSummary, {
@@ -222,6 +223,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       if (
         current?.id === summary?.id &&
         current?.status === summary?.status &&
+        current?.followUpRunning === summary?.followUpRunning &&
         current?.verdict === summary?.verdict &&
         current?.findingCount === summary?.findingCount &&
         current?.blockerCount === summary?.blockerCount &&
@@ -315,7 +317,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const showRecommendationAtRailTop = Boolean(recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
-    if (isMergePrAction(action) && effectiveReviewSummary?.status === "running") {
+    if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning)) {
       const ok = await confirmPr({
         title: "Review is still running",
         detail: "A review is currently in progress for this task. Continuing now will merge before the reviewer finishes. Do you want to continue?",

@@ -1376,7 +1376,8 @@ describe("TaskReviewPanel", () => {
     const latestRun = makeRun({ id: "rev-2", status: "completed", verdict: "approve", findings: [] });
     const earlierFollowUp = makeRun({
       id: "rev-1",
-      status: "running",
+      status: "completed",
+      followUpRunning: true,
       verdict: "changes_requested",
       summary: "Prior summary still visible during follow-up.",
     });

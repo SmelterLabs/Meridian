@@ -467,6 +467,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       if (
         existing?.id === summary?.id &&
         existing?.status === summary?.status &&
+        existing?.followUpRunning === summary?.followUpRunning &&
         existing?.verdict === summary?.verdict &&
         existing?.findingCount === summary?.findingCount &&
         existing?.blockerCount === summary?.blockerCount &&
@@ -1818,6 +1819,14 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     return () => observer.disconnect();
   }, [applyScrollToBottom, recordScrollMetrics]);
 
+  // Ask reviewer is submitted from the rail. Reveal the new exchange as for a composer send,
+  // then respect scrolling away while the answer is pending.
+  const tail = state.messages.at(-1);
+  const pendingAnswer = tail?.role === "notice" && tail.status === "reviewer-pending" ? tail.id : null;
+  useLayoutEffect(() => {
+    if (pendingAnswer) snapToBottom();
+  }, [pendingAnswer, snapToBottom]);
+
   useLayoutEffect(() => {
     scrollToTail();
   }, [scrollToTail, state.messages, state.turnId]);
@@ -1840,9 +1849,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const isMerging = Boolean(task?.merging);
   const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
   const items = useMemo(() => groupTranscript(state.messages), [state.messages]);
-  const lastMessage = state.messages.at(-1);
-  const resumableNoticeId = idle && !isMerging && lastMessage && isInterruptedNotice(lastMessage)
-    ? lastMessage.id
+  const resumableNoticeId = idle && !isMerging && tail && isInterruptedNotice(tail)
+    ? tail.id
     : null;
   const resumeInterrupted = useCallback(() => {
     if (!idle || isMerging) return;

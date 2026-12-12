@@ -128,6 +128,7 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
     commitSha: latest.commitSha,
     model: latest.model,
     status: latest.status,
+    ...(snapshot.history.some((run) => run.followUpRunning) ? { followUpRunning: true } : {}),
     verdict: latest.verdict,
     findingCount: counts.actionableCount,
     blockerCount: counts.blockerCount,
@@ -951,7 +952,7 @@ export function TaskReviewPanel({
         setLoadError(null);
         setStreamError(null);
       }
-      if (event.type === "status" && event.status === "running") {
+      if (event.type === "status" && (event.status === "running" || event.run?.followUpRunning)) {
         setSelectedRunId(event.reviewId);
         setStreamError(null);
         setActionError(null);
@@ -1020,9 +1021,9 @@ export function TaskReviewPanel({
   const latestRun = snapshot?.latest ?? history[0] ?? null;
   latestRunRef.current = latestRun;
   const selectedRun = (selectedRunId ? history.find((run) => run.id === selectedRunId) : null) ?? latestRun;
-  const isRunning = history.some((run) => run.status === "running");
+  const isRunning = history.some((run) => run.status === "running" || run.followUpRunning);
   const isViewingLatest = Boolean(selectedRun && latestRun && selectedRun.id === latestRun.id);
-  const isFollowUpRunning = Boolean(selectedRun && selectedRun.status === "running" && selectedRun.verdict !== null);
+  const isFollowUpRunning = Boolean(selectedRun?.followUpRunning);
 
   // Auto-refresh review snapshot as soon as a task turn finishes (running: true -> false)
   // or when the task's commit count advances, so new HEAD SHA & stale/fixes-ready state appear immediately.
@@ -1180,15 +1181,16 @@ export function TaskReviewPanel({
   const repliedAfterSendBack = useMemo(() => {
     if (!latestRun?.sentBackAt || task.running) return false;
     if (turnFinishedAfterSendBackForId === latestRun.id) return true;
-    if (task.updatedAt) {
-      const updatedMs = Date.parse(task.updatedAt);
+    const lastTurn = task.lastTurnAt ?? task.updatedAt;
+    if (lastTurn) {
+      const updatedMs = Date.parse(lastTurn);
       const sentMs = Date.parse(latestRun.sentBackAt);
       if (Number.isFinite(updatedMs) && Number.isFinite(sentMs) && updatedMs > sentMs + 1000) {
         return true;
       }
     }
     return false;
-  }, [latestRun?.id, latestRun?.sentBackAt, task.running, task.updatedAt, turnFinishedAfterSendBackForId]);
+  }, [latestRun?.id, latestRun?.sentBackAt, task.running, task.lastTurnAt, task.updatedAt, turnFinishedAfterSendBackForId]);
 
   const lifecycle = useMemo(
     () => describeReviewLifecycle(snapshot, {
@@ -1285,7 +1287,7 @@ export function TaskReviewPanel({
   const canSendRunFindings = useCallback(
     (run: TaskReviewRun | null): boolean => Boolean(
       run &&
-      run.status === "completed" &&
+      run.status === "completed" && !run.followUpRunning &&
       (countActionableFindings(run.findings).actionableCount > 0 || run.verdict === "changes_requested") &&
       !isMerged &&
       onSendFindings,
@@ -1708,7 +1710,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Live running stream (fresh review only; follow-ups stream below the verdict card) */}
-      {selectedRun && selectedRun.status === "running" && !isFollowUpRunning && (
+      {selectedRun && selectedRun.status === "running" && (
         <section className="task-review-live" data-testid="review-live-stream" aria-label="Live review activity">
           <div className="task-review-live-head" role="status">
             <span className="project-chat-task-spinner" aria-hidden="true" />
@@ -1743,7 +1745,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Completed / failed / canceled (or in-flight follow-up) verdict & findings card (collapsed & dimmed when superseded) */}
-      {selectedRun && (selectedRun.status !== "running" || isFollowUpRunning) && (() => {
+      {selectedRun && selectedRun.status !== "running" && (() => {
         const verdictCard = (
           <section
             className={`task-review-verdict-card${isSupersededRun ? " is-superseded" : ""}`}
@@ -1755,11 +1757,11 @@ export function TaskReviewPanel({
               <div className="task-review-verdict-pills">
                 <span
                   className="task-review-verdict-pill"
-                  data-verdict={(selectedRun.status === "completed" || isFollowUpRunning) ? (selectedRun.verdict ?? "comment") : selectedRun.status}
+                  data-verdict={selectedRun.status === "completed" ? (selectedRun.verdict ?? "comment") : selectedRun.status}
                   data-tone={selectedVerdictTone}
                   data-testid="review-verdict-pill"
                 >
-                  {(selectedRun.status === "completed" || isFollowUpRunning)
+                  {selectedRun.status === "completed"
                     ? verdictLabel(selectedRun.verdict)
                     : selectedRun.status === "failed"
                       ? "Failed"
@@ -2123,7 +2125,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Visible follow-up thread + composer directly below the verdict card */}
-      {selectedRun && selectedRun.status === "completed" && followUpItems.length > 0 && (
+      {selectedRun && selectedRun.status === "completed" && !isFollowUpRunning && followUpItems.length > 0 && (
         <section className="task-review-followup-thread" data-testid="review-followup-thread" aria-label="Review follow-up">
           <h5 className="task-review-subheading">Follow-up</h5>
           <div className="task-review-feed">
@@ -2186,7 +2188,7 @@ export function TaskReviewPanel({
       )}
 
       {/* Collapsible full transcript for completed / finished runs */}
-      {selectedRun && selectedRun.status !== "running" && selectedRun.messages.length > 0 && (
+      {selectedRun && selectedRun.status !== "running" && !isFollowUpRunning && selectedRun.messages.length > 0 && (
         <section className="task-review-transcript" data-testid="review-transcript-section">
           <button
             type="button"

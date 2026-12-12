@@ -113,7 +113,13 @@ export function appendRestartNoticeIfMissing(messages: ProjectChatMessage[]): vo
  *  `dispose()` ran) to `interrupted` and appends the restart notice if not already at the end. */
 export function recoverOrphanedRunningTools(messages: PersistedMessage[]): boolean {
   let recovered = false;
+  let reviewerInterrupted = false;
   for (const message of messages) {
+    if (message.role === "notice" && message.status === "reviewer-pending") {
+      message.status = "reviewer-error";
+      message.text = "The Bridge restarted before the reviewer finished answering.";
+      reviewerInterrupted = true;
+    }
     if (message.role === "tool" && (message.status === "running" || message.status === "pending")) {
       message.status = "interrupted";
       recovered = true;
@@ -125,7 +131,7 @@ export function recoverOrphanedRunningTools(messages: PersistedMessage[]): boole
       messages.splice(0, messages.length - MAX_PERSISTED_MESSAGES);
     }
   }
-  return recovered;
+  return recovered || reviewerInterrupted;
 }
 
 /** Deterministic, filesystem-safe, collision-free filename for a session's transcript JSON file. */
