@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatPullRequest, ProjectChatStatus } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
@@ -143,6 +143,7 @@ async function mountRail(opts: {
   models?: { id: string; label: string }[];
   onInsertComposerText?: (text: string, reviewId?: string) => void;
   onShip?: () => Promise<void>;
+  onRevertCompleted?: (result: ProjectChatPrRevertResponse) => void;
 }) {
   let status = opts.status ?? makeStatus();
   let snapshot = opts.snapshot ?? makeSnapshot(null);
@@ -177,6 +178,7 @@ async function mountRail(opts: {
       models={models}
       signalKey={`signal-${signal}`}
       onInsertComposerText={opts.onInsertComposerText ?? (() => {})}
+      onRevertCompleted={opts.onRevertCompleted}
       onClose={() => {}}
     />
   );
@@ -721,5 +723,58 @@ describe("recommended next action in the task rail", () => {
     expect(laneSpy).toHaveBeenCalledWith({ project: "proj", session: "sess-1", lane: "deep" });
     expect(byTestId(container, "task-lane-badge").textContent).toBe("Deep lane");
     expect(lines().map((node) => node.textContent).join("")).toContain("Recommended: Run Review.");
+  });
+
+  it("confirms and triggers Undo ship on a merged PR, then shows the revert PR link once reverted", async () => {
+    const mergedPr: ProjectChatPullRequest = {
+      number: 42,
+      url: "https://example.test/o/r/pull/42",
+      state: "merged",
+      base: "main",
+      mergedAt: "2026-12-12T10:00:00Z",
+      mergeCommitSha: "1234567890abcdef1234567890abcdef12345678",
+    };
+    const revertSpy = vi.spyOn(chatClient, "revertChatPullRequest").mockResolvedValue({
+      ok: true,
+      status: "reverted",
+      revertPr: { number: 43, url: "https://example.test/o/r/pull/43", state: "merged", base: "main" },
+      message: "Reverted PR #42 via PR #43 and updated the project folder.",
+    });
+    const completed: ProjectChatPrRevertResponse[] = [];
+    const rail = await mountRail({
+      task: makeTask({ pr: mergedPr, landed: true }),
+      status: makeStatus({ pr: mergedPr, landed: true }),
+      onRevertCompleted: (res) => completed.push(res),
+    });
+
+    const undoBtn = byTestId(container, "pr-undo-ship-btn");
+    expect(undoBtn.textContent).toBe("Undo ship");
+    click(undoBtn);
+    await flush();
+    expect(revertSpy).not.toHaveBeenCalled();
+
+    const confirmOk = findOne(document.body as unknown as TestNode, (n) => n.tagName === "BUTTON" && (n.getAttribute("class") ?? "").includes("meridian-confirm-ok"));
+    click(confirmOk);
+    await flush();
+
+    expect(revertSpy).toHaveBeenCalledWith("proj", "sess-1");
+    expect(completed).toHaveLength(1);
+    expect(byTestId(container, "pr-revert-notice").textContent).toContain("Reverted PR #42 via PR #43");
+
+    const revertedPr: ProjectChatPullRequest = {
+      ...mergedPr,
+      revertedAt: "2026-12-12T10:05:00Z",
+      revertPrNumber: 43,
+      revertPrUrl: "https://example.test/o/r/pull/43",
+    };
+    await rail.show({
+      task: makeTask({ pr: revertedPr, landed: true }),
+      status: makeStatus({ pr: revertedPr, landed: true }),
+    });
+
+    expect(findAll(container, (n) => n.getAttribute("data-testid") === "pr-undo-ship-btn")).toHaveLength(0);
+    const revertLink = byTestId(container, "pr-revert-link");
+    expect(revertLink.textContent).toBe("Revert PR #43");
+    expect(revertLink.getAttribute("href")).toBe("https://example.test/o/r/pull/43");
   });
 });

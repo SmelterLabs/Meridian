@@ -7,7 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
-  ProjectChatModel, ProjectChatPermission, ProjectChatSessionKind, ProjectChatSessionSummary, ProjectChatStatus,
+  ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
+  ProjectChatSessionSummary, ProjectChatStatus,
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -35,7 +36,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig,
   recordSeeded, relinkShared, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree,
   type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
@@ -128,8 +129,16 @@ const MERGED_UNLANDED = "This task's pull request was merged. Cleanup retries au
  *  the merge can move the task in the Done and Merged lists; else GitHub's own merge time; else now, which
  *  is when the merge was first seen. */
 export function withMergeTime(pr: TaskPullRequest, previous: TaskPullRequest | undefined): TaskPullRequest {
-  const kept = previous?.state === "merged" && previous.number === pr.number ? previous.mergedAt : undefined;
-  return { ...pr, mergedAt: kept ?? pr.mergedAt ?? new Date().toISOString() };
+  const same = previous?.state === "merged" && previous.number === pr.number;
+  const kept = same ? previous.mergedAt : undefined;
+  return {
+    ...pr,
+    mergedAt: kept ?? pr.mergedAt ?? new Date().toISOString(),
+    ...(!pr.mergeCommitSha && same && previous.mergeCommitSha ? { mergeCommitSha: previous.mergeCommitSha } : {}),
+    ...(!pr.revertedAt && same && previous.revertedAt ? { revertedAt: previous.revertedAt } : {}),
+    ...(!pr.revertPrNumber && same && previous.revertPrNumber ? { revertPrNumber: previous.revertPrNumber } : {}),
+    ...(!pr.revertPrUrl && same && previous.revertPrUrl ? { revertPrUrl: previous.revertPrUrl } : {}),
+  };
 }
 
 /** True once a task's pull request has merged or its worktree has been landed/cleaned up. */
@@ -1886,6 +1895,7 @@ export class ProjectChat {
                         ...(finalBase ? { base: finalBase } : {}),
                         ...(finalHeadSha ? { headSha: finalHeadSha } : {}),
                         ...(info?.mergedAt ? { mergedAt: info.mergedAt } : {}),
+                        ...(info?.mergeCommitSha ? { mergeCommitSha: info.mergeCommitSha } : {}),
                       };
                       mergedPr = opened;
                     }
@@ -1907,6 +1917,7 @@ export class ProjectChat {
                     base: seen.base,
                     ...(seen.headSha ? { headSha: seen.headSha } : {}),
                     ...(seen.mergedAt ? { mergedAt: seen.mergedAt } : {}),
+                    ...(seen.mergeCommitSha ? { mergeCommitSha: seen.mergeCommitSha } : {}),
                   };
                   mergedPr = opened;
                 } else if (seen?.state === "closed" && open) {
@@ -2060,6 +2071,7 @@ export class ProjectChat {
               ...(existing.base ? { base: existing.base } : {}),
               ...(existing.headSha ? { headSha: existing.headSha } : {}),
               ...(existing.mergedAt ? { mergedAt: existing.mergedAt } : {}),
+              ...(existing.mergeCommitSha ? { mergeCommitSha: existing.mergeCommitSha } : {}),
             };
             await this.landMergedTask(project.key, key, mergedPr);
             return;
@@ -2109,6 +2121,7 @@ export class ProjectChat {
             ...(info?.base ? { base: info.base } : {}),
             ...(info?.headSha ? { headSha: info.headSha } : {}),
             ...(info?.mergedAt ? { mergedAt: info.mergedAt } : {}),
+            ...(info?.mergeCommitSha ? { mergeCommitSha: info.mergeCommitSha } : {}),
           };
           delete mergedPr.mergeError;
           await this.landMergedTask(project.key, key, mergedPr);
@@ -2133,6 +2146,207 @@ export class ProjectChat {
       this.send(project, merge ? "Ship and merge this task." : "Open a pull request.", [], { pr: true, merge });
     } finally {
       if (ownedMerge) this.merging.delete(key);
+    }
+  }
+
+  /** Reverts a merged task's pull request by creating a `revert/...` branch from `origin/<base>`, running
+   *  `git revert --no-edit <mergeCommitSha>`, opening and squash-merging a revert pull request, and
+   *  fast-forwarding the local project folder. If `git revert` hits conflicts against newer commits, promotes
+   *  the revert worktree into a live conflict-resolution task so the user can resolve and ship it. */
+  async revertPr(project: Project): Promise<ProjectChatPrRevertResponse> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task pull request can be reverted.");
+    }
+    const key = storeKey(project.key, project.session);
+    const store = this.loadStore();
+    const row = store.get(key);
+    if (!row || row.draft || !row.root) throw new ProjectChatError(404, "Task not found.");
+    if (!row.pr || row.pr.state !== "merged") {
+      throw new ProjectChatError(409, "Only a merged pull request can be reverted.");
+    }
+    if (row.pr.revertedAt && row.pr.revertPrNumber) {
+      throw new ProjectChatError(409, `Pull request #${row.pr.number} was already reverted by pull request #${row.pr.revertPrNumber}.`);
+    }
+    if (this.merging.has(key)) {
+      throw new ProjectChatError(409, "This task is already being merged or reverted.");
+    }
+    const git = this.deps.git ?? runGit;
+    if ((await git(["remote", "get-url", "origin"], row.root)).code !== 0) {
+      throw new ProjectChatError(409, "This project has no remote named origin, so there is nowhere to open a revert pull request.");
+    }
+    let mergeCommitSha = row.pr.mergeCommitSha;
+    let prBase = row.pr.base;
+    if (!mergeCommitSha) {
+      const seen = await pullRequestState(row.root, row.pr.url, this.deps.gh);
+      if (seen?.mergeCommitSha) {
+        mergeCommitSha = seen.mergeCommitSha;
+        if (seen.base && !prBase) prBase = seen.base;
+        row.pr = { ...row.pr, mergeCommitSha, ...(prBase ? { base: prBase } : {}) };
+        this.trySave();
+      }
+    }
+    if (!mergeCommitSha) {
+      throw new ProjectChatError(409, `Could not find the merge commit for pull request #${row.pr.number}.`);
+    }
+    const baseBranch = (await resolveSyncBaseBranch(row.root, prBase, git)) || "main";
+    const originalPr = row.pr;
+    const taskTitle = (row.title || `PR #${originalPr.number}`).trim();
+    this.merging.add(key);
+    try {
+      return await this.withProjectMergeLock(project.key, async (): Promise<ProjectChatPrRevertResponse> => {
+        const currentRow = this.loadStore().get(key);
+        if (!currentRow?.pr || !currentRow.root || currentRow.pr.state !== "merged") {
+          throw new ProjectChatError(409, "Only a merged pull request can be reverted.");
+        }
+        if (currentRow.pr.revertedAt && currentRow.pr.revertPrNumber) {
+          throw new ProjectChatError(409, `Pull request #${currentRow.pr.number} was already reverted by pull request #${currentRow.pr.revertPrNumber}.`);
+        }
+        const root = currentRow.root;
+        const { id, folder, branch } = await reserveSessionNames(
+          root,
+          join(this.taskHome, project.key),
+          `pr-${originalPr.number}`,
+          this.deps.git,
+          "revert",
+        ).catch((error: unknown) => {
+          throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not reserve a revert branch.");
+        });
+        const place: TaskPlace = { root, folder, branch };
+        const cleanupTemp = async (deleteRemote = false) => {
+          await rm(place.folder, { recursive: true, force: true }).catch(() => {});
+          await forgetTask(place, git).catch(() => {});
+          if (deleteRemote) await deleteRemoteBranch(place, git).catch(() => {});
+        };
+        const prepared = await prepareRevertWorktree(place, baseBranch, mergeCommitSha, git);
+        if (prepared.ok) {
+          const revertTitle = `Revert "${taskTitle.slice(0, 120)}" (#${originalPr.number})`;
+          const revertText = [
+            revertTitle,
+            "",
+            `Reverts pull request #${originalPr.number} (${originalPr.url}), commit ${mergeCommitSha.slice(0, 7)}.`,
+          ].join("\n");
+          const made = await openPullRequest(place, revertText, revertTitle, git, this.deps.gh, { base: baseBranch, noVerify: true });
+          if ("failed" in made) {
+            await cleanupTemp(false);
+            throw new ProjectChatError(409, `Could not open revert pull request: ${made.failed}`);
+          }
+          const mergeResult = await this.mergePullRequestWithSyncRetry(root, made.url, true);
+          if (mergeResult.refused) {
+            await cleanupTemp(false);
+            throw new ProjectChatError(409, `Revert pull request #${made.number} was opened (${made.url}), but could not be merged: ${mergeResult.refused}`);
+          }
+          const info = await pullRequestState(root, made.url, this.deps.gh);
+          const revertedAt = info?.mergedAt ?? new Date().toISOString();
+          const revertPr: TaskPullRequest = {
+            ...made,
+            state: "merged",
+            conflicted: false,
+            base: info?.base ?? baseBranch,
+            mergedAt: revertedAt,
+            ...(info?.headSha ? { headSha: info.headSha } : {}),
+            ...(info?.mergeCommitSha ? { mergeCommitSha: info.mergeCommitSha } : {}),
+          };
+          await cleanupTemp(true);
+          const head = async () => { const r = await git(["rev-parse", "HEAD"], root); return r.code === 0 ? r.stdout.trim() : ""; };
+          const beforeSha = await head();
+          const folderResult = await fastForwardFolder(root, baseBranch, git);
+          const afterSha = folderResult.updated ? await head() : "";
+          if (folderResult.updated && afterSha && afterSha !== beforeSha) {
+            if (!revertPr.mergeCommitSha) revertPr.mergeCommitSha = afterSha;
+            if (beforeSha && this.deps.onLanded) {
+              try { this.deps.onLanded({ folder: root, beforeSha, afterSha }); } catch { /* Builds never block a revert landing. */ }
+            }
+          }
+          const savedRow = this.loadStore().get(key);
+          if (savedRow?.pr) {
+            savedRow.pr = {
+              ...savedRow.pr,
+              mergeCommitSha,
+              revertedAt,
+              revertPrNumber: revertPr.number,
+              revertPrUrl: revertPr.url,
+            };
+            this.trySave();
+          }
+          await this.note(key, `Reverted pull request #${originalPr.number} via pull request #${revertPr.number} (${revertPr.url}). ${folderResult.said}`.trim());
+          return {
+            ok: true,
+            status: "reverted",
+            revertPr,
+            message: `Reverted pull request #${originalPr.number} via pull request #${revertPr.number}.`,
+          };
+        }
+        if (prepared.conflicted) {
+          const models = await this.buildModels();
+          const preferredModel = models.some((m) => m.id === currentRow.model)
+            ? currentRow.model
+            : models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_MODEL}`)?.id ?? models[0]?.id;
+          const parsed = preferredModel ? parseProviderModel(preferredModel) : null;
+          if (!preferredModel || !parsed) {
+            await cleanupTemp(false);
+            throw new ProjectChatError(409, "Revert hit merge conflicts, and no model is available to open a conflict-resolution task.");
+          }
+          const conflictStore = this.loadStore();
+          try {
+            this.requireOpenTaskSlot(conflictStore, project.key);
+          } catch (error) {
+            await cleanupTemp(false);
+            throw error;
+          }
+          const conflictKey = storeKey(project.key, id);
+          const now = new Date().toISOString();
+          const conflictTitle = `Revert PR #${originalPr.number}: ${taskTitle}`.slice(0, 120);
+          const conflictRow: PersistedProject = {
+            provider: parsed.provider,
+            model: preferredModel,
+            sessionId: "",
+            messageCount: 0,
+            lastAssistantMessageId: null,
+            project: project.key,
+            session: id,
+            kind: "task",
+            title: conflictTitle,
+            autoTitled: true,
+            titleProtected: true,
+            createdAt: now,
+            updatedAt: now,
+            lastTurnAt: now,
+            ...place,
+            base: prepared.baseSha,
+          };
+          conflictStore.set(conflictKey, conflictRow);
+          if (!this.trySave()) {
+            conflictStore.delete(conflictKey);
+            await cleanupTemp(false);
+            throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
+          }
+          this.claimTaskHomeOwnership();
+          await this.prepareWorktree(conflictRow, place, parsed.provider);
+          this.trySave();
+          const fileList = prepared.conflictingFiles.length > 0
+            ? prepared.conflictingFiles.slice(0, 10).join(", ") + (prepared.conflictingFiles.length > 10 ? ` (+${prepared.conflictingFiles.length - 10} more)` : "")
+            : "one or more files";
+          await this.note(
+            conflictKey,
+            `Reverting pull request #${originalPr.number} (${mergeCommitSha.slice(0, 7)}) hit merge conflicts in ${fileList}. Resolve the conflicts in this copy, run \`git add\` and \`git revert --continue\`, verify tests, and then Ship & Merge this revert branch.`,
+          );
+          await this.note(
+            key,
+            `Undo ship for pull request #${originalPr.number} hit merge conflicts against newer commits on ${baseBranch}. Opened conflict-resolution task "${conflictTitle}" on branch ${place.branch}.`,
+          );
+          const conflictTask = this.summary(conflictKey, conflictRow, id, preferredModel);
+          return {
+            ok: true,
+            status: "conflict",
+            conflictTask,
+            message: `Reverting PR #${originalPr.number} hit conflicts in ${fileList}. Opened task "${conflictTitle}" to resolve them.`,
+          };
+        }
+        throw new ProjectChatError(409, `Could not revert pull request #${originalPr.number}: ${prepared.error}`);
+      });
+    } finally {
+      this.merging.delete(key);
     }
   }
 
@@ -2847,11 +3061,16 @@ export class ProjectChat {
         );
       }
       const head = async () => { const r = await git(["rev-parse", "HEAD"], row.root); return r.code === 0 ? r.stdout.trim() : ""; };
-      const beforeSha = pr.base && this.deps.onLanded ? await head() : "";
+      const beforeSha = pr.base ? await head() : "";
       const folder = pr.base ? await fastForwardFolder(row.root, pr.base, git) : { updated: false, said: "" };
-      if (folder.updated && beforeSha && this.deps.onLanded) {
-        const afterSha = await head();
-        if (afterSha && afterSha !== beforeSha) {
+      const afterSha = folder.updated ? await head() : "";
+      if (folder.updated && afterSha && afterSha !== beforeSha) {
+        const current = this.loadStore().get(key);
+        if (current?.pr && !current.pr.mergeCommitSha) {
+          current.pr = { ...current.pr, mergeCommitSha: afterSha };
+          this.trySave();
+        }
+        if (beforeSha && this.deps.onLanded) {
           try { this.deps.onLanded({ folder: row.root, beforeSha, afterSha }); } catch { /* Builds never block a landing. */ }
         }
       }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { onPageResume } from "../visibility";
@@ -11,7 +11,7 @@ import {
 } from "./DetailsDisclosureList";
 import {
   cleanupNotice, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
-  setChatSessionModel, shipChatPullRequest, taskProgress,
+  revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
 import {
@@ -92,7 +92,7 @@ function persistDetailsWidth(width: number): void {
   }
 }
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -107,6 +107,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   sidebarWidth?: number;
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null) => void) | undefined;
+  onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
   onClose: () => void;
 }) {
   const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
@@ -125,6 +126,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
   const [actingBySession, setActingBySession] = useState<Record<string, ActivePrAction>>({});
   const [actionErrorBySession, setActionErrorBySession] = useState<Record<string, string>>({});
+  const [revertingBySession, setRevertingBySession] = useState<Record<string, boolean>>({});
+  const [revertNoticeBySession, setRevertNoticeBySession] = useState<Record<string, string>>({});
   const [switchingModelSession, setSwitchingModelSession] = useState<string | null>(null);
   const [decisionErrorBySession, setDecisionErrorBySession] = useState<Record<string, string>>({});
   const [detailsWidth, setDetailsWidth] = useState(() => readStoredDetailsWidth(sidebarWidth));
@@ -417,6 +420,51 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     }
     return idle;
   };
+  const reverting = Boolean(revertingBySession[sessionKey]);
+  const revertNotice = revertNoticeBySession[sessionKey] ?? null;
+  async function undoShip() {
+    if (!task || !pr || pr.state !== "merged" || pr.revertedAt || reverting || task.merging) return;
+    const ok = await confirmPr({
+      title: `Undo ship for PR #${pr.number}?`,
+      detail: `Meridian will branch from ${prBase}, revert the merge commit, and open and squash-merge a revert PR. If newer commits conflict, a conflict-resolution task will open instead.`,
+      confirmLabel: "Undo ship",
+      cancelLabel: "Cancel",
+      tone: "danger",
+    });
+    if (!ok) return;
+    const targetKey = sessionKey;
+    const targetProjectKey = project.key;
+    const targetSessionId = sessionId;
+    setRevertingBySession((prev) => ({ ...prev, [targetKey]: true }));
+    setActionErrorBySession((prev) => {
+      if (!(targetKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
+    setRevertNoticeBySession((prev) => {
+      if (!(targetKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetKey];
+      return next;
+    });
+    try {
+      const result = await revertChatPullRequest(targetProjectKey, targetSessionId);
+      setRevertNoticeBySession((prev) => ({ ...prev, [targetKey]: result.message }));
+      onRevertCompleted?.(result);
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : "Couldn’t undo the shipped pull request.";
+      setActionErrorBySession((prev) => ({ ...prev, [targetKey]: message }));
+    } finally {
+      setRevertingBySession((prev) => {
+        if (!(targetKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetKey];
+        return next;
+      });
+      setTick((n) => n + 1);
+    }
+  }
 
   // Schedule the next status poll only after the last read settles, even after repeated failures.
   const pollDelay = task?.running || resolving?.active ? DETAILS_POLL_MS : 15_000;
@@ -656,7 +704,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   )}
                 </div>
               )}
-              {progress?.action && progress.action !== "view" && !(pr?.state === "open" && pr.conflicted) && !resolving && (
+              {progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
               {showRecommendationInPr && (
@@ -710,6 +758,35 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   )}
                 </div>
               )}
+              {pr?.state === "merged" && (
+                <div className="project-chat-pr-actions">
+                  {!pr.revertedAt ? (
+                    <button
+                      type="button"
+                      className="project-chat-pill-btn project-chat-pr-danger"
+                      data-testid="pr-undo-ship-btn"
+                      disabled={reverting || Boolean(task?.merging) || !task}
+                      onClick={() => void undoShip()}
+                    >
+                      {reverting ? "Reverting…" : "Undo ship"}
+                    </button>
+                  ) : pr.revertPrUrl && pr.revertPrNumber ? (
+                    <a
+                      className="project-chat-pill-btn"
+                      data-testid="pr-revert-link"
+                      href={pr.revertPrUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Revert PR #{pr.revertPrNumber}
+                    </a>
+                  ) : null}
+                  {pr.url && (
+                    <a className="project-chat-pill-btn" href={pr.url} target="_blank" rel="noreferrer">View PR</a>
+                  )}
+                </div>
+              )}
+              {revertNotice && <p className="project-chat-details-muted" role="status" data-testid="pr-revert-notice">{revertNotice}</p>}
               {actionError && <p className="project-chat-sessions-error" role="alert">{actionError}</p>}
               <dl className="project-chat-details-kv">
                 <dt>Branch</dt>
@@ -726,7 +803,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <dd>
                   {pr ? (
                     <a className="project-chat-details-link" href={pr.url} target="_blank" rel="noreferrer">
-                      #{pr.number} ({pr.state === "open" && pr.conflicted ? "conflict" : pr.state})
+                      #{pr.number} ({pr.state === "open" && pr.conflicted ? "conflict" : pr.state === "merged" && pr.revertedAt ? "reverted" : pr.state})
                     </a>
                   ) : "None yet"}
                 </dd>

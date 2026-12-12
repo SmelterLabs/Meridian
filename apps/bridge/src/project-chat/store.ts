@@ -420,6 +420,10 @@ export class ProjectChatStore {
                 if (pr.conflicted === true) row.pr.conflicted = true;
                 if (limitedString(pr.mergeError, 2048)) row.pr.mergeError = pr.mergeError;
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;
+                if (limitedString(pr.mergeCommitSha, 128)) row.pr.mergeCommitSha = pr.mergeCommitSha;
+                if (limitedString(pr.revertedAt, 64)) row.pr.revertedAt = pr.revertedAt;
+                if (typeof pr.revertPrNumber === "number" && Number.isInteger(pr.revertPrNumber) && pr.revertPrNumber > 0) row.pr.revertPrNumber = pr.revertPrNumber;
+                if (limitedString(pr.revertPrUrl, 2048)) row.pr.revertPrUrl = pr.revertPrUrl;
               }
               if (obj.landed === true) row.landed = true;
               if (typeof obj.done === "boolean") row.done = obj.done;

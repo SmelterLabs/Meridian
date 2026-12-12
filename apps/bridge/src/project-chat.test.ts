@@ -3780,3 +3780,176 @@ it("keeps the reply to a sent review separate from a later chat exchange on the 
     await chat.dispose();
   }
 });
+
+it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution task when newer commits clash", async () => {
+  const repoDir = join(root, "repo-undo-ship");
+  await mkdir(repoDir, { recursive: true });
+  await runGit(["init", "-q", "-b", "main"], repoDir);
+  await runGit(["config", "user.name", "t"], repoDir);
+  await runGit(["config", "user.email", "t@t"], repoDir);
+  const origin = join(root, "origin-undo-ship.git");
+  await runGit(["init", "-q", "--bare", "-b", "main", origin], root);
+  await runGit(["remote", "add", "origin", origin], repoDir);
+  await writeFile(join(repoDir, "shared.txt"), "line-1\nline-2\n");
+  await runGit(["add", "-A"], repoDir);
+  await runGit(["commit", "-q", "-m", "init"], repoDir);
+  await runGit(["push", "-q", "origin", "main"], repoDir);
+
+  const data = join(root, "store-undo-ship");
+  let work: (cwd: string) => Promise<unknown> = async () => {};
+  const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
+    const { id, method } = frame;
+    if (method === "initialize") { emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }); return; }
+    if (method === "session/new" || method === "session/load") { emit({ jsonrpc: "2.0", id, result: { sessionId: `cli-${req.cwd.slice(-8)}` } }); return; }
+    if (method === "session/prompt") {
+      const sessionId = (frame.params as { sessionId: string }).sessionId;
+      void work(req.cwd).then(() => {
+        emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ship change\n\nBody." } } } });
+        emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      });
+      return;
+    }
+    if (id !== undefined) emit({ jsonrpc: "2.0", id, result: {} });
+  });
+
+  let clones = 0;
+  const mergeBranchOnOrigin = async (branch: string): Promise<string> => {
+    const clone = join(root, `github-undo-${++clones}`);
+    await runGit(["clone", "-q", origin, clone], root);
+    await runGit(["config", "user.name", "g"], clone);
+    await runGit(["config", "user.email", "g@g"], clone);
+    await runGit(["checkout", "-q", "main"], clone);
+    await runGit(["merge", "-q", "--squash", `origin/${branch}`], clone);
+    await runGit(["commit", "-q", "-m", `merged ${branch}`], clone);
+    const sha = (await runGit(["rev-parse", "HEAD"], clone)).stdout.trim();
+    await runGit(["push", "-q", "origin", "main"], clone);
+    await runGit(["push", "-q", "origin", "--delete", branch], clone);
+    return sha;
+  };
+
+  const prs = new Map<string, { number: number; url: string; state: "OPEN" | "MERGED"; branch: string; mergeCommitSha?: string }>();
+  let opened = 0;
+  const gh: GitRunner = async (args) => {
+    if (args[1] === "create") {
+      const branch = args[args.indexOf("--head") + 1]!;
+      const number = ++opened;
+      const url = `https://example.test/o/r/pull/${number}`;
+      prs.set(url, { number, url, state: "OPEN", branch });
+      prs.set(branch, { number, url, state: "OPEN", branch });
+      return { code: 0, stdout: `${url}\n`, stderr: "" };
+    }
+    if (args[1] === "merge") {
+      const entry = prs.get(args[2]!);
+      if (!entry) return { code: 1, stdout: "", stderr: "not found" };
+      entry.mergeCommitSha = await mergeBranchOnOrigin(entry.branch);
+      entry.state = "MERGED";
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (args[1] === "view") {
+      const entry = prs.get(args[2]!);
+      if (!entry) return { code: 1, stdout: "", stderr: "not found" };
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          number: entry.number,
+          url: entry.url,
+          state: entry.state,
+          baseRefName: "main",
+          mergeable: entry.state === "OPEN" ? "MERGEABLE" : "UNKNOWN",
+          ...(entry.mergeCommitSha ? { mergeCommit: { oid: entry.mergeCommitSha } } : {}),
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 1, stdout: "", stderr: "" };
+  };
+
+  const landings: Array<{ folder: string; beforeSha: string; afterSha: string }> = [];
+  const chat = new ProjectChat(data, { spawnCli, gh, onLanded: (event) => landings.push(event) });
+  type Target = { key: string; folder: string; session?: string };
+  const streams = new Map<string, string[]>();
+  const watch = async (project: Target) => {
+    let chunks = streams.get(project.session!);
+    if (!chunks) {
+      chunks = [];
+      streams.set(project.session!, chunks);
+      await chat.stream(project, mockStreamRes(chunks) as never);
+    }
+    return chunks;
+  };
+  const turn = async (project: Target, start: () => void | Promise<void>) => {
+    const chunks = await watch(project);
+    const from = chunks.length;
+    await start();
+    for (let attempt = 0; !/"state":"(finished|interrupted|failed)"/.test(chunks.slice(from).join("")); attempt++) {
+      if (attempt > 800) throw new Error("The turn did not end.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  try {
+    // 1. Clean revert PR flow.
+    const cleanTask = await chat.createSession({ key: "undo", folder: repoDir }, { title: "Add feature file", model: "grok:grok-4.7" });
+    const inClean = { key: "undo", folder: cleanTask.folder!, session: cleanTask.id };
+    work = async (cwd) => { await writeFile(join(cwd, "feature.txt"), "hello\n"); };
+    await turn(inClean, () => chat.send(inClean, "add feature", []));
+    work = async () => {};
+    await turn(inClean, () => chat.openPr(inClean, { merge: false }));
+    await chat.openPr(inClean, { merge: true });
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(true);
+
+    const mergedRow = (await chat.listSessions("undo")).find((r) => r.id === cleanTask.id)!;
+    expect(mergedRow.pr?.state).toBe("merged");
+    expect(mergedRow.pr?.mergeCommitSha).toMatch(/^[0-9a-f]{40}$/);
+
+    const reverted = await chat.revertPr({ key: "undo", folder: repoDir, session: cleanTask.id });
+    expect(reverted.status).toBe("reverted");
+    expect(reverted.revertPr?.number).toBe(2);
+    expect(reverted.revertPr?.state).toBe("merged");
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+    expect(landings.length).toBe(2);
+
+    const afterRevertRow = (await chat.listSessions("undo")).find((r) => r.id === cleanTask.id)!;
+    expect(afterRevertRow.pr?.revertPrNumber).toBe(2);
+    expect(afterRevertRow.pr?.revertPrUrl).toBe("https://example.test/o/r/pull/2");
+    expect(afterRevertRow.pr?.revertedAt).toBeTruthy();
+    expect((await runGit(["branch", "--list", "revert/*"], repoDir)).stdout.trim()).toBe("");
+
+    // Re-reverting an already reverted PR is refused with 409.
+    await expect(chat.revertPr({ key: "undo", folder: repoDir, session: cleanTask.id })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining("already reverted"),
+    });
+
+    // 2. Conflicting revert opens a live conflict-resolution task on a revert/* branch.
+    const conflictSource = await chat.createSession({ key: "undo", folder: repoDir }, { title: "Edit shared line", model: "grok:grok-4.7" });
+    const inConflictSource = { key: "undo", folder: conflictSource.folder!, session: conflictSource.id };
+    work = async (cwd) => { await writeFile(join(cwd, "shared.txt"), "from-pr-3\nline-2\n"); };
+    await turn(inConflictSource, () => chat.send(inConflictSource, "edit shared", []));
+    work = async () => {};
+    await turn(inConflictSource, () => chat.openPr(inConflictSource, { merge: false }));
+    await chat.openPr(inConflictSource, { merge: true });
+
+    // Push a newer conflicting edit directly onto origin/main.
+    const newerClone = join(root, "github-undo-newer");
+    await runGit(["clone", "-q", origin, newerClone], root);
+    await runGit(["config", "user.name", "g"], newerClone);
+    await runGit(["config", "user.email", "g@g"], newerClone);
+    await writeFile(join(newerClone, "shared.txt"), "newer-on-main\nline-2\n");
+    await runGit(["add", "shared.txt"], newerClone);
+    await runGit(["commit", "-q", "-m", "newer edit"], newerClone);
+    await runGit(["push", "-q", "origin", "main"], newerClone);
+
+    const conflictRes = await chat.revertPr({ key: "undo", folder: repoDir, session: conflictSource.id });
+    expect(conflictRes.status).toBe("conflict");
+    expect(conflictRes.conflictTask?.branch).toMatch(/^revert\//);
+    expect(conflictRes.conflictTask?.folder).toBeTruthy();
+    expect(existsSync(conflictRes.conflictTask!.folder!)).toBe(true);
+    const unmerged = (await runGit(["diff", "--name-only", "--diff-filter=U"], conflictRes.conflictTask!.folder!)).stdout.trim();
+    expect(unmerged).toContain("shared.txt");
+    const conflictTranscript = await readTranscript(data, `undo\u0000${conflictRes.conflictTask!.id}`);
+    expect(conflictTranscript.at(-1)?.text).toContain("hit merge conflicts in shared.txt");
+  } finally {
+    await chat.dispose();
+  }
+}, 90_000);

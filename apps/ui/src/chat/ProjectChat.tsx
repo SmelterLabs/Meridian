@@ -2,7 +2,7 @@ import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type TouchEvent, type UIEvent, type WheelEvent,
 } from "react";
-import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatAttachment, ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { taskPreview } from "../../../../shared/task-preview.js";
 import { meridianPath } from "../appPath";
@@ -391,6 +391,23 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const handleComposerInsertConsumed = useCallback((seq: number) => {
     setComposerInsert((prev) => (prev && prev.seq === seq ? null : prev));
   }, []);
+  const handleRevertCompleted = useCallback((result: ProjectChatPrRevertResponse) => {
+    if (projects) void refreshAll(projects);
+    if (result.status === "conflict" && result.conflictTask && activeProject) {
+      const conflictTask = result.conflictTask;
+      setSessionsByProject((prev) => {
+        const list = prev[activeProject.key] ?? [];
+        const filtered = list.filter((item) => item.id !== conflictTask.id);
+        return { ...prev, [activeProject.key]: [conflictTask, ...filtered] };
+      });
+      selectTask(activeProject.key, conflictTask.id, activeProject.folder);
+      setComposerInsert({
+        key: `${activeProject.key}\u0000${conflictTask.id}`,
+        text: "Resolve the merge conflicts from reverting this pull request, run `git add` and `git revert --continue`, run targeted tests, and summarize what you resolved.",
+        seq: ++composerInsertSeqRef.current,
+      });
+    }
+  }, [projects, refreshAll, activeProject, selectTask]);
 
   const projectChatTabs = useMemo<ChatSessionSummary[]>(() => {
     if (!activeProject || !isViewingProjectChat) return [];
@@ -1081,10 +1098,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           models={models}
           subagents={liveSubagents.key === activeConversationKey ? liveSubagents.items : []}
           otherProjectTaskMerging={Boolean(activeSessions?.some((row) => row.id !== activeSessionId && row.merging))}
-          signalKey={`${currentTask?.commits ?? 0}:${currentTask?.pr?.state ?? ""}:${currentTask?.pr?.conflicted ? 1 : 0}:${currentTask?.running ? 1 : 0}:${currentTask?.merging ? 1 : 0}:${currentTask?.landed ? 1 : 0}`}
+          signalKey={`${currentTask?.commits ?? 0}:${currentTask?.pr?.state ?? ""}:${currentTask?.pr?.conflicted ? 1 : 0}:${currentTask?.pr?.revertedAt ?? ""}:${currentTask?.running ? 1 : 0}:${currentTask?.merging ? 1 : 0}:${currentTask?.landed ? 1 : 0}`}
           sidebarWidth={sidebarWidth}
           onInsertComposerText={handleInsertComposerText}
           onReviewSummaryChange={handleTaskReviewSummaryChange}
+          onRevertCompleted={handleRevertCompleted}
           onClose={toggleDetails}
         />
       )}
