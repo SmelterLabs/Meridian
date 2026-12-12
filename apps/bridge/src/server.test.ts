@@ -49,6 +49,8 @@ async function startFakeRuntime(): Promise<{
         const scripted = scriptedStart.shift()!;
         status = scripted.status;
         payload = JSON.stringify(scripted.body);
+      } else if (req.url?.startsWith("/seats/resume?")) {
+        payload = JSON.stringify("saved-conversation");
       } else {
         payload = JSON.stringify(req.url === "/pty/list_sessions" ? [{ id: "fixture-terminal" }] : { ok: true, echoed: req.url });
       }
@@ -314,6 +316,25 @@ describe("Bridge server", () => {
       code: "ACCOUNT_RESOLUTION_FAILED",
     });
     expect(runtime.captured.length).toBe(capturedBefore);
+  });
+
+  it("proxies only the authenticated terminal resume route, preserving the query and save body", async () => {
+    const path = "/seats/resume";
+    const query = "?folder=Example%20Project&role=desk";
+    expect((await fetch(base + path + query)).status).toBe(401);
+    const response = await fetch(base + path + query, { headers: auth });
+    expect(await response.json()).toBe("saved-conversation");
+
+    const body = JSON.stringify({ folder: "Example Project", role: "desk", resume_id: "saved-conversation" });
+    const saved = await fetch(base + path, { method: "POST", headers: auth, body });
+    expect(saved.status).toBe(200);
+    for (const other of ["/seats/open", path + "/extra"]) {
+      expect((await fetch(base + other, { method: "POST", headers: auth })).status).toBe(404);
+    }
+    expect(runtime.captured.filter((row) => row.path.startsWith("/seats/"))).toMatchObject([
+      { method: "GET", path: path + query },
+      { method: "POST", path, body },
+    ]);
   });
 
   it("keeps unknown project routes away from the Runtime", async () => {

@@ -121,6 +121,8 @@ export const TERMHOST_PROXY_DENIED_PATHS: readonly string[] = [
 
 /** True when a path enters the authenticated Runtime proxy. */
 export function isTermhostProxyPath(path: string): boolean {
+  // Manual terminal restart still reads the Runtime's saved conversation.
+  if (path === "/seats/resume") return true;
   return TERMHOST_PROXY_PREFIXES.some(
     (prefix) => path === prefix || path.startsWith(prefix + "/"),
   );

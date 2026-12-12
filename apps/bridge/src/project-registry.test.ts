@@ -1,8 +1,8 @@
-import { readFile, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   ProjectRegistryUnavailableError,
@@ -108,6 +108,31 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     await Promise.all([readProjectRegistryRows(path), readProjectRegistryRows(path)]);
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual(expected);
     expect(await readProjectRegistryRows(path)).toEqual(expected);
+    expect(await readFile(path + ".bak", "utf8")).toBe(raw);
+  });
+
+  it.each(["busy lock", "failed backup"])("serves stripped rows despite a %s and retries cleanup on the next read", async (failure) => {
+    const path = join(await registryDir(), "projects.json");
+    const project = { key: "example", pinned: true, custom: { order: 4 } };
+    const raw = JSON.stringify([{ ...project, fleet_order: ["old"] }]);
+    await writeFile(path, raw);
+    const obstacle = path + (failure === "busy lock" ? ".lock" : ".bak");
+    if (failure === "busy lock") await writeFile(obstacle, "another writer");
+    else await mkdir(obstacle);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await readProjectRegistryRows(path)).toEqual([project]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("registry cleanup"), expect.anything());
+      expect(await readFile(path, "utf8")).toBe(raw);
+      if (failure === "busy lock") expect(await readFile(obstacle, "utf8")).toBe("another writer");
+    } finally {
+      warn.mockRestore();
+    }
+
+    await rename(obstacle, path + ".aside");
+    expect(await readProjectRegistryRows(path)).toEqual([project]);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual([project]);
     expect(await readFile(path + ".bak", "utf8")).toBe(raw);
   });
 

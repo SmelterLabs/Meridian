@@ -37,6 +37,7 @@ Every route except `GET /health` and `GET /token-bootstrap` requires `Authorizat
 | `POST /project-chat/session/create` | bridge | Creates a task copy and prepares project files and shared directories, or saves a draft |
 | `POST /projects/scaffold`, `/projects/delete`, `/projects/pinned`, `/projects/order`, `/projects/touch` | bridge | Project registry mutations |
 | `GET /projects/recent-sessions` | proxy | Recent CLI sessions |
+| `GET /seats/resume`, `POST /seats/resume` | proxy | Read or save a conversation ID for a manual terminal restart. Only this exact path is forwarded. |
 | `POST /pty/start` | proxy + injection | See below |
 | `/pty/*`, `/tiles/*`, `/dialog/*`, `/external-apps/*`, `/opencode/*` | proxy | Forwarded verbatim to the runtime with the daemon token, `Origin: <runtime origin>` and `X-Meridian-Client: cockpit`; browser cookies stripped |
 | `/termhost-ws?token=<daemon-token>` | proxy (WebSocket) | Byte pipe to the runtime's terminal WebSocket on `127.0.0.1:8850` |

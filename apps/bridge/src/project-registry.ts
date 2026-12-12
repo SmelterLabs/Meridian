@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { withRegistryLock } from "./registry-lock.js";
 import { replaceRegistry, stripRetiredFields } from "./registry-writer.js";
-import { join } from "node:path";
 
 /** `%USERPROFILE%\.meridian\projects.json`, shared with the runtime. */
 export function defaultProjectRegistryPath(
@@ -21,8 +21,7 @@ export type ProjectRegistryFailure =
   | "unreadable"
   | "unparseable"
   | "not-an-array"
-  | "row-not-an-object"
-  | "migration-failed";
+  | "row-not-an-object";
 
 /** Machine-readable discriminator on the fail-closed error body. */
 export const PROJECT_REGISTRY_ERROR_CODE = "project_registry_unavailable";
@@ -68,23 +67,25 @@ export async function readProjectRegistryRows(
     );
   }
 
-  const snapshot = await loadRows(registryPath);
+  let snapshot = await loadRows(registryPath);
   if (!snapshot.changed) return snapshot.rows;
 
   // A concurrent pin, reorder or scaffold could have won since our read.
   // Re-read under the same lock as mutations, and never replace an invalid document.
   try {
-    return await withRegistryLock(registryPath, async () => {
-      const { raw, rows, changed } = await loadRows(registryPath);
-      if (changed) await replaceRegistry(registryPath, raw, JSON.stringify(rows, null, 2));
-      return rows;
-    });
+    await withRegistryLock(registryPath, async () => {
+      snapshot = await loadRows(registryPath);
+      if (snapshot.changed) {
+        await replaceRegistry(registryPath, snapshot.raw, JSON.stringify(snapshot.rows, null, 2));
+      }
+    }, { waitMs: 0 });
   } catch (error) {
+    // A failed read still fails closed. A busy lock or failed write can wait
+    // for the next load since the latest validated rows are already clean.
     if (error instanceof ProjectRegistryUnavailableError) throw error;
-    throw new ProjectRegistryUnavailableError(
-      "migration-failed", registryPath, 'Could not update the project registry at ' + registryPath + '.',
-    );
+    console.warn("[bridge] project registry cleanup deferred", error);
   }
+  return snapshot.rows;
 }
 
 async function loadRows(registryPath: string) {
