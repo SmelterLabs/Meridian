@@ -4,6 +4,7 @@ import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
+import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import { prepareSeat } from "../seat-seed.js";
@@ -117,6 +118,12 @@ export function createProjectChatFeature(
         }
         const projectChat = body?.projectChat === true;
         const draft = body?.draft === true;
+        const after = body?.after;
+        const condition = body?.condition;
+        if ((after !== undefined && (!draft || !validPrerequisites(after))) ||
+            (condition !== undefined && (!draft || !limitedString(condition, 512) || !condition.trim()))) {
+          throw new ProjectChatError(400, "Draft dependencies require task session IDs and an optional condition up to 512 characters.");
+        }
         if (projectChat && draft) {
           throw new ProjectChatError(400, "A project chat tab cannot be a draft.");
         }
@@ -128,6 +135,8 @@ export function createProjectChatFeature(
           model: body?.model as string | undefined,
           projectChat,
           draft,
+          after,
+          condition,
           prompt: body?.prompt as string | undefined,
         });
         sendJson(res, 200, { ok: true, session });

@@ -1,0 +1,148 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { ProjectChat } from "../project-chat.js";
+import { ProjectChatStore, type PersistedSessionMeta } from "./store.js";
+
+let dir: string;
+let store: ProjectChatStore;
+const key = (id: string, project = "alpha") => project + "\0" + id;
+const pr = (state: "merged" | "closed" | "open") => ({ number: 1, url: "https://example.org/pr/1", state });
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "drafts-"));
+  store = new ProjectChatStore(dir);
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+function task(session: string, title: string, fields: Partial<PersistedSessionMeta> = {}) {
+  const row: PersistedSessionMeta = {
+    project: "alpha", session, title, sessionId: "", model: "codex:gpt", provider: "codex",
+    lastAssistantMessageId: null, messageCount: 0, folder: dir, root: dir, branch: "task/" + session, ...fields,
+  };
+  store.load().set(key(session, row.project), row);
+  return row;
+}
+
+async function reload() {
+  expect(store.saveIndex()).toBe(true);
+  const chat = new ProjectChat(dir);
+  const sessions = await chat.listSessions("alpha");
+  await chat.dispose();
+  store = new ProjectChatStore(dir);
+  return (id: string) => sessions.find(row => row.id === id)!;
+}
+
+it("recovers a live and a started draft on load only from matching creation and assistant evidence", async () => {
+  const chatKey = key("chat-a");
+  task("chat-a", "Chat", { kind: "project-chat" });
+  const ids = ["first", "draft-two", "manual", "missing", "conflict", "correct", "other"];
+  const created = (id: string, name: string) =>
+    'Created ' + (id.startsWith("draft-") ? "draft " : "") + 'task "' + name + '" (session ' + id + ', model codex:gpt)';
+  for (const id of ids) {
+    task(id, id === "correct" ? "Series 2/3: My name" : "Short", { autoTitled: true });
+    store.saveMessages(key(id), [
+      { id: "user", role: "user", text: "Brief" },
+      { id: "reply", role: "assistant", text: id === "missing" ? "Done" : "[TITLE: " + (id === "manual" ? "Different" : "Short") + "]" },
+    ]);
+  }
+  store.saveMessages(chatKey, [{
+    id: "output", role: "tool", status: "completed",
+    text: ["$ spawn_task.py", ...ids.slice(0, -1).map(id => created(id, "Series 1/3: " + id)), created("conflict", "Other 1/3: Another")].join("\n"),
+  }]);
+  task("chat-b", "Chat", { project: "beta", kind: "project-chat" });
+  store.saveMessages(key("chat-b", "beta"), [{
+    id: "output", role: "tool", status: "completed", text: "$ spawn_task.py\n" + created("other", "Series 1/3: Different project"),
+  }]);
+  const rows = await reload();
+  expect(rows("first").title).toBe("Series 1/3: first");
+  expect(rows("draft-two").title).toBe("Series 1/3: draft-two");
+  for (const id of ["manual", "missing", "conflict", "other"]) expect(rows(id).title).toBe("Short");
+  expect(rows("correct").title).toBe("Series 2/3: My name");
+  expect(store.load().get(key("first"))?.title).toBe(rows("first").title);
+  const chat = new ProjectChat(dir);
+  chat.renameSession({ key: "alpha" }, "first", "Short");
+  await chat.dispose();
+  store = new ProjectChatStore(dir);
+  const again = await reload();
+  expect(again("first").title).toBe("Short");
+  expect(again("draft-two").title).toBe("Series 1/3: draft-two");
+});
+
+it("tracks the exact previous step, stays ready across clear and reload, and leaves unrelated drafts alone", async () => {
+  task("first", "Series 1/4: First", { pr: pr("open"), done: true });
+  for (let n = 2; n <= 4; n++) {
+    task(String(n), "Series " + n + "/4: Next", {
+      draft: true, draftPrompt: "Step " + n + " of 4. Do not start until step " + (n - 1) + " (layout) is merged. Both touch View.ts.\nDetails",
+    });
+  }
+  task("other", "Series 4a/4: Other", { draft: true, draftPrompt: "Build a report." });
+  const initial = await reload();
+  expect(initial("other").draftDependency).toBeUndefined();
+  expect(initial("2").draftDependency).toBe("Waiting for 1/4 to merge");
+  store.load().get(key("first"))!.pr = pr("closed");
+  expect((await reload())("2").draftDependency).toContain("closed without merging");
+  const first = store.load().get(key("first"))!;
+  first.pr = pr("merged");
+  expect(store.deleteSession(key("first"))).toBe(true);
+  const next = await reload();
+  expect(next("2").draftDependency).toBe("Ready to start");
+  expect(next("3").draftDependency).toBe("Waiting for 2/4 to merge");
+  expect(next("4").draftDependency).toBe("Waiting for 3/4 to merge");
+});
+
+it("honors parallel siblings, multiple merges and unverified conditions", async () => {
+  task("base", "Series 1/3: Setup", { pr: pr("merged") });
+  task("a", "Series 2a/3: Import", { pr: pr("merged") });
+  task("b", "Series 2b/3: Export", { draft: true, draftPrompt: "Wait for step 1 to merge." });
+  task("c", "Series 3/3: Verify", { draft: true, draftPrompt: "Do not start until steps 2a and 2b are merged." });
+  task("d", "Series 3b/3: Sign", { draft: true, draftPrompt: "Do not start until step 1 is merged. Confirm rollout." });
+  task("e", "Independent", { draft: true, draftPrompt: "No dependency; can run now." });
+  task("f", "Series 3c/3: Review", { draft: true, draftPrompt: "Wait for step 2a or 2b to merge." });
+  task("g", "Series 3d/3: Launch", { draft: true, draftPrompt: "Step 3d/3. Start after step 2a has merged and deployment is confirmed." });
+  task("h", "Series 3e/3: Final", { draft: true, draftPrompt: "Wait for step 1 (pending approval) to merge." });
+  const rows = await reload();
+  expect(rows("g").draftDependency).toContain("deployment is confirmed");
+  expect(rows("h").draftDependency).toContain("pending approval");
+  expect(rows("b").draftDependency).toBe("Ready to start");
+  expect(rows("c").draftDependency).toBe("Waiting for 2b/3 to merge");
+  expect(rows("d").draftDependency).toBe("Check: Confirm rollout.");
+  expect(rows("e").draftDependency).toBe("Ready to start");
+  expect(rows("f").draftDependency).toContain("Check:");
+  Object.assign(store.load().get(key("b"))!, { draft: false, pr: pr("merged") });
+  expect((await reload())("c").draftDependency).toBe("Ready to start");
+});
+
+it("never substitutes a different project, a replacement session, or an ambiguous match", async () => {
+  task("x", "Series 1/2: First", { project: "beta", pr: pr("merged") });
+  task("y", "Series 2/2: Verify", { draft: true, draftPrompt: "Wait for step 1 to merge." });
+  expect((await reload())("y").draftDependency).toContain("Cannot find");
+  task("old", "Series 1/2: First");
+  expect((await reload())("y").draftDependency).toBe("Waiting for 1/2 to merge");
+  store.deleteSession(key("old"));
+  task("replacement", "Series 1/2: New", { pr: pr("merged") });
+  expect((await reload())("y").draftDependency).toContain("Cannot find");
+  task("duplicate", "Series 1/2: Duplicate", { pr: pr("merged") });
+  expect((await reload())("y").draftDependency).toContain("Ambiguous");
+});
+
+it("binds explicit IDs even outside the series and keeps a manual condition after every merge", async () => {
+  task("one", "First", { pr: pr("merged") });
+  task("two", "Other", { pr: pr("open") });
+  task("foreign", "Other", { project: "beta", pr: pr("merged") });
+  for (const id of ["wait", "manual", "foreign-only"]) {
+    task(id, "Verify", { draft: true, draftWait: {
+      after: id === "foreign-only" ? ["foreign"] : ["one", "two"],
+      ...(id === "manual" ? { condition: "Confirm deployment" } : {}),
+    } });
+  }
+  const rows = await reload();
+  expect(rows("wait").draftDependency).toBe("Waiting for Other to merge");
+  expect(rows("foreign-only").draftDependency).toContain("Cannot find");
+  store.load().get(key("two"))!.pr = pr("merged");
+  store.deleteSession(key("two"));
+  const next = await reload();
+  expect(next("manual").draftDependency).toBe("Check: Confirm deployment");
+  expect(next("wait").draftDependency).toBe("Ready to start");
+});

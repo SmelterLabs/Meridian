@@ -1220,7 +1220,7 @@ it("groups visible steps at the latest member and opens the whole project series
   const alpha = [
     task("first", "Migration 1/10: Prepare", 1, { done: true }),
     task("second", "Migration 2/10: Index", 2, { landed: true, done: false }),
-    task("b", "Migration 3b/10: Export", 8, { draft: true }),
+    task("b", "Migration 3b/10: Export", 8, { draft: true, draftDependency: "Waiting for 2/10 to merge" }),
     task("a", "Migration 3a/10: Import", 3, { draft: true }),
     task("four", "Migration 4/10: Verify", 4, { running: true }),
     task("five", "Migration 5/10: Check", 7, { commits: 1 }),
@@ -1248,11 +1248,15 @@ it("groups visible steps at the latest member and opens the whole project series
   chat.escape();
   expect(chat.dialog()).toBeUndefined();
   await chat.changeInput(chat.find(byLabel("Filter projects or tasks"))!, "3b/10");
+  expect(drafts.textContent).toContain("Waiting for 2/10 to merge");
   await chat.click(chip);
   expect(lines()).toHaveLength(7);
+  Object.assign(alpha[2]!, { draftDependency: "Ready to start" });
   alpha.splice(1, 1);
   await chat.tickPoll();
   expect(lines()).toHaveLength(6);
+  expect(drafts.textContent).toContain("Ready to start");
+  expect(drafts.textContent).not.toContain("Waiting for");
   expect(chat.dialog()!.textContent).not.toContain("Index");
   await chat.click(lines()[1]!);
   expect(chat.dialog()).toBeUndefined();
