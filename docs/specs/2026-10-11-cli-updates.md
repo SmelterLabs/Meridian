@@ -1,40 +1,15 @@
-# CLI updates HTTP contract (PM, 2026-10-11)
+# CLI update HTTP contract
 
-Authenticated Bridge routes, mount-normalized like existing APIs:
+These authenticated Bridge routes update the host's coding tools, not the Meridian application. See [provider behavior](../providers.md), [route handler](../../apps/bridge/src/features/cli-updates.ts), [manager](../../apps/bridge/src/cli-updates.ts) and [client validation](../../apps/ui/src/transport/cliUpdates.ts).
 
-- `GET /cli-updates`: cached snapshot; first request discovers installed versions. No network update check or installer on a GET. Concurrent initial scans coalesce.
-- `POST /cli-updates/refresh`, body `{}`: refresh local versions; reject 409 while update running. Returns snapshot 200.
-- `POST /cli-updates/run`, body `{}` for all six, or `{ "ids": ["codex"] }`: explicit update. Reject non-object, unknown keys, empty/duplicate/unknown ids, malformed/oversized JSON (4 KiB cap), unsupported methods. Returns snapshot 202 after synchronously claiming single-flight admission. Busy 409. No request accepts command/path/version/environment.
-- Error envelope `{ "error": "human-readable bounded message", "code": "stable_code" }`.
+| Request | Result |
+| --- | --- |
+| `GET /cli-updates` | Current snapshot. Initial discovery and a due latest-version lookup can run as part of this read. It does not install anything. |
+| `POST /cli-updates/refresh` with `{}` | Refresh discovery. A running update can cause a conflict. |
+| `POST /cli-updates/run` with `{}` or `{"ids":["codex"]}` | Request all supported tools or a nonempty, unique subset. A 202 response reports admission, not completion. Read subsequent snapshots. |
 
-Snapshot types are mirrored in Bridge cli-updates.ts and UI transport/cliUpdates.ts:
+The POST handlers cap bodies at 4 KiB. Do not pass arbitrary commands, install locations, versions or environment values. Invalid input, unsupported methods, an active operation and shutdown have distinct responses; inspect the error code before retrying. If the client loses contact after submission, reconcile the snapshot before requesting another operation.
 
-```ts
-export type CliId = "claude" | "codex" | "opencode" | "grok" | "antigravity" | "muse";
-export type CliUpdateState = "ready" | "missing" | "unsupported" | "busy" | "queued" | "running" | "updated" | "current" | "failed";
-export interface CliUpdateRow {
-  readonly id: CliId;
-  readonly name: string;
-  readonly version: string | null;
-  readonly previousVersion: string | null;
-  readonly installation: string | null;
-  readonly state: CliUpdateState;
-  readonly detail: string;
-  readonly canUpdate: boolean;
-  readonly activeSessions: number | null;
-}
-export interface CliUpdatesSnapshot {
-  readonly schema: "meridian-cli-updates/v1";
-  readonly checkedAt: string | null;
-  readonly running: boolean;
-  readonly jobId: string | null;
-  readonly startedAt: string | null;
-  readonly finishedAt: string | null;
-  readonly rows: readonly CliUpdateRow[];
-  readonly error: string | null;
-}
-```
+A tool may be known but absent, unsupported or blocked by active sessions. An inability to enumerate sessions is not evidence of idleness. The manager selects installation-specific actions through [provider adapters](../../apps/bridge/src/cli-update-providers.ts). The returned row state, installed version, availability and detail carry different information: a discovery failure does not establish that a version is current.
 
-All six rows always present exactly once. `canUpdate` means installation is supported and available to request; it is false for missing/unsupported, running/queued, known busy and unknown session safety. An update rechecks availability so cached eligibility is never authority. Refresh after closing tiles enables retry. `current` means successful updater exit and unchanged verified version, not a general promise about newest upstream release. `updated` requires a changed verified installed version. Nonzero exit/timeout/unverifiable post-version is failed even if some files changed. Different harness failures do not stop subsequent eligible updates. Last job results survive panel close/reopen for the lifetime of the Bridge; no durable history is required.
-
-UI: titlebar **Update CLIs**; shared DismissiblePanel with six cards/rows, installed version, installation path, detail, Update/Retry per row, Refresh versions and Update all. Explain host scope, open-tile skipping and temporary pause on new tile starts. No fake latest version. Poll GET about once per second only while open and snapshot.running; cancel pending requests/timers on close/unmount, fence late results. Reopening fetches current job, never starts another. Do not auto-retry POST after uncertain network failure; GET reconciles. Existing light/dark theme tokens and responsive layout.
+When extending the set of tools, reconcile the provider identifiers, discovery and execution rules, client parser and [HTTP admission tests](../../apps/bridge/src/server.cli-updates.test.ts). Check both unavailable and already-running cases, not just the installer happy path.
