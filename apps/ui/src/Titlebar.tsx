@@ -3,7 +3,6 @@ import { buildIdentityMismatch, parseBridgeBuildIdentity, readBuildInfo, readSou
 import { resolveBridgeUrl } from "./settings/bridgeClient";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
-import "./InsightsWorkspace.css";
 import "./components/dismissiblePanel.css";
 
 // ---------------------------------------------------------------------------
@@ -121,52 +120,6 @@ const centralClockFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: "America/Chicago",
 });
 
-export interface InsightsWorkspaceState {
-  readonly open: boolean;
-}
-
-const CLOSED_INSIGHTS: InsightsWorkspaceState = {
-  open: false,
-};
-
-let insightsState = CLOSED_INSIGHTS;
-const insightsListeners = new Set<() => void>();
-
-export function subscribeInsights(listener: () => void): () => void {
-  insightsListeners.add(listener);
-  return () => {
-    insightsListeners.delete(listener);
-  };
-}
-
-export function getInsightsState(): InsightsWorkspaceState {
-  return insightsState;
-}
-
-export function openInsights(): void {
-  insightsState = { open: true };
-  for (const listener of insightsListeners) listener();
-}
-
-export function closeInsights(): void {
-  insightsState = { open: false };
-  for (const listener of insightsListeners) listener();
-}
-
-/** Test seam: reset open state and notify listeners. */
-export const insightsWorkspaceForTests = {
-  reset(): void {
-    insightsState = CLOSED_INSIGHTS;
-    for (const listener of insightsListeners) listener();
-  },
-  open(): void {
-    openInsights();
-  },
-  close(): void {
-    closeInsights();
-  },
-};
-
 /** The Settings gear: opens the one settings window on its last section. */
 export function SettingsEntry() {
   const state = useSyncExternalStore(subscribeSettings, getSettingsState, getSettingsState);
@@ -184,25 +137,6 @@ export function SettingsEntry() {
         <circle cx="12" cy="12" r="3" />
       </svg>
       Settings
-    </button>
-  );
-}
-
-export function InsightsEntry({ onOpen }: { onOpen?: () => void } = {}) {
-  const state = useSyncExternalStore(subscribeInsights, getInsightsState, getInsightsState);
-  return (
-    <button
-      type="button"
-      className="atlas-titlebar-insights"
-      aria-haspopup="dialog"
-      aria-expanded={state.open}
-      title="Insights: overview, models, work, usage and quality"
-      onClick={() => {
-        openInsights();
-        onOpen?.();
-      }}
-    >
-      Insights
     </button>
   );
 }
@@ -252,7 +186,6 @@ export function Titlebar({
         {terminalsOpen ? "Tasks" : "Terminals"}
       </button>
       <AppUpdateTitlebarButton />
-      <InsightsEntry />
       <SettingsEntry />
     </div>
   );

@@ -19,13 +19,11 @@ vi.mock("react", async (importOriginal) => {
 });
 
 import { Shell, BUILDER_STAGE_SHOWN_EVENT } from "./Shell";
-import { openInsights, closeInsights, insightsWorkspaceForTests } from "./Titlebar";
 import { SettingsWindow } from "./settings/SettingsWindow";
 import { closeSettings, openSettings, settingsStoreForTests } from "./settings/settingsStore";
 import { MissionControl } from "./mc/MissionControl";
 import { DeployBanner } from "./DeployBanner";
 import { DiskWarningBanner } from "./DiskWarningBanner";
-import { InsightsWorkspace } from "./InsightsWorkspace";
 import { TermhostDegradeBanner } from "./TermhostDegradeBanner";
 
 function findAll(node: any, pred: (n: any) => boolean, out: any[] = []): any[] {
@@ -38,7 +36,6 @@ function findAll(node: any, pred: (n: any) => boolean, out: any[] = []): any[] {
 
 describe("Shell — Stage only", () => {
   it("mounts MissionControl in the projects view, always active, with no view strip", () => {
-    insightsWorkspaceForTests.reset();
     const tree = Shell() as any;
     const mc = findAll(tree, (n) => n.type === MissionControl);
     expect(mc).toHaveLength(1);
@@ -47,25 +44,6 @@ describe("Shell — Stage only", () => {
     expect(findAll(tree, (n) => n.props?.role === "tablist")).toHaveLength(0);
     expect(findAll(tree, (n) => n.type === DeployBanner)).toHaveLength(1);
     expect(findAll(tree, (n) => n.type === DiskWarningBanner)).toHaveLength(1);
-    expect(findAll(tree, (n) => n.type === InsightsWorkspace)).toHaveLength(0);
-  });
-
-  it("preserves MissionControl mounted when switching to and from Insights", () => {
-    // When Insights opens
-    openInsights();
-    const openTree = Shell() as any;
-    const mcInOpen = findAll(openTree, (n) => n.type === MissionControl);
-    expect(mcInOpen).toHaveLength(1);
-    expect(mcInOpen[0].props).toMatchObject({ active: false, surfaceView: "projects" });
-    const workspace = findAll(openTree, (n) => n.type === InsightsWorkspace);
-    expect(workspace).toHaveLength(1);
-
-    // When Insights closes
-    closeInsights();
-    const closedTree = Shell() as any;
-    const mcInClosed = findAll(closedTree, (n) => n.type === MissionControl);
-    expect(mcInClosed).toHaveLength(1);
-    expect(findAll(closedTree, (n) => n.type === InsightsWorkspace)).toHaveLength(0);
   });
 
   it("leaves the Settings mount to MissionControl", () => {
@@ -99,7 +77,6 @@ describe("Shell: terminals on a phone or tablet", () => {
   };
   /** MissionControl's props, after checking the terminal-host banner (a socket listener) mounts only with the terminals. */
   const missionControl = () => {
-    insightsWorkspaceForTests.reset();
     const tree = Shell() as any;
     const found = findAll(tree, (n) => n.type === MissionControl);
     expect(found).toHaveLength(1);

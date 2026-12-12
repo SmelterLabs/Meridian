@@ -74,8 +74,6 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/diagnostics", methods: ["GET"] },
   { path: "/diagnostics/task-disk", methods: ["GET"] },
   { path: "/diagnostics/sweep-tasks", methods: ["POST"] },
-  { path: "/insights/collect", methods: ["POST"] },
-  { path: "/insights", methods: ["GET"], prefix: true },
   { path: "/cli-updates", methods: ["GET"] },
   { path: "/cli-updates/refresh", methods: ["POST"] },
   { path: "/cli-updates/run", methods: ["POST"] },

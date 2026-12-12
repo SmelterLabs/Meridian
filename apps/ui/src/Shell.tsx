@@ -1,11 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Titlebar, subscribeInsights, getInsightsState, closeInsights } from "./Titlebar";
+import { useEffect, useState } from "react";
+import { Titlebar } from "./Titlebar";
 import { TermhostDegradeBanner } from "./TermhostDegradeBanner";
 import { DeployBanner } from "./DeployBanner";
 import { DiskWarningBanner } from "./DiskWarningBanner";
 import { MissionControl } from "./mc/MissionControl";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { InsightsWorkspace } from "./InsightsWorkspace";
 import { ProjectChat } from "./chat/ProjectChat";
 import { storageOrNull } from "./mc/workspaceStorage";
 import { isSmallOrTouchScreen } from "./smallScreen";
@@ -18,7 +17,6 @@ const TERMINALS_OPEN_KEY = "meridian.terminalsOpen";
 /** Tasks & Chat are the main screen; the terminal cockpit lives behind
  *  the Terminals toggle in the title bar. */
 export function Shell() {
-  const insights = useSyncExternalStore(subscribeInsights, getInsightsState, getInsightsState);
   const [terminalsOpen, setTerminalsOpen] = useState(storageOrNull()?.getItem(TERMINALS_OPEN_KEY) === "1");
   useEffect(() => storageOrNull()?.setItem(TERMINALS_OPEN_KEY, terminalsOpen ? "1" : "0"), [terminalsOpen]);
   // A phone or tablet showing Tasks & Chat carries no terminals: the stage and its socket wait until the
@@ -51,7 +49,6 @@ export function Shell() {
           </ErrorBoundary>
         </div>
         {!terminalsOpen ? <ProjectChat mode="main" onClose={() => showTerminals(true)} /> : null}
-        {insights.open ? <InsightsWorkspace onClose={closeInsights} /> : null}
       </div>
     </div>
   );

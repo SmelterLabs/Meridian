@@ -1,8 +1,8 @@
 /**
- * Open state for the one settings window, as a small external store (the
- * Insights store pattern in Titlebar.tsx): the title-bar gear opens it, the
- * cockpit mounts it, and section links can pick a section — none of
- * them share a React tree, so the state cannot live in a component.
+ * Open state for the one settings window, as a small external store:
+ * the title-bar gear opens it, the cockpit mounts it, and section links can
+ * pick a section — none of them share a React tree, so the state cannot live
+ * in a component.
  */
 export type SettingsSectionId = "projects" | "accounts" | "github" | "review" | "appearance" | "updates" | "diagnostics";
 

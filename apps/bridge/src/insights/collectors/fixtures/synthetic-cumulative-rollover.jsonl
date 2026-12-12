@@ -1,3 +1,0 @@
-{"timestamp":"2026-10-01T05:00:00.000Z","type":"cumulative_report","payload":{"session_id":"sess-roll","turn_id":"t-1","cumulative_input":500,"cumulative_output":100}}
-{"timestamp":"2026-10-01T05:05:00.000Z","type":"cumulative_report","payload":{"session_id":"sess-roll","turn_id":"t-2","cumulative_input":800,"cumulative_output":150}}
-{"timestamp":"2026-10-01T05:10:00.000Z","type":"cumulative_report","payload":{"session_id":"sess-roll","turn_id":"t-3","cumulative_input":200,"cumulative_output":40}}

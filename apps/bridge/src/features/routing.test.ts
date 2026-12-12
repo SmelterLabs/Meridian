@@ -16,7 +16,7 @@ it("declares exactly one feature for every native route and only declares regist
 });
 
 it("does not give Runtime or unregistered paths a native feature owner", () => {
-  for (const path of ["/pty/start", "/opencode/models", "/something", "/accounts/unknown"]) {
+  for (const path of ["/pty/start", "/opencode/models", "/something", "/accounts/unknown", "/insights", "/insights/collect"]) {
     expect(features.filter((feature) => claimsNativePath(feature, path)), path).toEqual([]);
   }
 });

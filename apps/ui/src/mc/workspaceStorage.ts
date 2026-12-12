@@ -1,5 +1,5 @@
 /** The folder of the project the cockpit has selected, as the cockpit stores it. Shared by the cockpit
- * (which writes it) and panels such as Insights (which open on that project). */
+ * (which writes it) and panels that open on the active project. */
 export const ACTIVE_WORKSPACE_KEY = "meridian.activeWorkspace";
 /** Fired on `window` after the cockpit stores a new selection, for panels that stay open beside it. */
 export const ACTIVE_WORKSPACE_EVENT = "meridian:active-workspace";

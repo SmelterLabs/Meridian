@@ -29,7 +29,7 @@ function browserExecutable(): string {
 const sheets = [
   "theme/fonts.css", "theme/tokens.css", "styles.css", "designTokens.css", "theme/nightCircuit.css", "theme/dusk.css", "theme/glass.css",
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
-  "diagnostics/diagnostics.css", "insights/insights.css",
+  "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
 ];
 
@@ -70,11 +70,6 @@ const fixture = `
     <section class="diagnostics">
       <div class="diagnostics-grid"><div class="diagnostics-section">Runtime</div><div class="diagnostics-section">Bridge</div></div>
       <div class="diagnostics-footer"><button>Refresh</button></div>
-    </section>
-    <section class="insights">
-      <div class="insights-cards"><div class="insights-card">Work</div><div class="insights-card">Models</div></div>
-      <div class="insights-table-scroll"><table style="width:1500px"><tr><td>Models</td></tr></table></div>
-      <button>Refresh</button>
     </section>
   </main>
   <div class="account-settings-panel" style="height:220px; overflow:auto">
@@ -206,8 +201,6 @@ function measure() {
   const firstSave = box(save).bottom - box(".account-settings-panel").top;
   panel.scrollTop = 300;
   const scrolledSave = box(save).bottom - box(".account-settings-panel").top;
-  const table = get(".insights-table-scroll");
-  table.scrollLeft = 140;
   const rail = Array.from(document.querySelectorAll(".mc-project-subprimary")).map((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);
@@ -242,7 +235,6 @@ function measure() {
       paint: [backgroundColor, backgroundImage, color] };
   });
   const paintOf = () => ({
-    insights: style(".insights-card").backgroundColor,
     diagnostics: style(".diagnostics").backgroundColor,
     settings: style(".account-settings-panel").backgroundColor,
     dock: style("#dock-surface").backgroundColor,
@@ -310,9 +302,7 @@ function measure() {
     reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
     rail,
     diagnosticsStack: stacked(".diagnostics-grid"),
-    insightsStack: stacked(".insights-cards"),
-    tableScroll: table.scrollLeft,
-    focus: [focus(".diagnostics-footer button"), focus(".insights button")],
+    focus: [focus(".diagnostics-footer button")],
     providersStack: stacked(".account-settings-provider-grid"),
     save: { firstSave, scrolledSave, panelHeight: panel.clientHeight },
     menu: {
@@ -459,13 +449,7 @@ describe("cockpit styles in Chromium", () => {
   it("stacks diagnostics at narrow widths while keeping keyboard focus visible", () => {
     expect(wide).toMatchObject({ narrow: false, diagnosticsStack: false });
     expect(narrow).toMatchObject({ narrow: true, diagnosticsStack: true });
-    expect(narrow.focus).toEqual(Array.from({ length: 2 }, () => ["solid", "2px"]));
-  });
-
-  it("stacks Insights cards and lets the wide table actually scroll", () => {
-    expect(wide.insightsStack).toBe(false);
-    expect(narrow.insightsStack).toBe(true);
-    expect(narrow.tableScroll).toBe(140);
+    expect(narrow.focus).toEqual([["solid", "2px"]]);
   });
 
   it("keeps Save visible while settings scroll and stacks providers on a narrow screen", () => {
@@ -517,11 +501,7 @@ describe("cockpit styles in Chromium", () => {
     expect(wide.theme).toMatchObject({ height: 24, nameVisible: true, focus: ["solid", "2px"], accessibleDetailClipped: true });
   });
 
-  it("paints insights, diagnostics and settings from the active theme", () => {
-    // Night Circuit paints an Insights card from the inset-plate token. Celestial
-    // wears the glass shape, where a card is the translucent pane wash instead.
-    expect(wide.paint.dark.insights).toBe(wide.paint.dark.probeSubtle);
-    expect(wide.paint.light.insights).toBe("rgba(255, 253, 246, 0.55)");
+  it("paints diagnostics and settings from the active theme", () => {
     for (const paint of [wide.paint.dark, wide.paint.light]) {
       expect(paint.diagnostics).toBe(paint.probePanel);
       expect(paint.settings).toBe(paint.probePanel);
@@ -531,7 +511,6 @@ describe("cockpit styles in Chromium", () => {
       expect(paint.bannerText).toBe(paint.probeWarnText);
       expect(paint.dock).not.toBe("rgb(255, 255, 255)");
     }
-    expect(wide.paint.dark.insights).not.toBe(wide.paint.light.insights);
     expect(wide.paint.dark.dock).not.toBe(wide.paint.light.dock);
   });
 

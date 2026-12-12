@@ -78,7 +78,11 @@ def tracked_files() -> list[Path]:
     out = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True
     ).stdout
-    return [ROOT / p.decode() for p in out.split(b"\0") if p]
+    return [
+        path
+        for p in out.split(b"\0")
+        if p and (path := ROOT / p.decode()).is_file()
+    ]
 
 
 def scan_text(text: str, hashes: set[str]) -> list[tuple[int, str]]:

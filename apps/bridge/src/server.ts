@@ -10,8 +10,6 @@ import { BUILD_IDENTITY, DEFAULT_ALLOWED_ORIGINS, SERVICE_NAME, SERVICE_VERSION,
 import { CodexModelsLoader } from "./codex-models.js";
 import { type ModelFleet } from "./model-fleet.js";
 import type { ModelsCatalog } from "./models-catalog.js";
-import { type CollectorSource } from "./insights/collector-sources.js";
-import type { InsightsSynthetic } from "./insights/worker-protocol.js";
 import { type ProfilesStore } from "./profiles.js";
 import { type RegistryRouteDeps } from "./registry-routes.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
@@ -25,7 +23,6 @@ import { createCliUpdates } from "./features/cli-updates.js";
 import { createTerminalLaunch } from "./features/terminal-launch.js";
 import { createDiagnostics } from "./features/diagnostics.js";
 export { probeTcpPort } from "./features/diagnostics.js";
-import { createInsights } from "./features/insights.js";
 import { createAccounts } from "./features/accounts.js";
 import { createProfiles } from "./features/profiles.js";
 import { createProjects } from "./features/projects.js";
@@ -56,19 +53,6 @@ export interface BridgeServerOptions {
   readonly log?: (message: string) => void;
   /** Runtime WebSocket probe for GET /diagnostics; defaults to a bounded TCP connect. */
   readonly diagnosticsProbeRuntimeWs?: () => Promise<PortProbe>;
-  /** Optional clock for GET /insights routes; defaults to `() => new Date()`. */
-  readonly insightsClock?: () => Date;
-  /** Optional project key override for GET /insights routes. */
-  readonly currentProjectKey?: string;
-  /** Run one background collect after listen. Vitest skips that unless this is set. */
-  readonly insightsCollectOnStart?: boolean;
-  readonly insightsWorkerEntry?: string;
-  readonly insightsWorkerCwd?: string;
-  readonly insightsSynthetic?: InsightsSynthetic | null;
-  readonly insightsCollectTimeLimitMs?: number;
-  readonly insightsLockTimeoutMs?: number;
-  /** Fixture sources. Production snapshots account bindings instead. */
-  readonly insightsSources?: readonly CollectorSource[];
   readonly cliUpdatesManager?: CliUpdatesManager;
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
   readonly codexModels?: CodexModelsLoader;
@@ -100,9 +84,6 @@ export interface BridgeServer {
   readonly uiDir: string;
   readonly cliUpdatesManager: CliUpdatesManager;
   close(): Promise<void>;
-  insightsWorkerPid(): number | null;
-  insightsWorkerPhase(): string;
-  insightsCollectAdmissions(): number;
 }
 
 export { readBodyBuffer };
@@ -133,8 +114,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     (projectKey) => projectChat.chat.sweepIdleTaskCaches(projectKey),
     () => taskSweeper.sweepNow(),
   );
-  const insights = createInsights(context);
-  /** Set synchronously by close(). Delayed continuations must never reopen the worker. */
+  /** Set synchronously by close(). Delayed continuations must never reopen resources. */
   let closing = false;
 
   const accounts = createAccounts(context, cliUpdatesManager, (previous, next) =>
@@ -219,7 +199,6 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["appUpdate", appUpdate.handle],
     ["github", github.handle],
     ["diagnostics", diagnostics.handle],
-    ["insights", insights.handle],
     ["cliUpdates", cliUpdates.handle],
   ];
 
@@ -322,14 +301,6 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     servedOrigin: config.servedOrigin,
   });
 
-  if (options.insightsCollectOnStart === true || !process.env.VITEST) {
-    server.once("listening", () => {
-      // One shot after listen. Not a polling timer; the sync collector reads must not block readiness.
-      setImmediate(() => {
-        void insights.start();
-      });
-    });
-  }
   if (options.taskSweepOnStart === true || !process.env.VITEST) {
     server.once("listening", () => taskSweeper.start());
   }
@@ -338,23 +309,13 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     server,
     uiDir,
     cliUpdatesManager,
-    insightsWorkerPid(): number | null {
-      return insights.pid();
-    },
-    insightsWorkerPhase(): string {
-      return insights.phase();
-    },
-    insightsCollectAdmissions(): number {
-      return insights.admissions();
-    },
     close(): Promise<void> {
       closing = true;
       const stopPostUpdateRefresh = profiles.stop();
       wsHandler.dispose();
-      const stopWorker = insights.stop();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
-      return Promise.all([stopWorker, stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }));

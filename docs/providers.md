@@ -1,9 +1,9 @@
-# Accounts, usage, models, CLI updates and Insights
+# Accounts, usage, models and CLI updates
 
 How Meridian knows which provider account a CLI runs under, how much quota each account has left, which
-models each CLI offers and starts on, how the host's CLIs are updated, and how usage is
-recorded. Everything here lives in the Bridge (Node, port 8740) and the UI; the Runtime only starts the
-processes the Bridge forwards to it. Written for `docs/`, so every link is relative to that folder.
+models each CLI offers and starts on, and how the host's CLIs are updated. Everything here lives in the
+Bridge (Node, port 8740) and the UI; the Runtime only starts the processes the Bridge forwards to it.
+Written for `docs/`, so every link is relative to that folder.
 
 ## Map
 
@@ -14,7 +14,6 @@ processes the Bridge forwards to it. Written for `docs/`, so every link is relat
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
-| Insights | [`insights/`](../apps/bridge/src/insights/), [`features/insights.ts`](../apps/bridge/src/features/insights.ts) | `GET /insights/{overview,models,work,usage,quality}`, `POST /insights/collect` | Insights button in the title bar ([`InsightsWorkspace.tsx`](../apps/ui/src/InsightsWorkspace.tsx), [`insights/`](../apps/ui/src/insights/)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
 feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require the cockpit
@@ -33,16 +32,12 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
-| `insights/usage-facts.jsonl` (+ archive segments, `.lock` directory) | `FactsStore` | Normalised token-usage facts, 400-day retention | Directory lock owned by the Insights worker |
-| `insights/collector-checkpoint-<harness>[--<source>].json` | `ingest.ts` | Byte offsets per collector source | Renamed into place after the facts append |
-| `<project>/docs/model-performance.jsonl` | read only by [`insights/store.ts`](../apps/bridge/src/insights/store.ts) | PM assessments (`meridian-model-performance/v1`), 20 MB read cap | Append-only by convention; corrections use `supersedes` |
 
 Browser-side keys: `meridian.seenProviderModels.v1` (new-model badge), `meridian.fastMode.<cli>` (Fast switch),
 `meridian.usageStrip.open` (quota detail open) and `meridian.model-picker.<harness>` (picker collapse state).
 
 Outside app-data, the Bridge reads but never writes: each account home's `.credentials.json`,
-`oauth-token.txt`, `auth.json` and `models_cache.json`; Muse's `settings.json`; OpenCode's global `auth.json`;
-and the session logs the Insights collectors read.
+`oauth-token.txt`, `auth.json` and `models_cache.json`; Muse's `settings.json`; and OpenCode's global `auth.json`.
 
 ## Accounts
 
@@ -207,26 +202,6 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
   last known value kept on failure) to fill `latestVersion` and `updateAvailable`. Grok, Antigravity and Muse
   never report `updateAvailable`.
 
-## Insights
-
-Two data sets answer five read-only views (overview, models, work, usage, quality;
-[`insights/contract.ts`](../apps/bridge/src/insights/contract.ts)):
-
-- **Assessments**: each registered project's `docs/model-performance.jsonl`, loaded read-only with
-  supersession chains resolved ([`insights/store.ts`](../apps/bridge/src/insights/store.ts),
-  [`insights/records.ts`](../apps/bridge/src/insights/records.ts)).
-- **Usage facts**: token counts read from each CLI's own session logs by per-harness collectors
-  ([`insights/collectors/`](../apps/bridge/src/insights/collectors/), capabilities in
-  [`CAPABILITIES.md`](../apps/bridge/src/insights/collectors/CAPABILITIES.md)). Claude, Codex and
-  Antigravity record tokens; Grok records models and times but no tokens; OpenCode and Muse record nothing
-  usable.
-
-Queries and collection run in a separate Node worker process ([`insights/worker-host.ts`](../apps/bridge/src/insights/worker-host.ts))
-with a 10-second query budget; a busy worker answers "Insights are busy." Collection runs once at Bridge
-start and on `POST /insights/collect`. Reading a view never collects. New usage events are
-kept unattributed. Prompt and reply text are never stored. Views flag data more than 24 hours old as stale,
-call groups under five samples small, and page at 50 rows (200 max).
-
 ## Invariants
 
 - The browser never names a credential path or an account home; it names an account id, and the Bridge
@@ -239,7 +214,6 @@ call groups under five samples small, and page at 50 rows (200 max).
   Open or Restart.
 - An absent usage window is unknown, never zero.
 - CLI updates never run while a terminal start is in flight or with a tile open on that installation.
-- Insights never collects on read and never stores prompt or reply text; assessments are read-only.
 
 ## Gotchas
 
@@ -256,7 +230,6 @@ call groups under five samples small, and page at 50 rows (200 max).
   `pty_start_uncertain` set until the Bridge restarts.
 - **`PUT /profiles` is capped by the ingress body limit** (64 KiB by default, `MERIDIAN_BRIDGE_MAX_BODY_BYTES`),
   not by the route's own 1 MiB limit.
-- **Historical attribution.** Existing project assignments remain visible. The Bridge supplies no working folders for new usage matching.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
   Windows-only; the app-data path needs `APPDATA` or `MERIDIAN_APP_DATA`.
 
@@ -269,4 +242,3 @@ call groups under five samples small, and page at 50 rows (200 max).
 | Profiles | `profiles`, `profiles-routes`, `live-harness-models` | `transport/profiles` |
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |
-| Insights | `insights/*`, `server-insights`, `server-insights-routes` | `InsightsWorkspace`, `insights/InsightsView`, `insights/export`, `insights/filters`, `transport/insights` |

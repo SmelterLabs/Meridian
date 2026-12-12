@@ -87,7 +87,7 @@
   --dt-space-4: 16px;
   --dt-space-5: 24px;
 
-  /* Modal layer for every full-screen panel the title bar opens (Insights,
+  /* Modal layer for every full-screen panel the title bar opens (Settings,
      Diagnostics, Updates, account settings). It must stay above
      Dockview's floating tiles, which stack at --dv-overlay-z-index (999) + 2
      per tile, and above the usage strip (5000); it must stay below the tile

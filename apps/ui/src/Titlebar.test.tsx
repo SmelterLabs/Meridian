@@ -22,7 +22,7 @@ vi.mock("./transport", () => ({
   detectEnvironment: () => mocks.environment,
 }));
 
-import { Titlebar, minuteClockForTests, resetBridgeShaForTests, insightsWorkspaceForTests, getInsightsState } from "./Titlebar";
+import { Titlebar, minuteClockForTests, resetBridgeShaForTests } from "./Titlebar";
 import { initializeTheme } from "./theme/theme";
 
 it("includes the Settings gear without opening it, and no Fleet, Diagnostics or theme buttons", () => {
@@ -252,26 +252,11 @@ describe("Titlebar minute clock", () => {
     ]);
   });
 
-  it("renders the Insights button beside Settings with build mismatch preserved", () => {
-    insightsWorkspaceForTests.reset();
+  it("renders Settings without an Insights or Diagnostics button", () => {
     const tree = Titlebar({ buildInfo: { version: "v1.0.0", sha: "8b4340c4", date: "2026-08-02" } });
-    const insightsBtn = findAll(tree, (node) => String(node.props?.className ?? "").includes("atlas-titlebar-insights"));
-    expect(insightsBtn).toHaveLength(1);
-    expect(insightsBtn[0].props.children).toBe("Insights");
-    expect(insightsBtn[0].props["aria-haspopup"]).toBe("dialog");
-    expect(insightsBtn[0].props["aria-expanded"]).toBe(false);
-
     const settingsBtn = findAll(tree, (node) => String(node.props?.className ?? "").includes("atlas-titlebar-settings"));
     expect(settingsBtn).toHaveLength(1);
+    expect(findAll(tree, (node) => node.type === "button" && node.props.children === "Insights")).toHaveLength(0);
     expect(findAll(tree, (node) => node.type === "button" && node.props.children === "Diagnostics")).toHaveLength(0);
-
-    // Clicking Insights triggers openInsights
-    insightsBtn[0].props.onClick();
-    expect(getInsightsState().open).toBe(true);
-
-    // Check re-rendered state reflects open
-    const openTree = Titlebar({ buildInfo: { version: "v1.0.0", sha: "8b4340c4", date: "2026-08-02" } });
-    const openInsightsBtn = findAll(openTree, (node) => String(node.props?.className ?? "").includes("atlas-titlebar-insights"));
-    expect(openInsightsBtn[0].props["aria-expanded"]).toBe(true);
   });
 });

@@ -7,7 +7,6 @@ const claims = {
     "/models/inventory/refresh", "/models/defaults"],
   projects: ["/projects", "/projects/reload", ...PROJECT_MUTATION_PATHS],
   diagnostics: ["/diagnostics", "/diagnostics/task-disk", "/diagnostics/sweep-tasks"],
-  insights: ["/insights", "/insights/collect"],
   cliUpdates: ["/cli-updates", "/cli-updates/refresh", "/cli-updates/run"],
   projectChat: PROJECT_CHAT_PATHS,
   review: REVIEW_PATHS,

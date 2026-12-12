@@ -39,7 +39,6 @@ describe("modal layer", () => {
 
   it.each([
     ["../components/dismissiblePanel.css", ".mc-insight-backdrop"],
-    ["../InsightsWorkspace.css", ".insights-workspace-backdrop"],
     ["../settings/account-settings.css", ".account-settings-overlay"],
     ["../settings/settings-window.css", ".settings-overlay"],
   ])("%s %s uses the modal layer", (file, selector) => {
