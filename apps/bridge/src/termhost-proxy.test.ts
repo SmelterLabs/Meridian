@@ -110,10 +110,8 @@ describe("termhost-proxy: isTermhostProxyPath", () => {
     expect(isTermhostProxyPath("/pty")).toBe(true);
     expect(isTermhostProxyPath("/tiles")).toBe(true);
     expect(isTermhostProxyPath("/opencode")).toBe(true);
-    expect(isTermhostProxyPath("/seats")).toBe(true);
     expect(isTermhostProxyPath("/dialog")).toBe(true);
     expect(isTermhostProxyPath("/external-apps")).toBe(true);
-    expect(isTermhostProxyPath("/fleet")).toBe(true);
   });
 
   it("rejects retired proxy prefixes", () => {
@@ -399,11 +397,6 @@ describe("termhost-proxy: auth", () => {
 
     const deniedPaths = [
       "/projects",
-      "/projects/workers",
-      "/projects/workers/add",
-      "/projects/workers/cancel",
-      "/projects/workers/remove",
-      "/projects/seat-eligibility",
       "/projects/scaffold",
       "/projects/delete",
       "/projects/pinned",
@@ -445,20 +438,13 @@ describe("termhost-proxy: auth", () => {
 describe("termhost-proxy: isTermhostProxyDenied", () => {
   it("matches the Bridge-native paths", () => {
     expect(isTermhostProxyDenied("/projects")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/workers")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/workers/add")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/workers/cancel")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/workers/remove")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/workers/prepare")).toBe(true);
-    expect(isTermhostProxyDenied("/projects/seat-eligibility")).toBe(true);
   });
 
   it("does not match other /projects paths", () => {
     expect(isTermhostProxyDenied("/projects/recent-sessions")).toBe(false);
-    expect(isTermhostProxyDenied("/projects/workers?projectFolder=x")).toBe(false);
   });
 
-  it("keeps the registry dispatch prefix and forwards recent sessions", () => {
+  it("keeps the registry prefix and forwards recent sessions", () => {
     expect(isTermhostProxyPath("/projects")).toBe(true);
     for (const stillProxied of [
       "/projects/recent-sessions",

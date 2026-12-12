@@ -193,7 +193,7 @@ describe("ProjectChat draft tasks", () => {
     }
   });
 
-  it("starts a draft by cutting a worktree from current HEAD, running prepare, clearing draft, and dispatching the prompt", async () => {
+  it("starts a draft by cutting a worktree from current HEAD, running prepare, clearing draft, and sending the prompt", async () => {
     const dataDir = tempDir("meridian-draft-start-data-");
     const taskHome = tempDir("meridian-draft-start-home-");
     const repoDir = tempDir("meridian-draft-start-repo-");
@@ -253,7 +253,7 @@ describe("ProjectChat draft tasks", () => {
       expect(readFileSync(join(started.folder!, "latest.txt"), "utf8").trim()).toBe("from-latest-main");
       expect(prepareSpy).toHaveBeenCalledOnce();
 
-      // Wait for the opening turn to dispatch and finish.
+      // Wait for the opening turn to finish.
       await vi.waitFor(() => expect(receivedPrompts.length).toBeGreaterThan(0), { timeout: 5000 });
       expect(receivedPrompts[0]).toContain("Build the final export feature.");
       expect(spawnSpy).toHaveBeenCalledOnce();

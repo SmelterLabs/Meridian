@@ -20,13 +20,11 @@ import type {
   ModelInventorySnapshot,
 } from "./model-inventory.js";
 import type { ProfilesStore } from "./profiles.js";
-import type { RegistryWriter } from "./registry-writer.js";
 
 export interface ModelFleetDeps {
   readonly appDataDir: string;
   readonly inventory: Pick<ModelInventoryService, "snapshot" | "refresh" | "acknowledge">;
   readonly profilesStore: ProfilesStore;
-  readonly registryWriter: RegistryWriter;
   readonly now?: () => Date;
   readonly commitChanges?: typeof commitModelChanges;
   readonly readChanges?: typeof readModelChanges;
@@ -163,7 +161,7 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
       { readonly model: string; readonly effort: string }
     >;
     for (const harness of MODEL_DEFAULTS_HARNESSES) {
-      defaults[harness] = view.harnesses[harness].worker;
+      defaults[harness] = view.harnesses[harness].primary;
     }
     return {
       schema: "meridian-model-fleet/v1",
@@ -185,7 +183,6 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
         {
           appDataDir: deps.appDataDir,
           profilesStore: deps.profilesStore,
-          registryWriter: deps.registryWriter,
         },
         {
           supersessions: refreshResult.supersessions,
@@ -209,7 +206,6 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
       {
         appDataDir: deps.appDataDir,
         profilesStore: deps.profilesStore,
-        registryWriter: deps.registryWriter,
       },
       {
         supersessions: [],

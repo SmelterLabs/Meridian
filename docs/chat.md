@@ -34,7 +34,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 Wiring is in [`server.ts`](../apps/bridge/src/server.ts): `activeWork = projectChat.activeTurns + review.activeRuns`
 feeds `/health.chatTurns`, `/deploy/status.chatTurns` and `PostMergeDeploy`; both `ProjectChat` and
 `TaskReviewRunner` call `deploy.onChatIdle` when their own counts reach zero; the sweeper and the manual
-cache sweep are exposed through [`features/seat-diagnostics.ts`](../apps/bridge/src/features/seat-diagnostics.ts).
+cache sweep are exposed through [`features/diagnostics.ts`](../apps/bridge/src/features/diagnostics.ts).
 
 ## 2. Session kinds and keys
 
@@ -252,7 +252,7 @@ cleanup independently (`retryMergedTaskCleanup`), preserving the conversation an
    A non-repository or a git that cannot answer fails here (409) before any row exists.
 2. `requireOpenTaskSlot` (64 open tasks; drafts count; done or landed do not).
 3. Save the row with `folder`, `branch`, `creating: true`; failure → 507 and nothing on disk.
-4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; `prepare` (seat seeding) with
+4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; [task preparation](../apps/bridge/src/sessions/prepare-task.ts) copies `.seatinclude` files, links configured directories and supplies the OpenCode seed when needed, with
    failure logged, not fatal; `recordSeeded` hashes what was copied before any CLI runs.
 5. Clear `creating`, save (or throw 507).
 6. Any failure after step 3 re-marks the row and calls `settleInterrupted`, which undoes the create

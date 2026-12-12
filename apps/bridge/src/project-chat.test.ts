@@ -55,7 +55,6 @@ async function startBridge(taskHome = join(root, "task-home")) {
   bridge = createBridgeServer({
     config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome },
     token: "test-chat-token",
-    pmToken: "test-pm-token",
     accountManager,
     accountBindings,
     profilesStore: new ProfilesStore(root),
@@ -863,7 +862,7 @@ it("undoes a create a restart interrupted, at the next read, whatever stage it h
     project: "alpha", session: name, title: name, root: alpha, folder, branch: `task/${name}`, creating: true,
   });
 
-  // Stage 1: git made the worktree; a hook left a file; seat preparation was partway through: a copied
+  // Stage 1: git made the worktree; a hook left a file; task preparation was partway through: a copied
   // file, a pnpm-style node_modules (a link inside it) and a link to a shared folder of the project.
   const prepared = join(sessions, "mid-prepare-11111111");
   await runGit(["worktree", "add", "-q", "-b", "task/mid-prepare-11111111", prepared, "HEAD"], alpha);
@@ -1471,7 +1470,7 @@ describe("Project Chat's standing instructions", () => {
   it("has multi-step work created whole, numbered, with each step's dependency stated", () => {
     expect(briefing).toContain("create ALL its tasks up front, the first runnable step as a live task and every later step with --draft");
     expect(briefing).toContain('"<Work name> N/M: <what this step does>"');
-    expect(briefing).toContain('"Worker teardown 2/8: New terminal button"');
+    expect(briefing).toContain('"Terminal updates 2/8: New terminal button"');
     expect(briefing).toContain("steps that may run in parallel share a number with a letter (3a/8, 3b/8)");
     expect(briefing).toContain("titles are limited to 120 characters");
     expect(briefing).toContain("--after <session-id>");

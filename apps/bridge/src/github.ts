@@ -7,7 +7,7 @@ import type {
   GitHubRepo,
   GitHubStatus,
 } from "../../../shared/contracts/github.js";
-import type { WorkerSetupDeps } from "./registry-setup.js";
+import type { ProjectCommand } from "./projects.js";
 import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./registry-writer.js";
 import {
   buildRegisteredProjectEntry,
@@ -425,7 +425,7 @@ async function verifyParentDirectory(folder: string): Promise<string> {
 
 export interface CloneGitHubRepoOptions {
   readonly writer: RegistryWriter;
-  readonly git: WorkerSetupDeps["git"];
+  readonly git: ProjectCommand;
   readonly runner?: GitHubCommandRunner | undefined;
   readonly now: () => number;
   readonly devRoot?: string | undefined;

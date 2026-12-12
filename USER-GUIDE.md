@@ -110,7 +110,7 @@ Switch projects in the rail. Expand a project to find its terminals and select a
 
 ### Restart or return after a disconnect
 
-Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. A host restart is different: if a terminal is recreated, check the model and account before submitting work. The selected model can revert to the tool default.
+Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
 
 ## Accounts, models and usage
 
@@ -126,7 +126,7 @@ Use **Refresh models** to rediscover models. Check **Defaults** and **Last chang
 
 Open **Insights** in the title bar. Start with **Overview**, then choose **Models** for comparable results, **Work** for attempts, **Usage** for token totals or **Quality** for assessments. Select project and date range, then narrow by seat, harness, model, role, category, difficulty or confidence where offered. Use **Previous** and **Next** for pages and **Export CSV** or **Export JSON** to take a copy.
 
-**Refresh** rereads the report. **Collect usage** starts a new collection. Compare the coverage and sample size before comparing models. Requested models are not necessarily observed models, and an unknown attribution is not a zero. Quality requires recorded assessments; an empty report does not mean no work was done. Usage matching currently relies on registered worker folders. Work in a project root or ordinary task copy may show only in overall totals, not under its project.
+**Refresh** rereads the report. **Collect usage** starts a new collection. Compare the coverage and sample size before comparing models. Requested models are not necessarily observed models, and an unknown attribution is not a zero. Quality requires recorded assessments; an empty report does not mean no work was done. New usage can appear in overall totals without a project attribution. Historical project assignments remain visible.
 
 ## Update Meridian itself
 

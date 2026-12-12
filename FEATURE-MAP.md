@@ -58,6 +58,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 [Task lifecycle](docs/chat.md) · [Sidebar](apps/ui/src/chat/ProjectSidebar.tsx) · [Task helper](scripts/pm/spawn_task.py)
 
 - Create a task with its own branch and Git working copy.
+- [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
 - Save a lightweight draft without a checkout or running process.
 - Edit a draft's title, prompt and model with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
@@ -129,20 +130,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Export available scrollback as text.
 - Reattach after stream disruption and distinguish a dead process from a lost connection.
 - Restart with launch choices, retry or respawn a failed tile, or close its process.
-- Reopen eligible terminals from the host manifest using launch defaults after a Runtime restart.
-
-## Registered-seat compatibility
-
-[Terminal compatibility](docs/terminals.md#registered-seat-compatibility) · [Registry](apps/bridge/src/registry-setup/) · [Tools](scripts/pm/README.md)
-
-The cockpit has no worker management screens. These capabilities remain for API clients and local tools.
-
-- Prepare or retire registered working copies and manage generated configuration.
-- Store eligibility, standby order and reviewer roles separately from task reviews.
-- Admit one registered identity and reuse an existing process where appropriate.
-- Bind execution reports to a task and revision; distinguish them from observed screen activity.
-- Inspect seat changes and shared paths on demand, including partial scan coverage.
-- Restore eligible sessions after Runtime changes and inspect restore settings.
+- Reconnect to running terminals on reload. After a host restart, open new terminals explicitly.
+- Resume a saved Claude conversation on manual restart when available.
 
 ## Manage providers and usage
 

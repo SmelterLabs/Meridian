@@ -113,7 +113,6 @@ async function makeStore(): Promise<ProfilesStore> {
   const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
   dirs.push(dir);
   return new ProfilesStore(dir, {
-    loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
   });
 }
 
@@ -132,13 +131,6 @@ describe("GET /profiles", () => {
     const body = res.jsonBody;
     expect(body.revision).toBe(1);
     expect(Array.isArray(body.profiles)).toBe(true);
-    expect(body.defaultFleet).toEqual([
-      "claude",
-      "grok",
-      "codex",
-      "antigravity",
-      "opencode",
-    ]);
     const ids = (body.profiles as Profile[]).map((p) => p.id);
     expect(ids).toContain("codex");
     expect(ids).not.toContain("codex-terra-medium");
@@ -183,7 +175,6 @@ describe("PUT /profiles", () => {
     const got = getRes.jsonBody as {
       revision: number;
       profiles: Profile[];
-      defaultFleet: string[];
     };
     const putRes = new FakeRes();
     await handleProfilesRoute(
@@ -199,49 +190,6 @@ describe("PUT /profiles", () => {
     expect(putRes.status).toBe(200);
     expect(putRes.jsonBody.revision).toBe(2);
     expect(putRes.jsonBody.profiles).toEqual(got.profiles);
-    expect(putRes.jsonBody.defaultFleet).toEqual(got.defaultFleet);
-  });
-
-  it("preserves defaultFleet when the PUT omits it", async () => {
-    const store = await makeStore();
-    const seeded = await store.getDocument();
-    await store.save(seeded.profiles, seeded.revision, ["grok", "custom"]);
-    const current = await store.getDocument();
-    const res = new FakeRes();
-    await handleProfilesRoute(
-      makeFakeReq(
-        "PUT",
-        JSON.stringify({ revision: current.revision, profiles: current.profiles }),
-        { "content-type": "application/json" },
-      ),
-      res as unknown as import("node:http").ServerResponse,
-      { method: "PUT", path: "/profiles" },
-      store,
-    );
-    expect(res.status).toBe(200);
-    expect(res.jsonBody.defaultFleet).toEqual(["grok", "custom"]);
-  });
-
-  it("replaces defaultFleet when the PUT includes it", async () => {
-    const store = await makeStore();
-    const current = await store.getDocument();
-    const res = new FakeRes();
-    await handleProfilesRoute(
-      makeFakeReq(
-        "PUT",
-        JSON.stringify({
-          revision: current.revision,
-          profiles: current.profiles,
-          defaultFleet: ["antigravity", "grok", "antigravity"],
-        }),
-        { "content-type": "application/json" },
-      ),
-      res as unknown as import("node:http").ServerResponse,
-      { method: "PUT", path: "/profiles" },
-      store,
-    );
-    expect(res.status).toBe(200);
-    expect(res.jsonBody.defaultFleet).toEqual(["antigravity", "grok"]);
   });
 
   it("derives and clears a model quota group on every profile write", async () => {
@@ -311,7 +259,6 @@ describe("PUT /profiles", () => {
     const got = getRes.jsonBody as {
       revision: number;
       profiles: Profile[];
-      defaultFleet: string[];
     };
     const putRes = new FakeRes();
     await handleProfilesRoute(
@@ -327,7 +274,6 @@ describe("PUT /profiles", () => {
     expect(putRes.status).toBe(409);
     expect(putRes.jsonBody.revision).toBe(1);
     expect(putRes.jsonBody.profiles).toEqual(got.profiles);
-    expect(putRes.jsonBody.defaultFleet).toEqual(got.defaultFleet);
     expect(String(putRes.jsonBody.error)).toMatch(/revision/i);
   });
 
@@ -361,12 +307,12 @@ describe("PUT /profiles", () => {
 /* ------------------------------------------------------------------ */
 /*  Audit trail                                                        */
 /*                                                                     */
-/*  PUT /profiles changes the harness, model and account a seat runs,  */
+/*  PUT /profiles changes the harness, model and account a terminal uses,  */
 /*  so it is a lineup mutation and has to leave the same reconstructible*/
 /*  record the five registry routes leave. It shipped without one.     */
 /* ------------------------------------------------------------------ */
 
-type PutBody = { revision: number; profiles: Profile[]; defaultFleet: string[] };
+type PutBody = { revision: number; profiles: Profile[] };
 
 async function getDocument(store: ProfilesStore): Promise<PutBody> {
   const res = new FakeRes();
@@ -399,7 +345,6 @@ describe("invalid document preservation on /profiles routes", () => {
     await writeFile(filePath, broken, "utf8");
 
     const store = new ProfilesStore(dir, {
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
     const res = new FakeRes();
     const handled = await handleProfilesRoute(
@@ -425,7 +370,6 @@ describe("invalid document preservation on /profiles routes", () => {
     await writeFile(filePath, malformed, "utf8");
 
     const store = new ProfilesStore(dir, {
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
     const res = new FakeRes();
     const handled = await handleProfilesRoute(
@@ -448,7 +392,6 @@ describe("invalid document preservation on /profiles routes", () => {
     await writeFile(filePath, broken, "utf8");
 
     const store = new ProfilesStore(dir, {
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
     const res = new FakeRes();
     const handled = await handleProfilesRoute(
@@ -478,7 +421,6 @@ describe("invalid document preservation on /profiles routes", () => {
     await writeFile(filePath, malformed, "utf8");
 
     const store = new ProfilesStore(dir, {
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
     });
     const res = new FakeRes();
     const handled = await handleProfilesRoute(
@@ -497,4 +439,3 @@ describe("invalid document preservation on /profiles routes", () => {
     expect(await readFile(filePath, "utf8")).toBe(malformed);
   });
 });
-

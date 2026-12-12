@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { handleRegistryRoute, type RegistryRouteDeps } from "./registry-routes.js";
 import { RegistryWriter, type ProjectEntry } from "./registry-writer.js";
-import type { WorkerSetupDeps } from "./registry-setup.js";
 
 function runRealGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve) => {
@@ -60,6 +59,7 @@ function makeFakeReq(body: Record<string, unknown>): IncomingMessage {
   const emitter = new EventEmitter();
   const req = emitter as unknown as IncomingMessage;
   req.method = "POST";
+  req.headers = {};
   req.resume = () => req;
   queueMicrotask(() => {
     emitter.emit("data", Buffer.from(JSON.stringify(body), "utf8"));
@@ -86,32 +86,17 @@ describe("POST /projects/scaffold (post-#103 scaffold and optional GitHub repo)"
     await rm(root, { recursive: true, force: true });
   });
 
-  function makeDeps(gh?: WorkerSetupDeps["git"]): RegistryRouteDeps {
-    const setupDeps: WorkerSetupDeps = {
-      git: runRealGit,
-      spawn: (() => {
-        throw new Error("spawn should not be called");
-      }) as unknown as WorkerSetupDeps["spawn"],
-      fs: {
-        exists: async () => false,
-        readFile: async () => "",
-        writeFile: (async () => {}) as unknown as WorkerSetupDeps["fs"]["writeFile"],
-        unlink: (async () => {}) as unknown as WorkerSetupDeps["fs"]["unlink"],
-      },
-      now: () => Date.parse("2026-12-07T00:00:00.000Z"),
-      activity: { ensureIdle: async () => {} },
-    };
+  function makeDeps(gh?: RegistryRouteDeps["git"]): RegistryRouteDeps {
     return {
-      registryPath,
+      git: runRealGit,
+      now: () => Date.parse("2026-12-07T00:00:00.000Z"),
       writer: new RegistryWriter(registryPath),
-      setupDeps,
-      activity: setupDeps.activity,
       devRoot,
       ...(gh ? { gh } : {}),
     };
   }
 
-  async function postScaffold(body: Record<string, unknown>, gh?: WorkerSetupDeps["git"]): Promise<FakeRes> {
+  async function postScaffold(body: Record<string, unknown>, gh?: RegistryRouteDeps["git"]): Promise<FakeRes> {
     const res = new FakeRes();
     const handled = await handleRegistryRoute(
       makeFakeReq(body),
@@ -124,7 +109,7 @@ describe("POST /projects/scaffold (post-#103 scaffold and optional GitHub repo)"
   }
 
   it("creates the post-#103 scaffold cleanly without committing current-work.md", async () => {
-    const gh = vi.fn<WorkerSetupDeps["git"]>();
+    const gh = vi.fn<RegistryRouteDeps["git"]>();
     const folder = join(devRoot, "Alpha");
     const res = await postScaffold({ name: "Alpha", folder, create_folder: true }, gh);
 
@@ -154,7 +139,7 @@ describe("POST /projects/scaffold (post-#103 scaffold and optional GitHub repo)"
   });
 
   it("runs gh repo create when create_github_repo is true", async () => {
-    const gh = vi.fn<WorkerSetupDeps["git"]>(async () => ({
+    const gh = vi.fn<RegistryRouteDeps["git"]>(async () => ({
       stdout: "https://github.com/example/beta\n",
       stderr: "",
       exitCode: 0,
@@ -176,7 +161,7 @@ describe("POST /projects/scaffold (post-#103 scaffold and optional GitHub repo)"
   });
 
   it("returns a non-fatal githubWarning and keeps the local project when gh fails", async () => {
-    const gh = vi.fn<WorkerSetupDeps["git"]>(async () => ({
+    const gh = vi.fn<RegistryRouteDeps["git"]>(async () => ({
       stdout: "",
       stderr: "HTTP 401: Bad credentials",
       exitCode: 1,
@@ -199,7 +184,7 @@ describe("POST /projects/scaffold (post-#103 scaffold and optional GitHub repo)"
   });
 
   it("rejects non-boolean create_github_repo with 400", async () => {
-    const gh = vi.fn<WorkerSetupDeps["git"]>();
+    const gh = vi.fn<RegistryRouteDeps["git"]>();
     const folder = join(devRoot, "Delta");
     const res = await postScaffold(
       { name: "Delta", folder, create_folder: true, create_github_repo: "yes" },

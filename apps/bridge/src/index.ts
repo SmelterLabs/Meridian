@@ -1,5 +1,4 @@
-import { spawn as spawnChild, execFile, type SpawnOptions } from "node:child_process";
-import { access, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
 
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
 import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
@@ -12,11 +11,9 @@ import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { defaultProjectRegistryPath } from "./project-registry.js";
+import { defaultProjectRegistryPath, readProjectRegistryRows } from "./project-registry.js";
 import type { RegistryRouteDeps } from "./registry-routes.js";
-import type { WorkerSetupDeps } from "./registry-setup.js";
 import { RegistryWriter } from "./registry-writer.js";
-import { createSeatActivity } from "./seat-activity.js";
 import { createBridgeServer } from "./server.js";
 import { isUiServed } from "./static-ui.js";
 import { resolveTermhostOrigin } from "./termhost-proxy.js";
@@ -24,33 +21,12 @@ import { UsageRosterService } from "./usage/roster.js";
 
 const IDENTITY_STALE_AFTER_MS = 5 * 60_000;
 
-function workerSetupDeps(activity: WorkerSetupDeps["activity"]): WorkerSetupDeps {
-  return {
-    git: (args, cwd) =>
-      new Promise((resolve) => {
-        execFile("git", args, { cwd }, (error, stdout, stderr) => {
-          resolve({
-            stdout: stdout ?? "",
-            stderr: stderr ?? "",
-            exitCode: error ? ((error.code as number) ?? 1) : 0,
-          });
-        });
-      }),
-    spawn: ((command: string, args: string[], options: { cwd: string; stdio: string[] }) =>
-      spawnChild(command, args, options as SpawnOptions)) as WorkerSetupDeps["spawn"],
-    fs: {
-      exists: (path) => access(path).then(() => true, () => false),
-      readFile: (path, encoding) => readFile(path, encoding as BufferEncoding),
-      writeFile,
-      unlink,
-      rm: (path, options) => rm(path, options),
-    },
-    now: Date.now,
-    // A seat's only occupant is its terminal tile. Before a seat is removed or
-    // re-prepared, that tile is closed so Windows releases the folder.
-    activity,
-  };
-}
+const runGit: RegistryRouteDeps["git"] = (args, cwd) =>
+  new Promise((resolve) => {
+    execFile("git", args, { cwd, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({ stdout, stderr, exitCode: error ? 1 : 0 });
+    });
+  });
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -95,34 +71,29 @@ async function main(): Promise<void> {
     runtime: { origin: termhostOrigin, token },
   });
 
-  const seatActivity = createSeatActivity({ termhostOrigin, token });
   const registryPath = defaultProjectRegistryPath();
-  const registryWriter = registryPath ? new RegistryWriter(registryPath) : undefined;
-  const registryRouteDeps: RegistryRouteDeps | undefined =
-    registryPath && registryWriter
-      ? {
-          registryPath,
-          writer: registryWriter,
-          setupDeps: workerSetupDeps(seatActivity),
-          loadProfiles: () => profilesStore.tryLoad(),
-          activity: seatActivity,
-        }
-      : undefined;
-
-  if (registryWriter) {
-    modelFleet = createModelFleet({
-      appDataDir: config.appDataDir,
-      inventory: modelInventory,
-      profilesStore,
-      registryWriter,
-    });
+  const registryRouteDeps: RegistryRouteDeps | undefined = registryPath
+    ? { writer: new RegistryWriter(registryPath), git: runGit, now: Date.now }
+    : undefined;
+  if (registryPath) {
     try {
-      await modelFleet.snapshot();
+      await readProjectRegistryRows(registryPath);
     } catch (error) {
-      console.warn(
-        `[bridge] initial model inventory load failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      console.warn("[bridge] initial project registry load failed:", error);
     }
+  }
+
+  modelFleet = createModelFleet({
+    appDataDir: config.appDataDir,
+    inventory: modelInventory,
+    profilesStore,
+  });
+  try {
+    await modelFleet.snapshot();
+  } catch (error) {
+    console.warn(
+      `[bridge] initial model inventory load failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   const bridge = createBridgeServer({

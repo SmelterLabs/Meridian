@@ -784,7 +784,6 @@ describe("bounded-spawn", () => {
       CLAUDE_CODE_OAUTH_TOKEN: "token",
       AUTHORIZATION: "Bearer secret",
       CLAUDECODE: "1",
-      MERIDIAN_SEAT: "w7",
       MERIDIAN_EXTRA: "x",
     };
     const accountClean = scrubChildEnv(raw);
@@ -797,7 +796,6 @@ describe("bounded-spawn", () => {
     const cliClean = scrubChildEnv(raw, { stripHarnessNesting: true });
     expect(cliClean.PATH).toBe("C:\\bin");
     expect(cliClean).not.toHaveProperty("CLAUDECODE");
-    expect(cliClean).not.toHaveProperty("MERIDIAN_SEAT");
     expect(cliClean).not.toHaveProperty("MERIDIAN_EXTRA");
   });
 

@@ -1,15 +1,13 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { CodexModelsLoader } from "../codex-models.js";
-import { ModelChangeApplyError, ModelChangesPartialWriteError } from "../model-defaults-apply.js";
+import { ModelChangeApplyError } from "../model-defaults-apply.js";
 import { MODEL_DEFAULTS_BASELINE, policyViewFromProfiles } from "../model-defaults-policy.js";
 import { createModelFleet, validateModelDefaultsBody, type ModelFleet } from "../model-fleet.js";
 import { createModelInventoryService } from "../model-inventory.js";
 import { handleProfilesRoute } from "../profiles-routes.js";
 import { readLiveHarnessModels } from "../live-harness-models.js";
 import { MalformedProfilesError } from "../profiles.js";
-import { PROJECT_REGISTRY_ERROR_CODE } from "../project-registry.js";
-import { RegistryWriter } from "../registry-writer.js";
 import { CliUpdatesManager, validateRefreshBody } from "../cli-updates.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
@@ -23,10 +21,6 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
     });
   const modelFleet: ModelFleet | null = (() => {
     if (options.modelFleet !== undefined) return options.modelFleet;
-    const registryWriter =
-      options.registryRouteDeps?.writer ??
-      (options.registryPath ? new RegistryWriter(options.registryPath) : null);
-    if (!registryWriter) return null;
     const inventory = createModelInventoryService({
       appDataDir: config.appDataDir,
       codexModels,
@@ -35,7 +29,6 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
       appDataDir: config.appDataDir,
       inventory,
       profilesStore: options.profilesStore,
-      registryWriter,
     });
   })();
 
@@ -61,18 +54,9 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
       })
     : undefined;
 
-  /** Admission signals for this request; X-Forwarded-* is deliberately not read. */
   function sendModelFleetError(res: ServerResponse, error: unknown): void {
     if (error instanceof ModelChangeApplyError) {
       sendJson(res, 400, { error: error.message, code: error.code });
-      return;
-    }
-    if (error instanceof ModelChangesPartialWriteError) {
-      sendJson(res, 500, {
-        error: error.message,
-        code: "model_changes_partial_write",
-        store: error.store,
-      });
       return;
     }
     if (error instanceof MalformedProfilesError) {
@@ -186,9 +170,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
         }
         if (!modelFleet) {
           sendJson(res, 503, {
-            error: "Project registry path is not configured.",
-            code: PROJECT_REGISTRY_ERROR_CODE,
-            failure: "no-registry-path",
+            error: "Model inventory is unavailable.", code: "model_inventory_unavailable",
           });
           return true;
         }
@@ -210,9 +192,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
         }
         if (!modelFleet) {
           sendJson(res, 503, {
-            error: "Project registry path is not configured.",
-            code: PROJECT_REGISTRY_ERROR_CODE,
-            failure: "no-registry-path",
+            error: "Model inventory is unavailable.", code: "model_inventory_unavailable",
           });
           return true;
         }
@@ -245,9 +225,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
         }
         if (!modelFleet) {
           sendJson(res, 503, {
-            error: "Project registry path is not configured.",
-            code: PROJECT_REGISTRY_ERROR_CODE,
-            failure: "no-registry-path",
+            error: "Model inventory is unavailable.", code: "model_inventory_unavailable",
           });
           return true;
         }

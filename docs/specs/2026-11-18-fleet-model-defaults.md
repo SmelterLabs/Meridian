@@ -37,13 +37,13 @@ The Bridge keeps the set of model ids it has already seen per harness (`model-in
 
 ## What a change does to saved selections
 
-For a supersession `{harness, from, to}`: every saved profile on that harness whose model is `from` becomes `to`, and every worker seat on that harness (all projects) whose model is `from` becomes `to`. A profile keeps its effort when `to` supports it, otherwise takes the first effort `to` supports.
+For a supersession `{harness, from, to}`: every saved profile on that harness whose model is `from` becomes `to`. A profile keeps its effort when `to` supports it, otherwise takes the first effort `to` supports.
 
-For a default change `{harness, model, effort}`: the harness default profile (id equal to the harness, else the first profile on that harness; the same choice `policyViewFromProfiles` makes) takes the model and effort. Every worker seat on that harness whose model equalled the default's previous model moves to the new model. Seats on any other model were set on purpose and stay.
+For a default change `{harness, model, effort}`: the harness default profile (id equal to the harness, else the first profile on that harness; the same choice `policyViewFromProfiles` makes) takes the model and effort. Other profiles keep their selections.
 
 A model is acceptable when it is in Meridian's static `SELECTABLE_MODELS` or in the live inventory for that harness. An effort is acceptable when the live inventory lists it for that model, or, when the inventory lists none, when `effortOptionsForModel` does.
 
-Running tiles are never touched. A changed seat launches its new model the next time its tile starts.
+Running tiles are never touched.
 
 ## HTTP (Bridge, daemon-token authenticated like `/cli-updates`)
 

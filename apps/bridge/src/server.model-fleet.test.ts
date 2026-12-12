@@ -11,14 +11,12 @@ import { AccountStore, DurableAccountManager } from "./account-store.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { CliId, DetectedCli } from "./cli-update-providers.js";
 import type { CodexModelsLoadResult } from "./codex-models.js";
-import { ModelChangesPartialWriteError } from "./model-defaults-apply.js";
 import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import type { ModelFleetSnapshot } from "./model-fleet-types.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { PROJECT_REGISTRY_ERROR_CODE } from "./project-registry.js";
-import { RegistryWriter, type ProjectEntry } from "./registry-writer.js";
+import { type ProjectEntry } from "./registry-writer.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { UsageRosterService } from "./usage/roster.js";
 
@@ -69,10 +67,6 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
         folder: join(root, "p1"),
         created_at: "2026-11-18T00:00:00.000Z",
         last_active_at: "2026-11-18T00:00:00.000Z",
-        workers: [
-          { id: "w1", label: "w1", folder: join(root, "p1", "w1"), harness: "codex", model: "gpt-6.2-sol" },
-          { id: "w2", label: "w2", folder: join(root, "p1", "w2"), harness: "codex", model: "gpt-5.5" },
-        ],
       },
     ];
     await writeFile(registryPath, JSON.stringify(projects, null, 2), "utf8");
@@ -105,12 +99,10 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
   }): Promise<{ fleet: ModelFleet | null }> {
     const accountBindings = createAccountBindingRegistry([], { allowlistedRoots: [root] });
     const accountManager = new DurableAccountManager(new AccountStore(appDataDir));
-    const registryWriter = new RegistryWriter(registryPath);
 
     let fleetRef: ModelFleet | null = null;
     const profilesStore = new ProfilesStore(appDataDir, {
       inventory: () => fleetRef?.validationInventory() ?? null,
-      loadRegistry: async () => ({ fleetOrder: [], seats: [] }),
       log: () => {},
     });
 
@@ -146,7 +138,6 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
         appDataDir,
         inventory,
         profilesStore,
-        registryWriter,
       });
     }
     fleetRef = fleet;
@@ -253,7 +244,7 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
     expect(optDefaults.headers.get("access-control-allow-methods")).toBe("PUT");
   });
 
-  it("returns 503 when registry path is absent", async () => {
+  it("returns 503 when the model service is disabled", async () => {
     await initBridge({ omitRegistry: true });
 
     for (const [path, method, body] of [
@@ -267,7 +258,7 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
         ...(body ? { body } : {}),
       });
       expect(res.status, path).toBe(503);
-      expect((await res.json()).code).toBe(PROJECT_REGISTRY_ERROR_CODE);
+      expect((await res.json()).code).toBe("model_inventory_unavailable");
     }
   });
 
@@ -385,7 +376,7 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
     expect(snap1.refreshedAt).not.toBeNull();
     expect(snap1.harnesses.codex.source).toBe("live");
 
-    // New model arrives -> supersedes w1 from gpt-6.2-sol to gpt-6.3-sol.
+    // New model arrives -> updates the default from gpt-6.2-sol to gpt-6.3-sol.
     codexList = [
       { id: "gpt-6.2-sol", efforts: ["low", "medium", "high"] },
       { id: "gpt-6.3-sol", efforts: ["low", "medium", "high"] },
@@ -416,7 +407,6 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
     expect(badEffort.status).toBe(400);
     expect((await badEffort.json()).code).toBe("effort_not_supported");
 
-    // Valid default change moves following worker w1 and leaves w2 on gpt-5.5.
     const putOk = await fetch(`${base}/models/defaults`, {
       method: "PUT",
       headers: { ...AUTH_HEADER, "content-type": "application/json" },
@@ -425,35 +415,6 @@ describe("Model fleet HTTP routes & CLI-update integration", () => {
     expect(putOk.status).toBe(200);
     const snap3 = (await putOk.json()) as ModelFleetSnapshot;
     expect(snap3.defaults.codex).toEqual({ model: "gpt-6.2-astra", effort: "high" });
-    const registry = JSON.parse(await readFile(registryPath, "utf8")) as ProjectEntry[];
-    expect(registry[0]!.workers.map((w) => ({ id: w.id, harness: w.harness, model: w.model }))).toEqual([
-      { id: "w1", harness: "codex", model: "gpt-6.2-astra" },
-      { id: "w2", harness: "codex", model: "gpt-5.5" },
-    ]);
-  });
-
-  it("maps ModelChangesPartialWriteError to 500 naming the registry store", async () => {
-    const partialFleet: ModelFleet = {
-      snapshot: async () => ({} as ModelFleetSnapshot),
-      refresh: async () => ({} as ModelFleetSnapshot),
-      setDefault: async () => {
-        throw new ModelChangesPartialWriteError(
-          "Model changes were saved to profiles, but the registry write failed; the registry store is behind the profiles store",
-          new Error("disk full"),
-        );
-      },
-      validationInventory: () => null,
-    };
-    await initBridge({ modelFleet: partialFleet });
-
-    const res = await fetch(`${base}/models/defaults`, {
-      method: "PUT",
-      headers: { ...AUTH_HEADER, "content-type": "application/json" },
-      body: JSON.stringify({ harness: "codex", model: "gpt-6.2-sol", effort: "medium" }),
-    });
-    expect(res.status).toBe(500);
-    const body = (await res.json()) as { error: string; store?: string };
-    expect(body.error.toLowerCase()).toContain("registry");
   });
 
   it("runs one background refresh after a CLI update run finishes (any outcome) and logs failures", async () => {

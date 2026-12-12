@@ -1,6 +1,6 @@
 # Meridian command-line helpers
 
-These tools serve two different workflows. [Project Chat and tasks](../../docs/chat.md) do not require a numbered seat. The other terminal tools support legacy registered worker copies through the API, not worker controls in the current UI. They do not control task reviews. Run paths below from the repository root. Local helpers use [the Bridge client](_bridge.py) and the same OS user as the running services. They are not interchangeable with a browser on a remote device.
+These tools serve two different workflows. [Project Chat and tasks](../../docs/chat.md) do not require a numbered seat. The legacy terminal tools below describe earlier installations. Commands that require registered copies, execution reports or launch preferences no longer work with the current Bridge. They do not control task reviews. Run paths below from the repository root. Local helpers use [the Bridge client](_bridge.py) and the same OS user as the running services. They are not interchangeable with a browser on a remote device.
 
 ## Task entry
 

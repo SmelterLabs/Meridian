@@ -24,7 +24,6 @@ import {
   resolveProfileOrder,
   type Profile,
   type ProfilesDocument,
-  validateDefaultFleet,
   validateProfiles,
 } from "./profiles.js";
 
@@ -43,14 +42,12 @@ async function makeDir(): Promise<string> {
   return dir;
 }
 
-const EMPTY_REGISTRY = { fleetOrder: [] as string[], seats: [] as { harness: string; model?: string }[] };
 
 function makeStore(
   dir: string,
   options: ConstructorParameters<typeof ProfilesStore>[1] = {},
 ): ProfilesStore {
   return new ProfilesStore(dir, {
-    loadRegistry: async () => EMPTY_REGISTRY,
     ...options,
   });
 }
@@ -61,12 +58,8 @@ function byId(doc: ProfilesDocument, id: string): Profile {
   return profile!;
 }
 
-function workers(doc: ProfilesDocument): Profile[] {
-  return doc.profiles.filter((p) => p.standby !== true);
-}
-
 describe("ProfilesStore seed from baseline", () => {
-  it("writes revision 1 with one worker per harness and no Codex fallback", async () => {
+  it("writes revision 1 with one primary per harness and no Codex fallback", async () => {
     const dir = await makeDir();
     const logs: string[] = [];
     const store = makeStore(dir, {
@@ -77,11 +70,10 @@ describe("ProfilesStore seed from baseline", () => {
     expect(logs.some((line) => /seeded profiles/i.test(line))).toBe(true);
 
     for (const harness of MODEL_DEFAULTS_HARNESSES) {
-      const worker = byId(doc, harness);
-      expect(worker.harness).toBe(harness);
-      expect(worker.model).toBe(MODEL_DEFAULTS_BASELINE[harness].worker.model);
-      expect(worker.effort).toBe(MODEL_DEFAULTS_BASELINE[harness].worker.effort);
-      expect(worker.standby).toBe(false);
+      const primary = byId(doc, harness);
+      expect(primary.harness).toBe(harness);
+      expect(primary.model).toBe(MODEL_DEFAULTS_BASELINE[harness].primary.model);
+      expect(primary.effort).toBe(MODEL_DEFAULTS_BASELINE[harness].primary.effort);
       expect(doc.profiles.some((p) => p.id === `${harness}-planner`)).toBe(false);
     }
     expect(doc.profiles).toHaveLength(MODEL_DEFAULTS_HARNESSES.length);
@@ -89,17 +81,8 @@ describe("ProfilesStore seed from baseline", () => {
       expect(profile).not.toHaveProperty("role");
     }
 
-    // The old Codex Terra standby is gone: the codex primary IS gpt-6-sol, so
-    // a sol fallback would equal its primary.
     expect(doc.profiles.some((p) => p.id === "codex-terra-medium")).toBe(false);
     expect(byId(doc, "codex").fallbackProfileId).toBeNull();
-    expect(doc.defaultFleet).toEqual([
-      "claude",
-      "grok",
-      "codex",
-      "antigravity",
-      "opencode",
-    ]);
   });
 
   it("migrates persisted Grok 4.6 profiles to Grok 4.7 and keeps them migrated after reload", async () => {
@@ -134,7 +117,7 @@ describe("ProfilesStore seed from baseline", () => {
     };
     for (const profile of legacy.profiles) profile.role = "worker";
     const claude = legacy.profiles.find((p) => p.id === "claude")!;
-    // The worker's fallback names the planner profile that is about to be dropped.
+    // The primary's fallback names the planner profile that is about to be dropped.
     claude.fallbackProfileId = "claude-planner";
     legacy.profiles.push(
       {
@@ -144,7 +127,7 @@ describe("ProfilesStore seed from baseline", () => {
         model: "claude-fable-5-1",
         effort: "max",
         fallbackProfileId: null,
-        // Same rank as the worker: only legal while planners were ranked apart,
+        // Same rank as the primary: only legal while planners were ranked apart,
         // so the drop has to happen BEFORE validation or the file is unreadable.
         rank: claude.rank,
         role: "planner",
@@ -166,7 +149,6 @@ describe("ProfilesStore seed from baseline", () => {
 
     const doc = await makeStore(dir).getDocument();
     expect(doc.revision).toBe(7);
-    expect(doc.defaultFleet).toEqual(["grok", "custom"]);
     expect(doc.profiles.some((p) => p.id === "claude-planner")).toBe(false);
     expect(doc.profiles.some((p) => p.id === "claude-heavy")).toBe(false);
     expect(doc.profiles.map((p) => p.id).sort()).toEqual(
@@ -188,64 +170,14 @@ describe("ProfilesStore seed from baseline", () => {
     expect(await makeStore(dir).getDocument()).toEqual(doc);
   });
 
-  it("ranks workers in baseline harness order when no registry fleet_order exists", async () => {
+  it("ranks activeProfiles in baseline harness order", async () => {
     const doc = await makeStore(await makeDir()).getDocument();
-    expect(workers(doc).map((p) => p.id)).toEqual([...MODEL_DEFAULTS_HARNESSES]);
+    expect(doc.profiles.map((p) => p.id)).toEqual([...MODEL_DEFAULTS_HARNESSES]);
     // Ranks are 1..N over the baseline harness list, whatever N currently is —
     // the property is "dense, in list order", not a literal five.
-    expect(workers(doc).map((p) => p.rank)).toEqual(
+    expect(doc.profiles.map((p) => p.rank)).toEqual(
       MODEL_DEFAULTS_HARNESSES.map((_, index) => index + 1),
     );
-  });
-
-  it("ranks workers by a project's fleet_order when the registry has one", async () => {
-    const dir = await makeDir();
-    const store = makeStore(dir, {
-      loadRegistry: async () => ({
-        fleetOrder: ["grok", "codex"],
-        seats: [],
-      }),
-    });
-    const doc = await store.getDocument();
-    expect(workers(doc).map((p) => p.id)).toEqual([
-      "grok",
-      "codex",
-      "claude",
-      "antigravity",
-      "opencode",
-      // Appended, not inserted: muse is last in MODEL_DEFAULTS_HARNESSES, so it
-      // lands after every harness the fleet order already ranked (86akke6y6).
-      "muse",
-    ]);
-  });
-
-  it("adds a worker profile per distinct registered seat model and tags the free OpenCode pair", async () => {
-    const dir = await makeDir();
-    const store = makeStore(dir, {
-      loadRegistry: async () => ({
-        fleetOrder: [],
-        seats: [
-          { harness: "opencode", model: "llama.cpp/qwen3.8-27b" },
-          { harness: "opencode", model: "opencode/mimo-v2.5-free" },
-          { harness: "opencode", model: "opencode/muse-spark-1.3-contributor-free" },
-          { harness: "opencode", model: "opencode/mimo-v2.5-free" },
-        ],
-      }),
-    });
-    const doc = await store.getDocument();
-    expect(doc.profiles.some((p) => p.id === "qwen-local")).toBe(false);
-
-    const mimo = byId(doc, "mimo-v2-5-free");
-    expect(mimo.harness).toBe("opencode");
-    expect(mimo.model).toBe("opencode/mimo-v2.5-free");
-    expect(mimo.limits.sharedQuotaGroup).toBe("opencode-zen-free");
-
-    const muse = byId(doc, "muse-spark-1-3-contributor-free");
-    expect(muse.model).toBe("opencode/muse-spark-1.3-contributor-free");
-    expect(muse.limits.sharedQuotaGroup).toBe("opencode-zen-free");
-    for (const profile of doc.profiles) {
-      expect(profile.limits.sharedQuotaGroup).toBe(quotaGroupForModel(profile.model));
-    }
   });
 
   it("derives rev-5 quota groups from prefix + free suffix, with no id list", async () => {
@@ -270,6 +202,21 @@ describe("ProfilesStore seed from baseline", () => {
     expect(quotaGroupForModel("unknown-vendor/something-free")).toBeUndefined();
   });
 
+  it("keeps models and account bindings when retired flags allowed overlapping ranks", async () => {
+    const dir = await makeDir();
+    const store = makeStore(dir);
+    const doc = await store.getDocument();
+    const extra = { ...byId(doc, "claude"), id: "other", rank: 1 };
+    await writeFile(store.filePath, JSON.stringify({
+      ...doc, defaultFleet: ["claude"], profiles: [{ ...extra, standby: true }, ...doc.profiles],
+    }));
+    const loaded = await store.getDocument();
+    expect(byId(loaded, "other")).toEqual({ ...extra, rank: doc.profiles.length + 1 });
+    expect(loaded.profiles.slice(1)).toEqual(doc.profiles);
+    expect(JSON.parse(await readFile(store.filePath, "utf8"))).toEqual(loaded);
+    expect(loaded).not.toHaveProperty("defaultFleet");
+  });
+
   it("does not re-seed an existing file", async () => {
     const dir = await makeDir();
     const first = makeStore(dir);
@@ -283,28 +230,6 @@ describe("ProfilesStore seed from baseline", () => {
     expect(loaded).toEqual(seeded);
   });
 
-  it("leaves a custom default fleet alone", async () => {
-    const store = makeStore(await makeDir());
-    const seeded = await store.getDocument();
-    const saved = await store.save(seeded.profiles, seeded.revision, ["grok", "custom"]);
-    expect(saved.defaultFleet).toEqual(["grok", "custom"]);
-    expect(await store.getDocument()).toEqual(saved);
-  });
-});
-
-describe("validateDefaultFleet", () => {
-  it("rejects non-arrays and non-string entries", () => {
-    expect(validateDefaultFleet("claude")).toMatchObject({ ok: false, field: "defaultFleet" });
-    expect(validateDefaultFleet(["claude", 1])).toMatchObject({ ok: false, field: "defaultFleet" });
-    expect(validateDefaultFleet([""])).toMatchObject({ ok: false, field: "defaultFleet" });
-  });
-
-  it("dedupes while keeping the written order", () => {
-    expect(validateDefaultFleet(["grok", "claude", "grok", "codex"])).toEqual({
-      ok: true,
-      defaultFleet: ["grok", "claude", "codex"],
-    });
-  });
 });
 
 describe("validateProfiles", () => {
@@ -381,7 +306,7 @@ describe("validateProfiles", () => {
     if (!result.ok) expect(result.field).toMatch(/fallbackProfileId$/);
   });
 
-  it("rejects duplicate rank among non-standby workers", async () => {
+  it("rejects duplicate rank among profiles", async () => {
     const list = patch(await seeded(), "grok", { rank: 1 });
     const result = validateProfiles(list);
     expect(result.ok).toBe(false);
@@ -437,7 +362,7 @@ describe("ProfilesStore revision + atomic write", () => {
 
 describe("resolveProfileOrder", () => {
   function sample(): Profile[] {
-    const base = (id: string, rank: number, standby: boolean): Profile => ({
+    const base = (id: string, rank: number): Profile => ({
       id,
       label: id,
       harness: "codex",
@@ -446,42 +371,23 @@ describe("resolveProfileOrder", () => {
       accountRef: null,
       fallbackProfileId: null,
       rank,
-      standby,
       capabilities: ["code"],
       limits: {},
     });
     return [
-      base("codex", 1, false),
-      base("claude", 2, false),
-      base("grok", 3, true),
+      base("codex", 1),
+      base("claude", 2),
+      base("grok", 3),
     ];
   }
 
-  it("walks every profile in global rank order with its global standby flag", () => {
+  it("walks every profile in global rank order", () => {
     const walk = resolveProfileOrder(sample());
     expect(walk.map((p) => p.id)).toEqual(["codex", "claude", "grok"]);
-    expect(walk.map((p) => p.standby)).toEqual([false, false, true]);
   });
 
-  it("takes no per-project order or standby — those hidden lists were removed (2026-09-16)", () => {
-    // The only argument is the global profile list; a project row cannot
-    // reorder or stand profiles down any more.
-    expect(resolveProfileOrder.length).toBe(1);
-  });
 });
 
-/**
- * 86akke6y6 — Muse could not be picked in `+ Add worker` because
- * `harnessChoices()` derives its options purely from the harnesses
- * `GET /profiles` returns, and `seedProfilesFromBaseline` only ever runs for a
- * FRESH store. the maintainer's store was already at revision 5, so adding `muse` to the
- * baseline alone would have changed nothing on his machine.
- *
- * The fixture below reproduces the SHAPE of that pre-muse store (five
- * harnesses, the Codex Terra standby, three OpenCode Zen free profiles at ranks
- * 6-8) from the baseline constants. It is not a copy of any real profile store
- * and carries no account state.
- */
 const PRE_MUSE_HARNESSES = [
   "antigravity",
   "claude",
@@ -490,7 +396,7 @@ const PRE_MUSE_HARNESSES = [
   "opencode",
 ] as const satisfies readonly ModelDefaultsHarness[];
 
-const ZEN_FREE_SEATS = [
+const ZEN_FREE_PROFILES = [
   {
     id: "muse-spark-1-3-contributor-free",
     model: "opencode/muse-spark-1.3-contributor-free",
@@ -499,20 +405,11 @@ const ZEN_FREE_SEATS = [
   { id: "deepseek-v4-flash-free", model: "opencode/deepseek-v4-flash-free" },
 ] as const;
 
-const PRE_MUSE_DEFAULT_FLEET = [
-  "claude",
-  "grok",
-  "codex",
-  "antigravity",
-  "opencode",
-] as const;
-
 function preMuseProfiles(): Profile[] {
   const profiles: Profile[] = [];
   const base = {
     accountRef: null,
     fallbackProfileId: null,
-    standby: false,
     capabilities: ["code"],
     limits: {},
   } as const;
@@ -523,8 +420,8 @@ function preMuseProfiles(): Profile[] {
       id: harness,
       label: harness,
       harness,
-      model: baseline.worker.model,
-      effort: baseline.worker.effort,
+      model: baseline.primary.model,
+      effort: baseline.primary.effort,
       rank: index + 1,
       fallbackProfileId: harness === "codex" ? "codex-terra-medium" : null,
     });
@@ -538,16 +435,15 @@ function preMuseProfiles(): Profile[] {
     // shape of a real pre-migration store already on disk.
     model: "gpt-5.6-sol",
     effort: "medium",
-    rank: 1,
-    standby: true,
+    rank: 9,
   });
-  ZEN_FREE_SEATS.forEach((seat, index) => {
+  ZEN_FREE_PROFILES.forEach((entry, index) => {
     profiles.push({
       ...base,
-      id: seat.id,
-      label: seat.model,
+      id: entry.id,
+      label: entry.model,
       harness: "opencode",
-      model: seat.model,
+      model: entry.model,
       effort: "n/a",
       rank: PRE_MUSE_HARNESSES.length + index + 1,
       limits: { sharedQuotaGroup: OPENCODE_ZEN_FREE_QUOTA_GROUP },
@@ -561,7 +457,7 @@ async function writePreMuseStore(dir: string): Promise<Profile[]> {
   await writeFile(
     join(dir, PROFILES_FILENAME),
     `${JSON.stringify(
-      { revision: 5, profiles, defaultFleet: [...PRE_MUSE_DEFAULT_FLEET] },
+      { revision: 5, profiles },
       null,
       2,
     )}\n`,
@@ -571,7 +467,7 @@ async function writePreMuseStore(dir: string): Promise<Profile[]> {
 }
 
 describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () => {
-  it("adds the muse worker profile that a revision-5 store predates", async () => {
+  it("adds the muse primary profile that a revision-5 store predates", async () => {
     const dir = await makeDir();
     const before = await writePreMuseStore(dir);
     expect(before.some((p) => p.harness === "muse")).toBe(false);
@@ -581,17 +477,16 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
 
     const muse = byId(doc, "muse");
     expect(muse.harness).toBe("muse");
-    expect(muse.standby).toBe(false);
     // Subscription path only: the sentinel model + effort the muse stream
-    // already reports, and no fallback that could reroute the seat onto a
+    // already reports, and no fallback that could reroute the entry onto a
     // billable model.
     expect(muse.model).toBe(MUSE_SUBSCRIPTION_PROFILE_MODEL);
     expect(muse.effort).toBe(MUSE_SUBSCRIPTION_EFFORT);
     expect(muse.fallbackProfileId).toBeNull();
     expect(muse.limits).toEqual({});
-    // Appended above the highest worker rank already in use (8), so no existing
-    // rank is renumbered and no non-standby rank collides.
-    expect(muse.rank).toBe(9);
+    // Appended above the highest primary rank already in use (9), so no existing
+    // rank is renumbered and no rank collides.
+    expect(muse.rank).toBe(10);
     expect(doc.profiles.some((p) => p.id === "muse-planner")).toBe(false);
 
     expect(doc.revision).toBe(6);
@@ -600,7 +495,7 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
     );
   });
 
-  it("leaves every pre-existing profile untouched — id, rank, model, effort, standby, fallback", async () => {
+  it("leaves every pre-existing profile untouched — id, rank, model, effort, fallback", async () => {
     const dir = await makeDir();
     const before = await writePreMuseStore(dir);
     const doc = await makeStore(dir).getDocument();
@@ -610,8 +505,6 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
         original,
       );
     }
-    // the maintainer's defaultFleet is a setting, not something a schema migration edits.
-    expect(doc.defaultFleet).toEqual([...PRE_MUSE_DEFAULT_FLEET]);
   });
 
   it("keeps every pre-existing harness resolvable at its original rank and model", async () => {
@@ -621,10 +514,10 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
 
     for (const harness of PRE_MUSE_HARNESSES) {
       const rank = PRE_MUSE_HARNESSES.indexOf(harness) + 1;
-      const worker = byId(doc, harness);
-      expect(worker.harness).toBe(harness);
-      expect(worker.model).toBe(MODEL_DEFAULTS_BASELINE[harness].worker.model);
-      expect(worker.rank).toBe(rank);
+      const primary = byId(doc, harness);
+      expect(primary.harness).toBe(harness);
+      expect(primary.model).toBe(MODEL_DEFAULTS_BASELINE[harness].primary.model);
+      expect(primary.rank).toBe(rank);
     }
     // The distinct harnesses GET /profiles exposes — exactly what
     // `harnessChoices()` reads — are the old set PLUS muse, in the same order.
@@ -673,7 +566,6 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
         accountRef: null,
         fallbackProfileId: null,
         rank: 1,
-        standby: false,
         capabilities: ["code"],
         limits: {},
       },
@@ -691,7 +583,7 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
     );
     await writeFile(
       join(dir, PROFILES_FILENAME),
-      `${JSON.stringify({ revision: 2, profiles: only, defaultFleet: ["claude"] }, null, 2)}\n`,
+      `${JSON.stringify({ revision: 2, profiles: only }, null, 2)}\n`,
       "utf8",
     );
     const doc = await makeStore(dir).getDocument();
@@ -701,11 +593,10 @@ describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () 
     expect(byId(doc, "codex").rank).toBe(4);
     expect(
       doc.profiles
-        .filter((p) => !p.standby && p.rank > 4)
+        .filter((p) => p.rank > Math.max(...only.map((original) => original.rank)))
         .sort((a, b) => a.rank - b.rank)
         .map((p) => p.id),
     ).toEqual(["grok", "antigravity", "opencode", "muse"]);
-    expect(doc.defaultFleet).toEqual(["claude"]);
   });
 });
 
@@ -752,7 +643,7 @@ describe("ProfilesStore invalid document preservation", () => {
   it("accepts a live-only model only when the inventory supplies it", () => {
     const liveOnly = {
       id: "codex-live", label: "Codex Live", harness: "codex", model: "gpt-9-live", effort: "high",
-      accountRef: null, fallbackProfileId: null, rank: 1, standby: false, capabilities: ["code"], limits: {},
+      accountRef: null, fallbackProfileId: null, rank: 1, capabilities: ["code"], limits: {},
     };
     const inventory = {
       claude: { source: "static" as const, error: null, models: [] as never[] },
@@ -781,9 +672,8 @@ describe("ProfilesStore invalid document preservation", () => {
       revision: 4,
       profiles: [{
         id: "codex", label: "Codex Live", harness: "codex", model: "gpt-9-live", effort: "ultra",
-        accountRef: null, fallbackProfileId: null, rank: 1, standby: false, capabilities: ["code"], limits: {},
+        accountRef: null, fallbackProfileId: null, rank: 1, capabilities: ["code"], limits: {},
       }],
-      defaultFleet: ["codex"],
     }, null, 2);
 
     for (const getter of [() => emptyInventory, () => null]) {
@@ -810,9 +700,8 @@ describe("ProfilesStore invalid document preservation", () => {
       revision: 4,
       profiles: [{
         id: "codex", label: "Codex Live", harness: "codex", model: "gpt-9-live", effort: "high",
-        accountRef: null, fallbackProfileId: null, rank: 1, standby: false, capabilities: ["code"], limits: {},
+        accountRef: null, fallbackProfileId: null, rank: 1, capabilities: ["code"], limits: {},
       }],
-      defaultFleet: ["codex"],
     }, null, 2);
 
     const dir = await makeDir();
@@ -837,4 +726,3 @@ describe("ProfilesStore invalid document preservation", () => {
     expect(await readFile(filePath, "utf8")).toContain('"revision": 1');
   });
 });
-

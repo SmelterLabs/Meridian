@@ -1,8 +1,9 @@
 import { configDefaults, defineConfig } from "vitest/config";
 
 const slowTests = [
-  "src/{gate,merge,review,line,registry-setup}/**/*.test.ts",
-  "src/{registry-routes,seat-seed,project-overlaps,seat-changes}.test.ts",
+  "src/{gate,merge,review,line}/**/*.test.ts",
+  "src/registry-routes.test.ts",
+  "src/sessions/prepare-task.test.ts",
 ];
 
 export default defineConfig({

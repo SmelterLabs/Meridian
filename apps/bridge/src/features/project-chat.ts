@@ -7,7 +7,7 @@ import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } fro
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { allowedMethodsFor } from "../routes-table.js";
-import { prepareSeat } from "../seat-seed.js";
+import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const SEND_LIMIT = 8 * 1024 * 1024;
@@ -23,7 +23,6 @@ export function createProjectChatFeature(
   onChatIdle?: ProjectChatDeps["onChatIdle"],
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
 ) {
-  const setupDeps = options.registryRouteDeps?.setupDeps;
   const chat = new ProjectChat(config.appDataDir, {
     onLanded,
     onChatIdle,
@@ -35,12 +34,7 @@ export function createProjectChatFeature(
     findProcessesInFolder: options.findProcessesInFolder,
     taskHome: config.taskHome,
     log,
-    prepare: setupDeps
-      ? async (projectFolder, folder, harness) => {
-        const report = await prepareSeat(setupDeps, { projectFolder, seatFolder: folder, harness, skipSetup: true });
-        return { copied: [...report.copied, ...report.generated], linked: report.linked };
-      }
-      : undefined,
+    prepare: (projectFolder, taskFolder, harness) => prepareTask({ projectFolder, taskFolder, harness }),
   });
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {

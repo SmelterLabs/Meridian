@@ -1,7 +1,7 @@
 # Accounts, usage, models, CLI updates and Insights
 
 How Meridian knows which provider account a CLI runs under, how much quota each account has left, which
-models each CLI offers and starts on, how the host's CLIs are updated, and how usage and worker status are
+models each CLI offers and starts on, how the host's CLIs are updated, and how usage is
 recorded. Everything here lives in the Bridge (Node, port 8740) and the UI; the Runtime only starts the
 processes the Bridge forwards to it. Written for `docs/`, so every link is relative to that folder.
 
@@ -15,11 +15,10 @@ processes the Bridge forwards to it. Written for `docs/`, so every link is relat
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 | Insights | [`insights/`](../apps/bridge/src/insights/), [`features/insights.ts`](../apps/bridge/src/features/insights.ts) | `GET /insights/{overview,models,work,usage,quality}`, `POST /insights/collect` | Insights button in the title bar ([`InsightsWorkspace.tsx`](../apps/ui/src/InsightsWorkspace.tsx), [`insights/`](../apps/ui/src/insights/)) |
-| Worker activity | [`worker-activity.ts`](../apps/bridge/src/worker-activity.ts), [`observed-activity.ts`](../apps/bridge/src/observed-activity.ts), [`features/worker-activity.ts`](../apps/bridge/src/features/worker-activity.ts) | `GET\|POST /worker-activity` | Compatibility API and local tools only |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
 feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require the cockpit
-bearer token except the worker-activity report path described below.
+bearer token.
 
 ## Storage
 
@@ -30,19 +29,16 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 |---|---|---|---|
 | `accounts/policy.json` | `AccountStore` | Account policy document (`schemaVersion: 1`, `revision`, `enabled`, two provider policies) | Revisioned; a stale `expectedRevision` is refused with 409 and the current policy |
 | `accounts/health.json` | `AccountStore` | Per-account `state`, `checkedAt`, `resetAt`, `identityVerified` | Written by identity probes |
-| `profiles.json` | `ProfilesStore` | Profile document `{ revision, profiles, defaultFleet }` | Revisioned; seeded from the shared baseline when missing; missing harnesses back-filled |
+| `profiles.json` | `ProfilesStore` | Profile document `{ revision, profiles }` | Revisioned; seeded from the shared baseline when missing; missing harnesses back-filled |
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
 | `insights/usage-facts.jsonl` (+ archive segments, `.lock` directory) | `FactsStore` | Normalised token-usage facts, 400-day retention | Directory lock owned by the Insights worker |
 | `insights/collector-checkpoint-<harness>[--<source>].json` | `ingest.ts` | Byte offsets per collector source | Renamed into place after the facts append |
-| `worker-activity.json` | `createWorkerActivityStore` | Activity rows (max 64 sessions, 1 MiB file) | Rows reload stale, never fresh |
-| `pm-token` | read by `server.ts` | Optional second credential for activity begin/confirm | Absent means those operations fail closed |
 | `<project>/docs/model-performance.jsonl` | read only by [`insights/store.ts`](../apps/bridge/src/insights/store.ts) | PM assessments (`meridian-model-performance/v1`), 20 MB read cap | Append-only by convention; corrections use `supersedes` |
 
 Browser-side keys: `meridian.seenProviderModels.v1` (new-model badge), `meridian.fastMode.<cli>` (Fast switch),
-`meridian.usageStrip.open` (quota detail open), `meridian.model-picker.<harness>` (picker collapse state),
-`meridian.account.seatChoice.<folder>` (a per-folder Account pick).
+`meridian.usageStrip.open` (quota detail open) and `meridian.model-picker.<harness>` (picker collapse state).
 
 Outside app-data, the Bridge reads but never writes: each account home's `.credentials.json`,
 `oauth-token.txt`, `auth.json` and `models_cache.json`; Muse's `settings.json`; OpenCode's global `auth.json`;
@@ -119,11 +115,11 @@ words, not glyphs: `ok`, `near cap`, `capped`, `stale`, `error`, `login required
 ## Profiles
 
 A profile carries `id`, `label`, `harness`, `model`, `effort`, `accountRef`, `fallbackProfileId`, `rank`,
-and optionally `standby`, `capabilities` and `limits`
+`capabilities` and `limits`
 ([`profiles.ts`](../apps/bridge/src/profiles.ts)). Rules checked on every save: ids match
-`^[a-z0-9][a-z0-9-]{0,63}$`; `rank` is a unique integer ≥ 1 among non-standby profiles; a fallback names an
+`^[a-z0-9][a-z0-9-]{0,63}$`; `rank` is a unique integer ≥ 1 across profiles; a fallback names an
 existing profile and forms no cycle; the model must be allowed for the harness. `PUT /profiles` takes
-exactly `revision`, `profiles` and `defaultFleet`.
+exactly `revision` and `profiles`. The derived model policy uses `primary`, `fallback` and `previousPrimary`.
 
 The profile whose id is the harness name is that harness's **default**: Settings → Updates → Defaults
 writes it, and the New terminal dialog starts on its model. `GET /profiles` adds `liveModels.muse`, the
@@ -135,7 +131,7 @@ model Muse will really run, read from its own `settings.json`, because Meridian 
 the static catalogue in picker order, aliases, `selectable: false` for readable-but-unoffered ids, and the
 `legacy` map from retired ids to current ones. [`shared/coding-model-policy.json`](../shared/coding-model-policy.json)
 holds the launch default per harness and the paid Fast-lane flags; the Runtime reads it too. Legacy ids are
-upgraded in one place, `legacyModelUpgrade`, applied on `/pty/start` and when a registry row is written.
+upgraded in one place, `legacyModelUpgrade`, applied on `/pty/start` and when a saved profile is loaded.
 Display names go through [`shared/model-display.js`](../shared/model-display.js); canonical
 `<provider>:<modelId>` values are never reformatted for storage or flags.
 
@@ -157,12 +153,12 @@ return.
 (`parseModelFamily` in [`model-family.ts`](../apps/bridge/src/model-family.ts): the first all-numeric token
 is the version, the rest is the family) supersedes every lower version of that family. The first refresh only
 seeds `known`; later refreshes queue supersessions in `pending` until applied. Applying rewrites every profile
-and every registry worker on the old id, records the change in `model-changes.json`, and then acknowledges
+on the old id, records the change in `model-changes.json`, and then acknowledges
 it, so each new model moves defaults once. A CLI update run triggers a refresh when it finishes.
 
 **Defaults.** `PUT /models/defaults` takes exactly `{ harness, model, effort }`, checks the model against the
-inventory plus known ids and the effort against the model, rewrites the default profile and the workers that
-were on the old default, and logs the change. Refresh and set-default are serialised through one queue.
+inventory plus known ids and the effort against the model, rewrites the default profile
+and logs the change. Refresh and set-default are serialised through one queue.
 
 **Other model routes.**
 - `GET /models/catalog` serves the OpenCode provider catalogue: Zen from the Runtime's `opencode models`
@@ -228,32 +224,9 @@ Two data sets answer five read-only views (overview, models, work, usage, qualit
 
 Queries and collection run in a separate Node worker process ([`insights/worker-host.ts`](../apps/bridge/src/insights/worker-host.ts))
 with a 10-second query budget; a busy worker answers "Insights are busy." Collection runs once at Bridge
-start and on `POST /insights/collect`; reading a view never collects. A usage event is attributed to a
-project and seat only when its working folder is inside a worker folder registered in `projects.json`
-(`matchWorktree` in [`collectors/util.ts`](../apps/bridge/src/insights/collectors/util.ts)); anything else is
+start and on `POST /insights/collect`. Reading a view never collects. New usage events are
 kept unattributed. Prompt and reply text are never stored. Views flag data more than 24 hours old as stale,
 call groups under five samples small, and page at 50 rows (200 max).
-
-## Worker activity and observed status
-
-These are compatibility APIs, not the source of the Tasks sidebar. The current terminal rail has no worker status badges, reviewer assignments or activity polling.
-
-- **Reported rows** ([`worker-activity.ts`](../apps/bridge/src/worker-activity.ts)). `POST /worker-activity`
-  with `op: "begin"` needs the cockpit token and the separate PM credential (`x-meridian-pm-token`, from the
-  app-data `pm-token` file) and a live session id. `op: "report"` accepts `working`, `needs-input` and
-  `ready` from a per-execution report token; `ready` needs evidence containing a commit hash and is stored
-  as "Submitted · activity unverified" until a PM `confirm`. Rows are bound to task, execution and revision;
-  rows for dead sessions are pruned on each write.
-- **Observed screen** ([`observed-activity.ts`](../apps/bridge/src/observed-activity.ts)). Once the first
-  request for these observations arrives, the Bridge reads live terminal screens and classifies the
-  bottom 15 rows: completion lines end a turn, busy markers mean Working (held 2.5 s across repaints), a
-  tile seen working that goes quiet is Done until its next turn, and only a failed read is Unknown. This
-  memory is lost on a Bridge restart.
-
-The status reporter and terminal observers are separate from the current [task review engine](chat.md#9-review-engine-taskreviewrunner).
-
-
-
 
 ## Invariants
 
@@ -284,8 +257,7 @@ The status reporter and terminal observers are separate from the current [task r
   `pty_start_uncertain` set until the Bridge restarts.
 - **`PUT /profiles` is capped by the ingress body limit** (64 KiB by default, `MERIDIAN_BRIDGE_MAX_BODY_BYTES`),
   not by the route's own 1 MiB limit.
-- **Insights attributes only to registered worker folders.** Usage from a project root or a task copy is
-  stored unattributed.
+- **Historical attribution.** Existing project assignments remain visible. The Bridge supplies no working folders for new usage matching.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
   Windows-only; the app-data path needs `APPDATA` or `MERIDIAN_APP_DATA`.
 
@@ -299,4 +271,3 @@ The status reporter and terminal observers are separate from the current [task r
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |
 | Insights | `insights/*`, `server-insights`, `server-insights-routes` | `InsightsWorkspace`, `insights/InsightsView`, `insights/export`, `insights/filters`, `transport/insights` |
-| Worker activity API | `worker-activity.*`, `observed-activity`, `seat-activity` | No current worker controls |

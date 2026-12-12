@@ -51,6 +51,8 @@ export function createProjects({ options, requireAuth }: FeatureContext) {
       return false;
     },
     async handleRuntime(req: IncomingMessage, res: ServerResponse, method: string, path: string, pathWithSearch: string) {
+      // Only session history is owned by the Runtime. Never forward an unknown registry mutation.
+      if (!path.startsWith("/projects/") || path === "/projects/recent-sessions") return false;
       if (options.registryRouteDeps) {
         const handled = await handleRegistryRoute(
           req,
@@ -60,7 +62,8 @@ export function createProjects({ options, requireAuth }: FeatureContext) {
         );
         if (handled) return true;
       }
-      return false;
+      sendJson(res, 404, { error: "Not found" });
+      return true;
     },
   };
 }

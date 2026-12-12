@@ -122,7 +122,7 @@ describe("tailnet served-origin bootstrap and API admission", () => {
     await mkdir(join(homes, ".claude-work"), { recursive: true });
     await writeFile(
       join(appDataDir, "profiles.json"),
-      JSON.stringify({ revision: 1, defaultFleet: [], profiles: [] }),
+      JSON.stringify({ revision: 1, profiles: [] }),
       "utf8",
     );
     const accountBindings = createAccountBindingRegistry(
@@ -259,7 +259,7 @@ describe("tailnet served-origin bootstrap and API admission", () => {
   it("admits the served page to the authenticated API through either mount", async () => {
     const port = await serve(await startBridge(SERVED_ORIGIN));
     for (const mount of ["/chat", ""]) {
-      for (const path of ["/accounts", "/profiles", "/models/policy", "/models/catalog", "/models/inventory", "/usage", "/projects", "/worker-activity", "/pty/list_tiles"]) {
+      for (const path of ["/accounts", "/profiles", "/models/policy", "/models/catalog", "/models/inventory", "/usage", "/projects", "/pty/list_tiles"]) {
         // Same-origin GET: browsers omit Origin.
         const get = await send(port, `${mount}${path}`, { ...served, ...bearer });
         expect(get.status, `${mount}${path}`).not.toBe(403);

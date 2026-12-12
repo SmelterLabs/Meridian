@@ -15,7 +15,6 @@ import { createBridgeServer, type BridgeServer } from "./server.js";
 import { UsageRosterService } from "./usage/roster.js";
 
 const TOKEN = "test-daemon-token-0123456789";
-const PM_TOKEN = "test-distinct-pm-token-0123456789";
 
 interface Captured {
   method: string;
@@ -50,8 +49,10 @@ async function startFakeRuntime(): Promise<{
         const scripted = scriptedStart.shift()!;
         status = scripted.status;
         payload = JSON.stringify(scripted.body);
+      } else if (req.url?.startsWith("/seats/resume?")) {
+        payload = JSON.stringify("saved-conversation");
       } else {
-        payload = JSON.stringify(req.url === "/pty/list_sessions" ? [{ id: "fixture-worker" }] : { ok: true, echoed: req.url });
+        payload = JSON.stringify(req.url === "/pty/list_sessions" ? [{ id: "fixture-terminal" }] : { ok: true, echoed: req.url });
       }
       res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
       res.end(payload);
@@ -62,7 +63,7 @@ async function startFakeRuntime(): Promise<{
 }
 
 describe("Bridge server", () => {
-  it("uniformly rejects ordinary JSON and worker reports beyond their limits, including chunked bodies", async () => {
+  it("uniformly rejects oversized profile JSON, including chunked bodies", async () => {
     const send = (path: string, text: string, chunked: boolean) => new Promise<{ status: number; body: any }>((done, reject) => {
       const req = httpRequest(base + path, { method: path === "/profiles" ? "PUT" : "POST",
         headers: { ...auth, "content-type": "application/json", ...(!chunked ? { "content-length": Buffer.byteLength(text) } : {}) } }, (res) => {
@@ -72,7 +73,7 @@ describe("Bridge server", () => {
       req.on("error", reject);
       req.write(text.slice(0, 100)); req.end(text.slice(100));
     });
-    for (const [path, limit] of [["/profiles", 65536], ["/worker-activity", 8192]] as const) {
+    for (const [path, limit] of [["/profiles", 65536]] as const) {
       for (const chunked of [false, true]) {
         expect((await send(path, "{}" + " ".repeat(limit - 2), chunked)).status).not.toBe(413);
         const rejected = await send(path, "{}" + " ".repeat(limit - 1), chunked);
@@ -108,7 +109,6 @@ describe("Bridge server", () => {
       join(appDataDir, "profiles.json"),
       JSON.stringify({
         revision: 1,
-        defaultFleet: ["claude"],
         profiles: [
           {
             id: "claude",
@@ -119,7 +119,6 @@ describe("Bridge server", () => {
             accountRef: "claude_work",
             fallbackProfileId: null,
             rank: 1,
-            standby: false,
             capabilities: ["code"],
             limits: {},
           },
@@ -132,7 +131,6 @@ describe("Bridge server", () => {
             accountRef: null,
             fallbackProfileId: null,
             rank: 2,
-            standby: false,
             capabilities: ["code"],
             limits: {},
           },
@@ -145,7 +143,6 @@ describe("Bridge server", () => {
             accountRef: null,
             fallbackProfileId: null,
             rank: 3,
-            standby: false,
             capabilities: ["code"],
             limits: {},
           },
@@ -158,7 +155,6 @@ describe("Bridge server", () => {
             accountRef: null,
             fallbackProfileId: null,
             rank: 4,
-            standby: false,
             capabilities: ["code"],
             limits: {},
           },
@@ -169,7 +165,7 @@ describe("Bridge server", () => {
     const registryPath = join(root, "projects.json");
     await writeFile(
       registryPath,
-      JSON.stringify([{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", workers: [] }]),
+      JSON.stringify([{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas" }]),
       "utf8",
     );
 
@@ -181,7 +177,6 @@ describe("Bridge server", () => {
       { allowlistedRoots: [homes] },
     );
     bridge = createBridgeServer({
-      pmToken: PM_TOKEN,
       config: { host: "127.0.0.1", port: 0, appDataDir, tokenFile: join(appDataDir, "daemon-token"), maxBodyBytes: 64 * 1024 },
       token: TOKEN,
       accountManager,
@@ -229,14 +224,14 @@ describe("Bridge server", () => {
   });
 
   it("requires the bearer token on every other route", async () => {
-    for (const path of ["/profiles", "/usage", "/projects", "/pty/list_tiles", "/models/policy", "/accounts", "/worker-activity"]) {
+    for (const path of ["/profiles", "/usage", "/projects", "/pty/list_tiles", "/models/policy", "/accounts"]) {
       const res = await fetch(`${base}${path}`);
       expect(res.status, path).toBe(401);
     }
   });
 
   it("injects the account home into POST /pty/start when a profile_id is given", async () => {
-    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Atlas-w1", model: "opus[1m]", profile_id: "claude" };
+    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Atlas", model: "opus[1m]", profile_id: "claude" };
     const res = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -252,110 +247,36 @@ describe("Bridge server", () => {
   });
 
   it("forwards POST /pty/start without an account (Claude gets only its updater switched off) or for non-account profiles (OpenCode, Grok, Muse)", async () => {
-    const plain = { id: "t2", program: "claude", cwd: "C:\\dev\\Atlas-w1" };
+    const plain = { id: "t2", program: "claude", cwd: "C:\\dev\\Atlas" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(plain) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual({ ...plain, env: { DISABLE_AUTOUPDATER: "1" } });
 
-    const deliberateNull = { id: "t2-null", program: "claude", cwd: "C:\\dev\\Atlas-w1", account_id: null };
+    const deliberateNull = { id: "t2-null", program: "claude", cwd: "C:\\dev\\Atlas", account_id: null };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(deliberateNull) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual({ ...deliberateNull, env: { DISABLE_AUTOUPDATER: "1" } });
 
-    const grok = { id: "t3", program: "grok", cwd: "C:\\dev\\Atlas-w1", profile_id: "grok" };
+    const grok = { id: "t3", program: "grok", cwd: "C:\\dev\\Atlas", profile_id: "grok" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(grok) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(grok);
 
-    const opencode = { id: "t4", program: "opencode", cwd: "C:\\dev\\Atlas-w1", profile_id: "opencode" };
+    const opencode = { id: "t4", program: "opencode", cwd: "C:\\dev\\Atlas", profile_id: "opencode" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(opencode) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(opencode);
 
-    const muse = { id: "t5", program: "muse", cwd: "C:\\dev\\Atlas-w1", profile_id: "muse" };
+    const muse = { id: "t5", program: "muse", cwd: "C:\\dev\\Atlas", profile_id: "muse" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(muse) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(muse);
   });
 
-  it("forwards explicit registered_seat and freeform intents on POST /pty/start untouched", async () => {
-    // Registered intent survives account injection: only env/account_id are added.
-    const registered = {
-      id: "seat-1", program: "claude", cwd: "C:\\dev\\Atlas-w1", profile_id: "claude",
-      registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-    };
-    const injected = await fetch(`${base}/pty/start`, {
-      method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(registered),
-    });
-    expect(injected.status).toBe(200);
-    expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual({
-      ...registered,
-      account_id: "claude_work",
-      env: { DISABLE_AUTOUPDATER: "1", CLAUDE_CONFIG_DIR: claudeHome },
-    });
-
-    // Freeform intent without an account is forwarded byte-identical.
-    const freeform = { id: "free-1", program: "cmd", cwd: "C:\\dev\\Atlas-w1", terminal_kind: "freeform" };
+  it("forwards freeform terminal intent unchanged", async () => {
+    const freeform = { id: "free-1", program: "cmd", cwd: "C:\\dev\\Atlas", terminal_kind: "freeform" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(freeform) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(freeform);
   });
 
-  it("passes structured registered success and typed admission errors through with injected identity preserved", async () => {
-    // The runtime's frozen structured result and typed conflict bodies cross
-    // the Bridge verbatim; the Bridge adds no uniqueness or rewriting policy
-    // of its own (the shared-supervisor admission is runtime-owned).
-    const registeredSuccess = {
-      id: "pty-seat-1",
-      reused: false,
-      generation: "gen-abc-7",
-      registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-      launch: {
-        harness: "cmd", folder: "C:\\dev\\Atlas-w1", model: "", effort: "",
-        permissionMode: "", resume: "", fast: false,
-        profileId: "claude-work", accountId: "claude_work", seatRole: null,
-      },
-    };
-    runtime.scriptedStart.push(
-      { status: 200, body: registeredSuccess },
-      { status: 409, body: { error: "another start for this registered seat is still in progress; retry", code: "seat_start_in_progress" } },
-    );
-    const created = await fetch(`${base}/pty/start`, {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: "seat-a", program: "claude", cwd: "C:\\dev\\Atlas-w1", profile_id: "claude",
-        registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-      }),
-    });
-    expect(created.status).toBe(200);
-    expect(await created.json()).toEqual(registeredSuccess);
-    expect(JSON.parse(runtime.captured.at(-1)!.body)).toMatchObject({
-      id: "seat-a",
-      registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-      account_id: "claude_work",
-      env: { CLAUDE_CONFIG_DIR: claudeHome },
-    });
-
-    const conflict = await fetch(`${base}/pty/start`, {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({
-        id: "seat-b", program: "claude", cwd: "C:\\dev\\Atlas-w1", profile_id: "claude",
-        registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-      }),
-    });
-    expect(conflict.status).toBe(409);
-    expect(await conflict.json()).toEqual({
-      error: "another start for this registered seat is still in progress; retry",
-      code: "seat_start_in_progress",
-    });
-    // The second registered request also crossed untouched with its intent.
-    expect(JSON.parse(runtime.captured.at(-1)!.body)).toMatchObject({
-      id: "seat-b",
-      registered_seat: { project_folder: "C:\\dev\\Atlas", seat_id: "atlas-w1" },
-      account_id: "claude_work",
-      env: { CLAUDE_CONFIG_DIR: claudeHome },
-    });
-  });
-
   it("rejects POST /pty/start with 400 and does not call runtime when account binding cannot be resolved", async () => {
     const capturedBefore = runtime.captured.length;
-    const body = { id: "t-fail", program: "claude", cwd: "C:\\dev\\Atlas-w1", account_id: "claude_personal_2" };
+    const body = { id: "t-fail", program: "claude", cwd: "C:\\dev\\Atlas", account_id: "claude_personal_2" };
     const res = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -370,7 +291,7 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
 
     // Test non-string account_id type error prevents upstream spawn
-    const badType = { id: "t-badtype", program: "claude", cwd: "C:\\dev\\Atlas-w1", account_id: 12345 };
+    const badType = { id: "t-badtype", program: "claude", cwd: "C:\\dev\\Atlas", account_id: 12345 };
     const badTypeRes = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -384,7 +305,7 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
 
     // Also test provider/harness mismatch prevents upstream spawn
-    const mismatch = { id: "t-mismatch", program: "grok", cwd: "C:\\dev\\Atlas-w1", profile_id: "claude" };
+    const mismatch = { id: "t-mismatch", program: "grok", cwd: "C:\\dev\\Atlas", profile_id: "claude" };
     const mismatchRes = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -397,114 +318,29 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
   });
 
-  it("rejects worker confirmation and permits the distinct PM credential", async () => {
-    const post = async (body: unknown, pm = false) => fetch(`${base}/worker-activity`, { method: "POST",
-      headers: { ...auth, "content-type": "application/json", ...(pm ? { "x-meridian-pm-token": PM_TOKEN } : {}) }, body: JSON.stringify(body) });
-    const begun = await (await post({ op: "begin", sessionId: "fixture-worker" }, true)).json();
-    const id = { op: "report", sessionId: "fixture-worker", taskId: begun.taskId, executionId: begun.executionId };
-    const submitted = await (await post({ ...id, revision: begun.revision, kind: "ready", evidence: "abcdef1; tests" })).json();
-    const confirm = { ...id, revision: submitted.revision, kind: "confirm", evidence: "PM observed stop" };
-    expect((await post(confirm)).status).toBe(403);
-    const snapshot = await (await fetch(`${base}/worker-activity`, { headers: auth })).json();
-    expect(snapshot.activities[0]).toMatchObject({ kind: "unknown", confidence: "unverified" });
-    expect((await (await post(confirm, true)).json()).activity).toMatchObject({ kind: "ready", confidence: "pm-confirmed" });
+  it("proxies only the authenticated terminal resume route, preserving the query and save body", async () => {
+    const path = "/seats/resume";
+    const query = "?folder=Example%20Project&role=desk";
+    expect((await fetch(base + path + query)).status).toBe(401);
+    const response = await fetch(base + path + query, { headers: auth });
+    expect(await response.json()).toBe("saved-conversation");
+
+    const body = JSON.stringify({ folder: "Example Project", role: "desk", resume_id: "saved-conversation" });
+    const saved = await fetch(base + path, { method: "POST", headers: auth, body });
+    expect(saved.status).toBe(200);
+    for (const other of ["/seats/open", path + "/extra"]) {
+      expect((await fetch(base + other, { method: "POST", headers: auth })).status).toBe(404);
+    }
+    expect(runtime.captured.filter((row) => row.path.startsWith("/seats/"))).toMatchObject([
+      { method: "GET", path: path + query },
+      { method: "POST", path, body },
+    ]);
   });
 
-  it("scopes a report token to one execution and refuses it everywhere else", async () => {
-    const pm = { ...auth, "content-type": "application/json", "x-meridian-pm-token": PM_TOKEN };
-    const begun = await fetch(`${base}/worker-activity`, {
-      method: "POST", headers: pm, body: JSON.stringify({ op: "begin", sessionId: "fixture-worker" }),
-    });
-    expect(begun.status).toBe(200);
-    const started = await begun.json() as { reportToken: string; taskId: string; executionId: string; revision: number; activity: { kind: string } };
-    expect(started.reportToken).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.stringify(started.activity)).not.toContain(started.reportToken);
-    const deniedBegin = await fetch(`${base}/worker-activity`, {
-      method: "POST", headers: { authorization: `Bearer ${started.reportToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ op: "begin", sessionId: "fixture-worker", force: true }),
-    });
-    expect(deniedBegin.status).toBe(401);
-    expect((await deniedBegin.json()).error).toMatch(/report token/i);
-    const snapshot = await fetch(`${base}/worker-activity`, { headers: auth });
-    expect(JSON.stringify(await snapshot.json())).not.toContain(started.reportToken);
-    const report = (token: string, body: unknown) => fetch(`${base}/worker-activity`, {
-      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body),
-    });
-    const id = { op: "report", sessionId: "fixture-worker", taskId: started.taskId, executionId: started.executionId, revision: started.revision };
-    const ready = await report(started.reportToken, { ...id, kind: "ready", evidence: "abcdef1; report token" });
-    expect(ready.status).toBe(200);
-    const otherRow = await report(started.reportToken, { ...id, taskId: "other-task", kind: "working" });
-    expect(otherRow.status).toBe(409);
-    const confirm = await report(started.reportToken, { ...id, revision: (await ready.json()).revision, kind: "confirm", evidence: "stolen" });
-    expect(confirm.status).toBe(403);
-    expect((await confirm.json()).error).toMatch(/report token/i);
-    const before = runtime.captured.length;
-    const write = await fetch(`${base}/pty/write`, {
-      method: "POST", headers: { authorization: `Bearer ${started.reportToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ id: "fixture-worker", data: "rm", viewer: "pm-automation" }),
-    });
-    expect(write.status).toBe(401);
-    expect(runtime.captured.length).toBe(before);
-    const projects = await fetch(`${base}/projects`, { headers: { authorization: `Bearer ${started.reportToken}` } });
-    expect(projects.status).toBe(401);
-    const cockpitBegin = await fetch(`${base}/worker-activity`, {
-      method: "POST", headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ op: "begin", sessionId: "fixture-worker" }),
-    });
-    expect(cockpitBegin.status).toBe(403);
-  });
-
-  it("serves /worker-activity itself and refuses begin when the session is not live", async () => {
-    const open = await fetch(`${base}/worker-activity`);
-    expect(open.status).toBe(401);
-    const snap = await fetch(`${base}/worker-activity`, { headers: auth });
-    expect(snap.status).toBe(200);
-    expect(await snap.json()).toMatchObject({ epoch: expect.any(String), revision: 0, activities: [] });
-    const begun = await fetch(`${base}/worker-activity`, {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json", "x-meridian-pm-token": PM_TOKEN },
-      body: JSON.stringify({ op: "begin", sessionId: "pty-missing" }),
-    });
-    expect(begun.status).toBe(409);
-    expect(await begun.json()).toEqual({ error: "Session is not live." });
-    expect(runtime.captured.some((row) => row.path.startsWith("/worker-activity"))).toBe(false);
-    expect(runtime.captured.some((row) => row.path.startsWith("/pty/list_sessions"))).toBe(true);
-  });
-
-  it("invalidates an old handoff for external authorized instructions without inventing task attribution", async () => {
-    const activity = async (body?: unknown, pm = false) => {
-      const response = await fetch(`${base}/worker-activity`, { method: body ? "POST" : "GET",
-        headers: { ...auth, "content-type": "application/json", ...(pm ? { "x-meridian-pm-token": PM_TOKEN } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-      expect(response.status).toBe(200);
-      return response.json();
-    };
-    const first = await activity({ op: "begin", sessionId: "fixture-worker" }, true);
-    const identity = { op: "report", sessionId: "fixture-worker", taskId: first.taskId, executionId: first.executionId };
-    const send = async (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const pmNote = { id: "fixture-worker", viewer: "pm-automation", activityNote: true };
-    await send("/pty/send_submit", { ...pmNote, text: "Answer to worker question" });
-    expect((await activity()).activities[0]).toMatchObject({ kind: "working", revision: first.revision });
-    const submitted = await activity({ ...identity, revision: first.revision, kind: "ready", evidence: "46e92af R-B candidate; tests" });
-    const confirmed = await activity({ ...identity, kind: "confirm", revision: submitted.revision, evidence: "PM confirmed handoff" }, true);
-    await send("/pty/send_submit", { ...pmNote, text: "PM note after confirmation" });
-    await send("/pty/write", { ...pmNote, data: "\r" });
-    expect((await activity()).activities[0]).toMatchObject({ kind: "ready", revision: confirmed.revision });
-    await send("/pty/write", { id: "fixture-worker", data: "\u001b[A" });
-    expect((await activity()).activities[0].kind).toBe("ready");
-    await send("/pty/send_submit", { id: "fixture-worker", text: "Different work authorized by another PM" });
-    const invalidated = (await activity()).activities[0];
-    expect(invalidated).toMatchObject({ taskId: first.taskId, kind: "unknown", reason: "Instruction submitted; execution attribution unverified", submission: { evidence: "46e92af R-B candidate; tests" } });
-    const conflict = await fetch(`${base}/worker-activity`, { method: "POST",
-      headers: { ...auth, "content-type": "application/json", "x-meridian-pm-token": PM_TOKEN },
-      body: JSON.stringify({ op: "begin", sessionId: "fixture-worker" }) });
-    expect(conflict.status).toBe(409);
-    expect(await conflict.json()).toMatchObject({ error: expect.stringContaining("unacknowledged submission") });
-    const next = await activity({ op: "begin", sessionId: "fixture-worker", force: true }, true);
-    expect(next.taskId).not.toBe(first.taskId);
-    expect(next.activity).toMatchObject({ kind: "working", submission: null, history: [{ taskId: first.taskId, evidence: "46e92af R-B candidate; tests" }] });
-    await activity({ op: "report", sessionId: "fixture-worker", taskId: next.taskId, executionId: next.executionId, revision: next.revision, kind: "ready", evidence: "abcdef1 new candidate" });
-    await send("/pty/write", { id: "fixture-worker", data: "\r" });
-    expect((await activity()).activities[0].kind).toBe("unknown");
+  it("keeps unknown project routes away from the Runtime", async () => {
+    const response = await fetch(`${base}/projects/unknown`, { method: "POST", headers: auth });
+    expect(response.status).toBe(404);
+    expect(runtime.captured.some((row) => row.path === "/projects/unknown")).toBe(false);
   });
 
   it("proxies runtime prefixes with the query intact and serves GET /projects itself", async () => {
@@ -513,14 +349,14 @@ describe("Bridge server", () => {
     const projects = await fetch(`${base}/projects`, { headers: auth });
     expect(projects.status).toBe(200);
     expect(await projects.json()).toEqual([
-      { folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false, workers: [] },
+      { folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false },
     ]);
     expect(runtime.captured.some((row) => row.path === "/projects")).toBe(false);
     const reload = await fetch(`${base}/projects/reload`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" });
     expect(reload.status).toBe(200);
     expect(await reload.json()).toEqual({
       ok: true,
-      projects: [{ folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false, workers: [] }],
+      projects: [{ folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false }],
     });
     expect(runtime.captured.some((row) => row.path.startsWith("/projects"))).toBe(false);
   });
@@ -534,9 +370,9 @@ describe("Bridge server", () => {
     // baseline harnesses on first read and bumps the revision once.
     expect(doc.revision).toBe(2);
     expect(doc.harnesses.claude).toMatchObject({
-      worker: { model: "opus[1m]", effort: "high" },
-      workerFallback: null,
-      previousWorker: { model: "opus[1m]", effort: "high" },
+      primary: { model: "opus[1m]", effort: "high" },
+      fallback: null,
+      previousPrimary: { model: "opus[1m]", effort: "high" },
     });
     expect(doc.harnesses.claude).not.toHaveProperty("planner");
     expect(Object.keys(doc.baseline)).toContain("codex");

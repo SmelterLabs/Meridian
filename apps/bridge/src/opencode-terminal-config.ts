@@ -17,8 +17,8 @@
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve as pathResolve } from "node:path";
 
-import { opencodeSeatHome } from "./child-env.js";
-import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE, OPENCODE_SEED_PATH } from "./seat-seed.js";
+import { opencodeHome } from "./child-env.js";
+import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE, OPENCODE_SEED_PATH } from "./sessions/prepare-task.js";
 
 export type OpencodeTerminalConfigResult =
   /** Not an OpenCode start, or the body names no folder. */
@@ -61,7 +61,7 @@ async function readFirst(paths: readonly string[]): Promise<string | null> {
 
 /** The global config file of the private OpenCode home the Runtime derives from `cwd`. */
 export function opencodeTerminalConfigPath(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
-  return join(opencodeSeatHome(cwd, env), "config", "opencode", OPENCODE_CONFIG_FILE);
+  return join(opencodeHome(cwd, env), "config", "opencode", OPENCODE_CONFIG_FILE);
 }
 
 /**

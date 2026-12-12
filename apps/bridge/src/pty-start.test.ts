@@ -16,7 +16,6 @@ function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "a
     effort: "high",
     fallbackProfileId: null,
     rank: 1,
-    standby: false,
     capabilities: ["code"],
     limits: {},
     ...partial,
@@ -26,7 +25,7 @@ function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "a
 const START_BODY = {
   id: "tile-1",
   program: "claude",
-  cwd: "C:\\Projects\\Atlas-w1",
+  cwd: "C:\\Projects\\Atlas",
   model: "opus[1m]",
   effort: "high",
   permission_mode: "default",
@@ -45,7 +44,6 @@ describe("injectAccountIntoPtyStart", () => {
 
   const profiles: ProfilesDocument = {
     revision: 3,
-    defaultFleet: ["claude"],
     profiles: [
       profile({ id: "claude-work", harness: "claude", accountRef: "claude_work" }),
       profile({ id: "codex-personal", harness: "codex", model: "gpt-6-sol", accountRef: "codex_personal" }),
@@ -116,7 +114,7 @@ describe("injectAccountIntoPtyStart", () => {
     expect(logs.join("\n")).not.toContain(claudeHome);
   });
 
-  it("injects RUSTC_WRAPPER=sccache into seat PTY env when sccache is available and unset", async () => {
+  it("injects RUSTC_WRAPPER=sccache into PTY env when sccache is available and unset", async () => {
     const prev = process.env.RUSTC_WRAPPER;
     delete process.env.RUSTC_WRAPPER;
     try {
@@ -267,18 +265,6 @@ describe("injectAccountIntoPtyStart", () => {
     await expect(injectAccountIntoPtyStart(input, throwingDeps)).rejects.toThrow(/profiles unreadable: disk gone/);
   });
 
-  it("preserves an explicit registered_seat intent through account injection", async () => {
-    const out = await injectAccountIntoPtyStart(
-      body({ profile_id: "claude-work", registered_seat: { project_folder: "C:/Projects/Atlas", seat_id: "atlas-w2" } }),
-      deps(),
-    );
-    const parsed = JSON.parse(out.toString("utf8")) as Record<string, unknown>;
-    expect(parsed.registered_seat).toEqual({ project_folder: "C:/Projects/Atlas", seat_id: "atlas-w2" });
-    expect(parsed.terminal_kind).toBeUndefined();
-    expect(parsed.env).toEqual({ DISABLE_AUTOUPDATER: "1", CLAUDE_CONFIG_DIR: claudeHome });
-    expect(parsed.account_id).toBe("claude_work");
-  });
-
   it("preserves an explicit terminal_kind freeform intent through account injection", async () => {
     const out = await injectAccountIntoPtyStart(
       body({ profile_id: "claude-work", terminal_kind: "freeform" }),
@@ -286,7 +272,6 @@ describe("injectAccountIntoPtyStart", () => {
     );
     const parsed = JSON.parse(out.toString("utf8")) as Record<string, unknown>;
     expect(parsed.terminal_kind).toBe("freeform");
-    expect(parsed.registered_seat).toBeUndefined();
   });
 
   /* New terminal: a start with no registered folder behind it, in a project folder or in a task's copy.
@@ -328,8 +313,6 @@ describe("injectAccountIntoPtyStart", () => {
   });
 
   it("forwards explicit intent bytes unchanged when no account is requested", async () => {
-    const registered = body({ registered_seat: { project_folder: "C:\\Projects\\Atlas", seat_id: "atlas-w1" } });
-    expectForwarded(await injectAccountIntoPtyStart(registered, deps()), registered);
     const freeform = body({ terminal_kind: "freeform" });
     expectForwarded(await injectAccountIntoPtyStart(freeform, deps()), freeform);
   });

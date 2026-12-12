@@ -40,7 +40,7 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 1. **+ New terminal** opens [`NewTerminalDialog.tsx`](../apps/ui/src/mc/NewTerminalDialog.tsx). `MissionControl.handleNewTerminal` remembers a task copy's project and title in `localStorage` ([`terminalPlaces.ts`](../apps/ui/src/mc/terminalPlaces.ts)) and calls `TerminalStage.addTerminal`.
 2. `addTerminal` ([`TerminalStage.tsx`](../apps/ui/src/mc/TerminalStage.tsx)) mints the session id (a UUID) in the browser, refuses a second panel for an id already on stage (it focuses the existing one), and adds a floating Dockview panel. The New terminal route sets `terminalKind: "freeform"`.
 3. [`mountTerminalTile.ts`](../apps/ui/src/mc/terminal/mountTerminalTile.ts) creates xterm (2,000 lines of scrollback, WebGL when available), subscribes `pty:data:<id>` and `pty:exit:<id>` **before** starting, waits up to 150 ms for a first layout to learn the grid, then calls `pty_start` with that grid (80×24 if none).
-4. The Bridge ([`features/seat-launch.ts`](../apps/bridge/src/features/seat-launch.ts)) refuses with 503 `cli_update_in_progress` while a CLI update runs, injects the account home for Claude and Codex ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)), writes OpenCode's provider file into its private home ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)), and forwards.
+4. The Bridge ([`features/terminal-launch.ts`](../apps/bridge/src/features/terminal-launch.ts)) refuses with 503 `cli_update_in_progress` while a CLI update runs, injects the account home for Claude and Codex ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)), writes OpenCode's provider file into its private home ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)), and forwards.
 5. The Runtime ([`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) → [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs)) decides the start's intent, reserves the id, builds the argv through the harness adapter ([`harness/`](../apps/runtime/src/harness)), filters the environment, spawns the child, commits the session, writes its manifest row, starts a reader thread and an exit watcher, and makes the requesting viewer the owner.
 
 **Start intent** is parsed from the raw body before the typed decode. At most one of `terminal_kind: "freeform"` or `registered_seat: {project_folder, seat_id}` may be present; both, null, partial or a wrong type is 400 `invalid_seat_intent`. With neither (legacy), a start whose folder is a registered worker folder is 409 `registered_seat_identity_required`, and an unreadable registry is 503. Freeform starts skip all of that: two terminals may share a folder.
@@ -107,9 +107,9 @@ The cockpit closes a tile only after a successful close ([`terminalClose.ts`](..
 | Bridge → Runtime socket | A byte pipe per browser socket. The upgrade must complete within 30 s. |
 | Runtime grace | A connection that sends no `sub` within 100 ms is treated as legacy and gets every session's replay; up to 256 live frames are buffered during the grace. |
 | Page reload | [Reattachment](../apps/ui/src/mc/reattach.ts) lists live sessions and re-adds matching ones as attached tiles. For task folders, the browser uses the project association stored by [terminalPlaces](../apps/ui/src/mc/terminalPlaces.ts). A different browser may not have it. |
-| Runtime restart | The PTYs end. [Manifest recovery](../apps/ui/src/mc/resurrect.ts) starts eligible freeform records using the current CLI default, not necessarily the last model. It skips registered-seat records. The separate Bridge restore service can act on those records. |
+| Runtime or PC restart | The PTYs end. Open new terminals explicitly. The Bridge neither reads nor forwards the Runtime manifest. |
 
-**The manifest across a PC restart.** A row is written at spawn and removed at an explicit close of a running tile. A process that ends by itself keeps its row for 60 s (`EXIT_RECORD_GRACE`, [`pty/sessions.rs`](../apps/runtime/src/pty/sessions.rs)), because shutdown kills the CLIs seconds before it kills the Runtime. `close_all_sessions` (shutdown) never rewrites the manifest. A new spawn drops any dead row with the same folder and program.
+**Runtime bookkeeping.** The Runtime still tracks sessions internally. Its manifest does not cause the cockpit to open a terminal after a restart.
 
 ## Non-obvious features
 
@@ -122,21 +122,18 @@ The cockpit closes a tile only after a successful close ([`terminalClose.ts`](..
 - **Copy and paste.** Selecting text copies it. `Ctrl+C` copies when there is a selection and interrupts otherwise. `Ctrl+V` lets the browser paste text; an image on the clipboard is sent to the CLI as `Alt+V`. Right-click copies a selection or pastes.
 - **Search and export.** `Ctrl+Shift+F` opens the tile's search bar; the scan runs in chunks between frames and restarts when output or the grid changes. **Export** downloads the scrollback as `terminal-<id>-L<from>-<to>.txt`.
 - **Current launch choices.** [The roster](../apps/ui/src/mc/launchRoster.ts) retains known account data across failed reads, distinguishes a successful empty result and notifies subscribers. A live tile title can update after account discovery without replacing the process.
-- **Restart vs. recovery.** [Restart](../apps/ui/src/mc/restartTile.ts) normally preserves an explicit freeform model and effort; a missing model can fall back to current policy. Some legacy pinned Claude sessions have separate resume handling. Neither a manifest nor a tile title is a transcript backup.
+- **Manual restart.** [Restart](../apps/ui/src/mc/restartTile.ts) normally preserves an explicit freeform model and effort. A missing model can fall back to current policy. The Bridge proxies authenticated GET and POST on the exact `/seats/resume` path for saved Claude conversations. A tile title is not a transcript backup.
 
 ## Registered-seat compatibility
 
-The cockpit creates freeform terminals. It can reattach live registered sessions, but there is no worker roster, seat creation, eligibility, attention or per-seat changes panel. Do not present the following as buttons in the application.
+The cockpit creates freeform terminals and can reattach to existing live sessions. The following compatibility paths are confined to the Runtime and its existing clients.
 
 | Path | Where | State |
 |---|---|---|
 | Registered-seat admission: seat claims, `registered_seat` intent, `reused` starts, `seat_start_in_progress`/`seat_closing`/`seat_legacy_conflict`, the read-only registry reader | [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs), [`pty/types.rs`](../apps/runtime/src/pty/types.rs), [`projects/mod.rs`](../apps/runtime/src/projects/mod.rs) | Registered starts from compatible API callers |
 | Legacy starts at a registered folder refused (409) | [`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) | Every legacy `/pty/start` reads `projects.json` |
 | Live session adoption | [TerminalStage](../apps/ui/src/mc/TerminalStage.tsx) | For an existing session, not a worker launch control |
-| Registry setup, retirement, eligibility and reviewer role | [Registry writer](../apps/bridge/src/registry-writer.ts) | Compatibility API, independent of the task reviewer ladder |
 | PM automation: `pm-automation` writes, `/pty/send_submit`, `/pty/read_tail`, `/pty/list_tiles` | `scripts/pm/` | Script callers only |
-| Bridge closes a seat's tiles before deleting it | [`seat-activity.ts`](../apps/bridge/src/seat-activity.ts) | Worker removal only |
-| Boot restore of registered seats from `/fleet/manifest` | [`seat-restore.ts`](../apps/bridge/src/seat-restore.ts) | Registered rows only |
 
 The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only routes such as `/daemon/shutdown` are not exposed by the usual Bridge proxy prefixes.
 
