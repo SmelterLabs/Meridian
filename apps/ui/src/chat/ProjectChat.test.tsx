@@ -1097,7 +1097,7 @@ async function mountMainWorkspace(opts: {
             draft: true, draftPrompt: req.prompt ?? "",
             messageCount: 0, createdAt: "2026-12-06T00:03:00.000Z", updatedAt: "2026-12-06T00:03:00.000Z",
           }
-          : { ...createdSession, title: req?.title ?? "shot.png" };
+          : { ...createdSession, title: req?.title?.trim() || "New task" };
       liveSessions = [...liveSessions, made];
       return Response.json({ ok: true, session: made });
     }
@@ -1211,6 +1211,94 @@ async function mountMainWorkspace(opts: {
   };
 }
 
+it("groups visible steps at the latest member and opens the whole project series from a chip", async () => {
+  const task = (id: string, title: string, hour: number, fields: object = {}) => ({
+    id, title, kind: "task", model: "codex:gpt", provider: "codex", running: false, commits: 0,
+    branch: null, folder: null, pr: null, landed: false, createdAt: null, updatedAt: null,
+    lastTurnAt: `2026-12-01T${String(hour).padStart(2, "0")}:00:00Z`, ...fields,
+  });
+  const alpha = [
+    task("first", "Migration 1/10: Prepare", 1, { done: true }),
+    task("second", "Migration 2/10: Index", 2, { landed: true, done: false }),
+    task("b", "Migration 3b/10: Export", 8, { draft: true }),
+    task("a", "Migration 3a/10: Import", 3, { draft: true }),
+    task("four", "Migration 4/10: Verify", 4, { running: true }),
+    task("five", "Migration 5/10: Check", 7, { commits: 1 }),
+    task("ten", "Migration 10/10: Finish", 10),
+    task("other", "Independent draft", 6, { draft: true }),
+  ];
+  const chat = await mountMainWorkspace({
+    initialStorage: { "meridian.taskSidebarGroupBy": "status" },
+    projects: [{ key: "alpha", name: "Alpha", folder: "/alpha" }, { key: "beta", name: "Beta", folder: "/beta" }],
+    tasksByProject: { alpha, beta: [task("b", "Migration 1/10: Elsewhere", 9, { draft: true })] },
+  });
+  const drafts = chat.find(byLabel("Drafts"))!;
+  expect(drafts.textContent).toMatch(/Migration: Elsewhere.*Migration: Import.*Migration: Export.*Independent draft/);
+  expect(drafts.textContent.match(/3b\/10/g)).toHaveLength(1);
+
+  const pill = (label: string) => chat.findAll(byClass("project-chat-filter-pill")).find((node) => node.textContent.startsWith(label))!;
+  const titles = () => chat.findAll(byClass("project-chat-session-title")).map((node) => node.textContent);
+  const groupedDrafts = ["Migration: Elsewhere", "Migration: Import", "Migration: Export", "Independent draft"];
+  for (const [label, expected] of [
+    ["Active", ["Migration: Verify"]],
+    ["Needs you", ["Migration: Check"]],
+    ["Idle", ["Migration: Finish"]],
+    ["Draft", groupedDrafts],
+  ] as const) {
+    await chat.click(pill(label));
+    expect(titles()).toEqual(expected);
+    expect(pill(label).textContent).toBe(label + expected.length);
+  }
+
+  // Grouping moves the matching steps together without pulling in hidden siblings.
+  for (const grouping of ["Project", "Date", "None", "Status"]) {
+    await pickSidebarView(chat, "Grouping", grouping);
+    expect(titles()).toEqual(grouping === "Project" ? [...groupedDrafts.slice(1), groupedDrafts[0]] : groupedDrafts);
+    expect(pill("Draft").textContent).toBe("Draft4");
+  }
+  chat.escape();
+  Object.assign(chat.window, { innerWidth: 320, innerHeight: 600 });
+  const chip = chat.find(byLabel("Show steps for Migration, step 3b/10"))!;
+  Object.assign(chip, { getBoundingClientRect: () => ({ top: 520, bottom: 544, left: 30 }) });
+  await chat.click(chip);
+  const lines = () => chat.dialog()!.children.filter((node) => node.nodeName === "BUTTON");
+  expect(lines().map((node) => node.textContent)).toEqual([
+    "1/10PrepareDone", "2/10IndexMerged", "3a/10ImportDraft", "3b/10ExportDraft",
+    "4/10VerifyWorking", "5/10CheckNeeds you", "10/10FinishIdle",
+  ]);
+  expect(lines().filter((node) => node.attributes.get("aria-current") === "step")).toEqual([lines()[3]]);
+  chat.escape();
+  expect(chat.dialog()).toBeUndefined();
+  await chat.changeInput(chat.find(byLabel("Filter projects or tasks"))!, "3b/10");
+  expect(titles()).toEqual(["Migration: Export"]);
+  expect(pill("Draft").textContent).toBe("Draft1");
+  await chat.click(chip);
+  expect(lines()).toHaveLength(7);
+  alpha.splice(1, 1);
+  await chat.tickPoll();
+  expect(lines()).toHaveLength(6);
+  expect(chat.dialog()!.textContent).not.toContain("Index");
+  await chat.click(lines()[1]!);
+  expect(chat.dialog()).toBeUndefined();
+  expect(JSON.parse(chat.storage.get("meridian.selectedTask")!)).toMatchObject({ projectKey: "alpha", sessionId: "a" });
+  expect(chat.requests.some(({ url }) => url.endsWith("/session/start"))).toBe(false);
+});
+
+it("leaves a live task unnamed when Enter submits a prompt, preserving its first line for the branch", async () => {
+  const chat = await mountMainWorkspace();
+  await chat.click(chat.find(byLabel("New task"))!);
+  const input = chat.find(byLabel("Task prompt"))!;
+  const text = "Fix the export dialog\nKeep the existing keyboard shortcuts.";
+  await chat.changeInput(input, text);
+  await chat.fire(input, "onKeyDown", { key: "Enter", nativeEvent: { isComposing: false } });
+  expect(chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"))?.body).toEqual({
+    project: "project-a", title: "", model: "codex:gpt", prompt: "Fix the export dialog",
+  });
+  const sends = chat.requests.filter((r) => r.url.endsWith("/project-chat/send"));
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.body).toMatchObject({ project: "project-a", session: "task-1", text });
+});
+
 it("pastes a screenshot into a new task, previews it, and sends it with the first message", async () => {
   let made = 0;
   vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:new-shot-${++made}`);
@@ -1238,12 +1326,12 @@ it("pastes a screenshot into a new task, previews it, and sends it with the firs
   expect(chat.find(byClass("project-chat-composer-thumb"))).toBeUndefined();
   expect(revoked).toHaveBeenCalledWith("blob:new-shot-1");
 
-  // Paste again and submit without text: title derives from the filename and the attachment is sent.
+  // An attachment name can seed the branch without locking the task title.
   await chat.paste(new File(["pngbytes"], "bug.png", { type: "image/png" }));
   await chat.submit(chat.find(byClass("project-chat-composer"))!);
 
   const createCall = chat.requests.find((r) => r.url.endsWith("/project-chat/session/create"));
-  expect(createCall?.body).toMatchObject({ project: "project-a", title: "bug.png", model: "codex:gpt" });
+  expect(createCall?.body).toMatchObject({ project: "project-a", title: "", prompt: "bug.png", model: "codex:gpt" });
   const sendCall = chat.requests.find((r) => r.url.endsWith("/project-chat/send"));
   expect(sendCall?.body).toMatchObject({
     project: "project-a",

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { groupTaskSeries, indexTaskSeries, type SeriesMember } from "./taskSeries";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
 import {
-  MAIN_SESSION, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskMerged, isTaskReviewing,
+  MAIN_SESSION, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
   renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
   type ChatSessionSummary,
 } from "./chatClient";
@@ -52,10 +54,10 @@ export function readSavedTask(): { projectKey: string; sessionId: string } | nul
 }
 
 const TASK_FILTERS = [
-  { id: "active", label: "Active", section: "Working", foldKey: "s:working", empty: "No active tasks right now." },
-  { id: "needs-you", label: "Needs you", section: "Needs you", foldKey: "s:needs-you", empty: "Nothing waiting on you." },
-  { id: "draft", label: "Draft", section: "Drafts", foldKey: "s:drafts", empty: "No draft tasks." },
-  { id: "idle", label: "Idle", section: "Idle", foldKey: "s:idle", empty: "No idle tasks." },
+  { id: "active", label: "Active", state: "Working", foldKey: "s:working", empty: "No active tasks right now." },
+  { id: "needs-you", label: "Needs you", state: "Needs you", foldKey: "s:needs-you", empty: "Nothing waiting on you." },
+  { id: "draft", label: "Draft", state: "Draft", foldKey: "s:drafts", empty: "No draft tasks." },
+  { id: "idle", label: "Idle", state: "Idle", foldKey: "s:idle", empty: "No idle tasks." },
 ] as const;
 type TaskFilter = typeof TASK_FILTERS[number]["id"];
 type SidebarFilter = "all" | TaskFilter;
@@ -206,6 +208,102 @@ function computeDropPlacement(
   const rect = event.currentTarget?.getBoundingClientRect?.();
   if (!rect || typeof event.clientY !== "number" || rect.height <= 0) return fallback;
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+function sidebarState(row: ChatSessionSummary, unread = false) {
+  if (isTaskDone(row)) return "Done";
+  switch (taskStatus(row, { unread }).kind) {
+    case "working": case "reviewing": case "merging": return "Working";
+    case "draft": return "Draft";
+    case "done": return "Merged";
+    case "idle": return "Idle";
+    default: return "Needs you";
+  }
+}
+
+function TaskStepChip({ current, series, stateOf, onSelect }: {
+  current: SeriesMember;
+  series: SeriesMember[];
+  stateOf: (row: ChatSessionSummary) => string;
+  onSelect: (id: string) => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    if (!anchor) return;
+    const dismiss = () => setAnchor(null);
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!panel.current?.contains(target) && !button.current?.contains(target)) dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      dismiss();
+      button.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("scroll", outside, true);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("scroll", outside, true);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [anchor]);
+
+  const { name, label } = current.step;
+  const above = anchor && anchor.top > window.innerHeight - anchor.bottom;
+  const width = anchor ? Math.min(320, window.innerWidth - 16) : 0;
+  return (
+    <>
+      <button
+        type="button"
+        ref={button}
+        className="project-chat-step-chip"
+        aria-label={`Show steps for ${name}, step ${label}`}
+        aria-haspopup="dialog"
+        aria-expanded={Boolean(anchor)}
+        onClick={(event) => setAnchor(anchor ? null : event.currentTarget.getBoundingClientRect())}
+      >
+        {label}
+      </button>
+      {anchor && createPortal(
+        <div
+          className="project-chat-group-menu project-chat-step-list"
+          role="dialog"
+          aria-label={`Steps for ${name}`}
+          ref={panel}
+          style={{
+            width,
+            left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)),
+            ...(above ? { bottom: window.innerHeight - anchor.top + 4 } : { top: anchor.bottom + 4 }),
+            maxHeight: (above ? anchor.top : window.innerHeight - anchor.bottom) - 12,
+          }}
+        >
+          <strong>{name}</strong>
+          {series.map(({ step, row }) => (
+            <button
+              key={row.id}
+              type="button"
+              aria-current={row === current.row ? "step" : undefined}
+              autoFocus={row === current.row}
+              onClick={() => { setAnchor(null); onSelect(row.id); }}
+            >
+              <b>{step.label}</b>
+              <span>{step.description}</span>
+              <span>{stateOf(row)}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 }
 
 export function ProjectSidebar({
@@ -433,14 +531,21 @@ export function ProjectSidebar({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
-  const showAll = sidebarFilter === "all";
+  const selectedFilter = TASK_FILTERS.find(({ id }) => id === sidebarFilter);
+  const showAll = !selectedFilter;
   const isRowUnread = (projectKey: string, row: ChatSessionSummary) => {
     const isActiveRow = draftProjectKey === null && activeProject?.key === projectKey && activeSessionId === row.id;
     return isTaskUnread(taskReadMap, projectKey, row, isActiveRow);
   };
 
+  const seriesIndex = indexTaskSeries(sessionsByProject);
+  const groupRows = (rows: ChatSessionSummary[]) => groupTaskSeries(rows, (row) => row, seriesIndex, recentTimestamp);
+  const groupItems = (items: TaskWithProject[]) => groupTaskSeries(items, (item) => item.row, seriesIndex, recentTimestamp);
+
   // Count the same rows that populate Status sections, after search but before selecting a pill.
-  const groups: Record<TaskFilter, TaskWithProject[]> = { active: [], "needs-you": [], draft: [], idle: [] };
+  const groups: Record<Exclude<ReturnType<typeof sidebarState>, "Done">, TaskWithProject[]> = {
+    Working: [], "Needs you": [], Draft: [], Idle: [], Merged: [],
+  };
   const compareVisible = (a: TaskWithProject, b: TaskWithProject) => compareTasks(a, b, sortBy);
   const projectEntries = projects.map((proj) => {
     const rawRows = sessionsByProject[proj.key] ?? [];
@@ -458,30 +563,19 @@ export function ProjectSidebar({
         if (showAll) visibleMain = row;
         continue;
       }
-      if (isTaskDone(row)) {
+      const unread = isRowUnread(proj.key, row);
+      const state = sidebarState(row, unread);
+      if (state === "Done") {
         if (showAll) visibleCompleted.push(row);
         continue;
       }
 
-      const unread = isRowUnread(proj.key, row);
       const item = { proj, row, projectChatTabCount, unread };
-      const kind = taskStatus(row, { unread }).kind;
-      const working = kind === "merging" || kind === "working" || kind === "reviewing";
-      const merged = isTaskMerged(row);
-      const waiting = !working && (kind === "waiting" || kind === "pr" || kind === "replied" || Boolean(row.pr?.conflicted));
-      const matches = {
-        active: working,
-        "needs-you": !merged && waiting,
-        draft: Boolean(row.draft),
-        idle: kind === "idle",
-      };
-      for (const { id } of TASK_FILTERS) {
-        if (matches[id]) groups[id].push(item);
-      }
-      if (!showAll && !matches[sidebarFilter]) continue;
+      groups[state].push(item);
+      if (selectedFilter && state !== selectedFilter.state) continue;
       visibleTasks.push(item);
       // The folded project's full summary also includes merges awaiting check-off.
-      if (waiting || (merged && !working)) waitingCount++;
+      if (state === "Needs you" || state === "Merged") waitingCount++;
     }
 
     if (groupBy === "project") visibleTasks.sort(compareVisible);
@@ -562,7 +656,7 @@ export function ProjectSidebar({
             >
               <span>All</span>
             </button>
-            {TASK_FILTERS.map(({ id, label }) => (
+            {TASK_FILTERS.map(({ id, label, state }) => (
               <button
                 key={id}
                 type="button"
@@ -571,7 +665,7 @@ export function ProjectSidebar({
                 onClick={() => changeSidebarFilter(id)}
               >
                 <span>{label}</span>
-                <span className="project-chat-filter-count">{groups[id].length}</span>
+                <span className="project-chat-filter-count">{groups[state].length}</span>
               </button>
             ))}
           </div>
@@ -635,7 +729,8 @@ export function ProjectSidebar({
                 : status.kind === "merging"
                   ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
                   : taskStatusText(status, progress);
-              const displayTitle = opts?.projectChatRow ? proj.name : row.title;
+              const entry = seriesIndex.get(row);
+              const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
               const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
               const rowTooltip = opts?.projectChatRow
@@ -674,6 +769,7 @@ export function ProjectSidebar({
                           // The pencil is the start button below: a button cannot sit inside this one, so this keeps its place.
                           ? <span className="project-chat-task-status" aria-hidden="true" />
                           : <TaskStatusIcon row={row} unread={unread} />}
+                        {entry && <span className="project-chat-step-space" aria-hidden="true" data-step={entry.step.label} />}
                         <span className="project-chat-session-title">{displayTitle}</span>
                         {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
                         {hasPr && row.pr && (
@@ -724,6 +820,14 @@ export function ProjectSidebar({
                         )}
                       </span>
                     </button>
+                    {entry && (
+                      <TaskStepChip
+                        current={{ row, step: entry.step }}
+                        series={entry.series}
+                        stateOf={(item) => sidebarState(item, isRowUnread(proj.key, item))}
+                        onSelect={(id) => onSelectTask(proj.key, id, proj.folder)}
+                      />
+                    )}
                     {isDraft && (
                       <button
                         type="button"
@@ -793,7 +897,7 @@ export function ProjectSidebar({
             if (isEmpty) {
               const emptyMessage = isSearching
                 ? "No matching projects or tasks."
-                : TASK_FILTERS.find(({ id }) => id === sidebarFilter)?.empty ?? "No projects or tasks.";
+                : selectedFilter?.empty ?? "No projects or tasks.";
               return (
                 <div className="project-chat-filter-empty" role="status">
                   <p>{emptyMessage}</p>
@@ -899,7 +1003,7 @@ export function ProjectSidebar({
                     </div>
                     {!folded && (
                       <ul className="project-chat-session-list">
-                        {items.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                        {groupItems(items).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                       </ul>
                     )}
                   </section>
@@ -908,13 +1012,12 @@ export function ProjectSidebar({
 
               let taskSections: ReactNode = null;
               if (groupBy === "status") {
-                const mergedTasks = showAll ? allVisibleActiveTasks.filter(({ row }) =>
-                  !row.merging && !row.running && !isTaskReviewing(row) && !row.needsAttention && isTaskMerged(row),
-                ).sort((a, b) => compareFinishedTasks(a.row, b.row)) : [];
+                const mergedTasks = showAll ? groups.Merged.sort((a, b) => compareFinishedTasks(a.row, b.row)) : [];
                 taskSections = (
                   <>
-                    {TASK_FILTERS.map(({ id, section, foldKey }) =>
-                      (showAll || sidebarFilter === id) && renderBucketSection(foldKey, section, groups[id].sort(compareVisible)),
+                    {TASK_FILTERS.map(({ id, state, foldKey }) =>
+                      (showAll || sidebarFilter === id) &&
+                      renderBucketSection(foldKey, state === "Draft" ? "Drafts" : state, groups[state].sort(compareVisible)),
                     )}
                     {renderBucketSection(
                       "s:merged",
@@ -949,7 +1052,7 @@ export function ProjectSidebar({
                 taskSections = allVisibleActiveTasks.length > 0 ? (
                   <section key="flat-tasks" className="project-chat-group project-chat-flat-group" aria-label="Tasks">
                     <ul className="project-chat-session-list project-chat-flat-list">
-                      {allVisibleActiveTasks.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                      {groupItems(allVisibleActiveTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                     </ul>
                   </section>
                 ) : null;
@@ -968,7 +1071,7 @@ export function ProjectSidebar({
                   </button>
                   {isAllCompletedOpen && (
                     <ul className="project-chat-session-list project-chat-session-list-completed">
-                      {allVisibleCompletedTasks.map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                      {groupItems(allVisibleCompletedTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
                     </ul>
                   )}
                 </div>
@@ -1113,7 +1216,7 @@ export function ProjectSidebar({
                   </div>
                   {!folded && (
                     <ul className="project-chat-session-list">
-                      {visiblePrimaryRows.map((row) => renderRow(proj, row, projectChatTabCount))}
+                      {groupRows(visiblePrimaryRows).map((row) => renderRow(proj, row, projectChatTabCount))}
                     </ul>
                   )}
                   {!folded && visibleCompleted.length > 0 && (
@@ -1128,7 +1231,7 @@ export function ProjectSidebar({
                       </button>
                       {isCompletedOpen && (
                         <ul className="project-chat-session-list project-chat-session-list-completed">
-                          {visibleCompleted.map((row) => renderRow(proj, row, projectChatTabCount))}
+                          {groupRows(visibleCompleted).map((row) => renderRow(proj, row, projectChatTabCount))}
                         </ul>
                       )}
                     </div>
