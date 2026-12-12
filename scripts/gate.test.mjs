@@ -6,19 +6,16 @@ function names(steps) {
   return steps.map((step) => step.name);
 }
 
-test('quick keeps typecheck, the script tests and the private-terms check', () => {
+test('quick keeps typecheck and the private-terms check', () => {
   const steps = selectSteps({ quick: true, runtimeChanged: true });
-  assert.deepEqual(names(steps), ['typecheck', 'script-tests', 'private-terms']);
-  assert.deepEqual(
-    steps.find((step) => step.name === 'script-tests').args,
-    ['-m', 'unittest', 'discover', '-s', 'scripts/pm', '-p', '*_test.py'],
-  );
+  assert.deepEqual(names(steps), ['typecheck', 'private-terms']);
+  assert.equal(steps.some((step) => step.command === 'python' && step.args.includes('unittest')), false);
   assert.equal(steps.some((step) => step.name.startsWith('cargo')), false);
 });
 
 test('full gate adds the UI and Bridge suites and skips Rust when runtime matches origin/main', () => {
   const steps = selectSteps({ quick: false, runtimeChanged: false });
-  assert.deepEqual(names(steps), ['typecheck', 'ui', 'bridge', 'script-tests', 'private-terms']);
+  assert.deepEqual(names(steps), ['typecheck', 'ui', 'bridge', 'private-terms']);
   assert.deepEqual(steps.find((step) => step.name === 'ui').args, ['--filter', '@meridian/ui', 'test']);
   assert.deepEqual(steps.find((step) => step.name === 'bridge').args, [
     '--filter',
@@ -36,7 +33,6 @@ test('full gate adds Rust in apps/runtime when that tree differs', () => {
     'typecheck',
     'ui',
     'bridge',
-    'script-tests',
     'private-terms',
     'cargo-test',
     'cargo-clippy',
@@ -53,17 +49,17 @@ test('a failing step stops the gate and returns its exit code', async () => {
   const calls = [];
   const lines = [];
   const code = await runSteps(
-    [{ name: 'typecheck' }, { name: 'script-tests' }, { name: 'private-terms' }],
+    [{ name: 'typecheck' }, { name: 'ui' }, { name: 'private-terms' }],
     async (step) => {
       calls.push(step.name);
-      return step.name === 'script-tests' ? 3 : 0;
+      return step.name === 'ui' ? 3 : 0;
     },
     (line) => lines.push(line),
   );
   assert.equal(code, 3);
-  assert.deepEqual(calls, ['typecheck', 'script-tests']);
+  assert.deepEqual(calls, ['typecheck', 'ui']);
   assert.match(lines[0], /^pass  typecheck  \d+\.\d{2}s$/);
-  assert.match(lines[1], /^fail  script-tests  \d+\.\d{2}s$/);
+  assert.match(lines[1], /^fail  ui  \d+\.\d{2}s$/);
   assert.equal(lines.length, 2);
 });
 

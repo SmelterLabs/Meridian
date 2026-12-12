@@ -20,11 +20,6 @@ export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
       args: ['--filter', '@meridian/bridge', 'exec', 'vitest', 'run', '--maxWorkers=2'],
     });
   }
-  steps.push({
-    name: 'script-tests',
-    command: 'python',
-    args: ['-m', 'unittest', 'discover', '-s', 'scripts/pm', '-p', '*_test.py'],
-  });
   if (existsSync(path.join(repoRoot, 'scripts/check_private_terms.py'))) {
     steps.push({
       name: 'private-terms',

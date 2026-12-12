@@ -1,6 +1,6 @@
 # Meridian command-line helpers
 
-Run these from the repository root. They act as the OS user who runs the Meridian services, through [the Bridge client](_bridge.py), and are not interchangeable with a browser on a remote device.
+Run these from the repository root. Their tests are not part of `pnpm gate`: run `python -m unittest discover -s scripts/pm -p "*_test.py"` after changing one. They act as the OS user who runs the Meridian services, through [the Bridge client](_bridge.py), and are not interchangeable with a browser on a remote device.
 
 ## Task entry
 

@@ -15,6 +15,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _bridge import call  # noqa: E402
 
 
+def use_utf8_output():
+    """A title can carry characters the console code page cannot encode. Without this the confirmation
+    raised after the task was already created, which reads as a failure and invites a duplicate."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
 def norm_path(path):
     return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
 
@@ -105,6 +115,7 @@ def main(argv=None):
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
     parser.add_argument("--condition", action="append", help="Additional requirement to check manually before starting")
     args = parser.parse_args(argv)
+    use_utf8_output()
 
     title = args.title.strip()
     if not title:

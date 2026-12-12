@@ -84,18 +84,19 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm gate
 node --test scripts/gate.test.mjs scripts/hooks.test.mjs
+python -m unittest discover -s scripts/pm -p "*_test.py"
 ```
 
 For focused development, `pnpm --filter @meridian/ui dev` runs Vite on 1420 with a partial proxy. Its [prefix list](apps/ui/vite.config.ts) omits `/project-chat`: relative session requests can return HTML or 404 instead of JSON. Use the built UI served by the Bridge for end-to-end chat. The command `pnpm --filter @meridian/bridge dev` runs TypeScript directly instead of the compiled Bridge. Don't run a second Bridge on the same ports or against live state. Development UI requests can still perform real operations.
 
-[The gate](scripts/gate.mjs) stops at the first failure. Both modes typecheck, run the Python tests under `scripts/pm` and run the private-terms check. `pnpm gate --quick` omits UI and Bridge Vitest suites and Rust. The full gate runs UI and Bridge tests with bounded concurrency. Rust runs when Runtime differs from `origin/main` or detection is uncertain. To exercise it independently:
+[The gate](scripts/gate.mjs) stops at the first failure. Both modes typecheck and run the private-terms check. `pnpm gate --quick` omits UI and Bridge Vitest suites and Rust. The full gate runs UI and Bridge tests with bounded concurrency. Rust runs when Runtime differs from `origin/main` or detection is uncertain. To exercise it independently:
 
 ```powershell
 cargo test --locked --manifest-path apps/runtime/Cargo.toml -- --test-threads=1
 cargo clippy --locked --manifest-path apps/runtime/Cargo.toml --all-targets -- -D warnings
 ```
 
-Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
+Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. The gate does not run the Python tests for the task helper and the service scripts: run the `unittest` command above after changing anything under `scripts/pm`. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
 
 ### Choosing regression checks
 

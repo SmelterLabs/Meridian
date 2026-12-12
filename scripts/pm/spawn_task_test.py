@@ -1,6 +1,8 @@
+import io
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import spawn_task  # noqa: E402
@@ -151,6 +153,33 @@ class SpawnTaskTests(unittest.TestCase):
                 },
             ),
         )
+
+
+class ConfirmationOutputTest(unittest.TestCase):
+    """The confirmation must print on a console whose code page cannot encode the title."""
+
+    def confirmation(self, argv, session):
+        raw = io.BytesIO()
+        narrow = io.TextIOWrapper(raw, encoding="cp1252", newline="")
+        with patch.object(sys, "stdout", narrow),              patch("spawn_task.resolve_project_key", return_value="example"),              patch("spawn_task.spawn_task", return_value=session) as created:
+            spawn_task.main(argv)
+            narrow.flush()
+        created.assert_called_once()
+        return raw.getvalue().decode("utf-8")
+
+    def test_live_confirmation_prints_a_title_outside_the_console_code_page(self):
+        text = self.confirmation(
+            ["--title", "Review → Merge", "--prompt", "Do the work."],
+            {"id": "abcd1234", "title": "Review → Merge", "model": "provider:model", "branch": "task/review-merge"},
+        )
+        self.assertIn('Created task "Review → Merge" (session abcd1234', text)
+
+    def test_draft_confirmation_prints_a_title_outside_the_console_code_page(self):
+        text = self.confirmation(
+            ["--title", "Review → Merge", "--prompt", "Do the work.", "--draft"],
+            {"id": "draft-abcd1234", "title": "Review → Merge", "model": "provider:model"},
+        )
+        self.assertIn('Created draft task "Review → Merge" (session draft-abcd1234', text)
 
 
 if __name__ == "__main__":
