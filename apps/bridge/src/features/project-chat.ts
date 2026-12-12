@@ -279,6 +279,11 @@ export function createProjectChatFeature(
         case "/project-chat/pr":
           await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
           break;
+        case "/project-chat/pr/revert": {
+          const result = await chat.revertPr(project);
+          sendJson(res, 200, { ...result });
+          return true;
+        }
         default:
           throw new ProjectChatError(404, "Not found.");
       }

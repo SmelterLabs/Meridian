@@ -1,7 +1,7 @@
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatFileRef, ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
-  ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
+  ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
 } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -534,7 +534,8 @@ export type TaskPullRequest = ProjectChatPullRequest;
 const pullRequest = (value: unknown): value is TaskPullRequest =>
   object(value) && typeof value.number === "number" && string(value.url) && value.url.startsWith("https://") &&
   (value.state === "open" || value.state === "merged" || value.state === "closed") &&
-  (value.conflicted === undefined || typeof value.conflicted === "boolean");
+  (value.conflicted === undefined || typeof value.conflicted === "boolean") &&
+  (value.revertPrUrl === undefined || (string(value.revertPrUrl) && value.revertPrUrl.startsWith("https://")));
 
 const taskReviewSummary = (value: unknown): value is TaskReviewSummary =>
   object(value) &&
@@ -582,6 +583,13 @@ export function taskProgress(
 ): { label: string; sentence: string; action: "ship" | "merge" | "resolve" | "view" | null } {
   if (pr && pr.state !== "closed") {
     if (pr.state === "merged") {
+      if (pr.revertedAt && pr.revertPrNumber) {
+        return {
+          label: `PR #${pr.number} reverted`,
+          sentence: `Pull request #${pr.number} was reverted by pull request #${pr.revertPrNumber}.`,
+          action: "view",
+        };
+      }
       const merged = `Pull request #${pr.number} was merged.`;
       return {
         label: `PR #${pr.number} merged`,
@@ -856,6 +864,22 @@ export async function openChatPullRequest(project: string, session: string): Pro
 /** Starts a turn in which the task's CLI merges its base into its branch and resolves the conflicts. */
 export async function resolveChatPullRequestConflicts(project: string, session: string): Promise<void> {
   await postSession("pr", { project, session, resolveConflicts: true }, "Couldn’t start resolving the conflicts.");
+}
+
+/** Reverts a merged task's pull request via a new revert PR, or opens a conflict-resolution task if needed. */
+export async function revertChatPullRequest(project: string, session: string): Promise<ProjectChatPrRevertResponse> {
+  const fallback = "Couldn’t undo the shipped pull request.";
+  const reply = await postSession("pr/revert", { project, session }, fallback);
+  if (!object(reply) || (reply.status !== "reverted" && reply.status !== "conflict") || !string(reply.message)) {
+    throw new Error(fallback);
+  }
+  return {
+    ok: true,
+    status: reply.status,
+    ...(pullRequest(reply.revertPr) ? { revertPr: reply.revertPr } : {}),
+    ...(sessionSummary(reply.conflictTask) ? { conflictTask: normalizeSessionSummary(reply.conflictTask) } : {}),
+    message: reply.message,
+  };
 }
 
 export async function renameChatSession(project: string, session: string, title: string): Promise<void> {

@@ -456,7 +456,7 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
         expect(report.skipped).toHaveLength(6);
         expect(report.skipped.find((s) => s.folder === orphanWithFile)?.reason).toMatch(/Files retained.*keep-me\.txt/);
         expect(report.skipped.find((s) => s.folder === orphanBusy)?.reason).toMatch(/vite\.exe \(PID 9001\)/);
-        expect(report.skipped.find((s) => s.folder === orphanNonTaskBranch)?.reason).toMatch(/not a task\/ branch/);
+        expect(report.skipped.find((s) => s.folder === orphanNonTaskBranch)?.reason).toMatch(/not a task\/ or revert\/ branch/);
         expect(report.skipped.find((s) => s.folder === standaloneRepo)?.reason).toMatch(/not a registered worktree of this project/);
         expect(report.skipped.find((s) => s.folder === orphanDirty)?.reason).toMatch(/uncommitted changes/);
         expect(report.skipped.find((s) => s.folder === orphanUnpushed)?.reason).toMatch(/1 unpushed commit/);

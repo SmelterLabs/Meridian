@@ -67,6 +67,14 @@ export interface ProjectChatPullRequest {
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
    *  the field existed. */
   mergedAt?: string;
+  /** The merge or squash commit SHA on the base branch, used by Undo ship to create a clean revert PR. */
+  mergeCommitSha?: string;
+  /** ISO timestamp when this merged PR was reverted via Undo ship. */
+  revertedAt?: string;
+  /** Number of the merged revert pull request, once Undo ship completes. */
+  revertPrNumber?: number;
+  /** URL of the merged revert pull request, once Undo ship completes. */
+  revertPrUrl?: string;
 }
 export type ProjectChatSessionKind = "task" | "project-chat";
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
@@ -124,6 +132,15 @@ export interface ProjectChatSessionSummary {
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
  *  turn in which the task's CLI merges its base and resolves the conflicts. */
 export interface ProjectChatPrAction { project: string; session: string; merge?: boolean; resolveConflicts?: boolean }
+/** POST /project-chat/pr/revert: reverts a merged task's pull request via a revert PR on a new revert/* branch. */
+export interface ProjectChatPrRevertRequest { project: string; session: string }
+export interface ProjectChatPrRevertResponse {
+  ok: true;
+  status: "reverted" | "conflict";
+  revertPr?: ProjectChatPullRequest;
+  conflictTask?: ProjectChatSessionSummary;
+  message: string;
+}
 /** Live progress while a conflict-resolution turn is running for a task. */
 export interface ProjectChatConflictResolution {
   active: boolean;

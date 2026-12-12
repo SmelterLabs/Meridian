@@ -236,13 +236,25 @@ transcript message from the person.
 ### 7.3 Landing (`landMergedTask`)
 
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or
-the sweeper). Writes `pr.state = merged` with `mergedAt`, then `closeSession(..., { landing: true })`
+the sweeper). Writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
+HEAD SHA when available), then `closeSession(..., { landing: true })`
 (§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
 also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves. `markLanded` makes
 the row read-only, drops seed/link records and compacts tool output. A blocked Git cleanup keeps
 the merge visible with a pending cleanup notice. A landed row can still point to residual files after
 Git released the worktree. Never infer a failed merge from an existing directory. The sweeper retries
 cleanup independently (`retryMergedTaskCleanup`), preserving the conversation and completion choice.
+
+### 7.4 Undo ship (`revertPr` / `POST /project-chat/pr/revert`)
+
+Reverts a merged task's pull request without pushing to a locked `main` branch. Runs under the project's merge
+lock (`withProjectMergeLock`): resolves `mergeCommitSha` (querying GitHub if missing on a legacy row), creates a
+managed `revert/...` worktree from `origin/<base>`, and runs `git revert --no-edit [-m 1] <mergeCommitSha>`.
+On a clean revert, opens and squash-merges the revert PR, cleans up the temporary worktree and branch,
+fast-forwards the local project folder (notifying `onLanded`), and persists `revertedAt`, `revertPrNumber`, and
+`revertPrUrl` on the original task's PR record. If `git revert` hits conflicts against newer commits, the live
+`revert/...` worktree (with its active conflict state) is registered as a normal task so the user can resolve
+conflicts and ship the revert branch.
 
 ## 8. Task create, draft start, close
 

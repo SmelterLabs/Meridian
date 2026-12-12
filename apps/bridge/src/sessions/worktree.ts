@@ -80,6 +80,11 @@ export function isTaskFolder(home: string, folder: string): boolean {
   return !isAbsolute(inside) && parts.length === 2 && !parts.includes("..");
 }
 
+/** Whether a branch name belongs to a Meridian-managed task or revert worktree. */
+export function isManagedTaskBranch(branch: string): boolean {
+  return branch.startsWith("task/") || branch.startsWith("revert/");
+}
+
 /** Picks a new task's id, folder and branch: a name nothing has, on disk or in git. Starting from a free
  *  name is what lets an unfinished create be undone by name: whatever exists under it afterwards, that
  *  create made. Free means git said so: a project that is not a repository, or a git that cannot answer,
@@ -89,6 +94,7 @@ export async function reserveSessionNames(
   projectHome: string,
   title: string,
   git: GitRunner = runGit,
+  branchPrefix: "task" | "revert" = "task",
 ): Promise<{ id: string; folder: string; branch: string }> {
   const top = await git(["rev-parse", "--show-toplevel"], root);
   if (top.code !== 0) throw new Error("This project is not a git repository, so a task cannot get its own copy.");
@@ -96,7 +102,7 @@ export async function reserveSessionNames(
     const id = randomUUID();
     const name = `${slugify(title)}-${id.replace(/-/g, "").slice(0, 8)}`;
     const folder = join(projectHome, name);
-    const branch = `task/${name}`;
+    const branch = `${branchPrefix}/${name}`;
     if (existsSync(folder)) continue;
     const refs = await git(["for-each-ref", "--format=%(refname)", `refs/heads/${branch}`], root);
     if (refs.code !== 0) throw new Error("Could not read this project's branches, so a task cannot be named.");
@@ -302,32 +308,47 @@ export interface TaskPullRequest {
   /** When the pull request merged: GitHub's own merge time when it gave one, else when the merge was first
    *  seen. Written once, when the row first records the merge, and never changed after. */
   mergedAt?: string;
+  /** Merge or squash commit SHA on the base branch, used by Undo ship to create a clean revert PR. */
+  mergeCommitSha?: string;
+  /** ISO timestamp when this merged PR was reverted via Undo ship. */
+  revertedAt?: string;
+  /** Number of the merged revert PR, once Undo ship completes. */
+  revertPrNumber?: number;
+  /** URL of the merged revert PR, once Undo ship completes. */
+  revertPrUrl?: string;
 }
 
 /** What GitHub says now of a pull request (by URL or branch name); null when none exists or gh could not answer.
  *  `mergeable` is GitHub's MERGEABLE / CONFLICTING / UNKNOWN, when it said. */
 export async function pullRequestState(
   root: string, ref: string, gh: GitRunner = runGh,
-): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string; mergedAt?: string } | null> {
+): Promise<{ number: number; url: string; state: "open" | "merged" | "closed"; base: string; headSha?: string; mergeable?: string; mergedAt?: string; mergeCommitSha?: string } | null> {
   const seen = await gh(
-    ["pr", "view", ref, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt"],
+    ["pr", "view", ref, "--json", "number,url,state,baseRefName,mergeable,headRefOid,mergedAt,mergeCommit"],
     root, 60_000,
   );
   if (seen.code !== 0) return null;
   try {
     const data = JSON.parse(seen.stdout) as {
       number?: unknown; url?: unknown; state?: unknown; baseRefName?: unknown; mergeable?: unknown; headRefOid?: unknown;
-      mergedAt?: unknown;
+      mergedAt?: unknown; mergeCommit?: unknown;
     };
     const state = typeof data.state === "string" ? data.state.toLowerCase() : "";
     if (typeof data.number !== "number" || typeof data.url !== "string" || typeof data.baseRefName !== "string") return null;
     if (state !== "open" && state !== "merged" && state !== "closed") return null;
+    const mergeCommitObj = data.mergeCommit && typeof data.mergeCommit === "object" && !Array.isArray(data.mergeCommit)
+      ? (data.mergeCommit as { oid?: unknown })
+      : null;
+    const mergeCommitSha = typeof mergeCommitObj?.oid === "string" && mergeCommitObj.oid.trim()
+      ? mergeCommitObj.oid.trim()
+      : undefined;
     return {
       number: data.number, url: data.url, state, base: data.baseRefName,
       ...(typeof data.headRefOid === "string" && data.headRefOid.trim() ? { headSha: data.headRefOid.trim() } : {}),
       ...(typeof data.mergeable === "string" ? { mergeable: data.mergeable.toUpperCase() } : {}),
       ...(state === "merged" && typeof data.mergedAt === "string" && Number.isFinite(Date.parse(data.mergedAt))
         ? { mergedAt: new Date(data.mergedAt).toISOString() } : {}),
+      ...(state === "merged" && mergeCommitSha ? { mergeCommitSha } : {}),
     };
   } catch {
     return null;
@@ -498,21 +519,82 @@ export async function fastForwardFolder(root: string, base: string, git: GitRunn
  *  repository its command line would pick for the folder. */
 export async function openPullRequest(
   place: TaskPlace, text: string, fallbackTitle: string, git: GitRunner = runGit, gh: GitRunner = runGh,
+  opts?: { base?: string; noVerify?: boolean },
 ): Promise<TaskPullRequest | { failed: string }> {
-  const refused = await pushTaskBranch(place, git);
+  const refused = await pushTaskBranch(place, git, opts?.noVerify ? { noVerify: true } : undefined);
   if (refused) return { failed: `its branch could not be pushed: ${refused}` };
-  const lines = text.trim().split(/\r?\n/);
+  const lines = text.trim().split("\n").map((line) => line.trimEnd());
   const title = (lines[0] ?? "").replace(/^#+\s*/, "").trim().slice(0, 200) || fallbackTitle;
   const body = lines.slice(1).join("\n").trim().slice(0, 20_000);
   const named = originRepo(await pushAddress(place.root, git));
   const repo = named ? ["--repo", named] : [];
-  const made = await gh(["pr", "create", ...repo, "--head", place.branch, "--title", title, "--body", body], place.folder, 120_000);
+  const baseArgs = opts?.base ? ["--base", opts.base] : [];
+  const made = await gh(["pr", "create", ...repo, ...baseArgs, "--head", place.branch, "--title", title, "--body", body], place.folder, 120_000);
   const link = /https:\/\/\S+\/pull\/(\d+)/.exec(made.stdout);
   if (made.code === 0 && link) return { number: Number(link[1]), url: link[0], state: "open" };
   const seen = await gh(["pr", "view", place.branch, ...repo, "--json", "number,url,state", "--jq", '"\\(.state) \\(.number) \\(.url)"'], place.folder);
   const open = /^OPEN (\d+) (https:\/\/\S+)/.exec(seen.stdout.trim());
   if (seen.code === 0 && open) return { number: Number(open[1]), url: open[2]!, state: "open" };
   return { failed: lastLine(made.stderr) };
+}
+
+export type RevertWorktreeResult =
+  | { ok: true; baseSha: string }
+  | { ok: false; baseSha: string; conflicted: true; conflictingFiles: string[]; error: string }
+  | { ok: false; conflicted: false; error: string };
+
+/** Creates a fresh `revert/...` worktree from `origin/<baseBranch>` and runs `git revert --no-edit` on
+ *  `mergeCommitSha`. On a clean revert the worktree holds the revert commit ready to push and PR. On merge
+ *  conflicts the worktree and active revert conflict state are left intact so a live conflict-resolution task
+ *  can finish it. On non-conflict failures the temporary worktree and branch are removed cleanly. */
+export async function prepareRevertWorktree(
+  place: TaskPlace,
+  baseBranch: string,
+  mergeCommitSha: string,
+  git: GitRunner = runGit,
+): Promise<RevertWorktreeResult> {
+  const fetched = await git(["fetch", "--no-tags", "origin", baseBranch], place.root, 120_000);
+  if (fetched.code !== 0) {
+    return { ok: false, conflicted: false, error: `Could not fetch origin/${baseBranch}: ${lastLine(fetched.stderr)}` };
+  }
+  const baseRef = await git(["rev-parse", "--verify", "--quiet", `origin/${baseBranch}^{commit}`], place.root);
+  const baseSha = baseRef.code === 0 ? baseRef.stdout.trim() : "";
+  if (!baseSha) {
+    return { ok: false, conflicted: false, error: `Could not resolve origin/${baseBranch}.` };
+  }
+  const targetCheck = await git(["rev-parse", "--verify", "--quiet", `${mergeCommitSha}^{commit}`], place.root);
+  if (targetCheck.code !== 0 || !targetCheck.stdout.trim()) {
+    return { ok: false, conflicted: false, error: `Merge commit ${mergeCommitSha.slice(0, 7)} was not found in the local repository after fetching origin/${baseBranch}.` };
+  }
+  const parentsRes = await git(["rev-list", "--parents", "-n", "1", mergeCommitSha], place.root);
+  const parents = parentsRes.code === 0 ? parentsRes.stdout.trim().split(/\s+/).slice(1) : [];
+  mkdirSync(dirname(place.folder), { recursive: true });
+  const added = await git(["worktree", "add", "-b", place.branch, place.folder, `origin/${baseBranch}`], place.root, 180_000);
+  if (added.code !== 0) {
+    return { ok: false, conflicted: false, error: `Could not create revert worktree: ${lastLine(added.stderr)}` };
+  }
+  const revertArgs = ["-c", "core.hooksPath=/dev/null", "revert", "--no-edit", ...(parents.length > 1 ? ["-m", "1"] : []), mergeCommitSha];
+  const reverted = await git(revertArgs, place.folder, 120_000);
+  if (reverted.code === 0) {
+    return { ok: true, baseSha };
+  }
+  const unmerged = await git(["diff", "--name-only", "--diff-filter=U"], place.folder, 15_000);
+  const conflictingFiles = unmerged.code === 0 ? unmerged.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  const combined = `${reverted.stdout}\n${reverted.stderr}`;
+  const isConflict = conflictingFiles.length > 0 || /^CONFLICT \(|could not revert/im.test(combined);
+  if (isConflict && !/nothing to commit|empty/i.test(combined)) {
+    return {
+      ok: false,
+      baseSha,
+      conflicted: true,
+      conflictingFiles,
+      error: lastLine(reverted.stderr || reverted.stdout),
+    };
+  }
+  await git(["revert", "--abort"], place.folder, 30_000).catch(() => {});
+  try { rmSync(place.folder, { recursive: true, force: true }); } catch { /* best effort */ }
+  await forgetTask(place, git);
+  return { ok: false, conflicted: false, error: lastLine(reverted.stderr || reverted.stdout) };
 }
 
 /** Posts a Markdown comment on a GitHub pull request using `gh pr comment --body-file` with the same
@@ -614,7 +696,7 @@ export async function cleanupCommitBlocker(place: TaskPlace, mergedHeadSha?: str
  *  True only when the folder is gone and git was seen to hold nothing of it; false leaves the rest for the
  *  next try. */
 export async function undoSessionWorktree(home: string, place: TaskPlace, git: GitRunner = runGit): Promise<boolean> {
-  if (!isTaskFolder(home, place.folder) || !place.branch.startsWith("task/")) return false;
+  if (!isTaskFolder(home, place.folder) || !isManagedTaskBranch(place.branch)) return false;
   if (existsSync(place.folder)) {
     try { rmSync(place.folder, { recursive: true, force: true }); } catch { return false; } // held open by something: tried again later
   }
@@ -872,7 +954,7 @@ export async function pruneIdleBuildCaches(
   if (opts.taskHome !== undefined && !isTaskFolder(opts.taskHome, folder)) {
     return { pruned: [], failed: [], skipped: "not_worktree" };
   }
-  if (opts.branch !== undefined && !opts.branch.startsWith("task/")) {
+  if (opts.branch !== undefined && !isManagedTaskBranch(opts.branch)) {
     return { pruned: [], failed: [], skipped: "not_worktree" };
   }
   if (opts.shouldAbort?.()) return { pruned: [], failed: [], skipped: "aborted" };

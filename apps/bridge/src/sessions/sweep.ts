@@ -8,6 +8,7 @@ import {
   clearRemnants,
   forgetTask,
   formatProcessesInFolder,
+  isManagedTaskBranch,
   isRegisteredWorktree,
   isTaskFolder,
   matchProcessesInFolder,
@@ -387,8 +388,8 @@ export class TaskWorktreeSweeper {
               const sym = await git(["symbolic-ref", "--short", "-q", "HEAD"], full, 15_000);
               if (sym.code === 0) branch = sym.stdout.trim();
             }
-            if (!branch.startsWith("task/")) {
-              const reason = `branch "${branch || "(detached)"}" is not a task/ branch`;
+            if (!isManagedTaskBranch(branch)) {
+              const reason = `branch "${branch || "(detached)"}" is not a task/ or revert/ branch`;
               skipped.push({
                 project: project.key,
                 folder: full,
@@ -552,6 +553,7 @@ export class TaskWorktreeSweeper {
           ...(seen.base ? { base: seen.base } : {}),
           ...(seen.headSha ? { headSha: seen.headSha } : {}),
           ...(seen.mergedAt ? { mergedAt: seen.mergedAt } : {}),
+          ...(seen.mergeCommitSha ? { mergeCommitSha: seen.mergeCommitSha } : {}),
         };
         delete mergedPr.mergeError;
         const result = await this.deps.projectChat.landExternallyMergedTask(

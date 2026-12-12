@@ -25,7 +25,7 @@ export const PROJECT_CHAT_PATHS = [
   "/project-chat/sessions", "/project-chat/status", "/project-chat/session/create",
   "/project-chat/session/draft", "/project-chat/session/start",
   "/project-chat/session/rename", "/project-chat/session/done", "/project-chat/session/close",
-  "/project-chat/pr",
+  "/project-chat/pr", "/project-chat/pr/revert",
 ] as const;
 const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/project-chat/sessions", "/project-chat/status"];
 
