@@ -122,12 +122,6 @@ In **Settings → Updates**, use **CLI & Model Updates** to refresh installed ve
 
 Use **Refresh models** to rediscover models. Check **Defaults** and **Last changes** before launching another terminal; a refresh can also replace retired choices. Pick model and effort where supported. Provider lists can be stale or unavailable. A model listed by the tool may still require a different plan. The CLI and model notification lists changes. **Recheck** can update saved defaults; reopen Settings → Updates if the picker still shows old choices. Dismiss a model or choose **Mark all seen** to acknowledge discoveries without installing an update.
 
-## Read Insights
-
-Open **Insights** in the title bar. Start with **Overview**, then choose **Models** for comparable results, **Work** for attempts, **Usage** for token totals or **Quality** for assessments. Select project and date range, then narrow by seat, harness, model, role, category, difficulty or confidence where offered. Use **Previous** and **Next** for pages and **Export CSV** or **Export JSON** to take a copy.
-
-**Refresh** rereads the report. **Collect usage** starts a new collection. Compare the coverage and sample size before comparing models. Requested models are not necessarily observed models, and an unknown attribution is not a zero. Quality requires recorded assessments; an empty report does not mean no work was done. New usage can appear in overall totals without a project attribution. Historical project assignments remain visible.
-
 ## Update Meridian itself
 
 1. Open **Settings → Updates → Meridian App Updates**. **Stable** follows published releases by default. **Main** follows the latest development commits. Select the channel, then **Check now**. Both rows show the relationship to that source when known.

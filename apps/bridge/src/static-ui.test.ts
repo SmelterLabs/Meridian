@@ -225,7 +225,7 @@ describe("static-ui: missing directory", () => {
 describe("static-ui: reserved routes are never SPA-fallback", () => {
   it("refuses index.html for reserved Bridge API paths even when a colliding file exists", async () => {
     const handler = createStaticUiHandler(uiDir);
-    for (const reserved of ["/health", "/projects", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/token-bootstrap", "/accounts", "/accounts/policy", "/profiles", "/usage", "/usage/refresh", "/diagnostics", "/diagnostics/x", "/insights", "/insights/overview", "/cli-updates"]) {
+    for (const reserved of ["/health", "/projects", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory", "/models/inventory/refresh", "/models/defaults", "/token-bootstrap", "/accounts", "/accounts/policy", "/profiles", "/usage", "/usage/refresh", "/diagnostics", "/diagnostics/x", "/cli-updates"]) {
       const res = new FakeRes();
       await handler(res, reserved);
       expect(res.status, reserved).toBe(404);

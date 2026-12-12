@@ -148,20 +148,6 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Check installed CLI versions, update one or all and reconcile uncertain results.
 - Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
 
-## Analyze results
-
-[Insights](docs/providers.md) · [Report UI](apps/ui/src/insights/) · [Collectors and aggregation](apps/bridge/src/insights/)
-
-- Collect local usage at startup or on request, separately from refreshing a report.
-- Browse Overview, Models, Work, Usage and Quality views.
-- Scope reports by project, time, seat, harness, model, role and evaluation filters.
-- Inspect attempts, evidence, attribution, sample size, incomplete sources and stale data.
-- Compare usage by day, model and project without treating requested identity as observed.
-- Page through matching results and export CSV or JSON.
-- Validate and summarize local assessment records (tool).
-- Preview and publish historical attribution repair separately (tool).
-- Recover or roll back a repair with its preserved inputs and backup (tool).
-
 ## Diagnose, maintain and update
 
 [Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)

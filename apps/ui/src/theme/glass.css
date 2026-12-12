@@ -69,9 +69,8 @@
   color: var(--chrome-text-dim);
 }
 
-/* The five title-bar controls become quiet text buttons: no box until hover. */
+/* Title-bar controls become quiet text buttons: no box until hover. */
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-clock {
@@ -81,7 +80,6 @@
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle {
   height: 22px;
@@ -92,11 +90,9 @@
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat[aria-expanded="true"],
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-insights[aria-expanded="true"],
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics[aria-expanded="true"] {
   border-color: transparent;
   background: var(--glass-hover);
@@ -1054,22 +1050,14 @@
   filter: none;
 }
 
-/* ---------- Panels: Insights, Diagnostics, Changes, Fleet, Accounts ---------- */
+/* ---------- Panels: Diagnostics, Changes, Fleet, Accounts ---------- */
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-header,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-header,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-header {
   border-bottom-color: var(--line);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-header {
-  background: transparent;
-}
-
 /* Every plain panel button: a wash of glass, no outline until focused. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-close-button,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button,
@@ -1081,9 +1069,6 @@
   transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights button:hover:not(:disabled),
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-close-button:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-workspace-collect-button:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .diagnostics-footer button:hover:not(:disabled),
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-close:hover,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-actions button:hover:not(:disabled) {
@@ -1104,8 +1089,6 @@
   color: var(--glass-on-fill);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field input,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-field select,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-terminal-field select {
   border-color: var(--panel-border);
   border-radius: 8px;
@@ -1113,11 +1096,6 @@
 }
 
 /* Cards inside a panel: shade and a hairline, never a second drawn box. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-card,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-chart,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-coverage,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-attribution,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-table-scroll,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .cli-updates-row,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-provider,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-account-row,
@@ -1125,11 +1103,6 @@
   border-color: var(--line);
   border-radius: 12px;
   background: var(--glass);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-banner,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .insights-small {
-  border-radius: 10px;
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .account-settings-eyebrow,

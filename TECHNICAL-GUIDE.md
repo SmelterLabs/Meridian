@@ -25,10 +25,10 @@ The browser normally talks to one origin. Chat and review read newline-delimited
 
 - [Chat, tasks and review](docs/chat.md): drivers and permissions, store migration, draft prerequisites, worktrees, review evidence, merge and recovery.
 - [Terminals](docs/terminals.md): launch identity, terminal ownership and streaming, layout, reconnect and manual restart.
-- [Accounts, models and Insights](docs/providers.md): identity and usage sources, provider differences, model changes, CLI updates and attribution limits.
+- [Accounts, models and CLI updates](docs/providers.md): identity and usage sources, provider differences, model changes and CLI updates.
 - [Bridge and project registry](apps/bridge/README.md): route ownership, origin and credential boundaries, project creation, clone, removal and service diagnostics.
 
-For specific contracts see [collector coverage](apps/bridge/src/insights/collectors/CAPABILITIES.md), [CLI updates](docs/specs/2026-10-11-cli-updates.md), [model defaults](docs/specs/2026-11-18-fleet-model-defaults.md) and [OpenCode compatibility](docs/specs/2026-11-21-opencode-2.md). For performance work see the [renderer measurement notes](apps/ui/tools/rendererCpu/FINDINGS.md).
+For specific contracts see [CLI updates](docs/specs/2026-10-11-cli-updates.md), [model defaults](docs/specs/2026-11-18-fleet-model-defaults.md) and [OpenCode compatibility](docs/specs/2026-11-21-opencode-2.md). For performance work see the [renderer measurement notes](apps/ui/tools/rendererCpu/FINDINGS.md).
 
 ## Configuration and first run
 
@@ -60,7 +60,7 @@ For a private remote browser, proxy HTTPS to the loopback Bridge and allow only 
 | Scope | Durable state | Recovery boundary |
 | --- | --- | --- |
 | User home | `.meridian/projects.json` and its previous `.bak` | Registry associates project keys with folders. Git alone cannot reconstruct it. |
-| Roaming application directory | Chat index and per-session data, uploads, reviews, profiles, account policy, inventories, Insights and updater preferences | Treat as private. Keep related files together. A transcript is not a backup of a branch or a provider session. |
+| Roaming application directory | Chat index and per-session data, uploads, reviews, profiles, account policy, inventories and updater preferences | Treat as private. Keep related files together. A transcript is not a backup of a branch or a provider session. |
 | Task home | Git-linked copies, ignored build products and local files | Inspect `git worktree list`, status and unique commits before cleanup. Never treat a directory name alone as evidence it is disposable. |
 | Local application directory | `%LOCALAPPDATA%/com.smelterlabs.meridian`, including Runtime discovery data and launcher logs | A saved terminal descriptor is not a live shell. Check process and build identity before reconnecting. |
 | Browser origin | Selection, drafts, read markers, panel dimensions, theme, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |

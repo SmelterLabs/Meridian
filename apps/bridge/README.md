@@ -6,7 +6,7 @@ From the repository root, `pnpm --filter @meridian/bridge typecheck` checks the 
 
 ## Request path
 
-[Startup](src/index.ts) loads the daemon credential, account bindings, profile and model services, usage roster and registry dependencies. [Server composition](src/server.ts) binds the feature handlers. Production startup also schedules Insights collection and task reconciliation. Shutdown stops them, disposes stream handlers and stops review and chat processes. Test servers can suppress background start; a passing route test alone cannot prove an installed service launched its jobs.
+[Startup](src/index.ts) loads the daemon credential, account bindings, profile and model services, usage roster and registry dependencies. [Server composition](src/server.ts) binds the feature handlers. Production startup also schedules task reconciliation. Shutdown stops it, disposes stream handlers and stops review and chat processes. Test servers can suppress background start; a passing route test alone cannot prove an installed service launched its jobs.
 
 1. Normalize the mount (`/` or `/chat/`). Keep browser URLs mount-aware via [appPath](../ui/src/appPath.ts). The browser's token bootstrap has a stricter policy than ordinary requests.
 2. `GET /health` reports service and build identity, UI availability, configured Runtime origin and active work. `GET /token-bootstrap` requires a loopback peer and an admitted direct or served channel. See [auth](src/auth.ts) and [served-origin tests](src/tailnet-serve.test.ts). The served origin is an exact match; the proxy, not a forwarded user name, is the trust boundary.
@@ -26,7 +26,7 @@ Use the route table for exact methods, then the handler for field, size and erro
 | Review | [Review](src/features/review.ts): GET/PUT settings, GET snapshot and stream, POST start, cancel, reply, post-pr and send-back. In the UI inserting findings is a draft edit, not proof of delivery. See [task lifecycle](../../docs/chat.md). |
 | Providers | [Accounts and usage](src/features/accounts.ts), [profiles and models](src/features/profiles.ts), [CLI updates](src/features/cli-updates.ts). Respect revisions on writes; re-read on conflict. The model policy is derived, not a second writable profile store. |
 | Terminals | [Launch](src/features/terminal-launch.ts) injects the chosen account into `POST /pty/start` and guards starts during CLI updates. The Bridge proxies `/pty`, `/tiles`, `/dialog`, `/external-apps` and `/opencode`, plus `/projects/recent-sessions` and the exact `/seats/resume` route for manual restart. See [terminal lifecycle](../../docs/terminals.md). |
-| Inspection | [Diagnostics](src/features/diagnostics.ts) owns health, task disk and the mutating sweep. [Insights](src/features/insights.ts) separates reading reports from collection. |
+| Inspection | [Diagnostics](src/features/diagnostics.ts) owns health, task disk and the mutating sweep. |
 | Maintenance | [App update](src/features/app-update.ts) separates status, channel, check, apply and explicit switch-back. [Deploy](src/features/deploy.ts) tracks builds, UI acknowledgements, pending counts and restart requests. Neither is a CLI package update. |
 
 ## Registry and project lifecycle

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { request as httpRequest } from "node:http";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -402,5 +403,11 @@ describe("Bridge server", () => {
   it("returns 404 JSON for an unknown API-shaped POST", async () => {
     const res = await fetch(`${base}/nowhere`, { method: "POST", headers: auth });
     expect(res.status).toBe(404);
+  });
+
+  it("does not serve retired Insights routes or create an insights folder on start", async () => {
+    const collect = await fetch(`${base}/insights/collect`, { method: "POST", headers: auth });
+    expect(collect.status).toBe(404);
+    expect(existsSync(join(root, "app", "insights"))).toBe(false);
   });
 });
