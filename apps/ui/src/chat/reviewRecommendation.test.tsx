@@ -170,7 +170,7 @@ async function mountRail(opts: {
   const render = (task: chatClient.ChatSessionSummary) => (
     <TaskDetailsDrawer
       project={{ key: "proj", name: "Proj", folder: "/projects/proj" }}
-      sessionId="sess-1"
+      sessionId={task.id}
       task={task}
       models={models}
       signalKey={`signal-${signal}`}
@@ -183,6 +183,11 @@ async function mountRail(opts: {
   await flush();
   return {
     pressed: () => pressed,
+    async push(run: TaskReviewRun) {
+      const event = { type: "status", reviewId: run.id, status: run.status, run };
+      streamController?.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      await flush();
+    },
     async show(next: { task: chatClient.ChatSessionSummary; status?: ProjectChatStatus; snapshot?: TaskReviewSnapshot }) {
       if (next.status) status = next.status;
       if (next.snapshot) {
@@ -381,6 +386,137 @@ describe("recommended next action in the task rail", () => {
     });
     expect(lines()).toHaveLength(0);
     expect(recommended()).toHaveLength(0);
+  });
+
+  it("follows the live work and decision across four rounds, a failed retry and a merge", async () => {
+    const task = makeTask();
+    const r1 = makeRun({ verdict: "changes_requested", findings: [blocker], summary: "Empty input crashes." });
+    const rail = await mountRail({ task, snapshot: makeSnapshot(r1) });
+    const advice = () => lines().map((node) => node.textContent).join("");
+    expect(advice()).toContain("Send findings to task. Round 1 flags “Crash on empty input”");
+    const sent = { ...r1, sentBackAt: "2026-12-08T10:10:00Z" };
+    await rail.push(sent);
+    expect(lines()).toHaveLength(0);
+    await rail.show({ task: { ...task, running: true }, snapshot: makeSnapshot(sent) });
+    expect(lines()).toHaveLength(0);
+    expect(byTestId(container, "review-lifecycle-title").textContent).toContain("working on fixes");
+    await rail.show({ task, snapshot: makeSnapshot(sent, { repliedAfterSendBack: true }) });
+    expect(advice()).toContain("Review updates. The task answered");
+    await rail.show({ task, status: makeStatus({ uncommitted: [" M app.ts"] }) });
+    expect(advice()).toContain("commit or discard");
+    expect(recommended()).toHaveLength(0);
+    const head = "bbbb222";
+    const fixed = makeTask({ commits: 3 });
+    await rail.show({ task: fixed, status: makeStatus({ headSha: head }), snapshot: makeSnapshot(sent, { headSha: head, stale: true }) });
+    expect(advice()).toContain("Review fixes. The task changed its work");
+    const r2 = makeRun({ id: "r2", round: 2, commitSha: head, status: "running", verdict: null, finishedAt: null });
+    await rail.push(r2);
+    expect(lines()).toHaveLength(0);
+    await rail.push({ ...r2, status: "failed", error: "Timed out" });
+    expect(advice()).toContain("Re-review. The last review did not finish");
+    const r3 = makeRun({ id: "r3", round: 3, commitSha: head, verdict: "changes_requested",
+      findings: [{ ...blocker, title: "Missing retry limit", detail: "Requests can loop." }] });
+    await rail.push(r3);
+    expect(advice()).toContain("Send findings to task. Round 3 flags “Missing retry limit”");
+    expect(advice()).not.toContain(blocker.title);
+
+    const r4 = { ...r3, round: 4, id: "r4", revision: 2, commitSha: "cccc333",
+      recommendation: { action: "send_findings" as const, reason: "Resend the previous list." },
+      coderReply: "I disagree about the missing retry limit. Retries are bounded upstream." };
+    const next = makeTask({ commits: 4 });
+    const status = makeStatus({ headSha: r4.commitSha });
+    const round4 = makeSnapshot(r4, { headSha: r4.commitSha, history: [r4, r3, sent] });
+    await rail.show({ task: next, status, snapshot: round4 });
+    expect(lines()).toHaveLength(1);
+    expect(advice()).toContain("Decide in chat. Round 4 still flags “Missing retry limit”");
+    expect(advice()).toContain("disputed behavior");
+    expect(advice()).toContain("Coder · I disagree about the missing retry limit.");
+    expect(advice()).toContain("Reviewer · Missing retry limit — Requests can loop.");
+    expect(advice()).not.toContain("Resend");
+    expect(recommended()).toHaveLength(0);
+    expect(byTestId(container, "review-lifecycle-send-back-btn").getAttribute("data-prominence")).toBe("secondary");
+    await act(async () => click(byTestId(container, "right-rail-toggle-review")));
+    expect(advice()).toContain("Decide in chat");
+    const revised = { ...r4, revision: 3, findings: [{ ...blocker, title: "Lost preferences" }] };
+    await rail.push(revised);
+    expect(advice()).toContain("raised a different issue");
+    expect(advice()).toContain("Lost preferences");
+    expect(advice()).not.toContain("still flags");
+    await rail.push({ ...revised, revision: 4, status: "running" });
+    expect(lines()).toHaveLength(0);
+    const approved = { ...revised, revision: 5, verdict: "approve" as const, findings: [], recommendation: undefined };
+    await rail.push(approved);
+    expect(advice()).toContain("Ship & Merge. The review approved");
+    expect(advice()).not.toContain("Coder");
+    await rail.push(r4);
+    await rail.show({ task: next, snapshot: makeSnapshot(r3, { headSha: head }) });
+    expect(advice()).toContain("Ship & Merge. The review approved");
+    const pr = { state: "open" as const, number: 12, url: "https://example.test/pr/12", conflicted: true };
+    await rail.show({ task: next, status: makeStatus({ headSha: r4.commitSha, pr }) });
+    expect(advice()).toContain("Resolve conflicts. This task's changes clash");
+    await rail.show({ task: next, status: makeStatus({ headSha: r4.commitSha, pr: { ...pr, conflicted: false }, behindCount: 3 }) });
+    expect(advice()).toContain("Merge PR. The review approved. Merging brings in newer work");
+    await rail.show({ task: next, status: makeStatus({ pr: { ...pr, state: "merged" } }) });
+    expect(lines()).toHaveLength(0);
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("rejects a late GET after a streamed verdict, and reloads evidence across task switches", async () => {
+    const task = makeTask();
+    const first = makeRun({ verdict: "changes_requested", findings: [blocker], revision: 1 });
+    const rail = await mountRail({ task, snapshot: makeSnapshot(first) });
+    let finish!: (result: TaskReviewSnapshot) => void;
+    vi.mocked(reviewTransport.getTaskReview).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const changed = makeTask({ commits: 3 });
+    await rail.show({ task: changed });
+    expect(lines()).toHaveLength(0);
+    await rail.push({ ...first, revision: 2, findings: [{ ...blocker, title: "New error" }],
+      recommendation: { action: "send_findings", reason: "The new error needs a test." } });
+    finish(makeSnapshot(first));
+    await flush();
+    expect(lines()[0]!.textContent).toContain("The new error needs a test.");
+    await rail.push({ ...first, revision: 3, recommendation: { action: "send_findings", reason: "Only empty input still fails." } });
+    expect(lines()[0]!.textContent).toContain("Only empty input still fails.");
+    expect(lines()[0]!.textContent).not.toContain("new error");
+    let oldStatus!: (result: ProjectChatStatus) => void;
+    vi.mocked(chatClient.fetchChatStatus).mockImplementationOnce(() => new Promise((resolve) => { oldStatus = resolve; }));
+    await rail.show({ task: changed });
+    const other = makeTask({ id: "sess-2" });
+    vi.mocked(reviewTransport.getTaskReview).mockResolvedValue(makeSnapshot(makeRun()));
+    await rail.show({ task: other, status: makeStatus({ id: other.id }) });
+    oldStatus(makeStatus({ conflictingFiles: ["app.ts"] }));
+    await flush();
+    expect(lines()[0]!.textContent).toContain("Ship & Merge. The review approved");
+    vi.mocked(reviewTransport.getTaskReview).mockResolvedValue(makeSnapshot(first, { headSha: null }));
+    await rail.show({ task, status: makeStatus() });
+    expect(lines()[0]!.textContent).toContain("Verify the current commit");
+    expect(recommended()).toHaveLength(0);
+  });
+
+  it("refreshes missed follow-ups from the session poll and rechecks a changed HEAD with the same commit count", async () => {
+    const task = makeTask();
+    const first = makeRun({ revision: 2 });
+    const rail = await mountRail({ task, snapshot: makeSnapshot(first), status: makeStatus({ headSha: HEAD }) });
+    const current = () => lines()[0]?.textContent;
+    expect(current()).toContain("Ship & Merge");
+    const followUp = { ...first, revision: 4, verdict: "changes_requested" as const, findings: [blocker] };
+    vi.mocked(reviewTransport.getTaskReview).mockResolvedValue(makeSnapshot(followUp));
+    const polled = { ...task, latestReview: summaryOf({
+      revision: 4, verdict: "changes_requested", findingCount: 1, blockerCount: 1,
+    }) };
+    await rail.show({ task: polled });
+    expect(current()).toContain("Send findings to task. Round 1 flags “Crash on empty input”");
+    const newHead = "def0000000123456";
+    vi.mocked(reviewTransport.getTaskReview).mockResolvedValue(makeSnapshot(followUp, { headSha: newHead, stale: true }));
+    await rail.show({ task: polled, status: makeStatus({ headSha: newHead }) });
+    expect(current()).toContain("Review updates. The code changed since the last review.");
+    expect(current()).not.toContain(blocker.title);
+    await rail.show({ task: polled, snapshot: makeSnapshot(followUp, { headSha: newHead, syncedWithBase: true }) });
+    expect(current()).toContain("Send findings to task.");
+    await rail.show({ task: polled, snapshot: makeSnapshot(null, { headSha: newHead }) });
+    expect(current()).toContain("Verify the current commit");
+    expect(recommended()).toHaveLength(0);
+    expect(rail.pressed()).toEqual([]);
   });
 
   it("words the line with the real button's label and never with an identifier", () => {

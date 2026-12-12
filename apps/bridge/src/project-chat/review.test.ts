@@ -2960,9 +2960,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     let currentHead = "aaa111122223333";
     let taskRunning = false;
+    let reviewExchange: TaskReviewInfo["reviewExchange"];
     const taskInfo = (): TaskReviewInfo => ({
       root: taskDir,
       folder: taskDir,
+      reviewExchange,
       branch: "task/fix-sendback",
       base: "main",
       title: "Fix send-back persistence",
@@ -3013,8 +3015,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
 
     // 2. Mark sent back
+    reviewExchange = { id: "handoff", reply: "" };
     const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
     expect(sent.sentBackAt).toBeTruthy();
+    expect(sent.sentBackMessageId).toBe("handoff");
+    expect(sent.revision).toBeGreaterThan(afterR1.latest!.revision!);
     expect(sent.sentBackCommit).toBe("aaa111122223333");
 
     // 3. Simulate task running fix + conflict-resolution turns and advancing HEAD
@@ -3036,7 +3041,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       git,
     });
 
+    reviewExchange = { id: "another-turn", reply: "Unrelated reply" };
+    expect((await runner2.snapshot("proj", "sess-1")).repliedAfterSendBack).toBe(false);
+    reviewExchange = { id: "handoff", reply: "The empty case now returns an error." };
     const afterRestart = await runner2.snapshot("proj", "sess-1");
+    expect(afterRestart.repliedAfterSendBack).toBe(true);
     expect(afterRestart.latest?.id).toBe(started.reviewId);
     expect(afterRestart.history).toHaveLength(1);
     expect(afterRestart.latest?.sentBackAt).toBe(sent.sentBackAt);
@@ -3052,6 +3061,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       sentBackCommit: "aaa111122223333",
     });
 
+    await runner2.start("proj", "sess-1");
+    expect((await runner2.snapshot("proj", "sess-1")).latest?.coderReply).toBe(reviewExchange.reply);
     await runner2.dispose();
   });
 

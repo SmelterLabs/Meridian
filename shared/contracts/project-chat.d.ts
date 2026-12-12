@@ -138,6 +138,8 @@ export interface ProjectChatStatus {
     folder: string | null;
     landed: boolean;
     pr: ProjectChatPullRequest | null;
+    /** HEAD at status read, null if the copy or its state could not be checked. */
+    headSha?: string | null;
     commits: Array<{ sha: string; subject: string }>;
     changedFiles: Array<{ status: string; path: string }>;
     uncommitted: string[];

@@ -609,22 +609,31 @@ export class ProjectChat {
     running: boolean;
     requests: string[];
     latestAssistantReply?: string | undefined;
+    reviewExchange?: { id: string; reply: string } | undefined;
   } | null {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
     if (!this.isTask(key, row, projectKey)) return null;
     const live = this.projects.get(key);
-    const messages: readonly { role: string; text: string }[] =
+    const messages: readonly { id: string; role: string; text: string }[] =
       live?.conversation?.messages ?? this.chatStore.getMessages(key);
     let latestAssistantReply: string | undefined;
+    let user: (typeof messages)[number] | undefined;
+    let answer = "";
     for (let i = messages.length - 1; i >= 0; i--) {
       const msg = messages[i]!;
-      if (msg.role === "assistant" && msg.text.trim()) {
+      // The reviewer prompt can include an earlier reply, but only the answer after
+      // the last user message can be evidence about that handoff.
+      if (!user && msg.role === "user") user = msg;
+      if (!latestAssistantReply && msg.role === "assistant" && msg.text.trim()) {
         latestAssistantReply = msg.text.trim();
-        break;
+        if (!user) answer = latestAssistantReply;
       }
+      if (user && latestAssistantReply) break;
     }
     return {
+      ...(user?.text.includes(REVIEW_SEND_BACK_PREFIX)
+        ? { reviewExchange: { id: user.id, reply: answer } } : {}),
       requests: messages
         .filter((message) => message.role === "user" && !message.text.startsWith(REVIEW_SEND_BACK_PREFIX))
         .map((message) => message.text),
@@ -2579,6 +2588,8 @@ export class ProjectChat {
         const changedFiles: Array<{ status: string; path: string }> = [];
         let taskUncommitted: string[] = [];
         let rawCopyStatus = "";
+        let headSha: string | null = null;
+        let observedPr: TaskPullRequest | null = null;
         const copyExists = !row.landed && existsSync(row.folder);
         if (copyExists) {
           if (row.base) {
@@ -2600,6 +2611,8 @@ export class ProjectChat {
           }
           const copyStatus = await git(["status", "--porcelain", "--untracked-files=normal"], row.folder, 30_000);
           if (copyStatus.code === 0) {
+            const head = await git(["rev-parse", "HEAD"], row.folder);
+            if (head.code === 0) headSha = head.stdout.trim() || null;
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
           }
@@ -2607,8 +2620,11 @@ export class ProjectChat {
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
         // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN (still computing) changes nothing.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
-          const seen = await pullRequestState(row.root, row.pr.url, this.deps.gh);
-          if (seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
+          const url = row.pr.url;
+          const seen = await pullRequestState(row.root, url, this.deps.gh);
+          // Report an external close or merge to the open inspector without initiating cleanup.
+          if (seen && seen.state !== "open" && seen.number === row.pr?.number) observedPr = seen;
+          if (row.pr?.url === url && seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
             this.markPullRequest(key, { conflicted: seen.mergeable === "CONFLICTING" });
           }
         }
@@ -2637,7 +2653,8 @@ export class ProjectChat {
           branch: row.branch,
           folder: row.folder,
           landed: Boolean(row.landed),
-          pr: now.pr ?? null,
+          pr: now.pr?.state === "open" && observedPr?.number === now.pr.number ? observedPr : now.pr ?? null,
+          headSha,
           commits,
           changedFiles,
           uncommitted: taskUncommitted,

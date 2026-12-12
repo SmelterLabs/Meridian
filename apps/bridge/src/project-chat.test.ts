@@ -3584,6 +3584,7 @@ it("getTaskForReview picks the latest non-empty assistant reply and skips blank 
     const info = chat.getTaskForReview("alpha", "t-review-ctx");
     expect(info?.latestAssistantReply).toBe("Main intentionally removed X; waiting on user decision.");
     expect(info?.requests).toEqual(["Implement auth fix.", "Any update?"]);
+    expect(info?.reviewExchange).toBeUndefined();
   } finally {
     await chat.dispose();
   }

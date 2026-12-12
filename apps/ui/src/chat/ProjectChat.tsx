@@ -35,7 +35,7 @@ import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
-import { REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
+import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
   type ShownImage, type TranscriptItem,
@@ -463,21 +463,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       if (existing !== null && summary === null) {
         return prev;
       }
-      if (
-        existing?.id === summary?.id &&
-        existing?.status === summary?.status &&
-        existing?.verdict === summary?.verdict &&
-        existing?.findingCount === summary?.findingCount &&
-        existing?.blockerCount === summary?.blockerCount &&
-        existing?.warningCount === summary?.warningCount &&
-        existing?.round === summary?.round &&
-        existing?.stale === summary?.stale &&
-        existing?.syncedWithBase === summary?.syncedWithBase &&
-        existing?.sentBackAt === summary?.sentBackAt &&
-        existing?.sentBackCommit === summary?.sentBackCommit
-      ) {
-        return prev;
-      }
+      if (existing && summary && olderReview(summary, existing)) return prev;
+      if (JSON.stringify(existing) === JSON.stringify(summary)) return prev;
       const nextRows = rows.slice();
       nextRows[idx] = { ...rows[idx]!, latestReview: summary };
       return { ...prev, [projectKey]: nextRows };

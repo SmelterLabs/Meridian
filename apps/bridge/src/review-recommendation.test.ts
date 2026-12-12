@@ -132,13 +132,17 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
       .toMatchObject({ action: "send_findings", reason: "The reviewer asked for changes before this merges." });
   });
 
-  it("the same findings round after round: Send findings, with the owner's decision added", () => {
-    expect(recommendNextAction(state({
-      review: review({ verdict: "changes_requested", blockerCount: 1, repeatedFindings: true }),
-    }))).toMatchObject({
-      action: "send_findings",
-      reason: "The same problems came back after another round, so add your own decision to the message before sending it.",
+  it("puts a decision ahead of another send-back and drops it when superseded", () => {
+    const repeated = review({ verdict: "changes_requested", blockerCount: 1, repeatedFindings: true, issue: "Missing fallback", round: 4 });
+    expect(recommendNextAction(state({ review: repeated }))).toMatchObject({
+      action: "decide",
+      reason: expect.stringContaining("Round 4 still flags “Missing fallback”"),
     });
+    expect(recommendNextAction(state({ review: { ...repeated, sentBack: true } }))).toBeNull();
+    expect(recommendNextAction(state({ review: { ...repeated, stale: true } }))?.action).toBe("re_review");
+    expect(recommendNextAction(state({ review: review(), hasUncommitted: true }))?.action).toBe("check_work");
+    expect(recommendNextAction(state({ review: review(), workUnknown: true }))?.action).toBe("check_work");
+    expect(recommendNextAction(state({ commits: 0, pr: openPr }))).toBeNull();
   });
 
   it("review stale because the code changed: Re-review", () => {
@@ -171,10 +175,10 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     });
     expect(recommendNextAction(state({
       review: review(sent), hasUncommitted: true, repliedAfterSendBack: true,
-    }))?.action).toBe("re_review");
+    }))?.action).toBe("check_work");
     expect(recommendNextAction(state({ review: review(sent), repliedAfterSendBack: true }))).toMatchObject({
       action: "re_review",
-      reason: "The task answered the findings without changing any code, so a fresh review settles whether they still stand.",
+      reason: "The task answered without a new commit. Check its reply against the open findings.",
     });
   });
 
