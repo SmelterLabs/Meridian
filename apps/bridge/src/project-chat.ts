@@ -32,7 +32,7 @@ import {
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta,
 } from "./project-chat/store.js";
 import {
-  branchBehindCount, checkSessionClose, commitTaskWork, createFolderInUseChecker, createSessionWorktree,
+  branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePullRequest,
   openPullRequest, parseUnmergedPaths, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig,
@@ -122,7 +122,7 @@ export interface ChatSessionSummary extends ProjectChatSessionSummary {
 }
 
 const LANDED = "This task's pull request was merged and its copy is deleted. Start a new task to go on.";
-const MERGED_UNLANDED = "This task's pull request was merged. Close the task to remove its copy, or start a new task to go on.";
+const MERGED_UNLANDED = "This task's pull request was merged. Cleanup retries automatically. Start a new task to go on.";
 
 /** Gives a merged pull request its merge time, once. The time the row already holds wins, so nothing after
  *  the merge can move the task in the Done and Merged lists; else GitHub's own merge time; else now, which
@@ -2514,6 +2514,13 @@ export class ProjectChat {
       if (row.closing && !this.closing.has(key)) {
         this.settling.add(key);
         try {
+          // A crash between removing a merged worktree and saving the row must never turn landing
+          // into a request to delete the conversation. Resume via the ordinary guarded retry.
+          if (isTaskMerged(row)) {
+            delete row.closing;
+            changed = true;
+            continue;
+          }
           const left = await settleClosedFolder(place, this.deps.git);
           if (left === "worktree") {
             // The interrupted close may already have unlinked the shared folders: put them back.
@@ -2811,7 +2818,7 @@ export class ProjectChat {
     projectKey: string,
     key: string,
     pr: TaskPullRequest,
-    opts?: { extraHeld?: ((folder: string) => boolean) | undefined; checkUnpushedCommits?: boolean | undefined },
+    opts?: { extraHeld?: ((folder: string) => boolean) | undefined },
   ): Promise<boolean> {
     const row = this.loadStore().get(key);
     if (!this.isTask(key, row, projectKey) || row.landed) return false;
@@ -2827,7 +2834,6 @@ export class ProjectChat {
         await this.closeSession({ key: projectKey, folder: row.root }, row.session!, {
           landing: true,
           extraHeld: opts?.extraHeld,
-          checkUnpushedCommits: opts?.checkUnpushedCommits,
           mergedHeadSha: pr.headSha,
         });
       } catch (error) {
@@ -2836,9 +2842,6 @@ export class ProjectChat {
           error.message === "Stop the task's reply before closing it." ||
           error.message === "This task is already closing."
         );
-      }
-      if (!closeError) {
-        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
       }
       const head = async () => { const r = await git(["rev-parse", "HEAD"], row.root); return r.code === 0 ? r.stdout.trim() : ""; };
       const beforeSha = pr.base && this.deps.onLanded ? await head() : "";
@@ -2851,19 +2854,11 @@ export class ProjectChat {
       }
       const now = this.loadStore().get(key);
       if (closeError) {
-        if (now) {
-          if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
-            this.markLanded(key, now);
-            this.trySave();
-          } else if (!transientBusy) {
-            now.cleanupError = closeError.slice(0, 500);
-            this.trySave();
-          }
-        }
+        if (now && !transientBusy) this.setTaskCleanupError(projectKey, row.session!, closeError);
         const summary = [
           `Pull request #${pr.number} was merged.`,
           folder.said,
-          `The task copy could not be removed automatically (${closeError}). Close the task to remove it.`,
+          closeError.startsWith("Files retained") ? closeError : `Local cleanup pending (${closeError}). Cleanup retries automatically.`,
         ].filter(Boolean).join(" ");
         await this.note(key, summary);
         return false;
@@ -2993,6 +2988,7 @@ export class ProjectChat {
     const key = storeKey(projectKey, sessionId);
     const row = this.loadStore().get(key);
     if (!row) return;
+    if (row.cleanupError === error?.slice(0, 500)) return;
     if (error) {
       row.cleanupError = error.slice(0, 500);
     } else {
@@ -3012,7 +3008,7 @@ export class ProjectChat {
     const key = storeKey(projectKey, sessionId);
     let didCleanup = false;
     await this.withProjectMergeLock(projectKey, async () => {
-      didCleanup = await this.landMergedTask(projectKey, key, pr, { extraHeld, checkUnpushedCommits: true });
+      didCleanup = await this.landMergedTask(projectKey, key, pr, { extraHeld });
     });
     const now = this.loadStore().get(key);
     return {
@@ -3044,15 +3040,10 @@ export class ProjectChat {
         const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
         if (this.projects.get(key)?.conversation && existsSync(place.folder)) {
           const preCheckError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
-            checkUnpushedCommits: true,
             mergedHeadSha: row.pr.headSha,
           });
           if (preCheckError) {
-            const bounded = preCheckError.slice(0, 500);
-            if (row.cleanupError !== bounded) {
-              row.cleanupError = bounded;
-              this.trySave();
-            }
+            this.setTaskCleanupError(projectKey, sessionId, preCheckError);
             return;
           }
         }
@@ -3062,7 +3053,6 @@ export class ProjectChat {
           await this.closeSession({ key: projectKey, folder: row.root }, row.session!, {
             landing: true,
             extraHeld,
-            checkUnpushedCommits: true,
             mergedHeadSha: row.pr.headSha,
           });
         } catch (error) {
@@ -3074,22 +3064,9 @@ export class ProjectChat {
         }
         const now = this.loadStore().get(key);
         if (closeError) {
-          if (now) {
-            if (!existsSync(row.folder) && !taskFolderUnreachable(row.folder)) {
-              this.markLanded(key, now);
-              this.trySave();
-            } else if (!transientBusy) {
-              const bounded = closeError.slice(0, 500);
-              if (now.cleanupError !== bounded) {
-                now.cleanupError = bounded;
-                this.trySave();
-              }
-            }
-          }
+          if (now && !transientBusy) this.setTaskCleanupError(projectKey, sessionId, closeError);
           return;
         }
-        const git = this.deps.git ?? runGit;
-        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
         if (now) {
           this.markLanded(key, now);
         }
@@ -3114,7 +3091,7 @@ export class ProjectChat {
     place: TaskPlace,
     seeded: readonly { path: string; sha256: string }[],
     linked: readonly string[],
-    opts: { checkUnpushedCommits?: boolean | undefined; mergedHeadSha?: string | undefined } = {},
+    opts: { mergedHeadSha?: string | undefined } = {},
   ): Promise<string | null> {
     if (taskFolderUnreachable(place.folder)) {
       return "The task's folder cannot be reached right now, so it was not closed.";
@@ -3135,42 +3112,7 @@ export class ProjectChat {
     } catch {
       return "Could not read the task's changes.";
     }
-    if (found.dirty.length) {
-      return `its copy has uncommitted changes (${found.dirty.slice(0, 5).join(", ")})`;
-    }
-    if (found.extraIgnored.length) {
-      return "its copy holds ignored files that are not in git";
-    }
-    if (opts.checkUnpushedCommits) {
-      return this.checkMergedBranchUnpushed(place, opts.mergedHeadSha);
-    }
-    return null;
-  }
-
-  /** Verifies a merged task's branch has no local-only commits beyond what GitHub merged. When `mergedHeadSha`
-   *  matches both the branch tip and `HEAD`, the copy holds the exact commit GitHub merged even if its
-   *  remote-tracking ref was pruned after squash-merge. */
-  private async checkMergedBranchUnpushed(place: TaskPlace, mergedHeadSha?: string): Promise<string | null> {
-    const git = this.deps.git ?? runGit;
-    if (mergedHeadSha) {
-      const tip = await taskBranchTip(place, git);
-      const head = existsSync(place.folder)
-        ? await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], place.folder)
-        : { code: 0, stdout: tip, stderr: "" };
-      const headSha = head.code === 0 ? head.stdout.trim() : "";
-      if (tip && tip === mergedHeadSha && (!headSha || headSha === mergedHeadSha)) {
-        return null;
-      }
-    }
-    try {
-      const only = await taskOnlyCommits(place, git);
-      if (only.count > 0) {
-        return `its branch has ${only.count} unpushed commit${only.count === 1 ? "" : "s"}`;
-      }
-      return null;
-    } catch {
-      return "Could not read the task's commits.";
-    }
+    return cleanupBlocker(found) ?? cleanupCommitBlocker(place, opts.mergedHeadSha, this.deps.git);
   }
 
   /** The folder a session's CLI works in: the project root for any project chat or draft, its worktree otherwise. */
@@ -3203,7 +3145,7 @@ export class ProjectChat {
     delete row.seeded;
     delete row.linked;
     row.landed = true;
-    row.done = false;
+    row.done ??= false;
     this.compactLandedTranscript(key);
   }
 
@@ -3624,9 +3566,6 @@ export class ProjectChat {
       discardIgnored?: readonly IgnoredEntry[]; discardCommits?: string | undefined;
       /** True when closing the worktree right after its pull request merged: keeps the row read-only. */
       landing?: boolean | undefined;
-      /** When set alongside `landing: true` (used by delayed/external sweep landings), verify zero unpushed
-       *  task-only commits so commits made after merge are never deleted unattended. */
-      checkUnpushedCommits?: boolean | undefined;
       /** Head commit SHA of the merged PR as reported by GitHub; if the local branch tip and HEAD match it
        *  exactly, the copy has no post-merge local commits even if its remote-tracking ref was pruned. */
       mergedHeadSha?: string | undefined;
@@ -3689,6 +3628,7 @@ export class ProjectChat {
     const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is already closing.");
     if (row.landed) {
+      if (opts.landing) return;
       // Its copy and branch went when its pull request was merged: what is closed is the conversation.
       if (!this.chatStore.deleteSession(key)) {
         throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
@@ -3729,7 +3669,6 @@ export class ProjectChat {
       const check = async () => {
         if (opts.landing) {
           const landingError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
-            checkUnpushedCommits: opts.checkUnpushedCommits,
             mergedHeadSha: opts.mergedHeadSha,
           });
           if (landingError) throw new ProjectChatError(409, landingError);
@@ -3813,7 +3752,7 @@ export class ProjectChat {
             place.folder,
             row.linked ?? [],
             this.deps.git,
-            opts.landing ? { removeCacheDirs: true } : undefined,
+            opts.landing ? { removeCacheDirs: true, seeded: row.seeded ?? [] } : undefined,
           );
           if (removed.removed) break;
           if (!removed.locked || attempt >= CLOSE_ATTEMPTS) {
@@ -3830,7 +3769,7 @@ export class ProjectChat {
       // file) can have taken the `.git` entry first, and one that "succeeded" on a missing folder may only
       // have lost sight of a drive.
       let left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true } : undefined);
-      if (left === "worktree") {
+      if (left === "worktree" || (opts.landing && left === "unknown")) {
         delete row.closing;
         this.trySave(); // a failed save is settled at the next read
       }
@@ -3849,16 +3788,26 @@ export class ProjectChat {
         ? (candidate: string) => this.heldByTask(candidate) || opts.extraHeld!(candidate)
         : this.heldByTask;
       if (!await forgetTask(place, this.deps.git, heldCheck)) {
+        if (opts.landing) {
+          delete row.closing;
+          throw new ProjectChatError(409, "Git could not confirm removal of the task branch and worktree record.");
+        }
         this.deps.log?.(`[project-chat] closed ${place.branch}; git has not been seen to let go of the branch, so its row stays marked closing and the next read tries again`);
-      } else if (opts.landing) {
-        // The conversation stays, to read; whoever has it open keeps their stream.
-        delete row.closing;
-        delete row.cleanupError;
-        if (!this.trySave()) this.deps.log?.(`[project-chat] ${place.branch} was merged and its copy deleted; the task list could not be saved`);
       } else {
-        // Closing an unmerged task also removes its remote branch (best-effort) so nothing is left behind on GitHub.
+        // Git released the worktree and local branch. Even if loose files remain, this is the
+        // last opportunity to delete the remote branch before the task becomes landed.
         await deleteRemoteBranch(place, this.deps.git);
-        if (!this.chatStore.deleteSession(key)) {
+        if (opts.landing) {
+          // The conversation stays, to read; whoever has it open keeps their stream.
+          delete row.closing;
+          if (existsSync(place.folder)) {
+            // Git let go but left files behind. The landed-folder sweep owns these from now on.
+            this.markLanded(key, row);
+            throw refusal ?? new ProjectChatError(409, "Git left files in the task folder.");
+          }
+          delete row.cleanupError;
+          if (!this.trySave()) this.deps.log?.(`[project-chat] ${place.branch} was merged and its copy deleted; the task list could not be saved`);
+        } else if (!this.chatStore.deleteSession(key)) {
           this.deps.log?.(`[project-chat] closed ${place.branch}; the task list could not be saved, so its row is still marked closing on disk and is dropped at the next read`);
         } else {
           this.onTaskClosedCleanup?.(project.key, session);

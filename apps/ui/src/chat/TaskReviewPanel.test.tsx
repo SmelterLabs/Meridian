@@ -1808,7 +1808,7 @@ describe("Merge confirmation during active review", () => {
         changedFiles: [],
         uncommitted: [],
         resolvingConflicts: null,
-        cleanupError: "folder contains non-disposable files or locked entries",
+        cleanupError: "Files retained for review. Paths: output/notes.txt",
       },
     });
 
@@ -1819,7 +1819,7 @@ describe("Merge confirmation during active review", () => {
         task={makeTask({
           landed: true,
           pr: { number: 43, url: "https://github.com/example/meridian/pull/43", state: "merged", base: "main" },
-          cleanupError: "folder contains non-disposable files or locked entries",
+          cleanupError: "Files retained for review. Paths: output/notes.txt",
         })}
         models={SAMPLE_MODELS}
         signalKey="cleanup-landed"
@@ -1830,6 +1830,8 @@ describe("Merge confirmation during active review", () => {
 
     const alert = byTestId(container, "task-cleanup-error");
     expect(alert.textContent).toContain("Leftover files were kept in C:/Dev/.meridian-tasks/meridian/merged-leftover");
+    expect(alert.textContent).toContain("Merged. Files retained for review. Paths: output/notes.txt");
+    expect(alert.textContent).not.toContain("Worktree cleanup failed");
     expect(alert.textContent).not.toContain("close the task to remove its copy now");
     expect(container.textContent).toContain("No automated review was run before this task merged.");
     expect(container.textContent).not.toContain("Merged task — worktree removed.");

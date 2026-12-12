@@ -4196,7 +4196,7 @@ it("renders merged-but-unlanded tasks as read-only with local-copy note in Lande
   const footer = chat.find(byClass("project-chat-landed-footer"));
   expect(footer).toBeDefined();
   expect(footer?.textContent).toContain("PR #42 merged · Branch finished · Read-only");
-  expect(footer?.textContent).toContain("Local copy still exists on disk; close the task to remove it.");
+  expect(footer?.textContent).toContain("Local copy still exists on disk. Cleanup retries automatically. See Details for the reason.");
 
   // In Group by: Status, the merged-but-unlanded task appears in the Merged bucket alongside landed tasks.
   const mergedSection = chat.find((n) => n.attributes.get("aria-label") === "Merged");
