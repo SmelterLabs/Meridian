@@ -7,15 +7,12 @@ target/
 __pycache__/
 .DS_Store
 Thumbs.db
-# Per-seat task file and generated seat config; never source
-AGENT-TASK.md
+# CLI config generated in a working copy; never source
 opencode.json
 .agents/
-# Nested seat worktrees
-w[0-9]*/
 target-staging/
 
-# Local scratch: release/backup output, preview worktrees, dashboard renders, score.py lock files
+# Local scratch: release/backup output, preview worktrees, dashboard renders, record lock files
 output/
 .previews/
 .dashboard/

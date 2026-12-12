@@ -1,7 +1,6 @@
 #!/bin/sh
 # Push the branch that just moved. A rejected push is only logged here; the
-# next commit prints one line from that log's flag file. Seat branches are
-# reset after every squash merge, so they are not fast-forwards. A merge does
+# next commit prints one line from that log's flag file. A merge does
 # not run post-commit; .githooks/post-merge runs this same script, including
 # a fast-forward that creates no commit.
 gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
@@ -37,16 +36,10 @@ if [ -z "$branch" ]; then
 fi
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 
-lease=""
-case "$branch" in
-  slot/w*) lease="--force-with-lease" ;;
-esac
-
 export MERIDIAN_PUSH_ROOT="$root"
 export MERIDIAN_PUSH_BRANCH="$branch"
 export MERIDIAN_PUSH_LOG="$log"
 export MERIDIAN_PUSH_FAIL="$failflag"
-export MERIDIAN_PUSH_LEASE="$lease"
 
 script="$root/.githooks/autopush.sh"
 if [ ! -f "$script" ]; then

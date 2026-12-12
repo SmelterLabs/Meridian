@@ -133,7 +133,7 @@ The cockpit creates freeform terminals and can reattach to existing live session
 | Registered-seat admission: seat claims, `registered_seat` intent, `reused` starts, `seat_start_in_progress`/`seat_closing`/`seat_legacy_conflict`, the read-only registry reader | [`pty/spawn.rs`](../apps/runtime/src/pty/spawn.rs), [`pty/types.rs`](../apps/runtime/src/pty/types.rs), [`projects/mod.rs`](../apps/runtime/src/projects/mod.rs) | Registered starts from compatible API callers |
 | Legacy starts at a registered folder refused (409) | [`fleet_bus/pty_routes.rs`](../apps/runtime/src/fleet_bus/pty_routes.rs) | Every legacy `/pty/start` reads `projects.json` |
 | Live session adoption | [TerminalStage](../apps/ui/src/mc/TerminalStage.tsx) | For an existing session, not a worker launch control |
-| PM automation: `pm-automation` writes, `/pty/send_submit`, `/pty/read_tail`, `/pty/list_tiles` | `scripts/pm/` | Script callers only |
+| PM automation: `pm-automation` writes, `/pty/send_submit`, `/pty/read_tail`, `/pty/list_tiles` | No caller in this repository | Script callers only |
 
 The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only routes such as `/daemon/shutdown` are not exposed by the usual Bridge proxy prefixes.
 

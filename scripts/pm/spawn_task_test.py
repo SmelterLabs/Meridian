@@ -129,7 +129,7 @@ class SpawnTaskTests(unittest.TestCase):
 
         created = spawn_task.spawn_task(
             "meridian",
-            "Follow-up slice",
+            "Follow-up step",
             "Do the follow-up work.",
             draft=True,
             call_fn=fake_call,
@@ -144,7 +144,7 @@ class SpawnTaskTests(unittest.TestCase):
                 "/project-chat/session/create",
                 {
                     "project": "meridian",
-                    "title": "Follow-up slice",
+                    "title": "Follow-up step",
                     "model": "claude:opus[1m]",
                     "draft": True,
                     "prompt": "Do the follow-up work.",

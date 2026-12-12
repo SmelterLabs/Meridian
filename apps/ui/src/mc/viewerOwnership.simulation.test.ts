@@ -253,7 +253,7 @@ describe("F-E two-viewer simulation (in-process, not two-browser)", () => {
     const bus = server.asTransport();
     await claimOwnership(bus, SEAT, "viewer-desktop");
 
-    // dispatch.py / keys.py / note.py identify as pm-automation.
+    // A script caller identifies as pm-automation.
     await bus.call("pty_write", { id: SEAT, data: "dispatch text", viewer: "pm-automation" });
     await bus.call("pty_resize", { id: SEAT, rows: 30, cols: 100, viewer: "pm-automation" });
     expect((await fetchOwner(bus, SEAT)).owner).toBe("viewer-desktop");

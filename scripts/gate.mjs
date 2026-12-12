@@ -10,14 +10,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '..');
 
-// The score record is part of the working record, which git ignores: only the main checkout has it.
-const SCORE_RECORD = 'docs/model-performance.jsonl';
-
-export function selectSteps({
-  quick = false,
-  runtimeChanged = false,
-  scored = existsSync(path.join(repoRoot, SCORE_RECORD)),
-} = {}) {
+export function selectSteps({ quick = false, runtimeChanged = false } = {}) {
   const steps = [{ name: 'typecheck', command: 'pnpm', args: ['typecheck'] }];
   if (!quick) {
     steps.push({ name: 'ui', command: 'pnpm', args: ['--filter', '@meridian/ui', 'test'] });
@@ -28,7 +21,7 @@ export function selectSteps({
     });
   }
   steps.push({
-    name: 'pm-tests',
+    name: 'script-tests',
     command: 'python',
     args: ['-m', 'unittest', 'discover', '-s', 'scripts/pm', '-p', '*_test.py'],
   });
@@ -38,9 +31,6 @@ export function selectSteps({
       command: 'python',
       args: ['scripts/check_private_terms.py'],
     });
-  }
-  if (scored) {
-    steps.push({ name: 'score', command: 'python', args: ['scripts/pm/score.py', 'validate', SCORE_RECORD] });
   }
   if (!quick && runtimeChanged) {
     // One test at a time: several Runtime tests point LOCALAPPDATA at a temp folder for the whole process,

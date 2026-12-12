@@ -107,7 +107,7 @@ describe("classifyChangedPaths", () => {
   });
 
   it("finds nothing to deploy in a docs-only or scripts-only merge", () => {
-    expect(classifyChangedPaths(["TECHNICAL-GUIDE.md", "docs/pm-playbook.md", "scripts/gate.mjs", ""]).size).toBe(0);
+    expect(classifyChangedPaths(["TECHNICAL-GUIDE.md", "docs/chat.md", "scripts/gate.mjs", ""]).size).toBe(0);
     expect(classifyChangedPaths(["apps/uix/file.ts", "sharedthing.txt"]).size).toBe(0);
   });
 });
