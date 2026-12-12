@@ -41,6 +41,14 @@ const primaries = [
 // A terminal panel at three heights; the content inside each is 384px tall.
 const panelHeights = [680, 280, 810];
 
+// The read-only notices a tile draws over its terminal, as TerminalChrome renders them.
+const panelNotices = [
+  { kind: "none", html: "" },
+  { kind: "held", html: `<div class="mc-observer-banner" role="status"><span>Read-only — owned by viewer-3f9c2a71-another-browser-tab</span><button type="button" class="mc-observer-takeover">Take over</button></div>` },
+  { kind: "free", html: `<div class="mc-observer-banner" role="status"><span>Read-only — seat is free</span><button type="button" class="mc-observer-takeover">Take over</button></div>` },
+  { kind: "blocked", html: `<div class="mc-blocked-banner" role="alert"><span>Ownership unconfirmed — read-only</span><button type="button" class="mc-ownership-retry">Retry</button></div>` },
+];
+
 const tones = ["ok", "near", "capped", "stale", "error", "login", "unknown"];
 
 const fixture = `
@@ -120,15 +128,17 @@ const fixture = `
   <span id="probe-surface" style="background:var(--dt-surface-0)"></span>
   <span id="probe-warn-soft" style="background:var(--warn-soft)"></span>
   <span id="probe-warn-text" style="color:var(--warn-text)"></span>
-  <div style="position:absolute;left:-5000px;top:0">
-    ${panelHeights.map((height) => `
-      <div class="panel-probe" style="width:400px;height:${height}px;overflow:hidden">
+  <div id="panel-probes" style="position:absolute;left:-5000px;top:0">
+    ${panelHeights.flatMap((height) => panelNotices.map((notice) => `
+      <div class="panel-probe" data-notice="${notice.kind}" style="width:400px;height:${height}px;overflow:hidden">
         <div class="mc-panel-body"><div class="mc-panel-terminal">
           <div class="mc-terminal-tile" style="position:relative;width:100%;height:100%">
-            <div class="panel-host" style="width:100%;height:100%"><div style="height:384px">rows</div></div>
+            <div class="panel-host" style="width:100%;height:100%"><div style="height:384px">rows
+              <div class="panel-canvas" style="position:absolute;inset:0;z-index:1"></div></div></div>
+            ${notice.html}
           </div>
         </div></div>
-      </div>`).join("")}
+      </div>`)).join("")}
   </div>
 `;
 
@@ -142,6 +152,38 @@ function measure() {
     const [first, second] = get(selector).children;
     return second.getBoundingClientRect().top >= first.getBoundingClientRect().bottom;
   };
+  // The panel probes are measured one at a time at the window's top-left corner,
+  // where a hit test can reach them, and hidden again before anything else is read.
+  const probes = get("#panel-probes");
+  probes.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647";
+  const probePanels = [...probes.querySelectorAll<HTMLElement>(".panel-probe")];
+  for (const panel of probePanels) panel.style.display = "none";
+  const panelHosts = probePanels.map((panel) => {
+    panel.style.display = "block";
+    const tile = panel.querySelector<HTMLElement>(".mc-terminal-tile")!;
+    const tileBox = tile.getBoundingClientRect();
+    const button = panel.querySelector<HTMLElement>("button");
+    const buttonBox = button?.getBoundingClientRect();
+    const hit = buttonBox
+      ? document.elementFromPoint(buttonBox.left + buttonBox.width / 2, buttonBox.top + buttonBox.height / 2)
+      : null;
+    const result = {
+      notice: panel.dataset.notice!,
+      panel: panel.getBoundingClientRect().height,
+      tile: tileBox.height,
+      host: panel.querySelector<HTMLElement>(".panel-host")!.getBoundingClientRect().height,
+      button: button && buttonBox ? {
+        label: button.textContent,
+        height: buttonBox.height,
+        insideTile: buttonBox.top >= tileBox.top && buttonBox.bottom <= tileBox.bottom
+          && buttonBox.left >= tileBox.left && buttonBox.right <= tileBox.right,
+        receivesClick: hit === button,
+      } : null,
+    };
+    panel.style.display = "none";
+    return result;
+  });
+  probes.style.cssText = "display:none";
   const focus = (selector: string) => {
     get(selector).focus();
     const { outlineStyle, outlineWidth } = style(selector);
@@ -340,11 +382,7 @@ function measure() {
       row: style("#project-row").fontSize,
       count: style(".mc-project-count").fontSize,
     },
-    panelHosts: [...document.querySelectorAll<HTMLElement>(".panel-probe")].map((panel) => ({
-      panel: panel.getBoundingClientRect().height,
-      tile: panel.querySelector<HTMLElement>(".mc-terminal-tile")!.getBoundingClientRect().height,
-      host: panel.querySelector<HTMLElement>(".panel-host")!.getBoundingClientRect().height,
-    })),
+    panelHosts,
     menuLayer: {
       menuZ: Number(style(".mc-overflow-menu").zIndex),
       overlayZ: Number(style("#modal-overlay").zIndex),
@@ -554,11 +592,23 @@ describe("cockpit styles in Chromium", () => {
   });
 
   it("sizes the terminal host from its panel, taller or shorter than the content inside it", () => {
-    expect(wide.panelHosts.map(({ panel }) => panel)).toEqual(panelHeights);
+    expect(wide.panelHosts.map(({ panel }) => panel)).toEqual(panelHeights.flatMap((height) => panelNotices.map(() => height)));
     for (const { panel, tile, host } of wide.panelHosts) {
       // The tile fills the panel; the host is the tile minus its 4px padding.
       expect(tile).toBe(panel);
       expect(host).toBe(panel - 8);
+    }
+  });
+
+  it("draws Take over and Retry inside the tile, above the terminal, where a click reaches them", () => {
+    const withButton = wide.panelHosts.filter(({ notice }) => notice !== "none");
+    expect(withButton).toHaveLength(panelHeights.length * (panelNotices.length - 1));
+    for (const { notice, panel, button } of withButton) {
+      const where = `${notice} at ${panel}px`;
+      expect(button?.label, where).toBe(notice === "blocked" ? "Retry" : "Take over");
+      expect(button?.height, where).toBeGreaterThanOrEqual(20);
+      expect(button?.insideTile, where).toBe(true);
+      expect(button?.receivesClick, where).toBe(true);
     }
   });
 

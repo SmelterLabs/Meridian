@@ -264,6 +264,60 @@
   width: 100%;
 }
 
+/* Read-only notices: a strip across the top of the tile, over the terminal.
+   The terminal host already fills the tile, so a notice left in the flow lands
+   below it and the tile's paint containment clips it away; and it has to sit
+   above the terminal's canvas (z-index ~1) for its button to take a click. It
+   stays under the search bar (10), which is opened on purpose and closes again. */
+.mc-observer-banner,
+.mc-blocked-banner {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  z-index: 9;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 5px 8px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  border: 1px solid color-mix(in srgb, var(--warn-text) 35%, transparent);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.mc-blocked-banner {
+  background: var(--err-soft);
+  color: var(--err-text);
+  border-color: color-mix(in srgb, var(--err-text) 35%, transparent);
+}
+.mc-observer-banner > span,
+.mc-blocked-banner > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mc-observer-takeover,
+.mc-ownership-retry {
+  flex: 0 0 auto;
+  min-height: 24px;
+  padding: 3px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+}
+.mc-observer-takeover:hover,
+.mc-ownership-retry:hover { background: var(--accent-soft); border-color: var(--accent); }
+.mc-observer-takeover:focus-visible,
+.mc-ownership-retry:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
 /* Ensure all terminal tiles use border-box and have clean padding to prevent bottom status line clipping */
 .mc-terminal-tile {
   contain: layout paint style;
