@@ -641,7 +641,7 @@ export function LandedFooter({ task }: { task?: ChatSessionSummary | undefined }
         ) : (
           "Branch finished · Read-only"
         )}
-        {localCopyRemains && " — Local copy still exists on disk; close the task to remove it."}
+        {localCopyRemains && " — Local copy still exists on disk. Cleanup retries automatically. See Details for the reason."}
       </span>
     </div>
   );

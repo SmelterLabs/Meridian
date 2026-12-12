@@ -1,7 +1,8 @@
+import { generatedToolFile } from "./generated-files.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
@@ -578,6 +579,31 @@ export async function taskOnlyCommits({ root, folder, branch }: TaskPlace, git: 
   };
 }
 
+/** Verifies a merged task's branch has no local-only commits beyond what GitHub merged. When `mergedHeadSha`
+ *  matches both the branch tip and `HEAD`, the copy holds the exact commit GitHub merged even if its
+ *  remote-tracking ref was pruned after squash-merge. */
+export async function cleanupCommitBlocker(place: TaskPlace, mergedHeadSha?: string, git: GitRunner = runGit): Promise<string | null> {
+  if (mergedHeadSha) {
+    const tip = await taskBranchTip({ ...place, folder: place.root }, git);
+    const head = existsSync(place.folder)
+      ? await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], place.folder)
+      : { code: 0, stdout: tip, stderr: "" };
+    const headSha = head.code === 0 ? head.stdout.trim() : "";
+    if (tip && tip === mergedHeadSha && headSha === mergedHeadSha) {
+      return null;
+    }
+  }
+  try {
+    const only = await taskOnlyCommits(place, git);
+    if (only.count > 0) {
+      return `its branch has ${only.count} unpushed commit${only.count === 1 ? "" : "s"}`;
+    }
+    return null;
+  } catch {
+    return "Could not read the task's commits.";
+  }
+}
+
 /** Takes back whatever an unfinished create made: the folder, forced, and the branch. This is the one
  *  forced removal of a folder here, and it rests on what the caller guarantees: the task's row was hidden
  *  from the moment it was saved, so no CLI ever ran in the folder and nothing in it is anyone's work (git, a
@@ -979,59 +1005,6 @@ export async function safeRemovePath(
   }
 }
 
-/** Walks a collapsed ignored directory (e.g. `src-tauri/` when git collapses `!! src-tauri/` because it
- *  contains only ignored subdirs) to remove any nested disposable cache dirs/files without following links. */
-async function preClearNestedDisposableCaches(folder: string, relDir: string, depth = 0): Promise<void> {
-  if (depth > 6) return;
-  const fullDir = join(folder, relDir);
-  let entries;
-  try { entries = await readdir(fullDir, { withFileTypes: true }); } catch { return; }
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    const childRel = `${relDir}/${entry.name}`;
-    const childFull = join(fullDir, entry.name);
-    if (isDisposableCachePath(childRel, entry.isDirectory())) {
-      await safeRemovePath(childFull);
-    } else if (entry.isDirectory()) {
-      await preClearNestedDisposableCaches(folder, childRel, depth + 1);
-    }
-  }
-  try {
-    if ((await readdir(fullDir)).length === 0) await rmdir(fullDir);
-  } catch {
-    // Not empty or already gone.
-  }
-}
-
-/** Pre-clears gitignored disposable build/cache directories and files (e.g. `src-tauri/target`, `node_modules`,
- *  `dist`, `*.tsbuildinfo`) before `git worktree remove` so git does not time out or choke on multi-GB caches.
- *  Only paths git itself reports as ignored (`!!`) and matching `isDisposableCachePath` are removed, so tracked
- *  files are never touched and symlinks/junctions are unlinked without being followed. */
-async function preClearDisposableCaches(folder: string, git: GitRunner): Promise<void> {
-  const status = await git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder, 60_000);
-  if (status.code !== 0) return;
-  const entries = status.stdout.split("\0");
-  for (let index = 0; index < entries.length; index++) {
-    const line = entries[index]!;
-    if (line.length < 4) continue;
-    const code = line.slice(0, 2);
-    if (code[0] === "R" || code[0] === "C") index++;
-    if (code !== "!!") continue;
-    const raw = line.slice(3);
-    const rel = normal(raw);
-    let isDirectory = raw.endsWith("/");
-    const full = join(folder, rel);
-    if (!isDirectory) {
-      try { isDirectory = lstatSync(full).isDirectory(); } catch { isDirectory = false; }
-    }
-    if (isDisposableCachePath(rel, isDirectory)) {
-      await safeRemovePath(full);
-    } else if (isDirectory) {
-      await preClearNestedDisposableCaches(folder, rel, 0);
-    }
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /*  Process-in-use guard (Rule 3: never delete from a copy in use)     */
 /* ------------------------------------------------------------------ */
@@ -1208,32 +1181,34 @@ export async function findProcessesInFolder(folder: string, timeoutMs = 10_000):
  *  Uses async fs operations so multi-GB cache trees never block the Bridge event loop.
  *  A non-disposable file is not a leftover (git deleted the ones it checked; this one came after), so it
  *  stays, and so do the folders above it. True when `dir` itself went. */
-export async function clearRemnants(dir: string, removeCacheDirs = false, relPrefix = ""): Promise<boolean> {
-  let empty = true;
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-    if (entry.isSymbolicLink()) {
-      await unlink(path);
-    } else if (entry.isDirectory()) {
-      if (removeCacheDirs && isDisposableCachePath(rel, true)) {
-        try {
-          await unlinkNestedLinksAsync(path);
-          await rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
-        } catch {
+export async function clearRemnants(folder: string, removeCacheDirs = false, retained: string[] = []): Promise<boolean> {
+  if (!realTaskDirectory(folder)) throw new Error("Cannot verify the task folder or its parent.");
+  const walk = async (dir: string, prefix: string): Promise<boolean> => {
+    if (!(await lstat(dir)).isDirectory()) throw new Error("Refusing to clean through a linked folder.");
+    let empty = true;
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      const rel = prefix + entry.name;
+      if (entry.isSymbolicLink()) {
+        await unlink(path);
+      } else if (entry.isDirectory()) {
+        if (removeCacheDirs && isDisposableCachePath(rel, true)) {
+          if (!await safeRemovePath(path)) throw new Error("Could not remove cache " + rel);
+        } else if (!await walk(path, rel + "/")) {
           empty = false;
         }
-      } else if (!await clearRemnants(path, removeCacheDirs, rel)) {
+      } else if (removeCacheDirs && entry.isFile() &&
+          (isDisposableCachePath(rel, false) || await generatedToolFile(folder, rel))) {
+        await unlink(path);
+      } else {
+        if (retained.length < 6) retained.push(rel);
         empty = false;
       }
-    } else if (removeCacheDirs && isDisposableCacheFileName(entry.name)) {
-      try { await unlink(path); } catch { empty = false; }
-    } else {
-      empty = false;
     }
-  }
-  if (empty) await rmdir(dir);
-  return empty;
+    if (empty) await rmdir(dir);
+    return empty;
+  };
+  return walk(folder, "");
 }
 
 /** What a close, finished or not, left at a task's folder. `worktree`: the project's repository still has it
@@ -1251,7 +1226,7 @@ export async function settleClosedFolder(
   if (!existsSync(folder)) return "gone";
   const held = await registered(root, folder, git);
   if (held === undefined) return "unknown";
-  if (held && existsSync(join(folder, ".git"))) return "worktree";
+  if (existsSync(join(folder, ".git"))) return held ? "worktree" : "unknown";
   try { await clearRemnants(folder, opts?.removeCacheDirs); } catch { /* a leftover that will not go stays; it is no longer a task */ }
   return "gone";
 }
@@ -1351,72 +1326,131 @@ function stampEntry(folder: string, rel: string): string {
 
 /** What closing would lose. A status entry is exempt only when it is a seeded file with its recorded hash,
  *  sits behind a shared-folder link that is still a link (unlinking deletes nothing), or (when
- *  `allowDisposableCaches` is set during post-merge landing) is a standard disposable cache directory. */
+ *  `allowDisposableCaches` is set during post-merge landing) is a disposable cache or verified tool file. */
 export async function checkSessionClose(
   folder: string,
   seeded: readonly SeededFile[],
   linked: readonly string[],
   git: GitRunner = runGit,
-  opts: { allowDisposableCaches?: boolean } = {},
+  opts: { allowDisposableCaches?: boolean; caches?: CacheEntry[] } = {},
 ): Promise<CloseCheck> {
   if (!existsSync(folder)) return { dirty: [], extraIgnored: [] };
+  if (!realTaskDirectory(folder)) throw new Error("Cannot verify the task folder or its parent.");
   // `normal`, not `all`: an ignored folder is one entry, so a real node_modules cannot flood the answer.
   // `-z`: paths arrive as they are, NUL-separated, with no quoting of non-ASCII names.
   const status = await git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder);
-  if (status.code !== 0) throw new Error("Could not read the task's changes.");
+  if (status.code !== 0 || /could not open directory|permission denied|unable to access/i.test(status.stderr)) {
+    throw new Error("Could not read the task's changes.");
+  }
   const hashes = new Map(seeded.map(({ path, sha256 }) => [normal(path), sha256]));
-  const links = linked.map(normal).filter((rel) => isLink(join(folder, rel)));
-  const behindLink = (rel: string) => links.some((link) => rel === link || rel.startsWith(`${link}/`));
-  const untouchedSeed = (rel: string) => {
-    const expected = hashes.get(rel);
-    return expected !== undefined && hashFile(join(folder, rel)) === expected;
-  };
-  /** True when every file under an ignored directory is an untouched seed, behind a link, or (when
-   *  `allowDisposableCaches` is set) a disposable build/test cache directory or file. */
-  const directoryIsOnlySeeds = (rel: string): boolean => {
-    let seen = 0;
-    const walk = (dir: string): boolean => {
-      let names: string[];
-      try { names = readdirSync(join(folder, dir)); } catch { return false; }
-      for (const name of names) {
-        if (++seen > MAX_WALK_ENTRIES) return false;
-        const child = `${dir}/${name}`;
-        if (behindLink(child)) continue;
-        let stat;
-        try { stat = lstatSync(join(folder, child)); } catch { return false; }
-        if (stat.isSymbolicLink()) return false;
-        if (opts.allowDisposableCaches && isDisposableCachePath(child, stat.isDirectory())) continue;
-        if (stat.isDirectory() ? !walk(child) : !untouchedSeed(child)) return false;
-      }
-      return true;
-    };
-    return walk(rel);
-  };
+  const links = new Set(linked.map(normal));
   const dirty: string[] = [];
   const extraIgnored: IgnoredEntry[] = [];
+  const landing = opts.allowDisposableCaches;
+  const protectedPaths = [...hashes.keys(), ...links];
+  const blocked = (rel: string) => {
+    // Automatic checks need actionable leaf paths. Only an explicit close uses confirmation stamps.
+    if (landing && extraIgnored.length < 6) extraIgnored.push({ path: rel, stamp: "" });
+    return false;
+  };
+  let seen = 0;
+  const visit = async (rel: string, depth: number): Promise<boolean> => {
+    if (++seen > MAX_WALK_ENTRIES || depth > 64) return blocked(rel);
+    const path = join(folder, rel);
+    let stat;
+    try { stat = await lstat(path); } catch { return blocked(rel); }
+    if (links.has(rel)) return stat.isSymbolicLink() || blocked(rel);
+    if (hashes.has(rel)) return hashFile(path) === hashes.get(rel) || blocked(rel);
+    if (stat.isSymbolicLink()) {
+      // An orphan has no recorded links. Match the ignored entry itself without probing the target.
+      if (!landing || !(isDisposableCachePath(rel, true) || isDisposableCachePath(rel, false))) return blocked(rel);
+      opts.caches?.push({ rel, kind: "link" });
+      return true;
+    }
+    const directory = stat.isDirectory();
+    if (!directory && !stat.isFile()) return blocked(rel);
+    // Don't skip a changed seed or a replaced shared link inside a bulk cache.
+    if (landing && isDisposableCachePath(rel, directory) &&
+        !(directory && protectedPaths.some((entry) => entry.startsWith(rel + "/")))) {
+      opts.caches?.push({ rel, kind: directory ? "directory" : "file" });
+      return true;
+    }
+    if (!directory) {
+      if (landing && await generatedToolFile(folder, rel)) {
+        opts.caches?.push({ rel, kind: "tool" });
+        return true;
+      }
+      return blocked(rel);
+    }
+    let names;
+    try { names = await readdir(path); } catch { return blocked(rel); }
+    let safe = true;
+    for (const name of names) {
+      if (!await visit(rel + "/" + name, depth + 1)) {
+        safe = false;
+        if (!landing || extraIgnored.length >= 6 || seen > MAX_WALK_ENTRIES) break;
+      }
+    }
+    return safe;
+  };
   const entries = status.stdout.split("\0");
   for (let index = 0; index < entries.length; index++) {
     const line = entries[index]!;
     if (line.length < 4) continue;
     const code = line.slice(0, 2);
-    // A rename or copy is followed by its source path as a separate entry.
     if (code[0] === "R" || code[0] === "C") index++;
-    const raw = line.slice(3);
-    const rel = normal(raw);
-    if (behindLink(rel)) continue;
+    const rel = line.slice(3).replace(/\/+$/, "");
+    if (!safeParents(folder, rel)) {
+      dirty.push(rel);
+      continue;
+    }
+    if (links.has(rel) && isLink(join(folder, rel)) && (code === "!!" || code === "??")) continue;
     if (code !== "!!") {
       dirty.push(rel);
       continue;
     }
-    let isDirectory = raw.endsWith("/");
-    if (!isDirectory) {
-      try { isDirectory = statSync(join(folder, rel)).isDirectory(); } catch { isDirectory = false; }
-    }
-    if (opts.allowDisposableCaches && isDisposableCachePath(rel, isDirectory)) continue;
-    if (isDirectory ? directoryIsOnlySeeds(rel) : untouchedSeed(rel)) continue;
-    extraIgnored.push({ path: rel, stamp: stampEntry(folder, rel) });
+    seen = 0;
+    if (!await visit(rel, 0) && !landing) extraIgnored.push({ path: rel, stamp: stampEntry(folder, rel) });
   }
   return { dirty, extraIgnored };
+}
+
+function realTaskDirectory(folder: string): boolean {
+  try {
+    return lstatSync(dirname(folder)).isDirectory() && lstatSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+interface CacheEntry { rel: string; kind: "directory" | "file" | "tool" | "link" }
+
+/** Git uses forward slashes even on Windows. Never traverse a junction to inspect or unlink its child. */
+function safeParents(folder: string, rel: string): boolean {
+  const parts = rel.split("/");
+  if (isAbsolute(rel) || rel.includes("\\") || parts.some((part) => !part || part === "." || part === "..")) return false;
+  try {
+    let path = folder;
+    for (const part of parts) {
+      if (!lstatSync(path).isDirectory()) return false;
+      path = join(path, part);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function retainedFiles(paths: string[]): string {
+  const shown = paths.slice(0, 5).join(", ");
+  const more = paths.length > 5 || shown.length > 320;
+  return "Files retained for review. Move anything you need outside the task folder and remove only confirmed leftovers. " +
+    "Cleanup retries automatically. Paths: " + shown.slice(0, 320) + (more ? ", …" : "");
+}
+
+export function cleanupBlocker(found: CloseCheck): string | null {
+  if (found.dirty.length) return "uncommitted changes (" + found.dirty.slice(0, 5).join(", ") + ")";
+  return found.extraIgnored.length ? retainedFiles(found.extraIgnored.map(({ path }) => path)) : null;
 }
 
 /** Removes the task's folder: unlinks the shared folders task preparation linked (so nothing behind a link
@@ -1430,11 +1464,44 @@ export async function removeSessionWorktree(
   folder: string,
   linked: readonly string[],
   git: GitRunner = runGit,
-  opts?: { removeCacheDirs?: boolean },
+  opts?: { removeCacheDirs?: boolean; seeded?: readonly SeededFile[] },
 ): Promise<{ removed: boolean; locked?: boolean; reason?: string }> {
   if (!existsSync(folder)) return { removed: true };
+  if (opts?.removeCacheDirs) {
+    if (!realTaskDirectory(folder) || !await registered(projectFolder, folder, git) || !await ownWorktree(folder, git)) {
+      return { removed: false, reason: "Could not verify the task worktree." };
+    }
+    // Re-read status at the destructive boundary, including each retry. Git itself will happily
+    // delete an ignored file added since the first check, even without --force.
+    const caches: CacheEntry[] = [];
+    const inspect = async (collect: CacheEntry[]) => cleanupBlocker(await checkSessionClose(
+      folder, opts.seeded ?? [], linked, git, { allowDisposableCaches: true, caches: collect },
+    ));
+    try {
+      const reason = await inspect(caches);
+      if (reason) return { removed: false, reason };
+      for (const { rel, kind } of caches) {
+        const path = join(folder, rel);
+        if (!safeParents(folder, rel) || (kind === "link" && !isLink(path)) ||
+            (kind === "tool" && !await generatedToolFile(folder, rel))) {
+          return { removed: false, reason: retainedFiles([rel]) };
+        }
+        if (kind !== "directory") await unlink(path);
+        else if (!await safeRemovePath(path)) {
+          return { removed: false, locked: true, reason: "Could not remove cache " + rel };
+        }
+      }
+      if (caches.length) {
+        const late = await inspect([]);
+        if (late) return { removed: false, reason: late };
+      }
+    } catch (error) {
+      return { removed: false, locked: true, reason: "Could not prepare the task folder for cleanup. " + String(error) };
+    }
+  }
   const unlinked: Array<{ rel: string; target: string }> = [];
   for (const rel of linked) {
+    if (!safeParents(folder, normal(rel))) continue;
     const path = join(folder, rel);
     try {
       if (lstatSync(path).isSymbolicLink()) {
@@ -1446,17 +1513,22 @@ export async function removeSessionWorktree(
       // Already gone.
     }
   }
-  if (opts?.removeCacheDirs) {
-    await preClearDisposableCaches(folder, git);
-  }
   const removed = await git(["worktree", "remove", folder], projectFolder, 120_000);
   if (removed.code === 0) {
     if (existsSync(folder)) {
-      try { await clearRemnants(folder, opts?.removeCacheDirs); } catch { /* a leftover that will not go stays; it is no longer a task */ }
+      const retained: string[] = [];
+      try {
+        if (!await clearRemnants(folder, opts?.removeCacheDirs, retained) && opts?.removeCacheDirs) {
+          return { removed: false, reason: retainedFiles(retained) };
+        }
+      } catch (error) {
+        if (opts?.removeCacheDirs && existsSync(folder)) return { removed: false, reason: String(error) };
+      }
     }
     return { removed: true };
   }
   for (const { rel, target } of unlinked) {
+    if (!safeParents(folder, normal(rel))) continue;
     try {
       // Back to where it pointed, not where a fresh link would point.
       symlinkSync(target, join(folder, rel), process.platform === "win32" ? "junction" : "dir");
@@ -1476,6 +1548,7 @@ export async function removeSessionWorktree(
  *  and only to the project's own folder of the same name, which is where task preparation points it. */
 export function relinkShared(projectFolder: string, folder: string, linked: readonly string[]): void {
   for (const rel of linked) {
+    if (!safeParents(folder, normal(rel))) continue;
     const path = join(folder, rel);
     const target = join(projectFolder, rel);
     try {
