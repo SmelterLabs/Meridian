@@ -194,7 +194,7 @@ async function main() {
         || null,
       bodyChars: text.length,
       hasRoot: Boolean(document.querySelector("#root")),
-      hasChrome: Boolean(document.querySelector(".mc-stage, .mc-rail, .mc-worker-tile, [data-testid='mc-layout-focus']")),
+      hasChrome: Boolean(document.querySelector(".mc-stage, .mc-rail, [data-testid='mc-layout-focus']")),
       painted: text.length >= 80
     };
   })())`;
