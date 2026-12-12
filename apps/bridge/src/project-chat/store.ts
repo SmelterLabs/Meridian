@@ -155,6 +155,7 @@ export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
     const msg: PersistedMessage = { id: obj.id, role: obj.role, text: obj.text.slice(0, MAX_MESSAGE) };
     if (typeof obj.title === "string") msg.title = obj.title.slice(0, 1024);
     if (typeof obj.status === "string") msg.status = obj.status.slice(0, 64);
+    if (msg.role === "user" && limitedString(obj.reviewId, 128)) msg.reviewId = obj.reviewId;
     if (limitedString(obj.model, 512)) msg.model = obj.model;
     if (msg.role === "user" && Array.isArray(obj.images)) {
       const images: ProjectChatAttachment[] = [];

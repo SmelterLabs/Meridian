@@ -27,6 +27,27 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
 /** Longest reviewer-written reason that is kept. */
 export const MAX_RECOMMENDATION_REASON_LENGTH = 200;
 
+export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
+
+export function verdictLabel(verdict) {
+  switch (verdict) {
+    case "approve": return "Approved";
+    case "changes_requested": return "Changes requested";
+    case "comment": return "Comment";
+    default: return "Completed";
+  }
+}
+
+export function reviewSendBackHeader(run) {
+  return `${REVIEW_SEND_BACK_PREFIX} (${verdictLabel(run.verdict)}, commit ${run.commitSha.slice(0, 7)}):`;
+}
+
+/** A single whole header line. The composer can contain user notes on either side. */
+export function sentReviewHeader(text) {
+  const headers = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith(REVIEW_SEND_BACK_PREFIX));
+  return headers.length === 1 ? headers[0] : undefined;
+}
+
 /** A commit id, or anything that looks like one: 7 to 40 hex characters with a digit and a letter. */
 const SHA_LIKE = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
 /** A file path or file name with an extension. */

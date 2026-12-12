@@ -11,6 +11,7 @@ export interface ProjectChatFileRef {
   mediaType: string;
 }
 export interface ProjectChatSend {
+  reviewId?: string;
   project: string;
   text: string;
   attachments: ProjectChatAttachment[];
@@ -29,6 +30,8 @@ export interface ProjectChatMessage {
   role: "user" | "assistant" | "tool" | "notice";
   text: string;
   title?: string;
+  /** On a findings prompt, identifies the reviewed round. Its status tracks turn completion. */
+  reviewId?: string;
   /** Reviewer notices use reviewer-question, reviewer-pending, reviewer-answer or reviewer-error.
    * They belong to this transcript but are never coding requests or author replies. */
   status?: string;

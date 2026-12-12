@@ -10,7 +10,7 @@ import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import { ModelsCatalog } from "../models-catalog.js";
 import { ProjectChat } from "../project-chat.js";
-import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat.js";
+import type { ProjectChatEvent, ProjectChatMessage } from "../../../../shared/contracts/project-chat.js";
 import { ProfilesStore } from "../profiles.js";
 import { PostMergeDeploy } from "../post-merge-deploy.js";
 import { ReviewSettingsStore } from "../review-settings.js";
@@ -791,8 +791,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     "",
     "\`\`\`meridian-review",
     JSON.stringify({
-      verdict: "approve",
-      summary: "Clean implementation with passing UI checks.",
+      verdict: mode === "changes" ? "changes_requested" : "approve",
+      summary: mode === "changes" ? "Fix empty input." : "Clean implementation with passing UI checks.",
       findings: [],
       uiVerified: Boolean(dirMatch),
       uiChecks: dirMatch ? ["Checked rendered Settings -> Review"] : [],
@@ -3047,6 +3047,61 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
+  it.each(["missing link", "wrong link", "ambiguous", "trimmed", "interrupted", "pending", "unanswered", "out of order"])(
+    "resolves only the preceding round on refresh without rewriting legacy history (%s)", async (variant) => {
+      const dir = makeTempDir();
+      const key = "proj\u0000session";
+      const common = { model: "claude:test", status: "completed", verdict: "changes_requested", findings: [],
+        summary: "Guard empty input.", screenshots: [], messages: [] };
+      const first = { ...common, id: "a", round: 4, commitSha: "aaaa1111", sentBackAt: "2026-01-01T10:01:00Z" };
+      const prior = { ...common, id: "b", round: 5, commitSha: "bbbb2222", sentBackAt: "2026-01-01T10:03:00Z",
+        ...(variant === "missing link" ? {} : { sentBackMessageId: "old" }) };
+      const current = { ...common, id: "c", round: 6, commitSha: "cccc3333", startedAt: "2026-01-01T10:05:00Z",
+        ...(variant === "missing link" ? {} : { coderReply: "Wrong cached reply." }) };
+      mkdirSync(join(dir, REVIEWS_DIR_NAME));
+      const file = join(dir, REVIEWS_DIR_NAME, reviewFileName(key));
+      const original = JSON.stringify([current, prior, first]);
+      writeFileSync(file, original);
+      const header = "Please address the findings from the automated PR review (Changes requested, commit ";
+      const prompt = { id: "right", role: "user" as const, text: "Also check this.\r\n\r\n" + header + "bbbb222):\r\nSummary: Guard empty input." };
+      const reviewMessages: ProjectChatMessage[] = [
+        { id: "old", role: "user", text: header + "aaaa111):" },
+        { id: "old-answer", role: "assistant", text: "Old reply." },
+      ];
+      if (variant !== "trimmed") reviewMessages.push(prompt);
+      if (variant === "pending") Object.assign(prompt, { status: "pending", reviewId: prior.id });
+      if (variant !== "unanswered") reviewMessages.push(
+        { id: "update", role: "assistant", text: "Investigating." },
+        { id: "tool", role: "tool", text: "Command output", status: "completed" },
+        { id: "answer", role: "assistant", text: "Added the guard." },
+        { id: "reviewer", role: "notice", status: "reviewer-answer", text: "Unrelated review answer." },
+      );
+      if (variant === "ambiguous") reviewMessages.push({ ...prompt, id: "duplicate" });
+      if (variant === "interrupted") reviewMessages.push({ id: "stop", role: "notice", status: "interrupted", text: "Stopped" });
+      if (variant === "out of order") reviewMessages.push(...reviewMessages.splice(0, 2));
+      reviewMessages.push({ id: "next", role: "user", text: "Another question" },
+        { id: "unrelated", role: "assistant", text: "I disagree about the input guard." });
+      const runner = new TaskReviewRunner(dir, new ReviewSettingsStore(dir), {
+        getTask: () => ({ root: dir, folder: dir, branch: "task/guard", title: "Guard", model: "codex:test",
+          base: "main", landed: false, running: false, reviewMessages }),
+        getAvailableModels: async () => [],
+        resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+        git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? current.commitSha : "", stderr: "" }),
+      });
+      try {
+        const snap = await runner.snapshot("proj", "session");
+        const answered = variant === "missing link" || variant === "wrong link";
+        expect(snap.latest?.coderReply).toBe(answered ? "Added the guard." : undefined);
+        expect(snap.latest?.coderReplyStatus).toBe(answered ? "answered" :
+          ["interrupted", "pending", "unanswered"].includes(variant) ? "unanswered" : "unavailable");
+        expect(snap.history[0]).toEqual(snap.latest);
+        expect(readFileSync(file, "utf8")).toBe(original);
+      } finally {
+        await runner.dispose();
+      }
+    },
+  );
+
   it("preserves review history across send-back, fix/conflict commits, and Bridge restart in per-task files", async () => {
     const dataDir = makeTempDir("meridian-review-sendback-restart-");
     const taskDir = makeTempDir("meridian-task-sendback-");
@@ -3061,13 +3116,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
     let currentHead = "aaa111122223333";
     let taskRunning = false;
-    let reviewHandoffId: string | undefined;
-    const reviewReplies = new Map<string, string>();
+    const reviewMessages: ProjectChatMessage[] = [];
     const taskInfo = (): TaskReviewInfo => ({
       root: taskDir,
       folder: taskDir,
-      reviewHandoffId,
-      reviewReplies,
+      reviewMessages,
       branch: "task/fix-sendback",
       base: "main",
       title: "Fix send-back persistence",
@@ -3118,8 +3171,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(existsSync(join(dataDir, "task-reviews.json"))).toBe(false);
 
     // 2. Mark sent back
-    reviewHandoffId = "handoff";
-    const sent = await runner1.markSentBack("proj", "sess-1", started.reviewId);
+    const text = "Please address the findings from the automated PR review (Changes requested, commit aaa1111):";
+    const commit = runner1.prepareHandoff("proj", "sess-1", started.reviewId, text, currentHead);
+    reviewMessages.push({ id: "handoff", role: "user", text, reviewId: started.reviewId, status: "completed" });
+    const sent = commit("handoff");
     expect(sent.sentBackAt).toBeTruthy();
     expect(sent.sentBackMessageId).toBe("handoff");
     expect(sent.revision).toBeGreaterThan(afterR1.latest!.revision!);
@@ -3145,11 +3200,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       git,
     });
 
-    reviewHandoffId = undefined;
-    reviewReplies.set("another-turn", "Unrelated reply");
+    reviewMessages.push({ id: "later", role: "user", text: "Any news?" },
+      { id: "another-turn", role: "assistant", text: "Unrelated reply" });
     expect((await runner2.snapshot("proj", "sess-1")).repliedAfterSendBack).toBe(false);
     const answer = "The empty case now returns an error.";
-    reviewReplies.set("handoff", answer);
+    reviewMessages.splice(1, 0, { id: "reply", role: "assistant", text: answer });
     const afterRestart = await runner2.snapshot("proj", "sess-1");
     expect(afterRestart.repliedAfterSendBack).toBe(true);
     expect(afterRestart.latest?.id).toBe(started.reviewId);
