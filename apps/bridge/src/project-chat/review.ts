@@ -12,6 +12,7 @@ import type {
   TaskReviewChangeGroup,
   TaskReviewEffort,
   TaskReviewFinding,
+  TaskReviewLane,
   TaskReviewRiskLevel,
   TaskReviewRun,
   TaskReviewScreenshot,
@@ -97,14 +98,26 @@ const CANCEL_ESCALATION_MS = 3_000;
 const TIMED_OUT_TEARDOWN_WAIT_MS = 5_000;
 const MAX_CHANGE_GROUPS = 8;
 export const DEFAULT_REVIEW_EFFORT: TaskReviewEffort = "standard";
+export const DEFAULT_REVIEW_LANE: TaskReviewLane = "standard";
 /**
  * Diff size threshold (added + deleted source lines) above which Meridian suggests a deep review.
  * Tests, docs, lockfiles and snapshots are not counted (`countsTowardReviewSize`).
  */
 export const DEEP_REVIEW_LINE_THRESHOLD = 800;
+/**
+ * Diff size threshold (added + deleted source lines) within which small UI/style/copy diffs qualify
+ * for the Fast lane.
+ */
+export const FAST_LANE_LINE_THRESHOLD = 150;
+/** Maximum changed files in a small UI diff that still qualifies for the Fast lane. */
+export const FAST_LANE_MAX_FILES = 6;
 
 export function isValidReviewEffort(raw: unknown): raw is TaskReviewEffort {
   return raw === "standard" || raw === "deep";
+}
+
+export function isValidReviewLane(raw: unknown): raw is TaskReviewLane {
+  return raw === "fast" || raw === "standard" || raw === "deep";
 }
 
 export function resolveReviewTimeoutMs(override?: number): number {
@@ -714,6 +727,174 @@ export function assessSuggestedEffort(
   };
 }
 
+export interface RepoLaneRules {
+  readonly fast: readonly string[];
+  readonly standard: readonly string[];
+  readonly deep: readonly string[];
+}
+
+const EMPTY_REPO_LANE_RULES: RepoLaneRules = Object.freeze({ fast: [], standard: [], deep: [] });
+const MAX_REPO_LANE_PATTERNS = 64;
+const MAX_REPO_LANE_PATTERN_LENGTH = 256;
+
+/**
+ * Parses optional path-based lane rules from a `## Review Lanes` (or `## Lanes`) section inside
+ * `.meridian/review-rules.md`. Supports comma-separated glob patterns on bullet lines such as:
+ * `- fast: docs/**, styles/*.css`
+ * `- standard: apps/ui/src/chat/**`
+ * `- deep: apps/bridge/src/sessions/**`
+ */
+export function parseRepoLaneRules(markdown: string | undefined): RepoLaneRules {
+  if (!markdown || !markdown.trim()) return EMPTY_REPO_LANE_RULES;
+  const fast: string[] = [];
+  const standard: string[] = [];
+  const deep: string[] = [];
+  const lists: Record<TaskReviewLane, string[]> = { fast, standard, deep };
+  let inSection = false;
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (/^#{1,6}\s+/.test(line)) {
+      inSection = /^#{2,3}\s+(?:review\s+)?lanes\b/i.test(line);
+      continue;
+    }
+    if (!inSection || !line) continue;
+    const match = /^(?:[-*]\s+)?(fast|standard|deep)\s*:\s*(.+)$/i.exec(line);
+    if (!match) continue;
+    const lane = match[1]!.toLowerCase() as TaskReviewLane;
+    const target = lists[lane];
+    for (const part of match[2]!.split(",")) {
+      if (target.length >= MAX_REPO_LANE_PATTERNS) break;
+      const pattern = part.trim().replace(/^[`"']+|[`"']+$/g, "").replace(/\\/g, "/").trim();
+      if (!pattern || pattern.length > MAX_REPO_LANE_PATTERN_LENGTH) continue;
+      if (!target.includes(pattern)) target.push(pattern);
+    }
+  }
+  return { fast, standard, deep };
+}
+
+function globToRegExp(glob: string): RegExp {
+  let re = "^";
+  let i = 0;
+  while (i < glob.length) {
+    const ch = glob[i]!;
+    if (ch === "*" && glob[i + 1] === "*") {
+      if (glob[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 3;
+      } else {
+        re += ".*";
+        i += 2;
+      }
+    } else if (ch === "*") {
+      re += "[^/]*";
+      i += 1;
+    } else if (ch === "?") {
+      re += "[^/]";
+      i += 1;
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
+  }
+  return new RegExp(re + "$", "i");
+}
+
+function compileLanePatterns(patterns: readonly string[]): RegExp[] {
+  return patterns.map(globToRegExp);
+}
+
+const FAST_LANE_STYLE_OR_COPY_EXTENSIONS = new Set([
+  ".css", ".scss", ".sass", ".less",
+  ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
+  ".txt", ".po", ".pot",
+]);
+const FAST_LANE_COPY_PATH_RE = /(?:^|\/)(?:locales?|i18n|copy)\//i;
+const FAST_LANE_UI_DISQUALIFYING_RE = /(?:^|\/)(?:transport|api|store|state|auth|security|config|server|bridge|runtime|workers?|migrations?)(?:\/|[._-]|$)|(?:^|\/)(?:package\.json|tsconfig(?:\.[^/]+)?\.json|vite\.config\.[^/]+|vitest\.config\.[^/]+)$/i;
+
+function isFastLaneStyleOrCopyFile(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").trim();
+  if (!normalized) return false;
+  if (FAST_LANE_COPY_PATH_RE.test(normalized)) return true;
+  return FAST_LANE_STYLE_OR_COPY_EXTENSIONS.has(extname(normalized).toLowerCase());
+}
+
+function isFastLaneUiFile(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").trim();
+  if (!normalized) return false;
+  return isUiFilePath(normalized) && !FAST_LANE_UI_DISQUALIFYING_RE.test(normalized);
+}
+
+/**
+ * Deterministic diff-based review lane classification (`"fast"` | `"standard"` | `"deep"`).
+ * - `"deep"`: matches a repo deep-lane rule, any built-in high-risk path, or exceeds the deep-review
+ *   source-line threshold.
+ * - `"fast"`: non-empty diff with no deep/standard trigger where every file is docs/tests, styles/copy,
+ *   repo fast-lane matched, or a small UI-only tweak within `FAST_LANE_LINE_THRESHOLD` and
+ *   `FAST_LANE_MAX_FILES`.
+ * - `"standard"`: everything else.
+ */
+export function assessReviewLane(
+  files: readonly string[],
+  changedSourceLines: number,
+  opts: { repoLaneRules?: RepoLaneRules | undefined } = {},
+): { suggestedLane: TaskReviewLane; suggestedLaneReason: string | null } {
+  const normalizedFiles = files
+    .map((raw) => numstatNewPath(raw))
+    .filter((path) => path.length > 0);
+  const rules = opts.repoLaneRules ?? EMPTY_REPO_LANE_RULES;
+  const deepRes = compileLanePatterns(rules.deep);
+  const standardRes = compileLanePatterns(rules.standard);
+  const fastRes = compileLanePatterns(rules.fast);
+
+  const effort = assessSuggestedEffort(normalizedFiles, changedSourceLines);
+  const repoDeepHit = deepRes.length > 0 && normalizedFiles.some((f) => deepRes.some((re) => re.test(f)));
+  if (effort.suggestedEffort === "deep" || repoDeepHit) {
+    const reasons: string[] = [];
+    if (repoDeepHit) reasons.push("Matches repo deep-lane rule");
+    if (effort.suggestedEffortReason) reasons.push(effort.suggestedEffortReason);
+    return {
+      suggestedLane: "deep",
+      suggestedLaneReason: reasons.join(" · ") || "Deep review recommended",
+    };
+  }
+
+  if (normalizedFiles.length === 0) {
+    return { suggestedLane: DEFAULT_REVIEW_LANE, suggestedLaneReason: null };
+  }
+
+  if (standardRes.length > 0 && normalizedFiles.some((f) => standardRes.some((re) => re.test(f)))) {
+    return { suggestedLane: "standard", suggestedLaneReason: "Matches repo standard-lane rule" };
+  }
+
+  const isNonSource = (f: string) => !countsTowardReviewSize(f);
+  if (normalizedFiles.every(isNonSource)) {
+    return { suggestedLane: "fast", suggestedLaneReason: "Docs/tests only" };
+  }
+
+  const isRepoFast = (f: string) => fastRes.length > 0 && fastRes.some((re) => re.test(f));
+  if (changedSourceLines <= FAST_LANE_LINE_THRESHOLD) {
+    if (normalizedFiles.every((f) => isNonSource(f) || isRepoFast(f))) {
+      return { suggestedLane: "fast", suggestedLaneReason: "Matches repo fast-lane rule" };
+    }
+    if (normalizedFiles.every((f) => isNonSource(f) || isFastLaneStyleOrCopyFile(f) || isRepoFast(f))) {
+      return { suggestedLane: "fast", suggestedLaneReason: "Styles/copy only" };
+    }
+    if (
+      normalizedFiles.length <= FAST_LANE_MAX_FILES &&
+      normalizedFiles.every((f) => isNonSource(f) || isFastLaneStyleOrCopyFile(f) || isFastLaneUiFile(f) || isRepoFast(f))
+    ) {
+      return {
+        suggestedLane: "fast",
+        suggestedLaneReason: changedSourceLines > 0
+          ? `Small UI change (${changedSourceLines} changed source lines)`
+          : "Small UI change",
+      };
+    }
+  }
+
+  return { suggestedLane: DEFAULT_REVIEW_LANE, suggestedLaneReason: null };
+}
+
 /** Normalizes a unified git diff so it is insensitive to hunk line-number shifts and blob
  *  abbreviation/hash changes caused by non-overlapping edits on the base branch, while still
  *  preserving exact file paths, added/removed/context lines, whitespace, line endings (CRLF vs LF),
@@ -866,8 +1047,8 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
     }
     findings.push(finding);
   }
-  const hasActionable = findings.some((f) => f.severity === "blocker" || f.severity === "warning");
-  const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasActionable ? "changes_requested" : rawVerdict;
+  const hasBlocker = findings.some((f) => f.severity === "blocker");
+  const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasBlocker ? "changes_requested" : rawVerdict;
   const result: ParsedReviewVerdict = { verdict, summary, findings };
   if (typeof obj.riskLevel === "string" && VALID_RISK_LEVELS.has(obj.riskLevel as TaskReviewRiskLevel)) {
     result.riskLevel = obj.riskLevel as TaskReviewRiskLevel;
@@ -945,6 +1126,8 @@ export interface ReviewPromptOptions {
   readonly verifyUi: boolean;
   readonly uiVerifyMode?: TaskReviewBrowserMode | undefined;
   readonly effort?: TaskReviewEffort | undefined;
+  /** 1-indexed review round number (2+ enables strict scope-locked re-review rules). */
+  readonly round?: number | undefined;
   readonly screenshotDir?: string | undefined;
   readonly instructions: string;
   /** Optional per-repository custom review rules loaded from `.meridian/review-rules.md`. */
@@ -1012,15 +1195,15 @@ const WHAT_TO_REPORT: readonly string[] = [
   "",
   "### What to report",
   "Before judging, trace where each changed function or component is called and what depends on the behaviour that changed.",
-  "- **blocker:** in a case you can name, the change gives wrong results, loses or corrupts data, opens a security hole, crashes, or fails a stated requirement.",
-  "- **warning:** a real defect that needs an unusual case to show, changed behaviour that no test covers, or a risk the author must decide on.",
+  "- **blocker:** in a case you can name, the change gives wrong results, loses or corrupts data, opens a security hole, crashes, or fails a stated requirement. Only open blockers block approval.",
+  "- **warning:** an advisory note about an unusual edge case, uncovered behavior, or a risk worth knowing. Warnings are advisory and do NOT block approval or require a send-back round.",
   `- **nit:** style, naming, wording or other cosmetic points. Report at most ${MAX_REVIEW_NITS}, and none is fine.`,
   "- Every blocker and warning names the file and line, the input or sequence of steps that triggers it, what happens, and what should happen instead. If you cannot name the trigger, read further or run a targeted test until you can; if you still cannot, leave the finding out.",
   "- Prefer no finding to a doubtful one. A review with no findings is a valid result, and a wrong finding costs the author a round.",
   "- Report defects in this change, and in existing code only where this change breaks it or newly depends on it.",
   "- Do not raise or repeat blockers (or `changes_requested` findings) for requirements superseded by newer commits already merged into the base branch (e.g. `main`), or for scope/design choices explicitly deferred to the user. If a requirement conflicts with newer base-branch commits or awaits a user decision, note it briefly in your summary instead of blocking.",
   "- Put the most serious finding first.",
-  "- Verdict: `changes_requested` when any blocker or warning is open, otherwise `approve`. Use `comment` only when you could not complete the review, and say why in the summary.",
+  "- Verdict: `changes_requested` ONLY when at least one `blocker` is open; otherwise `approve` (advisory warnings and nits do not block approval). Use `comment` only when you could not complete the review, and say why in the summary.",
 ];
 
 export function buildReviewPrompt(opts: ReviewPromptOptions): string {
@@ -1068,13 +1251,14 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
   if (opts.previous) {
     const prev = opts.previous;
     const shortSha = prev.commitSha.slice(0, 7);
+    const roundLabel = opts.round && opts.round > 1 ? `Round ${opts.round}` : "this re-review";
     sections.push(
       "",
-      "### Re-review scope",
-      `An earlier review covered this task up to commit \`${shortSha}\` (verdict: ${prev.verdict ?? "comment"}). That code has been reviewed: do not review it again.`,
-      `- For each earlier finding listed below, check whether it is now fixed, superseded by newer commits already merged on \`${opts.baseRef}\`, or explicitly deferred to the user in the coder's latest reply. Carry forward, with its original severity, only the findings that remain genuine unresolved defects in this change; do not repeat blockers for superseded requirements or items waiting on a user decision (note them in your summary instead).`,
-      `- Review the changes made since \`${shortSha}\` for new defects, including in existing code those changes now interact with.`,
-      "- Your verdict covers the whole task: approve only when no blocker or warning is left open, earlier or new.",
+      "### Re-review scope (locked)",
+      `This is a scope-locked verification re-review (${roundLabel}). An earlier review already covered this task up to commit \`${shortSha}\` (verdict: ${prev.verdict ?? "comment"}). That code has been reviewed: do not re-audit it and do not open new-scope findings on unchanged or previously reviewed code.`,
+      `- Verify ONLY two things: (1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${opts.baseRef}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression.`,
+      "- Zero new-scope fishing: do not raise new warnings, style preferences, or unrelated issues outside the earlier blockers and direct regressions of the fix commits. Carry forward only genuine unresolved blockers (or direct regressions); note superseded or user-deferred items briefly in your summary instead of blocking.",
+      "- Your verdict covers the whole task: approve as soon as no open blocker or direct regression remains (advisory warnings and nits do not block approval).",
       "",
       "#### Earlier findings",
     );
@@ -1595,6 +1779,8 @@ export interface TaskReviewInfo {
   readonly pr?: TaskPullRequest | null | undefined;
   readonly landed: boolean;
   readonly running: boolean;
+  /** Explicit per-task review lane override, when set. */
+  readonly reviewLane?: TaskReviewLane | undefined;
   /** What the user asked for in the task, oldest first. Findings sent back from a review are not requests. */
   readonly requests?: readonly string[] | undefined;
   /** The task author's latest assistant reply, for context on decisions, main-branch changes, or deferrals. */
@@ -2414,6 +2600,8 @@ export class TaskReviewRunner {
     commitCount: number;
     suggestedEffort: TaskReviewEffort;
     suggestedEffortReason: string | null;
+    suggestedLane: TaskReviewLane;
+    suggestedLaneReason: string | null;
   }> {
     if (task.landed) {
       return {
@@ -2423,6 +2611,8 @@ export class TaskReviewRunner {
         commitCount: 0,
         suggestedEffort: DEFAULT_REVIEW_EFFORT,
         suggestedEffortReason: null,
+        suggestedLane: DEFAULT_REVIEW_LANE,
+        suggestedLaneReason: null,
       };
     }
     const git = this.deps.git ?? runGit;
@@ -2437,6 +2627,8 @@ export class TaskReviewRunner {
         commitCount: 0,
         suggestedEffort: DEFAULT_REVIEW_EFFORT,
         suggestedEffortReason: null,
+        suggestedLane: DEFAULT_REVIEW_LANE,
+        suggestedLaneReason: null,
       };
     }
     const [countRes, diffRes, numstatRes] = await Promise.all([
@@ -2447,7 +2639,13 @@ export class TaskReviewRunner {
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
     const files = diffRes.code === 0 ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
     const changedSourceLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
-    const { suggestedEffort, suggestedEffortReason } = assessSuggestedEffort(files, changedSourceLines);
+    const repoLaneRules = parseRepoLaneRules(readRepoReviewRules(task.folder));
+    const { suggestedLane, suggestedLaneReason } = assessReviewLane(files, changedSourceLines, { repoLaneRules });
+    const baseEffort = assessSuggestedEffort(files, changedSourceLines);
+    const suggestedEffort: TaskReviewEffort = suggestedLane === "deep" ? "deep" : baseEffort.suggestedEffort;
+    const suggestedEffortReason = suggestedLane === "deep"
+      ? (suggestedLaneReason ?? baseEffort.suggestedEffortReason)
+      : baseEffort.suggestedEffortReason;
     return {
       headSha,
       diffBase,
@@ -2455,6 +2653,8 @@ export class TaskReviewRunner {
       commitCount,
       suggestedEffort,
       suggestedEffortReason,
+      suggestedLane,
+      suggestedLaneReason,
     };
   }
 
@@ -2516,6 +2716,8 @@ export class TaskReviewRunner {
     const nextFallbackModel = latest && latest.status === "failed" && !stale && isFallbackEligibleReviewError(latest.error)
       ? this.computeNextFallbackModel(key, latest.commitSha, authorModel, models.map((m) => m.id), latest.model)
       : null;
+    const laneOverride = task.reviewLane ?? null;
+    const lane: TaskReviewLane = laneOverride ?? gitState.suggestedLane;
     return {
       latest,
       history,
@@ -2530,7 +2732,18 @@ export class TaskReviewRunner {
       nextFallbackModel,
       suggestedEffort: gitState.suggestedEffort,
       ...(gitState.suggestedEffortReason ? { suggestedEffortReason: gitState.suggestedEffortReason } : {}),
+      suggestedLane: gitState.suggestedLane,
+      ...(gitState.suggestedLaneReason ? { suggestedLaneReason: gitState.suggestedLaneReason } : {}),
+      laneOverride,
+      lane,
     };
+  }
+
+  async publishSnapshot(projectKey: string, sessionId: string): Promise<TaskReviewSnapshot> {
+    const snap = await this.snapshot(projectKey, sessionId);
+    const key = taskKey(projectKey, sessionId);
+    this.publish(key, { type: "snapshot", snapshot: snap });
+    return snap;
   }
 
   async stream(projectKey: string, sessionId: string, res: ServerResponse): Promise<void> {
@@ -2570,6 +2783,7 @@ export class TaskReviewRunner {
       verifyUi?: boolean | undefined;
       uiVerifyMode?: TaskReviewBrowserMode | undefined;
       effort?: TaskReviewEffort | undefined;
+      lane?: TaskReviewLane | undefined;
     } = {},
   ): Promise<{ ok: true; reviewId: string; model: string }> {
     if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
@@ -2642,7 +2856,10 @@ export class TaskReviewRunner {
       );
       const shouldVerifyUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
       const uiVerifyMode: TaskReviewBrowserMode = opts.uiVerifyMode ?? settings.uiVerifyMode ?? DEFAULT_UI_VERIFY_MODE;
-      const effort: TaskReviewEffort = opts.effort === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT;
+      const effectiveLane: TaskReviewLane = opts.lane ?? latestTask.reviewLane ?? gitState.suggestedLane;
+      const effort: TaskReviewEffort = opts.effort !== undefined
+        ? (opts.effort === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT)
+        : (opts.lane === "deep" || latestTask.reviewLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
       // A re-review builds on the newest finished review of an earlier commit, when the same model ran it.
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
       const previousReview = existingHistory.find((entry) => entry.status === "completed");
@@ -2664,6 +2881,7 @@ export class TaskReviewRunner {
         findings: [],
         ...(shouldVerifyUi ? { uiVerifyMode } : {}),
         effort,
+        lane: effectiveLane,
         screenshots: [],
         messages: [],
         startedAt: new Date().toISOString(),
@@ -3120,6 +3338,7 @@ export class TaskReviewRunner {
         verifyUi: ctx.shouldVerifyUi,
         uiVerifyMode: ctx.uiVerifyMode,
         effort: ctx.effort,
+        round: run.round,
         screenshotDir,
         instructions: ctx.instructions,
         repoReviewRules,

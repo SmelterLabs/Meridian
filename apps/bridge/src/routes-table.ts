@@ -52,6 +52,7 @@ export const REVIEW_PATHS = [
   "/project-chat/review/reply",
   "/project-chat/review/post-pr",
   "/project-chat/review/send-back",
+  "/project-chat/review/lane",
 ] as const;
 
 export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
@@ -93,6 +94,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/project-chat/review/reply", methods: ["POST"] },
   { path: "/project-chat/review/post-pr", methods: ["POST"] },
   { path: "/project-chat/review/send-back", methods: ["POST"] },
+  { path: "/project-chat/review/lane", methods: ["POST"] },
 ] as const;
 
 /**

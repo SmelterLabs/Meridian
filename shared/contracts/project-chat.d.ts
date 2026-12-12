@@ -1,4 +1,4 @@
-import type { TaskReviewSummary } from "./review.js";
+import type { TaskReviewLane, TaskReviewSummary } from "./review.js";
 
 /** Same-origin, bearer-authenticated /project-chat API. Project is the registry key, never a client path. */
 export interface ProjectChatAttachment {
@@ -104,6 +104,8 @@ export interface ProjectChatSessionSummary {
   lastCommitModel?: string | null;
   /** Compact summary of the task's latest automated PR review, when one exists. */
   latestReview?: TaskReviewSummary | null;
+  /** Explicit per-task review lane override, when set. */
+  reviewLaneOverride?: TaskReviewLane | null;
   /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
   cleanupError?: string;
   createdAt: string | null;

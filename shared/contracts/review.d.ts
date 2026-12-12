@@ -7,6 +7,8 @@ export type TaskReviewBrowserMode = "headless" | "visible";
 
 export type TaskReviewEffort = "standard" | "deep";
 
+export type TaskReviewLane = "fast" | "standard" | "deep";
+
 /** Persisted reviewer preferences (appData `review-settings.json`, served at `/review/settings`). */
 export interface ReviewSettings {
   /** Ordered list of `<provider>:<modelId>` reviewer candidates, highest priority first. */
@@ -86,6 +88,8 @@ export interface TaskReviewRun {
   uiVerifyMode?: TaskReviewBrowserMode;
   /** Review effort level used for this run (`"standard"` or `"deep"`). */
   effort?: TaskReviewEffort;
+  /** Review lane active when this run started (`"fast"`, `"standard"`, or `"deep"`). */
+  lane?: TaskReviewLane;
   screenshots: TaskReviewScreenshot[];
   messages: ProjectChatMessage[];
   startedAt: string;
@@ -159,6 +163,14 @@ export interface TaskReviewSnapshot {
   suggestedEffort?: TaskReviewEffort;
   /** Short plain-English explanation when `suggestedEffort` is `"deep"`. */
   suggestedEffortReason?: string | null;
+  /** Deterministic diff-based review lane (`"fast"`, `"standard"`, or `"deep"`). */
+  suggestedLane?: TaskReviewLane;
+  /** Short plain-English explanation for `suggestedLane`, when noteworthy. */
+  suggestedLaneReason?: string | null;
+  /** Explicit per-task lane override set by the user, or `null` when automatic. */
+  laneOverride?: TaskReviewLane | null;
+  /** Effective review lane (`laneOverride ?? suggestedLane`). */
+  lane?: TaskReviewLane;
 }
 
 /** `GET /project-chat/review/stream?project=KEY&session=ID`: UTF-8 NDJSON events. */
@@ -175,6 +187,7 @@ export interface TaskReviewStartRequest {
   verifyUi?: boolean;
   uiVerifyMode?: TaskReviewBrowserMode;
   effort?: TaskReviewEffort;
+  lane?: TaskReviewLane;
 }
 
 export interface TaskReviewStartResponse {
@@ -222,4 +235,18 @@ export interface TaskReviewSendBackRequest {
 export interface TaskReviewSendBackResponse {
   ok: true;
   run: TaskReviewRun;
+}
+
+export interface TaskReviewLaneRequest {
+  project: string;
+  session: string;
+  lane: TaskReviewLane | null;
+}
+
+export interface TaskReviewLaneResponse {
+  ok: true;
+  laneOverride: TaskReviewLane | null;
+  lane: TaskReviewLane;
+  suggestedLane: TaskReviewLane;
+  suggestedLaneReason: string | null;
 }

@@ -3,7 +3,7 @@ import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { MAIN_SESSION, ProjectChatError, type ProjectChat } from "../project-chat.js";
 import { fields, limitedString } from "../project-chat/acp.js";
-import { isValidReviewEffort, TaskReviewRunner } from "../project-chat/review.js";
+import { isValidReviewEffort, isValidReviewLane, TaskReviewRunner } from "../project-chat/review.js";
 import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
@@ -142,11 +142,15 @@ export function createReviewFeature(
         if (body.effort !== undefined && !isValidReviewEffort(body.effort)) {
           throw new ProjectChatError(400, 'effort must be "standard" or "deep".');
         }
+        if (body.lane !== undefined && !isValidReviewLane(body.lane)) {
+          throw new ProjectChatError(400, 'lane must be "fast", "standard", or "deep".');
+        }
         const started = await runner.start(key, session, {
           model: body.model as string | undefined,
           verifyUi: body.verifyUi as boolean | undefined,
           uiVerifyMode: body.uiVerifyMode,
           effort: body.effort,
+          lane: body.lane,
         });
         sendJson(res, 200, started);
         return true;
@@ -188,6 +192,23 @@ export function createReviewFeature(
         }
         const run = await runner.markSentBack(key, session, body.reviewId as string | undefined);
         sendJson(res, 200, { ok: true, run });
+        return true;
+      }
+
+      if (path === "/project-chat/review/lane") {
+        const rawLane = body.lane;
+        if (rawLane !== null && !isValidReviewLane(rawLane)) {
+          throw new ProjectChatError(400, 'lane must be "fast", "standard", "deep", or null.');
+        }
+        chat.setTaskReviewLane(key, session, rawLane);
+        const snap = await runner.publishSnapshot(key, session);
+        sendJson(res, 200, {
+          ok: true,
+          laneOverride: snap.laneOverride ?? null,
+          lane: snap.lane ?? "standard",
+          suggestedLane: snap.suggestedLane ?? "standard",
+          suggestedLaneReason: snap.suggestedLaneReason ?? null,
+        });
         return true;
       }
 

@@ -102,7 +102,7 @@ export function reviewerRecommendationAllowed(action, review) {
     return blockers === 0 && review.verdict === "approve";
   }
   if (action === "send_findings") {
-    return blockers + warnings > 0 || review.verdict === "changes_requested";
+    return blockers > 0 || review.verdict === "changes_requested" || (review.verdict !== "approve" && warnings > 0);
   }
   return false;
 }
@@ -165,7 +165,7 @@ export function recommendNextAction(state) {
   const completed = review?.status === "completed";
   const fresh = Boolean(completed && !review?.stale);
   const sentBack = Boolean(review?.sentBack);
-  const hasFindingsToSend = blockers + warnings > 0 || review?.verdict === "changes_requested";
+  const hasFindingsToSend = blockers > 0 || review?.verdict === "changes_requested" || (review?.verdict !== "approve" && warnings > 0);
 
   // A finished, current review with findings nobody has sent yet: send them before anything else,
   // because resolving a conflict changes the code and the findings could no longer be sent.
@@ -285,11 +285,13 @@ export function recommendNextAction(state) {
     return reviewRec("re_review", "The last review could not be completed, so these changes still need a full check.");
   }
 
-  // Finished, current, approved, nothing to send: ready to merge. Check current distance from base
-  // before reusing saved reviewer wording so an older "up to date" claim cannot contradict main.
-  const outcome = (review.nitCount ?? 0) > 0
-    ? "The review approved with only minor notes"
-    : "The review approved";
+  // Finished, current, approved, nothing blocking to send: ready to merge. Check current distance
+  // from base before reusing saved reviewer wording so an older "up to date" claim cannot contradict main.
+  const outcome = warnings > 0
+    ? "The review approved with advisory warnings"
+    : (review.nitCount ?? 0) > 0
+      ? "The review approved with only minor notes"
+      : "The review approved";
   if (typeof behind === "number" && behind > 0) {
     return rec("ship_merge", `${outcome}. Merging brings in newer work from ${base} first.`);
   }

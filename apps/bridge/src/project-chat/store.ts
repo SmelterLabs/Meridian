@@ -7,6 +7,7 @@ import type {
   ProjectChatMessage,
   ProjectChatSessionKind,
 } from "../../../../shared/contracts/project-chat.js";
+import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
@@ -81,6 +82,8 @@ export interface PersistedSessionMeta {
   lastCommitModel?: string;
   /** Commit SHA of the task's branch after the latest committed changes (for sidebar review-stale detection). */
   lastCommitSha?: string;
+  /** Explicit per-task review lane override (`"fast"`, `"standard"`, or `"deep"`). */
+  reviewLane?: TaskReviewLane;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
   cleanupError?: string;
 }
@@ -404,6 +407,9 @@ export class ProjectChatStore {
                 if (limitedString(value, 4096)) row[field] = value;
               }
               if (obj.kind === "task" || obj.kind === "project-chat") row.kind = obj.kind;
+              if (obj.reviewLane === "fast" || obj.reviewLane === "standard" || obj.reviewLane === "deep") {
+                row.reviewLane = obj.reviewLane;
+              }
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;
               const pr = fields(obj.pr);
               if (pr && typeof pr.number === "number" && limitedString(pr.url, 2048) &&
