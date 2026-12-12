@@ -9,7 +9,7 @@ import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatSessionKind, ProjectChatSessionSummary, ProjectChatStatus,
 } from "../../../shared/contracts/project-chat.js";
-import type { TaskReviewSummary } from "../../../shared/contracts/review.js";
+import type { TaskReviewLane, TaskReviewSummary } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
@@ -620,6 +620,7 @@ export class ProjectChat {
     pr: TaskPullRequest | null;
     landed: boolean;
     running: boolean;
+    reviewLane?: TaskReviewLane | undefined;
     requests: string[];
     latestAssistantReply?: string | undefined;
     reviewMessages: readonly ProjectChatMessage[];
@@ -652,6 +653,7 @@ export class ProjectChat {
       pr: row.pr ?? null,
       landed: Boolean(row.landed),
       running: Boolean(live?.turn),
+      ...(row.reviewLane ? { reviewLane: row.reviewLane } : {}),
     };
   }
 
@@ -2466,6 +2468,7 @@ export class ProjectChat {
         // `row.lastCommitSha` tracks end-of-turn commits and auto-sync merges; uncached HEAD moves
         // are verified asynchronously by `latestSummary` and persisted on `verifiedHeadSha`.
         latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
+        ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
       } : {}),
       createdAt: row?.createdAt ?? null,
@@ -3533,6 +3536,29 @@ export class ProjectChat {
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
       throw error;
     }
+  }
+
+  setTaskReviewLane(projectKey: string, session: string, lane: TaskReviewLane | null): TaskReviewLane | null {
+    const key = storeKey(projectKey, session);
+    if (this.draftRow(projectKey, session)) {
+      throw new ProjectChatError(409, "Start this draft task before changing its review lane.");
+    }
+    const row = this.taskRow(projectKey, session);
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    const next = lane ?? undefined;
+    if (row.reviewLane === next) return lane;
+    const before = { reviewLane: row.reviewLane, updatedAt: row.updatedAt };
+    if (next) row.reviewLane = next;
+    else delete row.reviewLane;
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      if (before.reviewLane === undefined) delete row.reviewLane; else row.reviewLane = before.reviewLane;
+      if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
+      throw error;
+    }
+    return lane;
   }
 
   /** Closes a task: its folder and its branch are deleted. The order is the safety:

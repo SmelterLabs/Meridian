@@ -19,6 +19,7 @@ import { UsageRosterService } from "../usage/roster.js";
 import type { GitRunner } from "../sessions/worktree.js";
 import type { ChatSpawnFn, ChatSpawnRequest } from "./cli-drivers.js";
 import {
+  assessReviewLane,
   assessSuggestedEffort,
   countsTowardReviewSize,
   buildReviewPrompt,
@@ -26,6 +27,8 @@ import {
   detectTestTampering,
   detectUiHarnessCommand,
   extractReviewVerdictBlock,
+  FAST_LANE_LINE_THRESHOLD,
+  FAST_LANE_MAX_FILES,
   formatReviewPrComment,
   gatherReviewDiffContext,
   hasUiFilesTouched,
@@ -33,12 +36,14 @@ import {
   isMutatingPermissionRequest,
   isUiFilePath,
   isValidReviewEffort,
+  isValidReviewLane,
   MAX_LATEST_ASSISTANT_REPLY_CHARS,
   MAX_REPO_REVIEW_RULES_BYTES,
   MAX_REVIEW_NITS,
   MAX_TAMPER_DIFF_CHARS,
   normalizeDiffForFingerprint,
   parseNumstatChangedLines,
+  parseRepoLaneRules,
   parseReviewVerdictBlock,
   readFullDiffForTamperCheck,
   readRepoReviewRules,
@@ -302,6 +307,7 @@ describe("buildReviewPrompt", () => {
       title: "Fix bridge route",
       verifyUi: false,
       instructions: "",
+      round: 2,
       previous: {
         commitSha: "abcdef1234567890",
         verdict: "changes_requested",
@@ -310,11 +316,13 @@ describe("buildReviewPrompt", () => {
         diff: "diff --git a/src/a.ts b/src/a.ts\n+keeps the token",
       },
     });
-    expect(prompt).toContain("### Re-review scope");
+    expect(prompt).toContain("### Re-review scope (locked)");
+    expect(prompt).toContain("scope-locked verification re-review (Round 2)");
     expect(prompt).toContain("up to commit `abcdef1` (verdict: changes_requested)");
     expect(prompt).toContain("1. [blocker] (src/a.ts:7) Drops the token: The header is lost on retry.");
     expect(prompt).toContain("+keeps the token");
-    expect(prompt).toContain("approve only when no blocker or warning is left open");
+    expect(prompt).toContain("Zero new-scope fishing");
+    expect(prompt).toContain("approve as soon as no open blocker or direct regression remains");
     expect(prompt).not.toContain("### Changed files");
   });
 
@@ -694,7 +702,7 @@ describe("parseReviewVerdictBlock", () => {
       "Nit 3",
     ]);
 
-    // 2. Downgrades approve -> changes_requested when only a warning is present
+    // 2. Preserves approve when only advisory warnings are present (blockers-only gating)
     const approveWithWarning = [
       "```meridian-review",
       JSON.stringify({
@@ -704,7 +712,10 @@ describe("parseReviewVerdictBlock", () => {
       }),
       "```",
     ].join("\n");
-    expect(extractReviewVerdictBlock(approveWithWarning)?.verdict).toBe("changes_requested");
+    const parsedWarningOnly = extractReviewVerdictBlock(approveWithWarning);
+    expect(parsedWarningOnly?.verdict).toBe("approve");
+    expect(parsedWarningOnly?.findings).toHaveLength(1);
+    expect(parsedWarningOnly?.findings[0]?.severity).toBe("warning");
 
     // 3. Preserves approve when only nits are present (still capping nits at 3)
     const approveWithOnlyNits = [
@@ -4208,5 +4219,242 @@ describe("Standard / Deep review effort", () => {
     expect(afterDefault.latest?.effort).toBe("standard");
 
     await runner.dispose();
+  });
+
+  it("parses optional lane rules from .meridian/review-rules.md and classifies fast, standard, and deep lanes", () => {
+    expect(isValidReviewLane("fast")).toBe(true);
+    expect(isValidReviewLane("standard")).toBe(true);
+    expect(isValidReviewLane("deep")).toBe(true);
+    expect(isValidReviewLane("quick")).toBe(false);
+
+    // Docs and tests only -> fast
+    expect(assessReviewLane(["docs/guide.md", "src/foo.test.ts"], 0)).toEqual({
+      suggestedLane: "fast",
+      suggestedLaneReason: "Docs/tests only",
+    });
+
+    // Styles/copy only within threshold -> fast
+    expect(assessReviewLane(["apps/ui/src/chat/panel.css", "locales/en.txt"], 40)).toEqual({
+      suggestedLane: "fast",
+      suggestedLaneReason: "Styles/copy only",
+    });
+
+    // Small UI-only tweak within line & file caps -> fast
+    expect(assessReviewLane(["apps/ui/src/chat/Button.tsx", "apps/ui/src/chat/Button.css"], FAST_LANE_LINE_THRESHOLD)).toEqual({
+      suggestedLane: "fast",
+      suggestedLaneReason: `Small UI change (${FAST_LANE_LINE_THRESHOLD} changed source lines)`,
+    });
+
+    // Exceeding line cap or file cap promotes UI change to standard
+    expect(assessReviewLane(["apps/ui/src/chat/Button.tsx"], FAST_LANE_LINE_THRESHOLD + 1).suggestedLane).toBe("standard");
+    const tooManyUiFiles = Array.from({ length: FAST_LANE_MAX_FILES + 1 }, (_, i) => `apps/ui/src/chat/C${i}.tsx`);
+    expect(assessReviewLane(tooManyUiFiles, 30).suggestedLane).toBe("standard");
+
+    // UI transport / state / config plumbing stays standard even when tiny
+    expect(assessReviewLane(["apps/ui/src/transport/http.ts"], 8).suggestedLane).toBe("standard");
+    expect(assessReviewLane(["apps/bridge/src/project-chat/review.ts"], 10).suggestedLane).toBe("standard");
+
+    // High-risk paths and large diffs -> deep
+    expect(assessReviewLane(["apps/bridge/src/auth/login.ts"], 5).suggestedLane).toBe("deep");
+    expect(assessReviewLane(["src/core.ts"], DEEP_REVIEW_LINE_THRESHOLD + 1).suggestedLane).toBe("deep");
+
+    // Repo rules in .meridian/review-rules.md override built-in lane classification (deep > standard > fast)
+    const rules = parseRepoLaneRules([
+      "# Custom review guidance",
+      "Always check error handling.",
+      "",
+      "## Review Lanes",
+      "- fast: `scripts/copy/**`, branding/*.json",
+      "- standard: apps/ui/src/chat/**",
+      "- deep: apps/bridge/src/sessions/**",
+      "",
+      "## Other section",
+      "- fast: should-be-ignored/**",
+    ].join("\n"));
+    expect(rules).toEqual({
+      fast: ["scripts/copy/**", "branding/*.json"],
+      standard: ["apps/ui/src/chat/**"],
+      deep: ["apps/bridge/src/sessions/**"],
+    });
+
+    expect(assessReviewLane(["scripts/copy/welcome.ts"], 25, { repoLaneRules: rules })).toEqual({
+      suggestedLane: "fast",
+      suggestedLaneReason: "Matches repo fast-lane rule",
+    });
+    expect(assessReviewLane(["apps/ui/src/chat/Button.tsx"], 12, { repoLaneRules: rules })).toEqual({
+      suggestedLane: "standard",
+      suggestedLaneReason: "Matches repo standard-lane rule",
+    });
+    expect(assessReviewLane(["apps/bridge/src/sessions/worktree.ts"], 4, { repoLaneRules: rules })).toEqual({
+      suggestedLane: "deep",
+      suggestedLaneReason: "Matches repo deep-lane rule",
+    });
+    // Built-in high-risk path still forces deep even if matched by repo fast rule
+    expect(assessReviewLane(["scripts/copy/auth.ts"], 4, { repoLaneRules: rules }).suggestedLane).toBe("deep");
+  });
+
+  it("exposes suggestedLane, honors per-task lane override, and persists override via /project-chat/review/lane", async () => {
+    const dataDir = makeTempDir("meridian-lane-route-");
+    const projectDir = makeTempDir("meridian-lane-proj-");
+    const taskDir = makeTempDir("meridian-lane-task-");
+    mkdirSync(join(taskDir, ".meridian"), { recursive: true });
+    writeFileSync(join(taskDir, ".meridian", "review-rules.md"), "## Review Lanes\n- deep: src/critical/**\n", "utf8");
+
+    const regPath = join(dataDir, "projects.json");
+    writeFileSync(regPath, JSON.stringify({ projects: [{ key: "proj", name: "Proj", folder: projectDir }] }), "utf8");
+
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    let currentLane: "fast" | "standard" | "deep" | undefined;
+    let diffFiles = "apps/ui/src/Button.tsx\n";
+    let numstat = "12\t4\tapps/ui/src/Button.tsx\n";
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { code: 0, stdout: "head111\n", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") return { code: 0, stdout: "base000\n", stderr: "" };
+      if (args[0] === "rev-list" && args[1] === "--count") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff" && args[1] === "--name-only") return { code: 0, stdout: diffFiles, stderr: "" };
+      if (args[0] === "diff" && args[1] === "--numstat") return { code: 0, stdout: numstat, stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "t-lane" ? {
+        root: projectDir,
+        folder: taskDir,
+        branch: "task/lane",
+        base: "base000",
+        title: "UI tweak",
+        model: "claude:claude-opus-4-6",
+        landed: false,
+        running: false,
+        ...(currentLane ? { reviewLane: currentLane } : {}),
+      } : null),
+      getAvailableModels: async () => [{ id: "codex:gpt-6.2-sol", label: "Codex" }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      git,
+    });
+
+    // Small UI tweak classifies as fast automatically
+    const snap1 = await runner.snapshot("proj", "t-lane");
+    expect(snap1.suggestedLane).toBe("fast");
+    expect(snap1.laneOverride).toBeNull();
+    expect(snap1.lane).toBe("fast");
+
+    // Per-task override supersedes suggestedLane
+    currentLane = "deep";
+    const snap2 = await runner.snapshot("proj", "t-lane");
+    expect(snap2.suggestedLane).toBe("fast");
+    expect(snap2.laneOverride).toBe("deep");
+    expect(snap2.lane).toBe("deep");
+
+    // Repo deep-lane rule upgrades both suggestedLane and suggestedEffort to deep
+    currentLane = undefined;
+    diffFiles = "src/critical/engine.ts\n";
+    numstat = "8\t2\tsrc/critical/engine.ts\n";
+    const snap3 = await runner.snapshot("proj", "t-lane");
+    expect(snap3.suggestedLane).toBe("deep");
+    expect(snap3.suggestedLaneReason).toContain("Matches repo deep-lane rule");
+    expect(snap3.suggestedEffort).toBe("deep");
+
+    await runner.dispose();
+  });
+
+  it("persists per-task review lane overrides through POST /project-chat/review/lane", async () => {
+    const appDataDir = makeTempDir("meridian-bridge-lane-http-");
+    const projectDir = makeTempDir("meridian-bridge-lane-proj-");
+    const taskDir = makeTempDir("meridian-bridge-lane-task-");
+    const regPath = join(appDataDir, "projects.json");
+    writeFileSync(regPath, JSON.stringify([{ key: "proj", name: "Proj", folder: projectDir }]), "utf8");
+    // Seed a real task session in project-chat.json so the route resolves it cleanly.
+    const key = "proj\u0000t-lane-http";
+    writeFileSync(
+      join(appDataDir, "project-chat.json"),
+      JSON.stringify({
+        [key]: {
+          provider: "claude",
+          model: "claude:claude-opus-4-6",
+          sessionId: "cli-1",
+          messageCount: 0,
+          lastAssistantMessageId: null,
+          project: "proj",
+          session: "t-lane-http",
+          kind: "task",
+          title: "Lane route test",
+          root: projectDir,
+          folder: taskDir,
+          branch: "task/lane-route",
+          base: "main",
+        },
+      }),
+      "utf8",
+    );
+
+    const token = "test-lane-token";
+    const accountBindings = createAccountBindingRegistry([], { allowlistedRoots: [appDataDir] });
+    const bridge = createBridgeServer({
+      config: {
+        host: "127.0.0.1",
+        port: 0,
+        appDataDir,
+        tokenFile: join(appDataDir, "daemon-token"),
+        maxBodyBytes: 1024 * 1024,
+        taskHome: join(appDataDir, "tasks"),
+      },
+      token,
+      registryPath: regPath,
+      accountManager: new DurableAccountManager(new AccountStore(appDataDir)),
+      accountBindings,
+      profilesStore: new ProfilesStore(appDataDir, { log: () => {} }),
+      usageRoster: new UsageRosterService({
+        bindings: accountBindings,
+        fetch: async () => new Response("{}", { status: 500 }),
+      }),
+      modelsCatalog: new ModelsCatalog(appDataDir, {
+        listOpencodeModels: async () => [],
+        fetchJson: async () => ({ data: [] }),
+        readNousKey: async () => undefined,
+      }),
+      log: () => {},
+    });
+    await new Promise<void>((resolve) => bridge.server.listen(0, "127.0.0.1", resolve));
+    const port = (bridge.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { Authorization: `Bearer ${token}`, "content-type": "application/json" };
+
+    try {
+      const badRes = await fetch(`${base}/project-chat/review/lane`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "proj", session: "t-lane-http", lane: "turbo" }),
+      });
+      expect(badRes.status).toBe(400);
+
+      const setRes = await fetch(`${base}/project-chat/review/lane`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "proj", session: "t-lane-http", lane: "fast" }),
+      });
+      expect(setRes.status).toBe(200);
+      const setBody = (await setRes.json()) as { ok: boolean; laneOverride: string | null; lane: string };
+      expect(setBody.ok).toBe(true);
+      expect(setBody.laneOverride).toBe("fast");
+      expect(setBody.lane).toBe("fast");
+
+      const persisted = JSON.parse(readFileSync(join(appDataDir, "project-chat.json"), "utf8")) as Record<string, { reviewLane?: string }>;
+      expect(persisted[key]?.reviewLane).toBe("fast");
+
+      const clearRes = await fetch(`${base}/project-chat/review/lane`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ project: "proj", session: "t-lane-http", lane: null }),
+      });
+      expect(clearRes.status).toBe(200);
+      const clearBody = (await clearRes.json()) as { ok: boolean; laneOverride: string | null };
+      expect(clearBody.laneOverride).toBeNull();
+
+      const persistedAfterClear = JSON.parse(readFileSync(join(appDataDir, "project-chat.json"), "utf8")) as Record<string, { reviewLane?: string }>;
+      expect(persistedAfterClear[key]?.reviewLane).toBeUndefined();
+    } finally {
+      await bridge.close();
+    }
   });
 });

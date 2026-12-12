@@ -342,8 +342,17 @@ warnings, deep-mode directive when `effort: "deep"`, the global instructions and
 `.meridian/review-rules.md` (≤16 KiB), and the live UI check only when enabled and UI files changed
 (`review:ui` package script if present, else at most three improvised Playwright attempts).
 
-`assessSuggestedEffort`: `deep` when any changed path matches auth, billing, security, migrations or
-CI/hooks/gates, or when changed source lines (tests, docs, lockfiles and snapshots excluded) exceed 800.
+`assessReviewLane` classifies a task's diff into `fast`, `standard`, or `deep` (with optional path globs
+under `## Review Lanes` in `.meridian/review-rules.md` and per-task override via
+`POST /project-chat/review/lane`): `deep` when any changed path matches a repo deep rule or built-in
+high-risk path (auth, billing, security, migrations, CI/hooks/gates) or changed source lines exceed 800;
+`fast` for non-empty diffs of docs/tests, styles/copy, repo fast rules, or small UI tweaks (≤150 source
+lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise. `assessSuggestedEffort`
+still drives the deep-review prompt directive.
+
+On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-review scope (locked)`)
+instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
+with zero new-scope fishing.
 
 ### 9.3 Running
 
@@ -357,9 +366,9 @@ CI/hooks/gates, or when changed source lines (tests, docs, lockfiles and snapsho
   most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
 * Verdict: the last ```` ```meridian-review ```` JSON block in the last non-empty assistant message;
-  missing or malformed → `verdict: "comment"` with the text as summary; `approve` with any blocker or
-  warning becomes `changes_requested`; the reviewer's recommendation is kept only when
-  `reviewerRecommendationAllowed`.
+  missing or malformed → `verdict: "comment"` with the text as summary; `approve` with any open
+  `blocker` becomes `changes_requested` (advisory `warning` and `nit` findings do not block approval);
+  the reviewer's recommendation is kept only when `reviewerRecommendationAllowed`.
 * After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
   a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
   only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets

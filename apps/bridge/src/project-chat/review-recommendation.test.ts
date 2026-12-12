@@ -231,7 +231,18 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
       review: review({ verdict: "approve", warningCount: 2, recommendation: acceptable }),
     })).toEqual({
       action: "ship_merge",
-      reason: "The reviewer judged the remaining warnings safe to merge with. Merging brings in newer work from main first.",
+      reason: "The review approved with advisory warnings. Merging brings in newer work from main first.",
+      source: "rule",
+    });
+
+    // Approved with advisory warnings and no reviewer recommendation still recommends Ship & Merge (blocker-only gating).
+    expect(recommendNextAction({
+      commits: 1,
+      behindCount: 0,
+      review: review({ verdict: "approve", warningCount: 2 }),
+    })).toEqual({
+      action: "ship_merge",
+      reason: "The review approved with advisory warnings and the branch is up to date with main.",
       source: "rule",
     });
   });
