@@ -134,6 +134,55 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
     }
   }, 60_000);
 
+  it.each(["immediate", "retry"])("deletes the remote branch once even when %s landing leaves files behind", async (mode) => {
+    let deletes = 0;
+    const runner: GitRunner = async (args, cwd, timeout) => {
+      if (args[0] === "push" && args.includes("--delete")) deletes++;
+      const result = await runGit(args, cwd, timeout);
+      if (args[0] === "worktree" && args[1] === "remove" && result.code === 0) {
+        // Simulate a late file after git released the worktree, before the remnant check.
+        mkdirSync(args[2]!, { recursive: true });
+        writeFileSync(join(args[2]!, "late.txt"), "keep me");
+      }
+      return result;
+    };
+    const project = { key: "demo", folder: projectRoot };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: runner, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    try {
+      const task = await chat.createSession(project, { title: "Late file" });
+      git(["push", "-q", "origin", task.branch!]);
+      const remoteBranch = () => git(["branch", "--list", task.branch!], remoteBare).trim();
+      expect(remoteBranch()).toBe(task.branch);
+      const dirty = join(task.folder!, "unsaved.txt");
+      if (mode === "retry") writeFileSync(dirty, "work");
+      let result = await chat.landExternallyMergedTask("demo", task.id, {
+        number: 31, url: "https://example.test/pull/31", state: "merged",
+      });
+      if (mode === "retry") {
+        expect(result.landed).toBe(false);
+        expect(deletes).toBe(0);
+        expect(remoteBranch()).toBe(task.branch);
+        rmSync(dirty);
+        result = await chat.retryMergedTaskCleanup("demo", task.id);
+      }
+      expect(result.landed).toBe(true);
+      expect(result.cleanupError).toContain("late.txt");
+      expect(readFileSync(join(task.folder!, "late.txt"), "utf8")).toBe("keep me");
+      expect(git(["branch", "--list", task.branch!]).trim()).toBe("");
+      expect(remoteBranch()).toBe("");
+      expect(deletes).toBe(1);
+      await chat.retryMergedTaskCleanup("demo", task.id);
+      expect(deletes).toBe(1);
+      const row = (await chat.listSessions("demo")).find((item) => item.id === task.id);
+      expect(row?.cleanupError).toContain("late.txt");
+      expect(row?.messageCount).toBeGreaterThan(0);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
   it("keeps a real git cleanup failure visible until a successful retry", async () => {
     let fail = "worktree";
     const runner: GitRunner = async (args, cwd, timeout) => {

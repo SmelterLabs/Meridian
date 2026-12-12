@@ -1360,19 +1360,24 @@ export async function checkSessionClose(
     let stat;
     try { stat = await lstat(path); } catch { return blocked(rel); }
     if (links.has(rel)) return stat.isSymbolicLink() || blocked(rel);
-    if (stat.isSymbolicLink()) return blocked(rel);
     if (hashes.has(rel)) return hashFile(path) === hashes.get(rel) || blocked(rel);
+    if (stat.isSymbolicLink()) {
+      // An orphan has no recorded links. Match the ignored entry itself without probing the target.
+      if (!landing || !(isDisposableCachePath(rel, true) || isDisposableCachePath(rel, false))) return blocked(rel);
+      opts.caches?.push({ rel, kind: "link" });
+      return true;
+    }
     const directory = stat.isDirectory();
     if (!directory && !stat.isFile()) return blocked(rel);
     // Don't skip a changed seed or a replaced shared link inside a bulk cache.
     if (landing && isDisposableCachePath(rel, directory) &&
         !(directory && protectedPaths.some((entry) => entry.startsWith(rel + "/")))) {
-      opts.caches?.push({ rel, directory });
+      opts.caches?.push({ rel, kind: directory ? "directory" : "file" });
       return true;
     }
     if (!directory) {
       if (landing && await generatedToolFile(folder, rel)) {
-        opts.caches?.push({ rel, directory: false, tool: true });
+        opts.caches?.push({ rel, kind: "tool" });
         return true;
       }
       return blocked(rel);
@@ -1418,7 +1423,7 @@ function realTaskDirectory(folder: string): boolean {
   }
 }
 
-interface CacheEntry { rel: string; directory: boolean; tool?: boolean }
+interface CacheEntry { rel: string; kind: "directory" | "file" | "tool" | "link" }
 
 /** Git uses forward slashes even on Windows. Never traverse a junction to inspect or unlink its child. */
 function safeParents(folder: string, rel: string): boolean {
@@ -1475,12 +1480,13 @@ export async function removeSessionWorktree(
     try {
       const reason = await inspect(caches);
       if (reason) return { removed: false, reason };
-      for (const { rel, directory, tool } of caches) {
-        if (!safeParents(folder, rel) || (tool && !await generatedToolFile(folder, rel))) {
+      for (const { rel, kind } of caches) {
+        const path = join(folder, rel);
+        if (!safeParents(folder, rel) || (kind === "link" && !isLink(path)) ||
+            (kind === "tool" && !await generatedToolFile(folder, rel))) {
           return { removed: false, reason: retainedFiles([rel]) };
         }
-        const path = join(folder, rel);
-        if (!directory) await unlink(path);
+        if (kind !== "directory") await unlink(path);
         else if (!await safeRemovePath(path)) {
           return { removed: false, locked: true, reason: "Could not remove cache " + rel };
         }

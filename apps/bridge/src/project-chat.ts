@@ -2805,9 +2805,6 @@ export class ProjectChat {
           error.message === "This task is already closing."
         );
       }
-      if (!closeError) {
-        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
-      }
       const head = async () => { const r = await git(["rev-parse", "HEAD"], row.root); return r.code === 0 ? r.stdout.trim() : ""; };
       const beforeSha = pr.base && this.deps.onLanded ? await head() : "";
       const folder = pr.base ? await fastForwardFolder(row.root, pr.base, git) : { updated: false, said: "" };
@@ -3032,8 +3029,6 @@ export class ProjectChat {
           if (now && !transientBusy) this.setTaskCleanupError(projectKey, sessionId, closeError);
           return;
         }
-        const git = this.deps.git ?? runGit;
-        await deleteRemoteBranch({ root: row.root, branch: row.branch }, git);
         if (now) {
           this.markLanded(key, now);
         }
@@ -3760,20 +3755,21 @@ export class ProjectChat {
           throw new ProjectChatError(409, "Git could not confirm removal of the task branch and worktree record.");
         }
         this.deps.log?.(`[project-chat] closed ${place.branch}; git has not been seen to let go of the branch, so its row stays marked closing and the next read tries again`);
-      } else if (opts.landing) {
-        // The conversation stays, to read; whoever has it open keeps their stream.
-        delete row.closing;
-        if (existsSync(place.folder)) {
-          // Git let go but left files behind. The landed-folder sweep owns these from now on.
-          this.markLanded(key, row);
-          throw refusal ?? new ProjectChatError(409, "Git left files in the task folder.");
-        }
-        delete row.cleanupError;
-        if (!this.trySave()) this.deps.log?.(`[project-chat] ${place.branch} was merged and its copy deleted; the task list could not be saved`);
       } else {
-        // Closing an unmerged task also removes its remote branch (best-effort) so nothing is left behind on GitHub.
+        // Git released the worktree and local branch. Even if loose files remain, this is the
+        // last opportunity to delete the remote branch before the task becomes landed.
         await deleteRemoteBranch(place, this.deps.git);
-        if (!this.chatStore.deleteSession(key)) {
+        if (opts.landing) {
+          // The conversation stays, to read; whoever has it open keeps their stream.
+          delete row.closing;
+          if (existsSync(place.folder)) {
+            // Git let go but left files behind. The landed-folder sweep owns these from now on.
+            this.markLanded(key, row);
+            throw refusal ?? new ProjectChatError(409, "Git left files in the task folder.");
+          }
+          delete row.cleanupError;
+          if (!this.trySave()) this.deps.log?.(`[project-chat] ${place.branch} was merged and its copy deleted; the task list could not be saved`);
+        } else if (!this.chatStore.deleteSession(key)) {
           this.deps.log?.(`[project-chat] closed ${place.branch}; the task list could not be saved, so its row is still marked closing on disk and is dropped at the next read`);
         } else {
           this.onTaskClosedCleanup?.(project.key, session);

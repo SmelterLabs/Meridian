@@ -97,6 +97,38 @@ it("treats a linked shared folder as safe only while it is still a link, and nev
   expect(git(["branch", "--list", "task/t1"])).toContain("task/t1");
 });
 
+it("unlinks unrecorded ignored cache links before automatic removal and never traverses their targets", async () => {
+  const outside = join(root, "shared");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "keep.txt"), "shared data");
+  writeFileSync(join(root, ".git", "info", "exclude"), "output/\n");
+  const task = join(root, "copy");
+  git(["worktree", "add", "-q", "-b", "task/cache-links", task, "HEAD"]);
+  const type = process.platform === "win32" ? "junction" : "dir";
+  const cache = join(task, "node_modules");
+  const nested = join(task, "output", "app", "dist");
+  const unknown = join(task, "output", "notes");
+  mkdirSync(join(task, "output", "app"), { recursive: true });
+  for (const link of [cache, nested, unknown]) symlinkSync(outside, link, type);
+  const check = () => checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true });
+  expect((await check()).extraIgnored.map((e) => e.path)).toEqual(["output/notes"]);
+  expect((await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true })).removed).toBe(false);
+  for (const link of [cache, nested, unknown]) expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  unlinkSync(unknown);
+  expect((await checkSessionClose(task, [], [])).extraIgnored.map((e) => e.path)).toContain("node_modules");
+  expect(await check()).toEqual({ dirty: [], extraIgnored: [] });
+  const spy: GitRunner = async (args, cwd, timeout) => {
+    if (args[0] === "worktree" && args[1] === "remove") {
+      expect(existsSync(cache)).toBe(false);
+      expect(existsSync(nested)).toBe(false);
+    }
+    return runGit(args, cwd, timeout);
+  };
+  expect(await removeSessionWorktree(root, task, [], spy, { removeCacheDirs: true })).toEqual({ removed: true });
+  expect(existsSync(task)).toBe(false);
+  expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("shared data");
+});
+
 it("moves an ignored link's stamp when the link is pointed somewhere else", async () => {
   const [one, two] = ["one", "two"].map((name) => {
     const dir = join(root, "dist", name);
