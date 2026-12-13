@@ -47,6 +47,7 @@ import {
   parseReviewVerdictBlock,
   readFullDiffForTamperCheck,
   readRepoReviewRules,
+  shouldAutoCaptureUi,
   REVIEWS_DIR_NAME,
   reviewFileName,
   TaskReviewRunner,
@@ -144,6 +145,46 @@ describe("gatherReviewDiffContext", () => {
     expect(detectUiHarnessCommand(dir)).toBe("npm run review:ui");
     writeFileSync(join(dir, "pnpm-lock.yaml"), "");
     expect(detectUiHarnessCommand(dir)).toBe("pnpm run review:ui");
+  });
+
+  describe("automatic screenshot capture trigger", () => {
+    const withScript = () => {
+      const dir = makeTempDir();
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "review:ui": "node tools/review-ui.mjs" } }));
+      return dir;
+    };
+    const uiDiff = ["src/checkout/OrderSummary.tsx", "src/checkout/orderSummary.css"];
+    const serverDiff = ["api/cart/totals.ts", "README.md"];
+
+    it("captures when the project has a review:ui script and the task touches UI files", () => {
+      expect(shouldAutoCaptureUi({
+        harnessCommand: detectUiHarnessCommand(withScript()),
+        uiFilesTouched: hasUiFilesTouched(uiDiff),
+      })).toBe(true);
+    });
+
+    it("does not capture with neither a script nor UI files", () => {
+      expect(shouldAutoCaptureUi({
+        harnessCommand: detectUiHarnessCommand(makeTempDir()),
+        uiFilesTouched: hasUiFilesTouched(serverDiff),
+      })).toBe(false);
+    });
+
+    it("does not capture with a script when no UI file is touched", () => {
+      expect(shouldAutoCaptureUi({
+        harnessCommand: detectUiHarnessCommand(withScript()),
+        uiFilesTouched: hasUiFilesTouched(serverDiff),
+      })).toBe(false);
+    });
+
+    it("does not capture UI changes in a project without the script", () => {
+      const dir = makeTempDir();
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { dev: "vite", "review:ui": "  " } }));
+      expect(shouldAutoCaptureUi({
+        harnessCommand: detectUiHarnessCommand(dir),
+        uiFilesTouched: hasUiFilesTouched(uiDiff),
+      })).toBe(false);
+    });
   });
 
   it("excludes lockfiles and minified assets from the 120k preloaded diff budget while keeping them in --stat and noting them in the prompt", async () => {

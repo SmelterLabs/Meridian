@@ -30,7 +30,8 @@ const EXIT_WAIT_MS = 5_000;
 const DEFAULT_RELEASE_WAIT_MS = 3_000;
 const LOG_TAIL_CHARS = 8 * 1024;
 
-export type PreviewStopReason = "stop" | "task-close" | "merge" | "dispose";
+/** `capture`: a preview the Bridge started to take a task's screenshots, ended when they are taken. */
+export type PreviewStopReason = "stop" | "task-close" | "merge" | "dispose" | "capture";
 
 /**
  * The project's saved preview command, checked. An empty string clears it.

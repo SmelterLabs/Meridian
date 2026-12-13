@@ -256,6 +256,13 @@ export function recommendNextAction(state) {
 
   if (!review) {
     if (state.lane === "fast") {
+      // Screenshots of the current commit are what a person checks on this lane in place of review prose.
+      if (state.visualProof) {
+        if (typeof behind === "number" && behind > 0) {
+          return rec("ship_merge", `Fast lane: check the screenshots in Review, then ship. Merging brings in newer work from ${base} first.`);
+        }
+        return rec("ship_merge", "Fast lane: check the screenshots in Review, then ship (review optional).");
+      }
       if (typeof behind === "number" && behind > 0) {
         return rec("ship_merge", `Fast lane: ready to ship. Merging brings in newer work from ${base} first.`);
       }

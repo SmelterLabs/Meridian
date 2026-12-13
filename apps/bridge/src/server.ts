@@ -29,6 +29,7 @@ import { createProjects } from "./features/projects.js";
 import { createProjectChatFeature } from "./features/project-chat.js";
 import { createReviewFeature } from "./features/review.js";
 import { createPreviewFeature } from "./features/preview.js";
+import { createVisualProofFeature } from "./features/visual-proof.js";
 import { createDeployFeature } from "./features/deploy.js";
 import { createAppUpdateFeature } from "./features/app-update.js";
 import { createGitHubFeature } from "./features/github.js";
@@ -72,6 +73,8 @@ export interface BridgeServerOptions {
   readonly taskSweepOnStart?: boolean;
   /** Preview process hooks; tests inject fakes instead of starting a real dev server. */
   readonly previewDeps?: import("./project-chat/preview.js").PreviewRunnerDeps;
+  /** Test seam for the `review:ui` capture: how the script is started and stopped. */
+  readonly visualProofDeps?: Partial<Omit<import("./project-chat/visual-proof.js").VisualProofDeps, "preview">>;
   /** Optional task-disk monitor override for `/diagnostics/task-disk` (tests). */
   readonly taskDiskMonitor?: import("./task-disk.js").TaskDiskMonitor;
 }
@@ -141,6 +144,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   );
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
   const preview = createPreviewFeature(context, projectChat.chat);
+  const visualProof = createVisualProofFeature(context, projectChat.chat, review, preview);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
   const taskSweeper = new TaskWorktreeSweeper({
     projectChat: projectChat.chat,
@@ -200,6 +204,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["projectChat", projectChat.handle],
     ["review", review.handle],
     ["preview", preview.handle],
+    ["visualProof", visualProof.handle],
     ["deploy", deploy.handle],
     ["appUpdate", appUpdate.handle],
     ["github", github.handle],
@@ -320,7 +325,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       wsHandler.dispose();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
-      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), visualProof.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }));
