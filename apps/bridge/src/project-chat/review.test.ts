@@ -975,6 +975,89 @@ describe("TaskReviewRunner lifecycle", () => {
     await runner.dispose();
   });
 
+  it.each([false, true])("uses the live branch after a task-made merge (conflicts after approval: %s)", async (conflicts) => {
+    const dir = makeTempDir();
+    const root = makeTempDir();
+    const folder = join(root, "copy");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+    const commit = (cwd: string, content: string) => {
+      for (const name of ["one", "two"]) writeFileSync(join(cwd, name), content + "\n");
+      git(cwd, "add", "one", "two");
+      git(cwd, "commit", "-qm", content);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    git(root, "init", "-qb", "main");
+    git(root, "config", "user.name", "test");
+    git(root, "config", "user.email", "test@example.invalid");
+    const base = commit(root, "base");
+    git(root, "worktree", "add", "-qb", "task/test", folder);
+    const first = commit(folder, "initial");
+    const key = "proj\u0000task-1";
+    const time = "2026-01-02T00:00:00Z";
+    const model = "claude:claude-opus-4-6";
+    writeFileSync(join(dir, "task-reviews.json"), JSON.stringify({ [key]: [{
+      id: "first", commitSha: first, model, authorModel: null, status: "completed", verdict: "changes_requested",
+      summary: "Fix both files", round: 1, findings: [{ severity: "blocker", title: "Bug", detail: "Fix it" }],
+      sentBackAt: time, sentBackCommit: first, startedAt: time, finishedAt: time, screenshots: [], messages: [],
+    }] }));
+    const fixed = commit(folder, "fixed");
+    // The CLI commits its own merge. Meridian has no files to auto-commit and the saved SHA lags.
+    const pr = { number: 12, state: "open", url: "https://example.invalid/pull/12", base: "main" };
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({ [key]: {
+      provider: "claude", model, sessionId: "", project: "proj", session: "task-1", title: "Task",
+      root, folder, branch: "task/test", base, commits: 2, lastCommitSha: fixed, messages: [], ...(conflicts ? { pr } : {}),
+    } }));
+    const script = createFakeReviewCliScript(dir);
+    const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] });
+    let mergeable = "MERGEABLE";
+    let remoteHead = fixed;
+    const chat = new ProjectChat(dir, { spawnCli, gh: async () => ({
+      code: 0, stdout: JSON.stringify({ ...pr, state: "OPEN", headRefOid: remoteHead, baseRefName: "main", mergeable }), stderr: "",
+    }) });
+    const runner = new TaskReviewRunner(dir, new ReviewSettingsStore(dir), {
+      getTask: (p, s) => chat.getTaskForReview(p, s),
+      getAvailableModels: async () => [{ id: model, label: "Reviewer" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }), spawnCli,
+    });
+    chat.setLatestReviewProvider((p, s, sha) => runner.latestSummary(p, s, sha), (p, s, head) => runner.prepareSession(p, s, head));
+    const row = async () => (await chat.listSessions("proj")).find((r) => r.id === "task-1")!;
+    try {
+      expect((await row()).latestReview).toMatchObject({ round: 1, stale: true });
+      if (!conflicts) {
+        commit(root, "fixed");
+        git(folder, "merge", "--no-edit", "main");
+        expect(git(folder, "diff", "main...HEAD")).toBe("");
+      }
+      await runner.start("proj", "task-1", { model });
+      await vi.waitFor(() => expect(runner.activeRuns).toBe(0), { timeout: 5000 });
+      if (conflicts) {
+        const refreshPr = async () => (await chat.projectStatus({ key: "proj", folder: root }, "task-1")).task?.pr;
+        expect((await refreshPr())?.mergeableHead).toBe(fixed);
+        mergeable = "UNKNOWN";
+        expect((await refreshPr())?.mergeableHead).toBeUndefined();
+        mergeable = "CONFLICTING";
+        expect((await refreshPr())?.conflicted).toBe(true);
+        commit(root, "upstream");
+        expect(() => git(folder, "merge", "--no-edit", "main")).toThrow();
+        expect(git(folder, "diff", "--name-only", "--diff-filter=U")).toBe("one\ntwo");
+        remoteHead = commit(folder, "upstream and fixed");
+        mergeable = "MERGEABLE";
+        expect(await refreshPr()).toMatchObject({ conflicted: false, mergeableHead: remoteHead });
+      }
+      const summary = await row();
+      const snapshot = await runner.snapshot("proj", "task-1");
+      expect(snapshot.latest).toMatchObject({ round: 2, verdict: "approve" });
+      expect(snapshot.stale).toBe(conflicts);
+      expect(summary.latestReview).toMatchObject({
+        id: snapshot.latest!.id, verdict: "approve", round: 2, headSha: snapshot.headSha, stale: conflicts,
+      });
+      expect((await row()).latestReview).toEqual(summary.latestReview);
+    } finally {
+      await runner.dispose();
+      await chat.dispose();
+    }
+  }, 20000);
+
   it("keeps questions in the live task and saved transcript through success, failure and cancellation", async () => {
     const dir = makeTempDir();
     const project = { key: "proj", session: "task-1", folder: dir };

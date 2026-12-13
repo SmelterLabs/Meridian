@@ -6,8 +6,8 @@ import { normPath } from "../mc/projectModel";
 import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspaceStorage";
 import { DraftStore } from "./draftStore";
 import {
-  ChatSessionError, MAIN_SESSION, closeChatSession, isProjectChatSession, isTaskReviewing,
-  taskProgress, taskStatus, taskStatusText,
+  ChatSessionError, MAIN_SESSION, closeChatSession, isProjectChatSession,
+  taskStatus, taskStatusText, type TaskStatus,
   type ChatSessionSummary, type IgnoredEntry,
 } from "./chatClient";
 import type { ProjectChatAttentionSummary, ProjectChatTabAttention } from "./projectChatAttention";
@@ -673,8 +673,7 @@ export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredPro
 }
 
 /** A task's one status as an icon: a pulsing merge icon while shipping/merging, a spinner while it works, a pulsing review icon while an automated review runs, and a different mark for each way it can be at rest. */
-export function TaskStatusIcon({ row, unread = false }: { row: ChatSessionSummary; unread?: boolean }) {
-  const { kind, label, review } = taskStatus(row, { unread });
+export function TaskStatusIcon({ status: { kind, label, review } }: { status: TaskStatus }) {
   return (
     <span className="project-chat-task-status" data-kind={kind} data-review={review} role="img" aria-label={label} title={label}>
       {kind === "merging" ? <IconMerge />
@@ -683,7 +682,7 @@ export function TaskStatusIcon({ row, unread = false }: { row: ChatSessionSummar
         : kind === "draft" ? <IconDraft />
         : kind === "done" ? <IconCheck />
         : kind === "pr" ? <IconPullRequest />
-        : kind === "waiting" ? <IconWaiting />
+        : kind === "waiting" || kind === "failed" ? <IconWaiting />
         : kind === "replied" ? <span className="project-chat-task-unread-dot" />
         : <IconIdle />}
     </span>
@@ -694,14 +693,8 @@ export function shortModel(model: string): string {
   return formatModelDisplayName(model, { includeFamilyPrefix: false });
 }
 
-export function SessionStand({ row }: { row: ChatSessionSummary }) {
-  if (row.draft) return <span className="project-chat-session-stand" data-kind="draft">Draft</span>;
-  const reviewing = !row.merging && !row.running && isTaskReviewing(row);
-  const status = taskStatus(row);
-  // A task waiting to be shipped or merged says where its review stands, in the sidebar row's words.
-  const label = row.merging ? status.label : row.running ? "working" : reviewing ? "Reviewing…"
-    : status.review ? taskStatusText(status, taskProgress(row).label) : taskProgress(row).label;
-  if (!label) return null;
-  const kind = row.merging ? "merging" : row.running ? "working" : reviewing ? "reviewing" : row.pr?.state === "open" && row.pr.conflicted ? "conflict" : row.pr && row.pr.state !== "closed" ? "pr" : "commits";
-  return <span className="project-chat-session-stand" data-kind={kind} data-review={row.merging || row.running || reviewing ? undefined : status.review}>{label}</span>;
+export function SessionStand({ row, status = taskStatus(row) }: { row: ChatSessionSummary; status?: TaskStatus }) {
+  return <span className="project-chat-session-stand" data-kind={status.kind} data-review={status.review}>
+    {taskStatusText(status, row.commits)}
+  </span>;
 }

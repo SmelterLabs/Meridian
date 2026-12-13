@@ -940,7 +940,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: currentColor;
   animation: project-chat-pulse 1.2s ease-in-out infinite;
 }
 
@@ -1286,6 +1286,14 @@ a.project-chat-pill-btn { text-decoration: none; }
   line-height: 1.4;
 }
 
+.project-chat-pr-conflict[role="status"] {
+  color: var(--text-dim);
+  border-color: var(--panel-border);
+  background: var(--panel-subtle);
+}
+
+.project-chat-pr-conflict[role="status"] .project-chat-conflict-badge { background: var(--text-dim); }
+
 .project-chat-pr-conflict-head {
   display: flex;
   align-items: flex-start;
@@ -1419,13 +1427,9 @@ a.project-chat-pill-btn { text-decoration: none; }
   line-height: 1;
 }
 
-.project-chat-attention-badge[data-kind="unread"] {
-  background: var(--accent);
-  color: var(--panel);
-}
-
+.project-chat-attention-badge[data-kind="unread"],
 .project-chat-attention-badge[data-kind="needs-attention"] {
-  background: var(--warn);
+  background: var(--warn-text);
   color: var(--bg);
 }
 
@@ -1434,8 +1438,6 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-weight: 600;
 }
 
-.project-chat-task-stand[data-kind="conflict"],
-.project-chat-session-stand[data-kind="conflict"] { color: var(--err-text); font-weight: 600; }
 
 .project-chat-completed {
   margin-top: 8px;
@@ -2924,6 +2926,8 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-row-line2 .project-chat-session-meta {
   flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   font-size: 11px;
   gap: 4px;
 }
@@ -2949,23 +2953,25 @@ a.project-chat-pill-btn { text-decoration: none; }
   line-height: 1;
 }
 
-.project-chat-pr-pill[data-state="open"] {
-  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
-  background: var(--ok-soft);
-  color: var(--ok-text);
+/* The row owns the status colour. Chips never infer readiness from an open PR or a finished plan. */
+.project-chat-task-status, .project-chat-task-stand, .project-chat-session-stand,
+.project-chat-draft-start, .project-chat-pr-pill, .project-chat-plan-badge,
+.project-chat-step-chip, .project-chat-session-dot {
+  [data-tone="ready"] & { color: var(--ok-text); }
+  [data-tone="attention"] & { color: var(--warn-text); }
+  [data-tone="failed"] & { color: var(--err-text); }
+  [data-tone="active"] & { color: var(--indigo); }
+  [data-tone="rest"] & { color: var(--text-dim); }
 }
 
-.project-chat-pr-pill[data-state="merging"] {
-  border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
-  background: var(--ok-soft);
-  color: var(--ok-text);
+[data-tone] :is(.project-chat-pr-pill, .project-chat-plan-badge, .project-chat-step-chip) {
+  border-color: color-mix(in srgb, currentColor 40%, var(--line));
+  background: color-mix(in srgb, currentColor 10%, var(--panel));
 }
 
-.project-chat-pr-pill[data-state="conflict"] {
-  border-color: color-mix(in srgb, var(--err) 55%, var(--line));
-  background: var(--err-soft);
-  color: var(--err-text);
-}
+[data-tone] .project-chat-session-dot { background: currentColor; }
+[data-tone="rest"] .project-chat-conflict-badge { background: var(--text-dim); }
+[data-tone="active"] .project-chat-attention-badge { background: var(--indigo); }
 
 /* The tick box and the X show only while the row is hovered or holds focus. Until then they take no room
    in the end slot, so a resting row keeps its full title; when they appear the title gives way to them.
@@ -3089,29 +3095,20 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--text-dim);
 }
 
-.project-chat-task-status[data-kind="merging"] {
-  color: var(--ok);
+.project-chat-task-status:is([data-kind="merging"], [data-kind="reviewing"]) {
   animation: project-chat-pulse 1.2s ease-in-out infinite;
 }
-.project-chat-task-status[data-kind="reviewing"] {
-  color: var(--indigo);
-  animation: project-chat-pulse 1.2s ease-in-out infinite;
+
+.project-chat-task .project-chat-task-spinner {
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
 }
-.project-chat-task-status[data-kind="waiting"] { color: var(--warn); }
-.project-chat-task-status[data-kind="pr"] { color: var(--ok); }
-.project-chat-task-status[data-kind="replied"] { color: var(--accent); }
-.project-chat-task-status[data-kind="draft"] { color: var(--text-dim); opacity: 0.85; }
-.project-chat-task-status[data-kind="idle"] { opacity: 0.6; }
-/* A task waiting to be shipped or merged takes its colour from its review: green only once the current
-   commits are approved, the warning colour for everything short of that. After the kind rules so it wins. */
-.project-chat-task-status[data-review] { color: var(--warn); }
-.project-chat-task-status[data-review="approved"] { color: var(--ok); }
 
 .project-chat-task-unread-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: currentColor;
 }
 
 .project-chat-task-spinner {
@@ -3143,7 +3140,8 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-task-stand {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 100%;
   min-width: 0;
   font-size: 11px;
   color: var(--text-dim);
@@ -3152,17 +3150,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   white-space: nowrap;
 }
 
-.project-chat-task-stand[data-kind="merging"] { color: var(--ok-text); font-weight: 500; }
-.project-chat-task-stand[data-kind="working"] { color: var(--text); }
-.project-chat-task-stand[data-kind="reviewing"] { color: var(--indigo); font-weight: 500; }
-.project-chat-task-stand[data-kind="waiting"] { color: var(--warn-text); }
-.project-chat-task-stand[data-kind="pr"] { color: var(--ok-text); }
-.project-chat-task-stand[data-kind="conflict"] { color: var(--err-text); font-weight: 500; }
-.project-chat-task-stand[data-kind="replied"] { color: var(--accent); font-weight: 500; }
 .project-chat-task-stand[data-kind="draft"],
-.project-chat-session-stand[data-kind="draft"] { color: var(--text-dim); font-style: italic; }
-.project-chat-task-stand[data-review] { color: var(--warn-text); }
-.project-chat-task-stand[data-review="approved"] { color: var(--ok-text); font-weight: 600; }
+.project-chat-session-stand[data-kind="draft"] { font-style: italic; }
 
 .project-chat-newtask-project {
   width: 100%;
@@ -3245,18 +3234,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   background: var(--panel-border);
 }
 
-.project-chat-session-dot[data-running="true"] {
-  background: var(--accent);
-  animation: project-chat-pulse 1.4s ease-in-out infinite;
-}
-
-.project-chat-session-dot[data-merging="true"] {
-  background: var(--ok);
-  animation: project-chat-pulse 1.2s ease-in-out infinite;
-}
-
-.project-chat-session-dot[data-reviewing="true"] {
-  background: var(--indigo);
+[data-tone="active"] .project-chat-session-dot {
   animation: project-chat-pulse 1.2s ease-in-out infinite;
 }
 
@@ -3323,17 +3301,9 @@ a.project-chat-pill-btn { text-decoration: none; }
   white-space: nowrap;
 }
 
-.project-chat-session-stand[data-kind="merging"] { color: var(--ok-text); }
 
-.project-chat-session-stand[data-kind="working"] { color: var(--text); }
 
-.project-chat-session-stand[data-kind="reviewing"] { color: var(--indigo); }
 
-.project-chat-session-stand[data-kind="pr"] { color: var(--ok-text); }
-
-.project-chat-session-stand[data-review] { color: var(--warn-text); }
-
-.project-chat-session-stand[data-review="approved"] { color: var(--ok-text); font-weight: 600; }
 
 .project-chat-session-close,
 .project-chat-session-close:disabled {
@@ -3780,13 +3750,20 @@ a.project-chat-pill-btn { text-decoration: none; }
   white-space: nowrap;
 }
 
-.project-chat-section-status-pill[data-state="open"] {
+.project-chat-section-status-pill[data-tone="ready"] {
   border-color: color-mix(in srgb, var(--ok) 40%, var(--panel-border));
   background: var(--ok-soft);
   color: var(--ok-text);
 }
 
-.project-chat-section-status-pill[data-state="conflict"] {
+.project-chat-section-status-pill[data-tone="active"] { color: var(--indigo); }
+
+.project-chat-section-status-pill[data-tone="attention"] {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+
+.project-chat-section-status-pill[data-tone="failed"] {
   border-color: color-mix(in srgb, var(--err) 42%, var(--panel-border));
   background: var(--err-soft);
   color: var(--err-text);
@@ -3810,13 +3787,13 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--ok-text);
 }
 
-.project-chat-section-review-indicator[data-state="issues"],
 .project-chat-section-review-indicator[data-state="failed"] {
   border-color: color-mix(in srgb, var(--err) 38%, var(--panel-border));
   background: var(--err-soft);
   color: var(--err-text);
 }
 
+.project-chat-section-review-indicator:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
 .project-chat-section-review-indicator[data-state="stale"],
 .project-chat-section-review-indicator[data-state="warnings"] {
   border-color: color-mix(in srgb, var(--warn) 40%, var(--panel-border));
@@ -3824,10 +3801,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn-text);
 }
 
-.project-chat-section-review-indicator[data-state="running"],
-.project-chat-section-review-indicator[data-state="sent_back"],
-.project-chat-section-review-indicator[data-state="fixes_ready"],
-.project-chat-section-review-indicator[data-state="comment"] {
+.project-chat-section-review-indicator[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--panel-border));
   background: var(--accent-soft);
   color: var(--ink);
@@ -3842,13 +3816,10 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-section-review-dot[data-state="approved"] { background: var(--ok); }
-.project-chat-section-review-dot[data-state="issues"],
 .project-chat-section-review-dot[data-state="failed"] { background: var(--err); }
+.project-chat-section-review-dot:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
 .project-chat-section-review-dot[data-state="stale"],
 .project-chat-section-review-dot[data-state="warnings"] { background: var(--warn); }
-.project-chat-section-review-dot[data-state="sent_back"],
-.project-chat-section-review-dot[data-state="fixes_ready"],
-.project-chat-section-review-dot[data-state="comment"] { background: var(--accent); }
 
 .project-chat-section-review-spinner {
   width: 10px;
@@ -3893,13 +3864,13 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--ok-text);
 }
 
-.project-chat-review-pill[data-state="issues"],
 .project-chat-review-pill[data-state="failed"] {
   border-color: color-mix(in srgb, var(--err) 40%, var(--panel-border));
   background: var(--err-soft);
   color: var(--err-text);
 }
 
+.project-chat-review-pill:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
 .project-chat-review-pill[data-state="stale"],
 .project-chat-review-pill[data-state="warnings"] {
   border-color: color-mix(in srgb, var(--warn) 42%, var(--panel-border));
@@ -3907,10 +3878,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn-text);
 }
 
-.project-chat-review-pill[data-state="running"],
-.project-chat-review-pill[data-state="sent_back"],
-.project-chat-review-pill[data-state="fixes_ready"],
-.project-chat-review-pill[data-state="comment"] {
+.project-chat-review-pill[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 40%, var(--panel-border));
   background: var(--accent-soft);
   color: var(--ink);
@@ -5327,21 +5295,6 @@ a.project-chat-preview-pill:hover {
   white-space: nowrap;
 }
 
-.project-chat-plan-badge[data-state="running"] {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.project-chat-plan-badge[data-state="failed"] {
-  border-color: var(--err);
-  color: var(--err);
-}
-
-.project-chat-plan-badge[data-state="completed"] {
-  border-color: var(--ok);
-  color: var(--ok);
-}
-
 .project-chat-plan-chevron,
 .plan-track-chevron {
   display: inline-flex;
@@ -5404,22 +5357,9 @@ button.project-chat-plan-drawer-step:hover {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.project-chat-plan-drawer-step[data-status="running"] {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.project-chat-plan-drawer-step[data-status="done"] .project-chat-plan-drawer-glyph {
-  color: var(--ok);
-}
-
-.project-chat-plan-drawer-step[data-status="running"] .project-chat-plan-drawer-glyph {
-  color: var(--accent);
-}
-
-.project-chat-plan-drawer-step[data-status="failed"] {
-  color: var(--err);
-}
+.project-chat-plan-drawer-step[data-tone] { color: var(--text-dim); }
+.project-chat-plan-drawer-step[data-tone="active"] { color: var(--indigo); font-weight: 500; }
+.project-chat-plan-drawer-step[data-tone="failed"] { color: var(--err-text); }
 
 .project-chat-plan-drawer-num {
   font-family: var(--font-mono);
