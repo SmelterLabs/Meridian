@@ -10,6 +10,7 @@ import type {
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
+import { PROJECT_CONTEXT_MAX_BYTES, clampUtf8 } from "./context-brief.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
 import { fields, limitedString } from "./acp.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
@@ -66,6 +67,9 @@ export interface PersistedSessionMeta {
   draft?: boolean;
   /** Saved prompt for a draft task, sent automatically when started. */
   draftPrompt?: string;
+  /** The project context brief saved with a draft (at most `PROJECT_CONTEXT_MAX_BYTES`), sent with its prompt
+   *  when it is started and dropped from the row then. */
+  draftContext?: string;
   draftWait?: DraftWait;
   /** A supplied, recovered or manually edited title is never a recovery candidate. */
   titleProtected?: boolean;
@@ -430,6 +434,9 @@ export class ProjectChatStore {
               if (obj.draft === true) {
                 row.draft = true;
                 if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
+                if (typeof obj.draftContext === "string" && obj.draftContext) {
+                  row.draftContext = clampUtf8(obj.draftContext, PROJECT_CONTEXT_MAX_BYTES);
+                }
               }
               if (obj.titleProtected === true) row.titleProtected = true;
               if (typeof obj.draftPrompt === "string") row.draftPrompt = obj.draftPrompt.slice(0, 32_768);
