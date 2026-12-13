@@ -396,6 +396,31 @@
   border-color: color-mix(in srgb, var(--accent) 55%, var(--panel-border));
   color: var(--text);
 }
+.settings-sound {
+  margin-top: 22px;
+}
+.settings-sound-heading {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.settings-sound-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.settings-sound-toggle {
+  flex: 1 1 260px;
+  padding: 0;
+  border-top: 0;
+}
+.settings-sound-test {
+  padding: 4px 12px;
+}
 .settings-section-actions {
   display: flex;
   justify-content: flex-end;

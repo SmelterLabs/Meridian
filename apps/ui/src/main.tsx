@@ -17,6 +17,7 @@ import { migrateMeridianStorage } from "./storageMigration";
 import { primeCodexModels } from "./models/codexModelsClient";
 import { primeFleetInventory } from "./models/fleetInventoryClient";
 import { registerServiceWorker } from "./serviceWorker";
+import { installDingUnlock } from "./sound/ding";
 
 try { migrateMeridianStorage(window.localStorage); } catch { /* Storage can be disabled. */ }
 initializeTheme();
@@ -24,6 +25,7 @@ initTabTitle("Meridian");
 installExternalLinkGuard({ document, origin: window.location.origin });
 installZoomChrome(detectEnvironment());
 registerServiceWorker();
+installDingUnlock();
 
 await bootstrapDaemonToken();
 // The live Codex model list; never rejects, and the static registry applies until it lands.
