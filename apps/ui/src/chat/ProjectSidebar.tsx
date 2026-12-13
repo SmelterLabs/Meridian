@@ -5,7 +5,7 @@ import type { ProjectChatModel } from "../../../../shared/contracts/project-chat
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
-import type { DropPlacement } from "../mc/projectActions";
+import { dropPlacementAt, type DropPlacement } from "../components/reorder";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
@@ -211,9 +211,7 @@ function computeDropPlacement(
   event: { clientY?: number; currentTarget?: { getBoundingClientRect?: () => { top: number; height: number } } },
   fallback: DropPlacement = "before",
 ): DropPlacement {
-  const rect = event.currentTarget?.getBoundingClientRect?.();
-  if (!rect || typeof event.clientY !== "number" || rect.height <= 0) return fallback;
-  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  return dropPlacementAt(event.currentTarget?.getBoundingClientRect?.(), event.clientY, fallback);
 }
 
 function TaskStepChip({ current, series, stateOf, onSelect }: {

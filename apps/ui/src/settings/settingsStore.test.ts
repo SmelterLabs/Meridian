@@ -3,6 +3,7 @@ import {
   closeSettings,
   getSettingsState,
   openSettings,
+  setSettingsLeaveGuard,
   settingsStoreForTests,
   showSettingsSection,
   subscribeSettings,
@@ -41,5 +42,33 @@ describe("settings store", () => {
     expect(getSettingsState()).toEqual({ open: true, section: "diagnostics" });
     showSettingsSection("appearance");
     expect(getSettingsState()).toEqual({ open: true, section: "appearance" });
+  });
+
+  it("consults a leave guard before closing or changing section, and lets it carry on later", () => {
+    openSettings("review");
+    let proceed: (() => void) | null = null;
+    const guard = vi.fn((next: () => void) => {
+      proceed = next;
+      return false;
+    });
+    setSettingsLeaveGuard(guard);
+
+    openSettings("review");
+    showSettingsSection("review");
+    expect(guard).not.toHaveBeenCalled();
+
+    closeSettings();
+    expect(getSettingsState()).toEqual({ open: true, section: "review" });
+    showSettingsSection("updates");
+    expect(getSettingsState()).toEqual({ open: true, section: "review" });
+    expect(guard).toHaveBeenCalledTimes(2);
+
+    proceed!();
+    expect(getSettingsState()).toEqual({ open: true, section: "updates" });
+
+    setSettingsLeaveGuard(() => true);
+    closeSettings();
+    expect(getSettingsState().open).toBe(false);
+    setSettingsLeaveGuard(null);
   });
 });

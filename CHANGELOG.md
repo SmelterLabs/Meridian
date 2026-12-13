@@ -4,6 +4,11 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Drag to rank reviewer models:** in **Settings → Review** the up and down arrows are gone. Drag a tile by its handle to set its priority, with a mouse or a finger, or pick it up and move it from the keyboard (Space, arrow keys, Space; Escape cancels). The first tile is tried first.
+- **Review settings save as you change them:** the ranking, the provider preference and the live UI settings save at once, and a bar pinned to the bottom of the section says **Saved** or explains a failure and puts the setting back. Only the custom instructions keep a **Save** button, in that same bar, and Meridian asks before you leave with them unsaved.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

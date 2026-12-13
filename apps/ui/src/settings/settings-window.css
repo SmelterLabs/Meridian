@@ -497,20 +497,22 @@
 .settings-review {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  min-height: 100%;
 }
+.settings-review > .settings-note { margin-bottom: 10px; }
 .settings-review-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 12px;
   border: 1px solid var(--panel-border);
   border-radius: 10px;
   background: var(--panel-subtle);
 }
 .settings-review-card-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
@@ -521,14 +523,32 @@
   color: var(--text);
 }
 .settings-review-count {
+  flex: 0 0 auto;
   font-size: 11.5px;
   color: var(--text-dim);
 }
-.settings-review-empty {
+.settings-review-hint,
+.settings-review-switch-hint {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
   color: var(--text-dim);
-  line-height: 1.5;
+}
+.settings-review-switch-hint {
+  display: block;
+  margin-top: 2px;
+}
+.settings-review-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .settings-review-list {
   list-style: none;
@@ -538,26 +558,86 @@
   flex-direction: column;
   gap: 6px;
 }
+.settings-review-list.is-reordering { user-select: none; }
+/* One ranked model: handle, rank, name, Remove. The same drag marks as the sidebar's pinned
+   projects: `data-dragging` on the tile being moved, `data-drop-position` on the tile it lands by. */
 .settings-review-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 8px 4px 4px;
   border: 1px solid var(--panel-border);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--panel);
-  cursor: grab;
+  box-sizing: border-box;
 }
-.settings-review-row.is-drop-target {
+/* While a tile is held the others slide aside; the held one tracks the pointer with no delay. */
+.settings-review-list.is-reordering .settings-review-row { transition: transform 130ms ease; }
+.settings-review-row[data-dragging] {
+  z-index: 3;
   border-color: var(--focus-ring);
-  background: var(--control-hover);
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.55);
 }
+.settings-review-list.is-reordering .settings-review-row[data-dragging="pointer"] { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-review-list.is-reordering .settings-review-row { transition: none; }
+}
+.settings-review-row[data-drop-position]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.settings-review-row[data-drop-position="before"]::before { top: -5.5px; }
+.settings-review-row[data-drop-position="after"]::before { bottom: -5.5px; }
+.settings-review-handle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: grab;
+  /* A finger on the handle drags the tile; anywhere else on the tile it scrolls the page. */
+  touch-action: none;
+}
+.settings-review-handle:hover {
+  background: var(--control-hover);
+  color: var(--text);
+}
+.settings-review-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.settings-review-handle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 17%, var(--panel));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--panel-border));
+  color: var(--text);
+}
+.settings-review-row[data-dragging] .settings-review-handle { cursor: grabbing; }
 .settings-review-rank {
-  flex: 0 0 20px;
-  text-align: center;
+  flex: 0 0 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--panel-subtle);
+  color: var(--text-dim);
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--text-dim);
+  line-height: 22px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .settings-review-model {
   flex: 1 1 auto;
@@ -582,29 +662,19 @@
   font-size: 10.5px;
   font-weight: 600;
 }
-.settings-review-row-actions {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
+.settings-review-remove { flex: 0 0 auto; }
 .settings-review-add {
   display: flex;
   align-items: center;
   gap: 8px;
 }
+.settings-review-add .settings-project-button { flex: 0 0 auto; white-space: nowrap; }
 .settings-review-select {
   flex: 1 1 auto;
   min-width: 0;
 }
-.settings-review-switch-hint {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-dim);
-  line-height: 1.4;
-}
+.settings-review .settings-switch-row { flex-wrap: wrap; gap: 8px 16px; }
+.settings-review .settings-switch-label { flex: 1 1 200px; min-width: 0; }
 .settings-review-mode-row {
   cursor: default;
 }
@@ -648,7 +718,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-top: 10px;
+  padding: 10px 0 12px;
   border-top: 1px solid var(--panel-border);
 }
 .settings-review-textarea {
@@ -668,32 +738,50 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-.settings-review-footer {
+/* Pinned to the bottom of the visible section, whatever the scroll position: where a save is
+   confirmed or refused, and where Save and Discard appear while the instructions are unsaved.
+   The negative margins carry it across the section's own padding, edge to edge. */
+.settings-review-savebar {
+  position: sticky;
+  bottom: -18px;
+  z-index: 4;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  gap: 6px 12px;
+  min-height: 30px;
+  margin: auto -20px -18px;
+  padding: 7px 20px;
+  border-top: 1px solid var(--panel-border);
+  background: var(--panel);
+  box-sizing: border-box;
+}
+.settings-review-savebar.has-unsaved {
+  border-top-color: color-mix(in srgb, var(--warn-text) 45%, var(--panel-border));
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--panel));
 }
 .settings-review-status {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   font-size: 12.5px;
+  line-height: 1.4;
 }
+.settings-review-quiet { color: var(--text-dim); }
 .settings-review-unsaved {
-  color: var(--warn-text);
-  font-weight: 500;
+  color: var(--text);
+  font-weight: 600;
 }
 .settings-review-saved {
   color: var(--ok-text);
-  font-weight: 500;
+  font-weight: 600;
 }
-.settings-review-footer-actions {
+.settings-review-savebar-actions {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 .settings-review-save {
   background: var(--accent);
@@ -703,6 +791,10 @@
 }
 :root:is([data-theme="night-circuit"], [data-theme="dusk"]) .settings-review-save {
   color: var(--bg);
+}
+@media (pointer: coarse) {
+  .settings-review-handle { width: 40px; height: 40px; }
+  .settings-review-row { min-height: 48px; }
 }
 @media (max-width: 720px) {
   .settings-overlay {
@@ -733,5 +825,10 @@
   }
   .settings-content-header {
     padding: 12px 14px 6px;
+  }
+  .settings-review-savebar {
+    bottom: -14px;
+    margin: auto -14px -14px;
+    padding: 7px 14px;
   }
 }
