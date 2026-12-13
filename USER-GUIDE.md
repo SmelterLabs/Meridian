@@ -52,7 +52,7 @@ Use **Save as draft** to keep the brief and model without starting a tool or cre
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
-Read **Waiting for…**, **Check:** and **Ready to start** before starting. Marking a prerequisite done does not prove it merged. Check ambiguous or manual conditions yourself. These labels guide your decision; they do not schedule the next step or prevent an early manual start.
+The sidebar and draft editor show which steps still need to merge. Marking a step done does not prove it merged. Check ambiguous or manual conditions yourself. The dimmed pencil still works. Choose **Start anyway** to proceed early, or **Cancel** to keep the draft. When Meridian confirms all required merges and no checks remain, both views show **Ready to start**. You still decide when to start.
 
 ### Grouped Plan Runs
 
@@ -67,6 +67,10 @@ When multi-step work belongs on one shared branch and one final pull request, Pr
 ### Find work across projects
 
 Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
+
+Read the icon, status line and chips together. **Green** means ready to finish. **Amber** means you have a decision or next step. **Red** means blocked or failed. **Blue or violet** means work is in progress. **Grey** means resting, waiting or finished.
+
+**Approved · 2 warnings** is amber. In Review, read the warnings and choose **Ship & Merge** (or **Merge PR**) or **Send warnings to task**. Sending puts the warnings in your message draft. They stay open until you send the message. New commits can require another review. A green PR number means the current work is approved and the PR was confirmed mergeable.
 
 When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it.
 
@@ -189,7 +193,9 @@ Use **Refresh models** to rediscover models. Check **Defaults** and **Last chang
 - **Low disk space:** open **Settings → Diagnostics → Task disk usage**. The warning uses the smaller of 50 GiB or 10% of the drive as its free-space threshold. Folder totals can count shared files multiple times. **Sweep now** can remove finished copies and rebuildable caches; **Sweep project** in project settings limits the scope. Check the result for skipped or retained copies. The warning may omit the sweep button when little space could be reclaimed. Dismissal is local to the browser, not a repair.
 - **Missing build output:** idle tasks awaiting review can have ignored build caches removed automatically. Rebuild when needed. Don't store irreplaceable files in build directories or task copies.
 - **A project list won't load:** use **Retry**. If it persists, check the host and existing project list before registering the same folders again. See [first-run setup](README.md#start-from-source-on-windows) only for a new installation.
-- **A page looks stale or terminals won't connect:** check **Settings → Diagnostics**, refresh the report and compare build and health information. Use **Copy sanitized export** for support and check it before sharing. A healthy chat does not prove a terminal is connected.
+- **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
+- **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
+- **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
 - **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
 
 ## Phone and tablet

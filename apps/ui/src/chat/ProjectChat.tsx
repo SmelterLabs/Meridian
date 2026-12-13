@@ -38,7 +38,7 @@ import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
-import { TaskDetailsDrawer } from "./DetailsRail";
+import { TaskDetailsDrawer, type LiveRowChecks } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
 import { PlanProgressTrack } from "./PlanProgressTrack";
@@ -54,7 +54,7 @@ import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
-  closeTaskAsking, draftFiles, draftStartBusyKey, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
@@ -176,6 +176,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const pendingDraftStartsRef = useRef<Map<string, { projectKey: string; row: ChatSessionSummary }>>(new Map());
   const openDraftEditorRef = useRef<{ key: string; handle: OpenDraftStartHandle } | null>(null);
   const refreshSeqRef = useRef(0);
+  const lastLiveReview = useRef<{ projectKey: string; sessionId: string } | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
@@ -285,6 +286,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
 
   const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
     const seq = ++refreshSeqRef.current;
+    const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
       try {
         const rows = await listChatSessions(proj.key, signal);
@@ -294,19 +296,31 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       }
     }));
     if (signal?.aborted || seq !== refreshSeqRef.current) return;
+    const pushed = before !== lastLiveReview.current ? lastLiveReview.current : null;
     setSessionsByProject((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
         if (!entry) continue;
         const [projKey, polledRows] = entry;
         const prevRows = prev[projKey] ?? [];
-        let merged = polledRows;
+        // A review stream can finish a round during a slow multi-project list read.
+        // Keep its revision, but let a later HEAD comparison for that revision through.
+        const previous = new Map(prevRows.map((row) => [row.id, row]));
+        let merged = polledRows.map((row) => {
+          const review = previous.get(row.id)?.latestReview;
+          if (!review || row.workUnknown) return row;
+          const changedDuringRead = pushed?.projectKey === projKey && pushed.sessionId === row.id;
+          if ((row.latestReview && olderReview(row.latestReview, review)) ||
+              (changedDuringRead && (!row.latestReview || !olderReview(review, row.latestReview)))) {
+            return { ...row, latestReview: review };
+          }
+          return row;
+        });
         for (const pending of pendingDraftStartsRef.current.values()) {
           if (pending.projectKey !== projKey) continue;
           if (merged.some((r) => r.id === pending.row.id)) continue;
           const existingIdx = prevRows.findIndex((r) => r.id === pending.row.id);
           const retained = existingIdx >= 0 ? prevRows[existingIdx]! : pending.row;
-          if (merged === polledRows) merged = polledRows.slice();
           const insertAt = existingIdx >= 0 && existingIdx <= merged.length
             ? existingIdx
             : merged.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
@@ -504,7 +518,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     projectKey: string,
     sessionId: string,
     summary: TaskReviewSummary | null,
+    checks?: LiveRowChecks,
   ) => {
+    lastLiveReview.current = { projectKey, sessionId };
     setSessionsByProject((prev) => {
       const rows = prev[projectKey];
       if (!rows) return prev;
@@ -515,9 +531,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return prev;
       }
       if (existing && summary && olderReview(summary, existing)) return prev;
-      if (JSON.stringify(existing) === JSON.stringify(summary)) return prev;
+      const row = rows[idx]!;
+      const updated = { ...row, latestReview: summary };
+      if (checks && checks.pr?.number === row.pr?.number && checks.pr?.state === row.pr?.state) {
+        Object.assign(updated, checks, { workUnknown: false });
+      }
+      if (JSON.stringify(row) === JSON.stringify(updated)) return prev;
       const nextRows = rows.slice();
-      nextRows[idx] = { ...rows[idx]!, latestReview: summary };
+      nextRows[idx] = updated;
       return { ...prev, [projectKey]: nextRows };
     });
   }, []);
@@ -756,6 +777,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
    *  otherwise sends the draft's saved model explicitly so the Bridge rejects unavailable models instead of falling back. */
   async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
     if (!row.draft || busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
+    const question = draftStartConfirmation(row);
+    if (question && !await confirm(question)) return;
     setError(null);
     try {
       const result = await requestDraftStart(proj, row);

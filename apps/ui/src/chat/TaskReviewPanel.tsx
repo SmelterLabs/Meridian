@@ -134,6 +134,9 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
   return {
     id: latest.id,
     revision: latest.revision,
+    headSha: snapshot.headSha,
+    ...(detectNoNewCommits(snapshot.history) ? { sameCommitRereview: true } : {}),
+    ...(latest.sentBackAt ? { repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack) } : {}),
     commitSha: latest.commitSha,
     model: latest.model,
     status: latest.status,
@@ -160,6 +163,7 @@ export type ReviewLifecycleStage =
   | "replied_no_commits"
   | "ready_to_rereview"
   | "approved"
+  | "advisory"
   | "changes_requested"
   | "comment"
   | "failed"
@@ -217,7 +221,8 @@ export function describeReviewLifecycle(
   }
 
   // Post-send-back outcomes: (a) working, (b) fixes ready (new commit, or uncommitted changes after a finished task turn), (c) replied with no changes, (d) waiting
-  if (!ctx.merged && latest.sentBackAt) {
+  const approved = latest.verdict === "approve" && !counts.blockerCount;
+  if (!ctx.merged && latest.sentBackAt && (!approved || ctx.taskRunning || snapshot?.stale || ctx.hasUncommitted)) {
     if (ctx.taskRunning) {
       return {
         stage: "sent_back",
@@ -254,7 +259,7 @@ export function describeReviewLifecycle(
     if (ctx.repliedAfterSendBack) {
       return {
         stage: "replied_no_commits",
-        tone: "accent",
+        tone: "warn",
         round,
         title: "Task replied (no new commits)",
         detail: "Check the task reply against the open findings.",
@@ -268,7 +273,7 @@ export function describeReviewLifecycle(
 
     return {
       stage: "sent_back",
-      tone: "accent",
+      tone: "muted",
       round,
       title: "Sent back to task",
       detail: "Sent back to task — no new commits yet",
@@ -314,7 +319,7 @@ export function describeReviewLifecycle(
   if (latest.status === "canceled") {
     return {
       stage: "canceled",
-      tone: "muted",
+      tone: "warn",
       round,
       title: `Review canceled · Round ${round}`,
       detail: `Commit ${shortCommit}`,
@@ -326,7 +331,22 @@ export function describeReviewLifecycle(
     };
   }
 
-  if (latest.verdict === "approve" && counts.actionableCount === 0) {
+  if (approved && counts.warningCount && !latest.sentBackAt) {
+    return {
+      stage: "advisory",
+      tone: "warn",
+      round,
+      title: `Approved with ${counts.warningCount} advisory ${counts.warningCount === 1 ? "warning" : "warnings"}`,
+      detail: `Round ${round}`,
+      commitSha: shortCommit,
+      showRerun: false,
+      rerunLabel: "Re-review",
+      showSendBack: !ctx.merged,
+      superseded: false,
+    };
+  }
+
+  if (approved) {
     return {
       stage: "approved",
       tone: "ok",
@@ -344,7 +364,7 @@ export function describeReviewLifecycle(
   }
 
   if (latest.verdict === "changes_requested" || counts.actionableCount > 0) {
-    const tone = counts.blockerCount > 0 ? "danger" : counts.warningCount > 0 ? "warn" : "accent";
+    const tone = "warn";
     const summaryParts: string[] = [];
     if (counts.blockerCount > 0) {
       summaryParts.push(`${counts.blockerCount} ${counts.blockerCount === 1 ? "blocker" : "blockers"}`);
@@ -372,7 +392,7 @@ export function describeReviewLifecycle(
 
   return {
     stage: "comment",
-    tone: "accent",
+    tone: "warn",
     round,
     title: `Comment · Round ${round}`,
     detail: snapshot?.syncedWithBase && shortHead
@@ -702,7 +722,7 @@ export function mergeReviewSnapshot(
     if (prev?.latest && olderReview(candidate, prev.latest)) return prev;
     // A reconnect can return an older history than the one already on screen.
     if (prev?.latest && prev.history.slice(1).some((run) => run.id === candidate.id)) return prev;
-    const sameWork = candidate.commitSha === next.headSha || candidate.verifiedHeadSha === next.headSha || next.syncedWithBase;
+    const sameWork = candidate.commitSha === next.headSha || next.syncedWithBase;
     return {
       ...next,
       latest: candidate,
@@ -718,7 +738,7 @@ export function mergeReviewSnapshot(
     const latest = prevPersisted[0]!;
     const headSha = next.headSha ?? prev.headSha;
     const sameCommit = Boolean(headSha && latest.commitSha === headSha);
-    const verifiedSameDiff = Boolean(headSha && !sameCommit && latest.verifiedHeadSha === headSha);
+    const verifiedSameDiff = Boolean(headSha && !sameCommit && prev.syncedWithBase && prev.headSha === headSha);
     const stale = headSha
       ? (!sameCommit && !verifiedSameDiff)
       : prev.stale;
@@ -925,6 +945,7 @@ export interface LiveReview {
 }
 
 export interface TaskReviewPanelProps {
+  readonly advisoryShip?: { label: string; onClick: () => void; baseUpdate?: string } | undefined;
   readonly statusHead?: string | null;
   readonly refreshTick?: number;
   readonly retryTick?: number;
@@ -953,6 +974,7 @@ export function TaskReviewPanel({
   task,
   merged,
   hasUncommitted = false,
+  advisoryShip,
   recommendation,
   showRecommendation = true,
   visualProof,
@@ -1151,6 +1173,7 @@ export function TaskReviewPanel({
     (polled.recommendation && !latestSummary.stale && !polled.stale && !polled.sentBackAt &&
       (polled.recommendation.action !== latestSummary.recommendation?.action ||
         polled.recommendation.reason !== latestSummary.recommendation?.reason)) ||
+    (polled.headSha && polled.headSha !== snapshot?.headSha && statusHead !== snapshot?.headSha) ||
     (polled.stale && !latestSummary.stale && !latestSummary.syncedWithBase && statusHead !== snapshot?.headSha)
   ))));
   // Keep the key when a read catches up. Clearing it would start another GET and let
@@ -1494,7 +1517,8 @@ export function TaskReviewPanel({
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
 
-  const selectedVerdictTone = selectedRun && selectedRun.status === "completed" && selectedRun.verdict === "changes_requested" && selectedCounts
+  const advisory = lifecycle?.stage === "advisory";
+  const selectedVerdictTone = advisory && isViewingLatest ? "warn" : selectedRun && selectedRun.status === "completed" && selectedRun.verdict === "changes_requested" && selectedCounts
     ? (selectedCounts.blockerCount > 0 ? "danger" : selectedCounts.warningCount > 0 ? "warn" : "neutral")
     : undefined;
   const isRunBtnPrimary = !lifecycle;
@@ -1510,7 +1534,7 @@ export function TaskReviewPanel({
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
-      {showRecommendation && (
+      {showRecommendation && !(advisory && recommendation?.action === "ship_merge") && (
         <RecommendationLine
           recommendation={recommendation}
           evidence={evidence}
@@ -1557,7 +1581,7 @@ export function TaskReviewPanel({
                 </span>
               </div>
               <p className="task-review-lifecycle-detail" data-testid="review-lifecycle-detail">
-                {lifecycle.detail}
+                {lifecycle.detail}{advisory && advisoryShip?.baseUpdate ? ` · ${advisoryShip.baseUpdate}` : ""}
               </p>
             </div>
             {lifecycle.showRerun && (
@@ -1574,7 +1598,29 @@ export function TaskReviewPanel({
                 {starting ? "Starting…" : lifecycle.rerunLabel}
               </button>
             )}
-            {lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
+            {advisory && latestRun && (
+              <div className="task-review-advisory">
+                <ul>
+                  {latestRun.findings.filter((finding) => finding.severity === "warning").map((finding, index) => (
+                    <li key={index}>{finding.title || finding.detail}</li>
+                  ))}
+                </ul>
+                <div className="task-review-advisory-actions">
+                  {advisoryShip && (
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" onClick={advisoryShip.onClick}>
+                      {advisoryShip.label}
+                    </button>
+                  )}
+                  {canSendLatestFindings && (
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-lifecycle-send-back-btn"
+                      onClick={() => handleSendBack(latestRun)}>
+                      Send warnings to task
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {!advisory && lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
               <button
                 type="button"
                 className={demoteSend
@@ -2205,7 +2251,7 @@ export function TaskReviewPanel({
             )}
 
             {((canSendFindings && !(selectedRun.sentBackAt && isSupersededRun)) || canPostToPr || isPostedToPr) && (() => {
-              const showSend = Boolean(canSendFindings && !(selectedRun.sentBackAt && isSupersededRun));
+              const showSend = Boolean(!(advisory && isViewingLatest) && canSendFindings && !(selectedRun.sentBackAt && isSupersededRun));
               const bannerOwnsPrimarySend = Boolean(
                 isViewingLatest && lifecycle?.showSendBack && !selectedRun.sentBackAt,
               );

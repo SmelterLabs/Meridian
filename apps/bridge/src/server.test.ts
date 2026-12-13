@@ -52,8 +52,15 @@ async function startFakeRuntime(): Promise<{
         const scripted = scriptedStart.shift()!;
         status = scripted.status;
         payload = JSON.stringify(scripted.body);
+      } else if (req.url === "/health") {
+        payload = JSON.stringify({ service: "meridian-runtime", version: "0.3.0" });
+      } else if (req.url === "/pty/list_sessions") {
+        payload = JSON.stringify([
+          { id: "fixture-terminal", harness: "cmd", alive: true, folder: "private-folder" },
+          { id: "finished", harness: "codex", alive: false },
+        ]);
       } else {
-        payload = JSON.stringify(req.url === "/pty/list_sessions" ? [{ id: "fixture-terminal" }] : { ok: true, echoed: req.url });
+        payload = JSON.stringify({ ok: true, echoed: req.url });
       }
       res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) });
       res.end(payload);
@@ -203,6 +210,7 @@ describe("Bridge server", () => {
       }),
       registryPath,
       uiDir,
+      diagnosticsProbeRuntimeWs: async () => ({ state: "ok", detail: null }),
       termhostOrigin: `http://127.0.0.1:${runtime.port}`,
       log: () => {},
     });
@@ -217,6 +225,29 @@ describe("Bridge server", () => {
   });
 
   const auth = { authorization: `Bearer ${TOKEN}` };
+
+  it("reports only live terminals and real launch failures, excluding both from exports", async () => {
+    expect((await fetch(base + "/diagnostics")).status).toBe(401);
+    const read = async (query = "") => (await fetch(base + "/diagnostics" + query, { headers: auth })).json();
+    expect((await read()).operations).toMatchObject({
+      terminals: [{ id: "fixture-terminal", harness: "cmd" }], previews: [], recentErrors: [],
+    });
+    expect(runtime.captured.find(({ path }) => path === "/pty/list_sessions")?.headers.authorization).toBe(auth.authorization);
+    runtime.scriptedStart.push({ status: 500, body: { error: "private-launch-detail" } });
+    const start = await fetch(base + "/pty/start", {
+      method: "POST", headers: auth, body: JSON.stringify({ id: "t2", program: "cmd" }),
+    });
+    expect(start.status).toBe(500);
+    const local = await read();
+    expect(local.operations.recentErrors).toEqual([
+      { at: expect.any(String), kind: "Runtime", message: "Terminal launch failed (HTTP 500)." },
+    ]);
+    expect(JSON.stringify(local)).not.toMatch(/private-folder|finished|private-launch-detail/);
+    const exported = await read("?export=1");
+    expect(exported).not.toHaveProperty("operations");
+    expect(JSON.stringify(exported)).not.toMatch(/fixture-terminal|private-launch-detail/);
+    expect(runtime.captured.filter(({ path }) => path === "/pty/list_sessions")).toHaveLength(2);
+  });
 
   it("serves /health without a token and the UI shell at /", async () => {
     const health = await fetch(`${base}/health`);
