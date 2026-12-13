@@ -3,7 +3,6 @@ import { execFile } from "node:child_process";
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
 import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
-import { KNOWN_ACCOUNTS } from "./account-types.js";
 import { loadDaemonToken } from "./auth.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { loadConfig } from "./config.js";
@@ -34,16 +33,24 @@ async function main(): Promise<void> {
 
   const accountStore = new AccountStore(config.appDataDir);
   const accountManager = new DurableAccountManager(accountStore);
-  const derived = defaultAccountHomeBindings(process.env);
+  // Initialize synchronous launch lookups before accepting requests.
+  try {
+    await accountManager.getPolicy();
+  } catch {
+    // A malformed config leaves the roster empty. Other Bridge services can still start.
+    console.warn("[bridge] Account policy unavailable. Account reads will retry.");
+  }
+  const discover = () => defaultAccountHomeBindings(
+    process.env, undefined, accountStore.registeredAccounts.map((row) => row.id),
+  );
   const accountBindings = createDiscoveringAccountBindingRegistry({
-    discover: () => defaultAccountHomeBindings(process.env).bindings,
-    allowlistedRoots: [config.appDataDir, ...derived.allowlistedRoots],
+    discover: () => discover().bindings,
+    allowlistedRoots: [config.appDataDir, ...discover().allowlistedRoots],
   });
   const refreshIdentities = (): Promise<void> =>
     refreshAccountIdentities({
       manager: accountManager,
       bindings: accountBindings,
-      accountIds: KNOWN_ACCOUNTS.map((account) => account.id),
       env: process.env,
       now: new Date(),
       staleAfterMs: IDENTITY_STALE_AFTER_MS,
@@ -64,6 +71,7 @@ async function main(): Promise<void> {
   const usageRoster = new UsageRosterService({
     bindings: accountBindings,
     loadPolicy: () => accountManager.getPolicy(),
+    loadAccounts: () => accountStore.registeredAccounts,
     loadProfiles: async () => (await profilesStore.getDocument()).profiles,
   });
   const termhostOrigin = resolveTermhostOrigin();

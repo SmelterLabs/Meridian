@@ -1,15 +1,19 @@
-import { mkdtemp, mkdir, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
+import { AccountStore } from "./account-store.js";
+import { singleLoginStatuses } from "./single-login.js";
 import type { AccountManager } from "./account-types.js";
 import {
   defaultAccountHomeBindings,
   probeAccountIdentity,
   refreshAccountIdentities,
   resolveAccountProbeCommand,
+  signInAccount,
 } from "./account-enrollment.js";
 
 const temporaryDirectories: string[] = [];
@@ -232,4 +236,59 @@ describe("refreshAccountIdentities", () => {
     ]);
     expect(JSON.stringify(writes)).not.toMatch(/token|sk-|eyJ|never-written/i);
   });
+});
+
+it.each(["claude", "codex"] as const)("isolates %s sign-in and revokes the binding on removal", async (provider) => {
+  const profile = await tempDirectory();
+  const env = { USERPROFILE: profile, OPENAI_API_KEY: "never-inherit" };
+  const store = new AccountStore(profile);
+  const { id } = await store.changeAccount({ action: "add", provider, label: "Extra" }, 1);
+  const bindings = createDiscoveringAccountBindingRegistry({
+    discover: () => defaultAccountHomeBindings(env, undefined, store.registeredAccounts.map((a) => a.id)).bindings,
+    allowlistedRoots: [profile],
+  });
+  const entry = (await store.getAccounts()).find((a) => a.id === id)!;
+  expect(bindings.resolve(id)).toBeUndefined();
+  const home = join(profile, ".meridian-" + id);
+  expect(await signInAccount(entry, bindings, env, async (exe, args, options) => {
+    expect(exe).toBe(provider);
+    expect(args).toEqual(provider === "claude" ? ["auth", "login"] : ["login"]);
+    expect(options?.env?.[provider === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]).toBe(home);
+    expect(options?.env).not.toHaveProperty("OPENAI_API_KEY");
+    return { exitCode: 0, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false };
+  })).toBe(true);
+  await refreshAccountIdentities({
+    manager: store, bindings, env, now: new Date(), staleAfterMs: 0,
+    probe: async ({ home: boundHome }) => ({ identityVerified: boundHome === home, state: "ready" }),
+  });
+  expect(await store.getAccounts()).toContainEqual(expect.objectContaining({ id, identityVerified: true }));
+  await store.changeAccount({ action: "rename", id, label: "Renamed" }, 2);
+  expect(bindings.resolve(id)).toBe(home);
+  await writeFile(join(home, "marker"), "kept");
+  await store.changeAccount({ action: "remove", id }, 3);
+  expect(bindings.resolve(id)).toBeUndefined();
+  expect(await readFile(join(home, "marker"), "utf8")).toBe("kept");
+});
+
+it("distinguishes install from local authentication without exposing provider data", async () => {
+  const home = await tempDirectory();
+  const env = { USERPROFILE: home };
+  for (const dir of [".local/share/opencode", ".grok", ".gemini/antigravity-cli", ".config/muse"]) {
+    await mkdir(join(home, dir), { recursive: true });
+  }
+  await writeFile(join(home, ".local/share/opencode/auth.json"), '{"provider":{"key":"private"}}');
+  await writeFile(join(home, ".grok/auth.json"), '{"refresh_token":"private"}');
+  await writeFile(join(home, ".gemini/antigravity-cli/antigravity-oauth-token"), "malformed");
+  const rows = await singleLoginStatuses(env, (provider) => provider !== "grok");
+  expect(rows).toEqual([
+    { provider: "opencode", installed: true, authentication: "configured" },
+    { provider: "grok", installed: false, authentication: "configured" },
+    { provider: "antigravity", installed: true, authentication: "unknown" },
+    { provider: "muse", installed: true, authentication: "missing" },
+  ]);
+  await writeFile(join(home, ".config/muse/auth.json"), '{"providers":{"meta":{"access_token":"private"}}}');
+  await writeFile(join(home, ".gemini/antigravity-cli/antigravity-oauth-token"), '{"token":{"access_token":"private"}}');
+  const configured = await singleLoginStatuses(env, () => true);
+  expect(configured.every((row) => row.authentication === "configured")).toBe(true);
+  expect(JSON.stringify(configured)).not.toContain("private");
 });

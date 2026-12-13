@@ -44,6 +44,12 @@ if (mode === "claude") {
     }
     activeTurn = true;
     writeLine({ type: "system", subtype: "init", session_id: sessionId, cwd: process.cwd() });
+    if (modelArg === "fake-reviewer") {
+      const text = ['```meridian-review', JSON.stringify({ verdict: "approve", summary: "Clean.", findings: [] }), '```'].join("\n");
+      writeLine({ type: "assistant", message: { id: "review", content: [{ type: "text", text }] } });
+      emitResult();
+      return;
+    }
     if (text === "exit") {
       process.stderr.write("PRIVATE CLAUDE STDERR\n");
       process.exit(3);

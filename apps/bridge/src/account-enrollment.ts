@@ -1,25 +1,29 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import {
+  bindAccountRuntime,
   probeChildEnvironment,
   type AccountBindingRegistry,
 } from "./account-auth.js";
 import {
   getProviderForAccountId,
+  isAccountId,
+  type AccountEntry,
   type AccountId,
   type AccountManager,
   type AccountProvider,
-  type AccountState,
+  type PublicAccount,
 } from "./account-types.js";
+import { spawnBoundedProcess, windowsCmdShimInvocation, type ProcessRunner } from "./bounded-spawn.js";
 
 const execFile = promisify(execFileCallback);
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_STDOUT_BYTES = 64 * 1024;
 
-const ACCOUNT_HOME_NAMES: Readonly<Record<AccountId, string>> = {
+const LEGACY_HOME_NAMES: Partial<Record<AccountId, string>> = {
   claude_personal: ".claude",
   claude_personal_2: ".claude-personal2",
   claude_work: ".claude-work",
@@ -48,14 +52,20 @@ export function isRealFile(path: string): boolean {
   }
 }
 
+function accountHome(profile: string, id: AccountId): string {
+  if (!isAccountId(id)) throw new Error("Invalid account id");
+  return join(profile, LEGACY_HOME_NAMES[id] ?? `.meridian-${id}`);
+}
+
 export function defaultAccountHomeBindings(
   env: NodeJS.ProcessEnv,
   exists: (path: string) => boolean = isRealDirectory,
+  ids: readonly AccountId[] = Object.keys(LEGACY_HOME_NAMES).filter(isAccountId),
 ): { bindings: AccountHomeBinding[]; allowlistedRoots: string[] } {
   const userProfile = env.USERPROFILE?.trim() || env.HOME?.trim();
   if (!userProfile) return { bindings: [], allowlistedRoots: [] };
-  const bindings = (Object.entries(ACCOUNT_HOME_NAMES) as [AccountId, string][]).flatMap(([accountId, name]) => {
-    const home = join(userProfile, name);
+  const bindings = ids.flatMap((accountId) => {
+    const home = accountHome(userProfile, accountId);
     return exists(home) ? [{ accountId, home }] : [];
   });
   return { bindings, allowlistedRoots: [userProfile] };
@@ -107,11 +117,18 @@ export type AccountProbeRun = (input: {
   readonly timeoutMs: number;
 }) => Promise<ProbeRunResult>;
 
+function cliInvocation(command: string, args: readonly string[], shell: boolean) {
+  return shell
+    ? windowsCmdShimInvocation(command, args, process.env.SystemRoot ?? "")
+    : { executable: command, args, windowsVerbatimArguments: false };
+}
+
 const defaultRun: AccountProbeRun = async ({ command, args, shell, env, timeoutMs }) => {
   try {
-    const result = await execFile(command, [...args], {
+    const invocation = cliInvocation(command, args, shell);
+    const result = await execFile(invocation.executable, [...invocation.args], {
       windowsHide: true,
-      shell,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       env,
       timeout: timeoutMs,
       maxBuffer: MAX_STDOUT_BYTES,
@@ -158,12 +175,12 @@ export async function probeAccountIdentity(input: ProbeAccountIdentityInput): Pr
     if (input.provider === "codex") {
       const output = `${result.stdout}\n${result.stderr}`;
       if (/\bNot logged in\b/i.test(output) || /does not exist/i.test(output)) return { identityVerified: false, state: "login_required" };
-      if (/\bLogged in\b/i.test(output)) return { identityVerified: true, state: "ready" };
+      if (result.code === 0 && /\bLogged in\b/i.test(output)) return { identityVerified: true, state: "ready" };
       return { identityVerified: false, state: "temporary_failure" };
     }
     const loggedIn = /"loggedIn"\s*:\s*(true|false)/i.exec(result.stdout)?.[1]?.toLowerCase();
     if (loggedIn === "false") return { identityVerified: false, state: "login_required" };
-    if (loggedIn !== "true") return { identityVerified: false, state: "temporary_failure" };
+    if (result.code !== 0 || loggedIn !== "true") return { identityVerified: false, state: "temporary_failure" };
     const email = /"email"\s*:\s*"([^"\r\n]+)"/i.exec(result.stdout)?.[1];
     return email ? { identityVerified: true, state: "ready", email } : { identityVerified: true, state: "ready" };
   } catch {
@@ -171,49 +188,77 @@ export async function probeAccountIdentity(input: ProbeAccountIdentityInput): Pr
   }
 }
 
-export async function refreshAccountIdentities(deps: {
+interface IdentityServices {
   readonly manager: AccountManager;
   readonly bindings: AccountBindingRegistry;
-  readonly accountIds: readonly AccountId[];
   readonly env: NodeJS.ProcessEnv;
   readonly probe?: typeof probeAccountIdentity;
   readonly now: Date;
-  readonly staleAfterMs: number;
-}): Promise<void> {
-  const newlyBound = new Set(deps.bindings.rediscover?.() ?? []);
-  const accounts = await deps.manager.getAccounts();
-  const byId = new Map(accounts.map((account) => [account.id, account]));
-  const checkedAt = deps.now.toISOString();
-  for (const accountId of deps.accountIds) {
-    const account = byId.get(accountId);
-    const home = deps.bindings.resolve(accountId);
-    if (!home) {
-      await deps.manager.updateAccountHealth(accountId, { state: "login_required", identityVerified: false, checkedAt });
-      continue;
-    }
-    const previous = account?.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
-    if (
-      !newlyBound.has(accountId) &&
-      account?.state === "ready" &&
-      account.identityVerified === true &&
-      Number.isFinite(previous) &&
-      deps.now.getTime() - previous <= deps.staleAfterMs
-    ) continue;
-    let result: AccountIdentityProbe;
+}
+
+export async function verifyAccount(
+  deps: IdentityServices,
+  account: AccountEntry,
+): Promise<PublicAccount> {
+  const home = deps.bindings.resolve(account.id);
+  let result: AccountIdentityProbe = { state: "login_required", identityVerified: false };
+  if (home) {
     try {
       result = await (deps.probe ?? probeAccountIdentity)({
-        accountId,
-        provider: getProviderForAccountId(accountId),
-        home,
-        env: deps.env,
+        accountId: account.id, provider: account.provider, home, env: deps.env,
       });
     } catch {
       result = { identityVerified: false, state: "temporary_failure" };
     }
-    await deps.manager.updateAccountHealth(accountId, {
-      state: result.state as AccountState,
-      identityVerified: result.identityVerified,
-      checkedAt,
-    });
   }
+  return deps.manager.updateAccountHealth(account.id, {
+    state: result.state,
+    identityVerified: result.identityVerified,
+    checkedAt: deps.now.toISOString(),
+  });
+}
+
+export async function refreshAccountIdentities(deps: IdentityServices & {
+  readonly accountIds?: readonly AccountId[];
+  readonly staleAfterMs: number;
+}): Promise<void> {
+  const accounts = await deps.manager.getAccounts();
+  const newlyBound = new Set(deps.bindings.rediscover?.() ?? []);
+  for (const account of accounts) {
+    if (deps.accountIds && !deps.accountIds.includes(account.id)) continue;
+    const previous = account.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
+    if (
+      !newlyBound.has(account.id) &&
+      account.state === "ready" &&
+      account.identityVerified &&
+      Number.isFinite(previous) &&
+      deps.now.getTime() - previous <= deps.staleAfterMs &&
+      deps.bindings.resolve(account.id)
+    ) continue;
+    await verifyAccount(deps, account);
+  }
+}
+
+/** Only the provider's own browser flow handles credentials. Never relay its output. */
+export async function signInAccount(
+  account: AccountEntry,
+  bindings: AccountBindingRegistry,
+  env: NodeJS.ProcessEnv = process.env,
+  run: ProcessRunner = spawnBoundedProcess,
+): Promise<boolean> {
+  const profile = env.USERPROFILE?.trim() || env.HOME?.trim();
+  if (!profile || getProviderForAccountId(account.id) !== account.provider) return false;
+  const home = accountHome(profile, account.id);
+  if (!isRealDirectory(home)) mkdirSync(home, { mode: 0o700 });
+  const bound = bindAccountRuntime(account.id, bindings);
+  if (bound.home !== home) return false;
+  const child = probeChildEnvironment(account.provider, home, env, account.id);
+  delete child.CLAUDE_CODE_OAUTH_TOKEN;
+  const { command, shell } = resolveAccountProbeCommand(account.provider, env, isRealFile);
+  const args = account.provider === "claude" ? ["auth", "login"] : ["login"];
+  const invocation = cliInvocation(command, args, shell);
+  const result = await run(invocation.executable, invocation.args, {
+    env: child, timeoutMs: 180_000, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  });
+  return result.exitCode === 0;
 }

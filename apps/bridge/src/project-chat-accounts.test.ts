@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
-import type { AccountPolicyDocument } from "./account-types.js";
+import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
 import { loadConfig } from "./config.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
@@ -73,6 +73,8 @@ async function startHarness(opts: {
   );
 
   const accountStore = new AccountStore(appDataDir);
+  mkdirSync(join(appDataDir, "accounts"));
+  writeFileSync(accountStore.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
   const accountManager = new DurableAccountManager(accountStore);
   for (const accountId of ["claude_personal", "claude_work", "codex_personal", "codex_work_1"] as const) {
     await accountManager.updateAccountHealth(accountId, {
@@ -222,12 +224,41 @@ async function startHarness(opts: {
     api,
     openStream,
     switchPrimary,
+    accountStore,
     spawns,
     homes: { claudePersonal, claudeWork, codexPersonal, codexWork1 },
   };
 }
 
 describe("ProjectChat account switching", () => {
+  it("uses the first healthy fallback for both chat and terminal defaults and returns to a recovered primary", async () => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work_2", "claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+    await h.accountStore.updateAccountHealth("claude_personal", { state: "exhausted" });
+    expect(await (await h.api("/accounts")).json()).toMatchObject({ launchAccounts: { claude: "claude_work" } });
+    const stream = await h.openStream();
+    try {
+      await stream.nextEvent();
+      for (const home of [h.homes.claudeWork, h.homes.claudePersonal]) {
+        const send = await h.api("/project-chat/send", {
+          method: "POST", body: JSON.stringify({ project: "demo", text: "env", attachments: [] }),
+        });
+        expect(send.status).toBe(200);
+        await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+        expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(home);
+        expect(h.spawns.at(-1)?.resumeId).toBeUndefined();
+        await h.accountStore.updateAccountHealth("claude_personal", { state: "ready" });
+      }
+      expect((await h.accountStore.getPolicy()).policies).toEqual(policy.policies);
+    } finally {
+      stream.close();
+    }
+  });
+
   it("switches an open Claude chat to the newly selected account without resuming the old account session", async () => {
     const h = await startHarness();
     const stream = await h.openStream();

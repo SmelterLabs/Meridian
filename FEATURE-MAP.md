@@ -39,7 +39,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Scaffold a named local repository and starter documents.
 - Optionally create and push a private or public GitHub repository.
-- Inspect host GitHub CLI connection and rescan after sign-in.
 - Search repositories or supply a clone target, parent and destination name.
 - Register a host folder and fill missing project files, including Git initialization when needed.
 - Inspect or link a remote, or create one for an existing folder (API).
@@ -83,7 +82,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Inherit the model and compatible effort in new tasks and Quick Prompt. Edit a draft's title, prompt, model and effort with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
-- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially or in parallel waves (`dependsOn` sub-worktrees auto-merged back into the shared plan branch) from a single collapsible sidebar row and in-session progress track (Start, Pause after step/wave, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).
+- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture) run 2–24 steps sequentially or in parallel waves on one task branch. Start, pause, resume, retry or skip from the [progress track](apps/ui/src/chat/PlanProgressTrack.test.tsx). Preview, review and ship the combined branch. The [session list](apps/bridge/src/project-chat/plan-run.test.ts) recovers saved parallel plans so the [sidebar and Details](apps/ui/src/chat/ProjectChat.test.tsx) agree on reviewable commits.
 - [Plan step inspector](TECHNICAL-GUIDE.md#architecture): click any step in the sidebar's step list or the progress track to open it in the task pane (status, dependencies, commit, error, brief, live or saved output), with the open step highlighted in place of the plan's row; the plan's own sidebar row, **Back to plan** in the step view, or the open step again returns to the plan; inline **Retry** on failed steps only, **Re-run step** for a finished step inside its view ([inspector tests](apps/ui/src/chat/PlanStepInspector.test.tsx), [track tests](apps/ui/src/chat/PlanProgressTrack.test.tsx), [sidebar tests](apps/ui/src/chat/sidebarMenus.test.tsx)).
 - [Plan step logs](TECHNICAL-GUIDE.md#architecture): the Bridge keeps each step's sent prompt, output, tool calls, summary, commit and error, serves them at `GET /project-chat/plan/step`, and streams running steps live (parallel wave steps included) to a stream opened with `planSteps=1` ([Bridge tests](apps/bridge/src/project-chat/plan-step-log.test.ts)).
 - See draft prerequisites in the sidebar and editor, then [confirm an early start](apps/ui/src/chat/DraftStartButton.test.tsx) or wait for **Ready to start**.
@@ -169,8 +168,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Discover recognized local sign-ins and toggle account routing.
-- Choose primary Claude and Codex accounts manually and handle conflicting saves.
+- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
+- Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
+- Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
+- Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.

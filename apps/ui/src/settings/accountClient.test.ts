@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AccountClientError,
+  AccountInUseError,
+  checkAccount,
+  editAccount,
   AccountRevisionConflictError,
   loadAccountServiceTruth,
   saveAccountPolicy,
@@ -15,7 +18,6 @@ function policy(revision = 1): AccountPolicyDocument {
   return {
     schemaVersion: 1,
     revision,
-    enabled: false,
     policies: [
       {
         provider: "codex",
@@ -340,5 +342,57 @@ describe("accountClient", () => {
     expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({
       signal: controller.signal,
     });
+  });
+});
+
+describe("dynamic account actions", () => {
+  const id = "codex_1234567890abcdef1234567890abcdef";
+  const account = { ...accounts[0]!, id, label: "Additional" };
+  const auth = { token: "fixture", baseUrl: "http://bridge.test" };
+  it("keeps verified launch defaults separate from policy and never exposes single-login extras", async () => {
+    const current = policy();
+    current.policies[0]!.fallbackOrder = [id];
+    const result = await loadAccountServiceTruth({
+      ...auth, fetchImpl: async () => jsonResponse({
+        policy: { ...current, enabled: false }, accounts: [...accounts, account],
+        launchAccounts: { codex: id, claude: "claude_personal_2" },
+        singleLoginProviders: [{ provider: "grok", installed: true, authentication: "configured", private: "drop" }],
+      }),
+    });
+    expect(result.policy.policies[0]!.primary).toBe("codex_personal");
+    expect(result.launchAccounts?.codex).toBe(id);
+    expect(result.singleLoginProviders).toEqual([{ provider: "grok", installed: true, authentication: "configured" }]);
+  });
+
+  it("only exposes validated profile IDs for a refused removal", async () => {
+    const remove = (profileIds: string[]) => editAccount({ action: "remove", id }, 7, {
+      ...auth, fetchImpl: async () => jsonResponse({ code: "account_in_use", error: "private", profileIds }, 400),
+    });
+    await expect(remove(["terminal-1"])).rejects.toMatchObject({ profileIds: ["terminal-1"], status: 400 });
+    await expect(remove(["private/path"])).rejects.not.toBeInstanceOf(AccountInUseError);
+  });
+
+  it("sends bounded authenticated requests to all five actions", async () => {
+    const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ ok: true, id, policy: policy(8), account }));
+    const options = { ...auth, fetchImpl };
+    await editAccount({ action: "add", provider: "codex", label: "Additional" }, 7, options);
+    await editAccount({ action: "rename", id, label: "Renamed" }, 7, options);
+    await checkAccount("sign-in", id, options);
+    await checkAccount("verify", id, options);
+    await editAccount({ action: "remove", id }, 7, options);
+    expect(fetchImpl.mock.calls.map(([url, init]) => {
+      expect(init).toMatchObject({ method: "POST", headers: { Authorization: "Bearer fixture", "Content-Type": "application/json" } });
+      return [String(url).split("/").at(-1), JSON.parse(String(init?.body))];
+    })).toEqual([
+      ["add", { provider: "codex", label: "Additional", expectedRevision: 7 }],
+      ["rename", { id, label: "Renamed", expectedRevision: 7 }],
+      ["sign-in", { id }], ["verify", { id }], ["remove", { id, expectedRevision: 7 }],
+    ]);
+  });
+
+  it("rejects an identity response for a different account", async () => {
+    await expect(checkAccount("verify", id, { ...auth, fetchImpl: async () =>
+      jsonResponse({ ok: true, account: accounts[0] }) })).rejects.toMatchObject({ code: "invalid_response" });
   });
 });
