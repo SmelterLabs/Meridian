@@ -3,7 +3,7 @@
     python scripts/pm/spawn_task.py --project <key-or-folder> --title "<title>" --prompt "<brief>" [--model <provider:model>] [--draft]
     python scripts/pm/spawn_task.py --project <key-or-folder> --title "<title>" --prompt-file <path> [--model <provider:model>] [--draft]
 
-When --model is omitted, uses the project's current Project Chat model from GET /project-chat/sessions.
+When --model is omitted, uses the project task default, falling back to the main Project Chat model.
 When --draft is passed, saves a lightweight draft task in the sidebar without creating a worktree or starting a CLI.
 """
 import argparse
@@ -52,8 +52,10 @@ def default_project_model(project_key, call_fn=call):
     data = call_fn("GET", f"/project-chat/sessions?project={quote(project_key)}")
     rows = data.get("sessions", []) if isinstance(data, dict) else []
     for row in rows:
-        if row.get("id") in ("", "main", None) and isinstance(row.get("model"), str) and row["model"]:
-            return row["model"]
+        if row.get("id") in ("", "main", None):
+            for field in ("defaultTaskModel", "model"):
+                if isinstance(row.get(field), str) and row[field]:
+                    return row[field]
     return None
 
 
@@ -155,7 +157,7 @@ def main(argv=None):
     group.add_argument("--prompt", help="Opening task brief (or '-' to read from stdin)")
     group.add_argument("--prompt-file", help="Path to a UTF-8 file containing the opening task brief")
     group.add_argument("--steps-file", help="Path to a UTF-8 JSON file of 2–24 {title, prompt} steps for a Grouped Plan Run (or '-' for stdin)")
-    parser.add_argument("--model", default="", help="Optional provider:model override (default: Project Chat's current model)")
+    parser.add_argument("--model", default="", help="Optional provider:model override (default: project task model, then Project Chat's current model)")
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
     parser.add_argument("--condition", action="append", help="Additional requirement to check manually before starting")

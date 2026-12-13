@@ -21,6 +21,7 @@ Use the route table for exact methods, then the handler for field, size and erro
 | Family | Contract and implementation |
 | --- | --- |
 | Projects | `GET /projects` rereads the registry. `POST /projects/reload` wraps fresh rows, not a cache flush. [Registry routes](src/registry-routes.ts) handle pinning, order, activity timestamps, the preview command, scaffold and delete. |
+| Project defaults | `GET` and `PATCH /projects/settings?project=<key>` read and update [per-project overrides](../../TECHNICAL-GUIDE.md#project-defaults). Send only changed fields, using `null` to restore inheritance. |
 | GitHub | [Handlers](src/features/github.ts): GET status, repository list and remote details; POST clone and link-remote. The latter can create or link a remote and involves publication options; it is not a general remote editor in Settings. |
 | Conversations | [Project chat](src/features/project-chat.ts): GET sessions, status and stream. POST send, cancel, model, new, permission, session lifecycle and PR actions. Use the registered project key and the intended session; omitting a session selects the main conversation. |
 | Review | [Review](src/features/review.ts): GET/PUT settings, GET snapshot and stream, POST start, cancel, reply, post-pr and send-back. In the UI inserting findings is a draft edit, not proof of delivery. See [task lifecycle](../../docs/chat.md). |

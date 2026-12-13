@@ -1,5 +1,7 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
-import { sendJson } from "../http-util.js";
+import { readBodyBuffer, sendJson } from "../http-util.js";
+import { patchProjectSettings, ProjectSettingsError, readProjectSettings } from "../project-settings.js";
+import { RegistryWriter } from "../registry-writer.js";
 import {
   PROJECT_REGISTRY_ERROR_CODE,
   ProjectRegistryUnavailableError,
@@ -9,7 +11,8 @@ import {
 import { handleRegistryRoute } from "../registry-routes.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
-export function createProjects({ options, requireAuth }: FeatureContext) {
+export function createProjects({ options, config, requireAuth, log }: FeatureContext) {
+  const writer = options.registryRouteDeps?.writer ?? (options.registryPath && new RegistryWriter(options.registryPath));
   async function handleProjectsList(res: ServerResponse, asReload = false): Promise<void> {
     let rows;
     try {
@@ -33,7 +36,37 @@ export function createProjects({ options, requireAuth }: FeatureContext) {
   }
 
   return {
-    async handle(req: IncomingMessage, res: ServerResponse, { method, path }: FeatureRoute): Promise<boolean> {
+    async handle(req: IncomingMessage, res: ServerResponse, { method, path, url }: FeatureRoute): Promise<boolean> {
+      if (path === "/projects/settings") {
+        if (!requireAuth(req, res)) return true;
+        const key = url.searchParams.get("project") ?? "";
+        try {
+          if (!writer) throw new Error("Registry unavailable.");
+          if (method === "GET") {
+            sendJson(res, 200, { ...await readProjectSettings(writer.registryPath, key) });
+          } else if (method === "PATCH") {
+            const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, 128 * 1024));
+            if (!Buffer.isBuffer(raw)) {
+              sendJson(res, raw.status, { error: raw.message });
+              return true;
+            }
+            let body: unknown;
+            try { body = JSON.parse(raw.toString("utf8")); }
+            catch { throw new ProjectSettingsError("Invalid JSON body."); }
+            sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.accountManager, options.modelFleet) });
+          } else {
+            res.setHeader("Allow", "GET, PATCH");
+            sendJson(res, 405, { error: "Method not allowed." });
+          }
+        } catch (error) {
+          if (error instanceof ProjectSettingsError) sendJson(res, 400, { error: error.message });
+          else {
+            log("[projects] settings unavailable: " + String(error));
+            sendJson(res, 503, { error: "Project settings are unavailable." });
+          }
+        }
+        return true;
+      }
       if (method === "GET" && path === "/projects") {
         if (!requireAuth(req, res)) return true;
         await handleProjectsList(res);

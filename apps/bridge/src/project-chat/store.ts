@@ -46,6 +46,7 @@ export interface PersistedSessionMeta {
   folder?: string;
   branch?: string;
   base?: string;
+  baseBranch?: string;
   /** What task preparation put in the task's worktree: copied files with the hash they had then
    *  (`seeded`), and linked shared folders (`linked`). */
   seeded?: SeededFile[];
@@ -407,7 +408,7 @@ export class ProjectChatStore {
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
                 "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
-                "root", "folder", "branch", "base", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
+                "root", "folder", "branch", "base", "baseBranch", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
               ] as const) {
                 const value = obj[field];
                 if (limitedString(value, 4096)) row[field] = value;

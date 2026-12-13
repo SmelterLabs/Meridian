@@ -3,6 +3,7 @@ import type { ProjectChatAttachment } from "../../../../shared/contracts/project
 import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
+import { readProjectSettings } from "../project-settings.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
@@ -26,7 +27,9 @@ export function createProjectChatFeature(
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
   servedRepo?: ProjectChatDeps["servedRepo"],
 ) {
+  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
+    projectSettings: key => readProjectSettings(registryPath, key),
     onLanded,
     servedRepo,
     onChatIdle,
@@ -40,7 +43,6 @@ export function createProjectChatFeature(
     log,
     prepare: (projectFolder, taskFolder, harness) => prepareTask({ projectFolder, taskFolder, harness }),
   });
-  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);

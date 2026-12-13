@@ -9,7 +9,7 @@ import {
 
 /** Every Meridian CLI can chat (the maintainer, 2026-12-05): Claude over stream-json, Codex over app-server,
  *  and the other four over the Agent Client Protocol (`agy acp`, `grok agent stdio`, `opencode acp`, `muse acp`). */
-export type ChatProvider = "claude" | "codex" | "antigravity" | "grok" | "opencode" | "muse";
+export type ChatProvider = import("../../../../shared/contracts/project-settings.js").ProjectCli;
 export const CHAT_PROVIDERS: readonly ChatProvider[] = ["claude", "codex", "antigravity", "grok", "opencode", "muse"];
 export type AcpProvider = Exclude<ChatProvider, "claude" | "codex">;
 
@@ -50,7 +50,7 @@ export interface ChatDriver {
   send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short">;
   steer(text: string): Promise<void>;
   cancel(): void;
-  setModel(modelId: string): Promise<void>;
+  setModel(modelId: string, effort?: string): Promise<void>;
   close(): void;
 }
 
@@ -59,6 +59,7 @@ export interface ChatSpawnRequest {
   cwd: string;
   env: NodeJS.ProcessEnv;
   modelId: string;
+  effort?: string | undefined;
   resumeId?: string | undefined;
   readOnly?: boolean | undefined;
 }
@@ -75,7 +76,7 @@ export function parseProviderModel(fullId: string): { provider: ChatProvider; mo
 }
 
 export function defaultSpawnCli(req: ChatSpawnRequest): ChildProcessWithoutNullStreams {
-  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly);
+  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly, req.effort);
   if (req.provider === "codex") return spawnCodex(req.cwd, req.env);
   return spawnAcp(req.provider, req.cwd, req.env);
 }
@@ -163,6 +164,7 @@ export class ClaudeDriver implements ChatDriver {
     private readonly spawnCli: ChatSpawnFn,
     private readonly cb: ChatDriverCallbacks,
     private readonly readOnly?: boolean,
+    private effort?: string,
   ) {
     this.modelId = modelId;
     this.sessionId = resumeId;
@@ -177,6 +179,7 @@ export class ClaudeDriver implements ChatDriver {
       cwd: this.cwd,
       env: this.env,
       modelId: this.modelId,
+      ...(this.effort ? { effort: this.effort } : {}),
       resumeId: this.sessionId,
       ...(this.readOnly !== undefined ? { readOnly: this.readOnly } : {}),
     });
@@ -438,7 +441,8 @@ export class ClaudeDriver implements ChatDriver {
     });
   }
 
-  async setModel(modelId: string): Promise<void> {
+  async setModel(modelId: string, effort?: string): Promise<void> {
+    this.effort = effort;
     this.modelId = modelId;
     // Restart idle child so the next turn launches with --model <modelId> --resume <sessionId>.
     const old = this.child;
@@ -490,6 +494,7 @@ export class CodexDriver implements ChatDriver {
     cwd: string,
     modelId: string,
     private readonly cb: ChatDriverCallbacks,
+    private effort?: string,
   ) {
     this.cwd = cwd;
     this.modelId = modelId;
@@ -519,16 +524,18 @@ export class CodexDriver implements ChatDriver {
     spawnCli: ChatSpawnFn,
     cb: ChatDriverCallbacks,
     readOnly?: boolean,
+    effort?: string,
   ): Promise<CodexDriver> {
     const child = spawnCli({
       provider: "codex",
+      ...(effort ? { effort } : {}),
       cwd,
       env,
       modelId,
       resumeId,
       ...(readOnly !== undefined ? { readOnly } : {}),
     });
-    const driver = new CodexDriver(child, cwd, modelId, cb);
+    const driver = new CodexDriver(child, cwd, modelId, cb, effort);
     try {
       await driver.rpc.request("initialize", {
         clientInfo: { name: "meridian", version: "0.1.0" },
@@ -671,6 +678,7 @@ export class CodexDriver implements ChatDriver {
     const resolved = resolveCodexModel(this.modelId);
     const res = fields(await this.rpc.request("turn/start", {
       threadId: this.threadId, input, model: resolved.model,
+      ...(this.effort ? { effort: this.effort } : {}),
     }));
     const turnObj = fields(res?.turn);
     if (this.activeTurn && limitedString(turnObj?.id, 256)) {
@@ -704,7 +712,8 @@ export class CodexDriver implements ChatDriver {
     }).catch(() => {});
   }
 
-  async setModel(modelId: string): Promise<void> {
+  async setModel(modelId: string, effort?: string): Promise<void> {
+    this.effort = effort;
     const next = resolveCodexModel(modelId);
     const windowChanged = next.extended !== this.extended;
     this.modelId = modelId;
@@ -965,10 +974,10 @@ export async function createChatDriver(
   cb: ChatDriverCallbacks,
 ): Promise<ChatDriver> {
   if (req.provider === "claude") {
-    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
   }
   if (req.provider === "codex") {
-    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
   }
   return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
 }

@@ -83,6 +83,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/usage", methods: ["GET"] },
   { path: "/usage/refresh", methods: ["POST"] },
   { path: "/projects", methods: ["GET"], proxyDenied: true },
+  { path: "/projects/settings", methods: ["GET", "PATCH"], proxyDenied: true },
   { path: "/projects/reload", methods: ["POST"], proxyDenied: true },
   ...PROJECT_MUTATION_PATHS.map((path) => ({ path, methods: ["POST"], proxyDenied: true })),
   { path: "/diagnostics", methods: ["GET"] },

@@ -8,7 +8,7 @@ const SETTINGS_FILE = "review-settings.json";
 const MAX_SETTINGS_BYTES = 128 * 1024;
 const MAX_RANKED_MODELS = 64;
 const MAX_MODEL_ID_LENGTH = 512;
-const MAX_INSTRUCTIONS_LENGTH = 16_000;
+export const MAX_INSTRUCTIONS_LENGTH = 16_000;
 
 export const DEFAULT_UI_VERIFY_MODE: TaskReviewBrowserMode = "visible";
 
