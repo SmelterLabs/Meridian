@@ -639,13 +639,6 @@
   background: var(--glass);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session-row:hover .project-chat-row-actions,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-session-row:focus-within .project-chat-row-actions {
-  background: var(--glass-float);
-  box-shadow: var(--g-pill-shadow);
-  backdrop-filter: var(--g-blur-pill);
-}
-
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details {
   border-left-color: var(--glass-hairline);
   background: transparent;
