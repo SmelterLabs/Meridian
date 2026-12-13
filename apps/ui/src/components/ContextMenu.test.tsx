@@ -282,6 +282,22 @@ describe("rendering", () => {
     expect(menuNode().style).toMatchObject({ left: "8px", top: "240px" });
     expect(doc.activeElement).toBe(item("Rename"));
   });
+
+  it("closes on a second click of the button it hangs from", () => {
+    fire(byTestId("more"), "click");
+    expect(menus()).toHaveLength(1);
+    // The press that comes before the click is the button's: dismissing on it would let the click reopen the menu.
+    fire(byTestId("more"), "pointerdown");
+    expect(menus()).toHaveLength(1);
+    fire(byTestId("more"), "click");
+    expect(menus()).toHaveLength(0);
+    // And the button opens it again.
+    fire(byTestId("more"), "click");
+    expect(menus()).toHaveLength(1);
+    // A press anywhere else still dismisses it.
+    fire(byTestId("before"), "pointerdown");
+    expect(menus()).toHaveLength(0);
+  });
 });
 
 describe("pass-through on a mounted row", () => {

@@ -2207,10 +2207,6 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 0 0 auto;
 }
 
-.project-chat-group-menu-wrap {
-  position: relative;
-}
-
 .project-chat-group-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -2242,10 +2238,6 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 .project-chat-group-menu button:hover {
   background: var(--control-hover);
-}
-
-.project-chat-group-menu button.project-chat-group-menu-danger {
-  color: var(--err);
 }
 
 /* View options: the sidebar's Grouping / Ordering menu. It is portaled to <body> and fixed to its button, so it
