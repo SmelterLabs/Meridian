@@ -4,8 +4,14 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
+- **Grouped Plan Runs with automatic parallel waves and per-step inspection:** multi-step plans now run as one collapsible Plan Card on a single shared branch and worktree instead of separate drafts. Steps declaring `dependsOn` run independent waves concurrently in isolated sub-worktrees and auto-merge back sequentially into the plan branch. Click any step in the sidebar drawer or in-session progress track to inspect its brief, live stream or saved output, commit, and error details.
+- **Quick Prompt (`Ctrl+Q`):** open a floating composer from anywhere in the cockpit to launch a one-shot task with a project picker and automatic project-context brief.
+- **Themed right-click context menus:** right-click menus across the sidebar (projects, tasks, drafts) and inside sessions and messages, with `Shift+Right-click` passthrough to the browser menu.
+- **Tiered review lanes, Escalation Decision Card, and Undo ship:** review lanes separate fast and full reviews with blocker-only verdicts, Round 2 scope lock, a 2-round cap with an Escalation Decision Card, structured model handoffs, and one-click **Undo ship** via a clean revert pull request.
 - **A ding when a task needs you:** Meridian plays one short, quiet sound when a task moves into **Needs you**, even when its tab is in the background, so you do not have to watch the sidebar. Tasks arriving together share one ding, and nothing sounds on page load. It is on by default; switch it off, or hear it with **Play**, under **Settings → Appearance → Sound**. Browsers stay silent until you have clicked or typed on the page once.
 - **Screenshots of UI work, without setting anything up:** when a project has a `review:ui` script and a task changes UI files, Meridian runs the script after the task commits and shows the screenshots at the top of the task's **Review** section. Click one to see it full size. On a Fast-lane task the recommendation now reads **check the screenshots in Review, then ship**, so the pictures stand in for a review; **Run Review** is still one click away. A capture of an earlier commit is marked **Older commit**, a failed one says why, and **Capture again** reruns it. There is no setting to turn on. Meridian has its own script (`pnpm review:ui`), which captures six cockpit states on invented data using the Chrome or Edge already installed.
 - **Preview a task's web app before you ship:** a **Preview** button in a task's Pull Request section starts the project's dev server from that task's copy on its own free port, shows **Starting…** and then a clickable address, and **Stop preview** ends it. Set the command per project in **Settings → Projects → Preview command** (use `{port}` for the port), or leave it empty to use the `dev`, `start` or `preview` script in `package.json`. Closing or merging the task, or restarting Meridian, stops the preview and every process it started.
@@ -19,6 +25,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **Focused on Tasks, Project Chat, and Terminals:** retired the old worker-tile/seat dispatch screens and Insights workspace from the UI, Bridge, and Runtime.
+- **Visual Proof below review details:** screenshots now render below the review findings and treat `.review-ui` output as disposable cache.
 - **Merged changes to Meridian wait for you:** when a task that changes Meridian itself is merged, the running app no longer pulls, rebuilds and restarts on its own. The title bar shows **Update available** (on the **Main** channel), with the commits and what will restart, and nothing changes until you click **Update now**. Other projects' folders are still brought up to date on merge.
 - **Updates show up sooner, and are not missed:** Meridian now checks for updates every 5 minutes instead of every 30, and again when you return to the page. If the installation's files were moved ahead by hand without a rebuild, the update is still offered and rebuilds what the running app lacks.
 - **New projects start with task-based instructions:** the `AGENTS.md`, `current-work.md` and `.gitignore` written into a new project now describe tasks and Project Chat only.
@@ -30,6 +38,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
+- **Sidebar row controls no longer overlap:** sidebar rows use one laid-out end slot so the close button no longer covers the expand chevron on plan cards.
+- **Consistent Codex launch and task/review reliability:** Codex chat, review, and model discovery now launch from one install; fixed false chat deadlocks, refused resumes, round-matched coder/reviewer replies, numbered task titles, and post-merge cleanup of generated task files.
 - **Pinning a project no longer fails with "EPERM: operation not permitted":** starring or unstarring projects in quick succession, or while a virus scanner was looking at the project list file, could show a red rename error in the sidebar and leave the star unchanged. Meridian now keeps its own reads out of the way of the save and retries for a couple of seconds when another program has the file open. If the file stays held, the message says so in plain words and nothing is changed. The same retry covers Meridian's other saved settings and chat data.
 - **Recheck finds newly released Codex models:** checking for models now asks your installed Codex CLI directly, for each Codex account, so a new model shows up in the pickers as soon as your CLI supports it. Before, Meridian only read a cache file that an older Codex app on the same PC could overwrite with an out-of-date list.
 - **Finished tasks no longer stop you creating a new one:** a project with many done or merged tasks could be refused a new task or draft with "too many open tasks" even when nothing was open, and marking tasks done did not help. The limit of 64 now counts only tasks that are actually open (drafts and unfinished tasks). Done and merged tasks never count, and extra Project Chat tabs have their own separate limit. If you do reach 64 open tasks, the message says how many are open and what frees a slot: mark a task done, merge it, or close a task or draft. Nothing finished is ever deleted to make room.
