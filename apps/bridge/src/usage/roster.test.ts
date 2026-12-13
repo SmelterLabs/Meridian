@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { createAccountBindingRegistry } from "../account-auth.js";
 import {
   DEFAULT_ACCOUNT_POLICY,
+  LEGACY_ACCOUNTS,
   type AccountId,
   type AccountPolicyDocument,
 } from "../account-types.js";
@@ -167,6 +168,7 @@ describe("UsageRosterService", () => {
       },
       fetch: fetchImpl,
       bindings: createAccountBindingRegistry(homes, { allowlistedRoots: [homesDir] }),
+      loadAccounts: () => LEGACY_ACCOUNTS,
       loadPolicy: async () => options.policy ?? DEFAULT_ACCOUNT_POLICY,
       loadProfiles: async () => options.profiles ?? [],
     });

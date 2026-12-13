@@ -65,6 +65,22 @@ describe("diagnostics transport client", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${token}`);
   });
 
+  it("validates local activity and refuses it in a support bundle", async () => {
+    const operations = {
+      terminals: [{ id: "t1", harness: "cmd" }], bridgeSource: null,
+      previews: [{ project: "test", session: "s1", port: 5173, pid: null }],
+      recentErrors: [{ at: fixture.generatedAt, kind: "CLI", message: "Launch failed." }],
+    };
+    const local = { ...fixture, operations };
+    expect(parseDiagnosticsResponse(local)).toEqual(local);
+    expect(() => parseDiagnosticsResponse({ ...fixture, operations: { ...operations, previews: [{}] } })).toThrow();
+    expect(() => parseDiagnosticsResponse({ ...fixture, operations: { ...operations, terminals: false } })).toThrow();
+    expect(() => parseDiagnosticsResponse({ ...fixture, operations: { ...operations, recentErrors: [null] } })).toThrow();
+    const fetchImpl = vi.fn(async () => jsonResponse(local));
+    await expect(getDiagnostics({ token, location, fetchImpl, sanitized: true })).rejects.toMatchObject({ code: "invalid_response" });
+    expect(fetchImpl).toHaveBeenCalledWith(expect.stringMatching(/diagnostics\?export=1$/), expect.anything());
+  });
+
   it("maps HTTP failures to request_failed with the Bridge's message", async () => {
     const fetchImpl: FetchMock = vi.fn(async () =>
       jsonResponse({ error: "diagnostics unavailable" }, false, 503),

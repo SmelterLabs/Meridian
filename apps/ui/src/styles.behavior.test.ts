@@ -72,21 +72,25 @@ const fixture = `
       <div class="diagnostics-footer"><button>Refresh</button></div>
     </section>
   </main>
-  <div class="account-settings-panel" style="height:220px; overflow:auto">
-    <div style="height:900px">Accounts</div><footer class="account-settings-actions"><button>Save</button></footer>
-    <div style="height:200px"></div>
+  <div class="account-settings-panel" style="height:220px">
+    <div style="height:900px">Accounts</div><div id="dialog-end">Integrations</div>
   </div>
-  <div class="account-settings-provider-grid"><div>Claude</div><div>Codex</div></div>
   <div class="settings-window" style="height:360px"><nav class="settings-nav"></nav><div class="settings-content">
     <header class="settings-content-header"><h2 class="settings-content-title">Accounts</h2></header>
     <div class="settings-section" id="settings-accounts">
-      <div class="account-settings-global-warning"><label><input type="checkbox">Enable routing</label><strong>Routing is on</strong><span>Global setting</span></div>
-      <div class="account-settings-provider-grid">
-        <fieldset class="account-settings-provider"><legend>Codex</legend><p>Choose the primary account.</p><div class="account-settings-account-list">${["Personal", "Work1", "Personal 2", "Work", "Work 2", "Spare"].map((name) => `<div class="account-settings-account-row"><div class="account-settings-account-main"><input type="radio"><div><div class="account-settings-account-label">${name}</div><div class="account-settings-account-identity">Identity verified</div></div></div><div class="account-settings-state state-ready">Ready</div><div class="account-settings-times">Checked Dec 5</div></div>`).join("")}</div></fieldset>
-        <fieldset class="account-settings-provider"><legend>Claude</legend><div class="account-settings-account-list"></div></fieldset>
+      <div class="account-settings-body">
+        <section class="login-section">
+          <div class="login-list">
+            <div class="login-heading login-provider"><h4>Claude</h4><button>Add account</button></div>
+            ${Array.from({ length: 8 }, (_, i) => `<div class="login-entry"><div class="login-row">
+              <div class="login-name"><b>Account ${i}</b><span>Verified</span></div>
+              <div class="login-order"><select><option>Fallback ${i}</option></select><button>↑</button><button>↓</button></div>
+              <div class="login-actions"><button>Verify</button><button>Rename</button><button>Remove</button></div>
+            </div></div>`).join("")}
+          </div>
+        </section>
+        <section class="login-section" id="integrations"><h3>Integrations</h3><button>Rescan GitHub</button></section>
       </div>
-      <div class="account-settings-feedback"></div>
-      <footer class="account-settings-actions"><button class="account-settings-save">Save for next Restart/Open</button></footer>
     </div>
   </div></div>
   <div id="paint-layer" style="position:fixed; inset:0; z-index:5"></div>
@@ -197,10 +201,7 @@ function measure() {
     return [outlineStyle, outlineWidth];
   };
   const panel = get(".account-settings-panel");
-  const save = ".account-settings-actions";
-  const firstSave = box(save).bottom - box(".account-settings-panel").top;
-  panel.scrollTop = 300;
-  const scrolledSave = box(save).bottom - box(".account-settings-panel").top;
+  panel.scrollTop = panel.scrollHeight;
   const rail = Array.from(document.querySelectorAll(".mc-project-subprimary")).map((element) => {
     const range = document.createRange();
     range.selectNodeContents(element);
@@ -287,14 +288,10 @@ function measure() {
   const layerBox = layerMenu.getBoundingClientRect();
   const layerHit = document.elementFromPoint(layerBox.left + 12, layerBox.top + 12);
   const appButtons = [...document.querySelectorAll<HTMLElement>("#behavior-rail .mc-app-button")];
-  const accountList = get("#settings-accounts .account-settings-provider-grid");
+  const accountList = get("#settings-accounts");
   accountList.scrollTop = accountList.scrollHeight;
-  const accountBar = get("#settings-accounts .account-settings-actions").getBoundingClientRect();
-  const accountListBox = accountList.getBoundingClientRect();
-  const accountRows = accountList.querySelectorAll(".account-settings-account-row");
-  const lastAccountRow = accountRows[accountRows.length - 1]!.getBoundingClientRect();
-  const accountSection = get("#settings-accounts").getBoundingClientRect();
-  const accountSaves = [box("#settings-accounts .account-settings-save"), box(".account-settings-panel .account-settings-actions button")];
+  const accountSection = accountList.getBoundingClientRect();
+  const integrations = box("#integrations");
   const bodyStyle = getComputedStyle(document.body);
   const railBox = get("#behavior-rail").getBoundingClientRect();
   return {
@@ -303,8 +300,7 @@ function measure() {
     rail,
     diagnosticsStack: stacked(".diagnostics-grid"),
     focus: [focus(".diagnostics-footer button")],
-    providersStack: stacked(".account-settings-provider-grid"),
-    save: { firstSave, scrolledSave, panelHeight: panel.clientHeight },
+    dialogEndVisible: panel.scrollTop > 0 && box("#dialog-end").bottom <= box(".account-settings-panel").bottom,
     menu: {
       fixed: style(".mc-overflow-menu").position === "fixed",
       takesPointer: document.elementFromPoint(24, 24)?.closest(".mc-overflow-menu") === get(".mc-overflow-menu"),
@@ -361,14 +357,11 @@ function measure() {
     },
     settingsAccounts: {
       listScrolls: accountList.scrollHeight > accountList.clientHeight,
-      barBelowList: accountBar.top >= accountListBox.bottom - 1,
-      barInWindow: accountBar.bottom <= accountSection.bottom + 1,
-      lastRowAboveBar: lastAccountRow.bottom <= accountBar.top + 1,
-      textSmallerThanDialog: Number.parseFloat(style("#settings-accounts .account-settings-account-label").fontSize)
-        < Number.parseFloat(getComputedStyle(document.body).fontSize),
-      saveSmallerThanDialog: accountSaves[0]!.height < accountSaves[1]!.height,
-      groupBorder: style("#settings-accounts .account-settings-provider").borderTopStyle,
-      rowBorder: style("#settings-accounts .account-settings-account-row").borderTopStyle,
+      integrationsVisible: integrations.top >= accountSection.top && integrations.bottom <= accountSection.bottom + 1,
+      fitsWidth: accountList.scrollWidth <= accountList.clientWidth,
+      actionsWrapped: box(".login-actions").top >= box(".login-order").bottom,
+      groupBorder: style(".login-list").borderTopStyle,
+      rowBorder: style(".login-entry").borderTopStyle,
     },
     actions: {
       addMinHeight: style("#rail-new").minHeight,
@@ -452,10 +445,11 @@ describe("cockpit styles in Chromium", () => {
     expect(narrow.focus).toEqual([["solid", "2px"]]);
   });
 
-  it("keeps Save visible while settings scroll and stacks providers on a narrow screen", () => {
-    expect(wide.save.firstSave).toBeLessThanOrEqual(wide.save.panelHeight + 1);
-    expect(wide.save.scrolledSave).toBeCloseTo(wide.save.firstSave, 0);
-    expect(narrow.providersStack).toBe(true);
+  it("keeps long Accounts dialogs scrollable and wraps row controls on narrow screens", () => {
+    expect(wide.dialogEndVisible).toBe(true);
+    expect(narrow.dialogEndVisible).toBe(true);
+    expect(wide.settingsAccounts.actionsWrapped).toBe(false);
+    expect(narrow.settingsAccounts.actionsWrapped).toBe(true);
   });
 
   it("keeps the floating menu above competing rail chrome and able to receive a pointer", () => {
@@ -559,11 +553,10 @@ describe("cockpit styles in Chromium", () => {
     }
   });
 
-  it("fits Accounts to the settings window: lists scroll above a save bar that covers nothing, no box in a box", () => {
+  it("keeps Integrations reachable below all accounts without horizontal scrolling", () => {
     for (const layout of [wide, narrow]) {
       expect(layout.settingsAccounts).toMatchObject({
-        listScrolls: true, barBelowList: true, barInWindow: true, lastRowAboveBar: true,
-        textSmallerThanDialog: true, saveSmallerThanDialog: true, groupBorder: "none", rowBorder: "solid",
+        listScrolls: true, integrationsVisible: true, fitsWidth: true, groupBorder: "solid", rowBorder: "solid",
       });
     }
   });

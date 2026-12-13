@@ -11,8 +11,12 @@ import type {
   DiagnosticsLastError,
   DiagnosticsLastErrorUnknown,
   DiagnosticsLifecycle,
+  DiagnosticsOperations,
   DiagnosticsResponse,
   DiagnosticsUnsupportedEntry,
+  TokenUsagePeriod,
+  TokenUsageResponse,
+  TokenUsageTotals,
   TaskDiskDriveInfo,
   TaskDiskProjectEntry,
   TaskDiskResponse,
@@ -32,6 +36,9 @@ export type {
   DiagnosticsLifecycle,
   DiagnosticsResponse,
   DiagnosticsUnsupportedEntry,
+  TokenUsagePeriod,
+  TokenUsageResponse,
+  TokenUsageTotals,
   TaskDiskDriveInfo,
   TaskDiskProjectEntry,
   TaskDiskResponse,
@@ -139,6 +146,29 @@ function normalizeLastError(
   return { at: value.at, kind: value.kind, message: value.message };
 }
 
+function normalizeOperations(value: unknown): DiagnosticsOperations | null {
+  if (!isRecord(value)) return null;
+  const { terminals, previews, recentErrors, bridgeSource } = value;
+  if (!(terminals === null || Array.isArray(terminals) && terminals.every((row) =>
+    isRecord(row) && typeof row.id === "string" && typeof row.harness === "string"))) return null;
+  if (!Array.isArray(previews) || !previews.every((row) =>
+    isRecord(row) && typeof row.project === "string" && typeof row.session === "string" &&
+    typeof row.port === "number" && Number.isInteger(row.port) && row.port > 0 && row.port <= 65535 &&
+    isNonNegativeIntOrNull(row.pid))) return null;
+  if (!Array.isArray(recentErrors) || !recentErrors.every((row) => {
+    const error = normalizeLastError(row);
+    return error && !("state" in error) && Number.isFinite(Date.parse(error.at));
+  })) return null;
+  if (bridgeSource !== null && !(isRecord(bridgeSource) &&
+    typeof bridgeSource.ui === "string" && typeof bridgeSource.bridge === "string")) return null;
+  return {
+    terminals: terminals?.map(({ id, harness }) => ({ id, harness })) ?? null,
+    previews: previews.map(({ project, session, port, pid }) => ({ project, session, port, pid })),
+    recentErrors: recentErrors.slice(0, 10).map(({ at, kind, message }) => ({ at, kind, message })),
+    bridgeSource: bridgeSource as DiagnosticsOperations["bridgeSource"],
+  };
+}
+
 /**
  * Validate an unknown JSON body as a diagnostics response. Anything that
  * is not the contract shape is an invalid response, never a partial guess.
@@ -185,8 +215,11 @@ export function parseDiagnosticsResponse(body: unknown): DiagnosticsResponse {
     unsupported.push({ source: entry.source, reason: entry.reason });
   }
   if (typeof body.generatedAt !== "string" || body.generatedAt.length === 0) throw invalid();
+  const operations = body.operations === undefined ? undefined : normalizeOperations(body.operations);
+  if (operations === null) throw invalid();
   return {
     schema: "meridian-diagnostics/v1",
+    ...(operations ? { operations } : {}),
     build: { ui, bridge, runtime },
     health: { bridgeHttp, runtimeHttp, runtimeWs },
     freshness: {
@@ -203,15 +236,8 @@ export function parseDiagnosticsResponse(body: unknown): DiagnosticsResponse {
   };
 }
 
-/**
- * Future GET /diagnostics route: read-only support snapshot assembled by
- * the Bridge diagnostics module. The route is not wired yet; this client
- * defines its shape ahead of the integration window.
- */
-export async function getDiagnostics(
-  options: DiagnosticsClientOptions,
-): Promise<DiagnosticsResponse> {
-  const url = `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}/diagnostics`;
+async function readReport(path: string, options: DiagnosticsClientOptions): Promise<unknown> {
+  const url = `${resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "")}/diagnostics${path}`;
   let res: Response;
   try {
     res = await requestBridge(url, {
@@ -226,13 +252,22 @@ export async function getDiagnostics(
     throw new DiagnosticsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
   }
 
-  let body: unknown;
   try {
-    body = await res.json();
+    return await res.json();
   } catch {
     throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response", res.status);
   }
-  return parseDiagnosticsResponse(body);
+}
+
+/** Read the local diagnostics report or the Bridge's separate sanitized export. */
+export async function getDiagnostics(
+  options: DiagnosticsClientOptions & { readonly sanitized?: boolean },
+): Promise<DiagnosticsResponse> {
+  const report = parseDiagnosticsResponse(await readReport(options.sanitized ? "?export=1" : "", options));
+  if (options.sanitized && report.operations) {
+    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response");
+  }
+  return report;
 }
 
 /** Human-readable byte formatter (binary IEC units with 1024 base, e.g., `18.4 GB`). */
@@ -351,27 +386,32 @@ export function notifyTaskDiskChanged(disk?: TaskDiskResponse): void {
 export async function getTaskDisk(
   options: DiagnosticsClientOptions & { readonly refresh?: boolean; readonly driveOnly?: boolean } = {},
 ): Promise<TaskDiskResponse> {
-  const base = resolveBridgeUrl(options.baseUrl, options.location).replace(/\/+$/, "");
   const query: string[] = [];
   if (options.driveOnly) query.push("driveOnly=1");
   if (options.refresh) query.push("refresh=1");
-  const url = `${base}/diagnostics/task-disk${query.length ? `?${query.join("&")}` : ""}`;
-  let res: Response;
-  try {
-    res = await requestBridge(url, { method: "GET", signal: options.signal }, options);
-  } catch (error) {
-    if (error instanceof HttpTransportError) {
-      throw new DiagnosticsClientError(error.message, "request_failed", error.status);
-    }
-    throw new DiagnosticsClientError(CONNECTION_FAILED_MESSAGE, "connection_failed");
+  return parseTaskDiskResponse(await readReport(`/task-disk${query.length ? `?${query.join("&")}` : ""}`, options));
+}
+
+function tokenTotals(row: unknown): row is TokenUsageTotals {
+  const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return isRecord(row) && count(row.turns) && count(row.total) &&
+    [row.input, row.output, row.cached].every((v) => v === null || count(v));
+}
+
+export async function getTokenUsage(period: TokenUsagePeriod, options: DiagnosticsClientOptions = {}): Promise<TokenUsageResponse> {
+  const body = await readReport(`/token-usage?period=${period}`, options);
+  if (!isRecord(body) || body.period !== period || !isNullableString(body.since) || typeof body.asOf !== "string" ||
+      typeof body.incomplete !== "boolean" || !tokenTotals(body.totals) ||
+      !Array.isArray(body.byModel) || !body.byModel.every((row) =>
+        isRecord(row) && typeof row.provider === "string" && typeof row.model === "string" && tokenTotals(row)) ||
+      !Array.isArray(body.byProject) || !body.byProject.every((row) =>
+        isRecord(row) && typeof row.project === "string" && tokenTotals(row))) {
+    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response");
   }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    throw new DiagnosticsClientError(INVALID_RESPONSE_MESSAGE, "invalid_response", res.status);
-  }
-  return parseTaskDiskResponse(body);
+  return {
+    period, since: body.since, asOf: body.asOf, incomplete: body.incomplete,
+    totals: body.totals, byModel: body.byModel, byProject: body.byProject,
+  };
 }
 
 export function parseTaskSweepResponse(body: unknown): TaskSweepResponse {

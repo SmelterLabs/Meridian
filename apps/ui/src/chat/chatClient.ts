@@ -7,6 +7,7 @@ import type {
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
+import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { describeReviewStatus } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { requestBridge } from "../transport/http";
@@ -560,6 +561,10 @@ export function isTaskMerged(
 }
 
 /** Keep intentional retention distinct from operational failures, including older Bridge warnings. */
+export function retainedFiles(error: string): boolean {
+  return error.startsWith("Files retained for review.") || error === "its copy holds ignored files that are not in git";
+}
+
 export function cleanupNotice(error: string): string {
   if (error.startsWith("Files retained for review.")) return "Merged. " + error;
   if (error === "its copy holds ignored files that are not in git") return "Merged. Files retained for review. Cleanup retries automatically.";
@@ -688,13 +693,13 @@ export function taskProgress(
     };
   }
   if (commits <= 0) return { label: "", sentence: "", action: null };
-  const count = commits === 1 ? "1 commit" : `${commits} commits`;
+  const count = commitLabel(commits);
   if (latestReview?.status === "running") {
     return { label: count, sentence: `${count} — review in progress.`, action: "ship" };
   }
   if (latestReview !== undefined || lane !== undefined) {
     const review = taskReviewState(latestReview ?? null);
-    if (review.state === "changes") {
+    if (review.state === "changes" || review.state === "decision") {
       return { label: count, sentence: `${count} — changes requested in review.`, action: "ship" };
     }
     if (review.state === "stale") {
@@ -706,8 +711,8 @@ export function taskProgress(
     if (review.state === "approved") {
       return { label: count, sentence: `${count} approved and ready to ship.`, action: "ship" };
     }
-    if (review.state === "warnings" || review.state === "reviewed") {
-      return { label: count, sentence: `${count} reviewed and ready to ship.`, action: "ship" };
+    if (review.state !== "none") {
+      return { label: count, sentence: `${count} — ${review.label}.`, action: "ship" };
     }
     if (lane === "fast") {
       return { label: count, sentence: `${count} ready to ship (Fast lane).`, action: "ship" };
@@ -719,82 +724,108 @@ export function taskProgress(
   return { label: count, sentence: `${count} ready to ship.`, action: "ship" };
 }
 
-export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle";
+export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle" | "failed";
+export type TaskReviewState = "none" | "approved" | "advisory" | "changes" | "stale" | "warnings" | "reviewed" | "failed"
+  | "decision" | "reply" | "sent" | "canceled" | "fast" | "check";
+export type RowTone = "ready" | "attention" | "failed" | "active" | "rest";
+export function planStepTone(status: TaskPlanStep["status"]): RowTone {
+  return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
+}
 
-/** Where the review of a task's current commits stands, for a task waiting on the person to ship or merge:
- *  `none` (never reviewed, or the last run was canceled), `approved`, `changes` (changes requested, blockers,
- *  or findings sent back and not yet answered with commits), `stale` (commits newer than the last review),
- *  `warnings` and `reviewed` (a finished review that neither approved nor asked for changes) and `failed`. */
-export type TaskReviewState = "none" | "approved" | "changes" | "stale" | "warnings" | "reviewed" | "failed";
+export type TaskStatus = { kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean };
 
-/** The review state and its words for a task's row. The decision is `describeReviewStatus`, the same one
- *  the Details pane's review chip uses, so a review of older commits is `stale` and never `approved`. */
 export function taskReviewState(
   latestReview: ChatSessionSummary["latestReview"],
+  recommendation: ShownRecommendation | null = recommendForTask({
+    commits: 1, review: latestReview, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
+  }),
 ): { state: TaskReviewState; label: string } {
   const badge = describeReviewStatus(latestReview);
+  const action = recommendation?.action;
+  if (action === "decide") return { state: "decision", label: "Changes requested · decide" };
   switch (badge?.kind) {
     case "approved": return { state: "approved", label: "Approved" };
-    case "stale":
-    case "fixes_ready": return { state: "stale", label: "Review out of date" };
-    case "issues":
-    case "sent_back": return { state: "changes", label: "Changes requested" };
+    case "advisory": return { state: "advisory", label: badge.shortLabel };
+    case "stale": return { state: "stale", label: "Review out of date · re-review" };
+    case "fixes_ready": return { state: "stale", label: "Fixes ready · re-review" };
+    case "issues": return { state: "changes", label: "Changes requested" };
+    case "sent_back": return action === "re_review"
+      ? { state: "reply", label: "Task replied · re-review" }
+      : { state: "sent", label: "Sent back to task" };
     case "failed": return { state: "failed", label: "Review failed" };
+    case "canceled": return { state: "canceled", label: "Review canceled · retry" };
     case "warnings":
       return latestReview?.verdict === "changes_requested"
         ? { state: "changes", label: "Changes requested" }
         : { state: "warnings", label: badge.shortLabel };
-    case "comment":
-      return latestReview?.verdict === "changes_requested"
-        ? { state: "changes", label: "Changes requested" }
-        : { state: "reviewed", label: "Reviewed" };
+    case "comment": return { state: "reviewed", label: "Comment · re-review" };
     default: return { state: "none", label: "Not reviewed" };
   }
 }
 
-/** The one status a task's row shows as an icon and a word. Merging takes precedence over a regular turn;
- *  pending approval beats a running turn; a turn in flight wins over an automated review and resting states;
- *  an in-flight automated review shows `Reviewing…` over resting states; a saved draft shows `Draft`; a merged
- *  or checked-off task is done; open PRs and unshipped commits stay actionable and say where their review
- *  stands (`review`; a conflicted PR says `conflict` instead); plain idle tasks show `Replied` while unread
- *  and calm to `Idle` once viewed. The project's own chat is idle when no turn is running. */
-export function taskStatus(
-  {
-    id, kind, running, merging, needsAttention, latestReview, commits, landed, pr, done, draft,
-  }: Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> &
-    Partial<Pick<ChatSessionSummary, "done" | "draft" | "kind" | "merging" | "needsAttention" | "latestReview" | "commits">>,
-  opts?: { unread?: boolean },
-): { kind: TaskStatusKind; label: string; review?: TaskReviewState } {
-  if (merging) {
-    const label = pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…";
-    return { kind: "merging", label };
-  }
+/** One semantic colour for every status-bearing element, including PR and step chips. */
+export function taskStatusTone({ kind, review, cleanupFailed }: TaskStatus): RowTone {
+  if (kind === "working" || kind === "reviewing" || kind === "merging") return "active";
+  if (cleanupFailed || kind === "failed" || review === "failed" || (kind === "pr" && !review)) return "failed";
+  if (kind === "done" || kind === "draft" || kind === "idle" || review === "sent") return "rest";
+  if (review === "approved" || review === "fast") return "ready";
+  return "attention";
+}
+
+type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
+
+export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
+  const { id, kind, running, merging, needsAttention, latestReview, landed, pr, done, draft, plan, cleanupError } = row;
+  const commits = row.commits ?? 0;
+  const open = pr?.state === "open" ? pr : null;
+  if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
-  if (running) return { kind: "working", label: "Working" };
-  if (latestReview?.status === "running") return { kind: "reviewing", label: "Reviewing…" };
+  if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
+  if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };
-  if (isTaskMerged({ landed, pr })) return { kind: "done", label: "Merged" };
-  if (done) return { kind: "done", label: "Done" };
-  if (pr?.state === "open") {
-    if (pr.conflicted) return { kind: "pr", label: `PR #${pr.number} · conflict` };
-    const review = taskReviewState(latestReview);
-    return { kind: "pr", label: `PR #${pr.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+  if (isTaskMerged({ landed, pr })) {
+    if (cleanupError && !retainedFiles(cleanupError)) return { kind: "done", cleanupFailed: true, label: "Merged · cleanup failed" };
+    return { kind: "done", label: pr?.revertedAt ? "Reverted" : "Merged" };
   }
-  if (isProjectChatSession({ id, kind })) return { kind: "idle", label: "Idle" };
-  if ((commits ?? 0) > 0) {
-    const review = taskReviewState(latestReview);
+  if (done) return { kind: "done", label: "Done" };
+  if (isProjectChatSession({ id, kind })) return opts?.unread ? { kind: "replied", label: "Replied" } : { kind: "idle", label: "Idle" };
+  if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict` };
+  if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
+  if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
+  if (plan?.state === "failed" || plan?.steps.some((step) => step.status === "failed")) return { kind: "failed", label: "Plan step failed" };
+  if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
+  if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
+  if (open || commits > 0) {
+    const lane = row.reviewLaneOverride ?? row.suggestedLane;
+    const recommendation = recommendForTask({
+      commits, pr: open, review: latestReview, lane, workUnknown: Boolean(row.workUnknown),
+      hasUncommitted: row.hasUncommitted, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
+    });
+    const action = recommendation?.action;
+    if (action === "check_work" || row.workUnknown) return { kind: "waiting", label: "Check task changes" };
+    const review = taskReviewState(latestReview, recommendation);
+    if (open) {
+      const head = latestReview?.headSha ?? latestReview?.commitSha;
+      if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
+        return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
+      }
+      if (!latestReview && lane === "fast") return { kind: "pr", label: `PR #${open.number} · Fast · check PR`, review: "check" };
+      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+    }
+    if (!latestReview && action === "ship_merge") return { kind: "waiting", label: "Fast · ready to ship", review: "fast" };
     return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state };
   }
   if (opts?.unread) return { kind: "replied", label: "Replied" };
   return { kind: "idle", label: "Idle" };
 }
 
-/** The words on a task's row: its status, with the commit count after it where that adds something. An open
- *  pull request, an approved task and the settled states already say all there is to say. */
-export function taskStatusText(status: ReturnType<typeof taskStatus>, progress: string): string {
-  if (status.kind === "pr" || status.kind === "done" || status.kind === "replied" || status.kind === "idle" || status.kind === "draft") return status.label;
-  if (status.review === "approved") return status.label;
-  return progress ? `${status.label} · ${progress}` : status.label;
+function commitLabel(commits: number) {
+  return commits === 1 ? "1 commit" : `${commits} commits`;
+}
+
+export function taskStatusText(status: TaskStatus, commits: number): string {
+  return status.kind === "waiting" && status.review === "none" && commits > 0
+    ? `${status.label} · ${commitLabel(commits)}` : status.label;
 }
 
 /** A refused task request. `ignored` is the full list of ignored files a close would delete, when the

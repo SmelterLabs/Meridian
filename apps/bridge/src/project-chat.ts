@@ -12,9 +12,10 @@ import type {
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
-import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
+import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
+import { recordTokenUsage } from "./usage/tokens.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
@@ -48,7 +49,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree,
   type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
@@ -774,6 +775,7 @@ export class ProjectChat {
   /** In-flight build-cache prunes (both automatic and manual sweeps) keyed by storeKey so send(), closeSession(), and dispose() wait cleanly. */
   private readonly pruneOperations = new Map<string, Promise<unknown>>();
   private disposed = false;
+  private prepareSessionReview?: ((project: string, session: string, head: string) => Promise<TaskReviewLane | null | undefined>) | undefined;
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
@@ -790,7 +792,9 @@ export class ProjectChat {
 
   setLatestReviewProvider(
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
+    prepare?: ProjectChat["prepareSessionReview"],
   ): void {
+    this.prepareSessionReview = prepare;
     this.latestReviewProvider = provider;
   }
 
@@ -1531,20 +1535,12 @@ export class ProjectChat {
     cwd: string,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
-    if ((provider === "claude" || provider === "codex") && this.deps.accountManager && this.deps.accountBindings) {
-      try {
-        const policy = await this.deps.accountManager.getPolicy();
-        const primary = policy.policies.find((p) => p.provider === provider)?.primary;
-        if (primary) {
-          const bound = bindAccountRuntime(primary, this.deps.accountBindings);
-          return {
-            env: probeChildEnvironment(provider, bound.home, process.env, primary),
-            accountId: primary,
-          };
-        }
-      } catch {
-        // Fall back to default CLI environment when account binding is absent.
-      }
+    const bound = await this.activeBinding(provider);
+    if (bound) {
+      return {
+        env: probeChildEnvironment(bound.provider, bound.home, process.env, bound.accountId),
+        accountId: bound.accountId,
+      };
     }
     return { env: cliChildEnvironment(), accountId: undefined };
   }
@@ -1555,16 +1551,17 @@ export class ProjectChat {
     return dir ? { ...env, [VISUAL_PROOF_DIR_ENV]: dir } : env;
   }
 
-  private async resolveActiveAccountId(provider: ChatProvider): Promise<AccountId | undefined> {
+  private async activeBinding(provider: ChatProvider) {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
     }
     try {
       const policy = await this.deps.accountManager.getPolicy();
-      const primary = policy.policies.find((p) => p.provider === provider)?.primary;
-      if (!primary) return undefined;
-      bindAccountRuntime(primary, this.deps.accountBindings);
-      return primary;
+      const row = policy.policies.find((p) => p.provider === provider);
+      if (!row) return undefined;
+      const accounts = row.automaticFallback && row.fallbackOrder.length
+        ? await this.deps.accountManager.getAccounts() : [];
+      return bindAccountRuntime(launchAccountId(row, accounts, this.deps.accountBindings), this.deps.accountBindings);
     } catch {
       return undefined;
     }
@@ -1636,7 +1633,7 @@ export class ProjectChat {
         state.conversation.lastUsedAt = ++this.useSeq;
         return state.conversation;
       }
-      const desiredAccount = await this.resolveActiveAccountId(state.conversation.provider);
+      const desiredAccount = (await this.activeBinding(state.conversation.provider))?.accountId;
       // Re-read after the await in case a concurrent open() started while policy was being read.
       const concurrentOpening = ((): ProjectState["opening"] => state.opening)();
       if (concurrentOpening) {
@@ -1741,6 +1738,7 @@ export class ProjectChat {
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, resumeId },
         spawnTracked,
         {
+          onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, conversation.model, counts, this.deps.log),
           onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(state, conversation, req),
@@ -2123,9 +2121,12 @@ export class ProjectChat {
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
             const committedChanges = !("failed" in done) && done.files > 0;
             if ("failed" in done) commitFailed = true;
-            if (committedChanges) {
+            // A merge can bring in older base commits or leave an identical tree. Neither
+            // counts as files committed by the turn, but both move the review head.
+            if (!("failed" in done)) {
               const shaRes = await git(["rev-parse", "HEAD"], task.folder);
-              if (shaRes.code === 0 && shaRes.stdout.trim()) commitShaAfter = shaRes.stdout.trim();
+              const head = shaRes.stdout.trim();
+              if (shaRes.code === 0 && head && (committedChanges || head !== before.stand.head)) commitShaAfter = head;
             }
             // What this turn changes on the task's row. It is set on the row only after everything slow is
             // done, on the row the store holds then: saving a transcript makes a new row each time.
@@ -2195,6 +2196,7 @@ export class ProjectChat {
                       if (synced.synced) {
                         syncedCleanly = true;
                         if (synced.headSha) {
+                          commitShaAfter = synced.headSha;
                           const syncedRow = this.loadStore().get(key);
                           if (syncedRow && syncedRow.lastCommitSha !== synced.headSha) {
                             syncedRow.lastCommitSha = synced.headSha;
@@ -2285,10 +2287,10 @@ export class ProjectChat {
                 row.lastCommitModel = authorModel;
                 changed = true;
               }
-              if (commitShaAfter && row.lastCommitSha !== commitShaAfter) {
-                row.lastCommitSha = commitShaAfter;
-                changed = true;
-              }
+            }
+            if (row && commitShaAfter && row.lastCommitSha !== commitShaAfter) {
+              row.lastCommitSha = commitShaAfter;
+              changed = true;
             }
             if (row && commits !== undefined && row.commits !== commits) { row.commits = commits; changed = true; }
             if (row && opened) {
@@ -2298,9 +2300,10 @@ export class ProjectChat {
             }
             if (row && !opened && row.pr?.state === "open") {
               // A push supersedes what GitHub said before it: the next status read asks again.
-              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError)) {
+              if (pushedOpen && (row.pr.conflicted || row.pr.mergeError || row.pr.mergeableHead)) {
                 row.pr = { ...row.pr, conflicted: false };
                 delete row.pr.mergeError;
+                delete row.pr.mergeableHead;
                 changed = true;
               } else if (!pushedOpen && conflicting && !row.pr.conflicted) {
                 row.pr = { ...row.pr, conflicted: true };
@@ -2716,12 +2719,14 @@ export class ProjectChat {
 
   /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
    *  so the task list and the status rail both show it. Does nothing when nothing changes. */
-  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined }): boolean {
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined }): boolean {
     const row = this.loadStore().get(key);
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
-    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error) return false;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === seen.mergeableHead) return false;
     row.pr = { ...row.pr, conflicted: seen.conflicted };
+    if (seen.mergeableHead) row.pr.mergeableHead = seen.mergeableHead;
+    else delete row.pr.mergeableHead;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
@@ -2991,8 +2996,7 @@ export class ProjectChat {
       lastAssistantMessageId: stats.lastAssistantMessageId,
       ...(kind === "task" ? {
         lastCommitModel: row?.lastCommitModel ?? null,
-        // `row.lastCommitSha` tracks end-of-turn commits and auto-sync merges; uncached HEAD moves
-        // are verified asynchronously by `latestSummary` and persisted on `verifiedHeadSha`.
+        // Immediate mutation responses use the turn tip. List reads verify the live copy below.
         latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
         ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
@@ -3219,6 +3223,30 @@ export class ProjectChat {
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     if (counted) this.trySave();
+    // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
+    // exact HEAD and dirty/conflict state together, including commits made outside a turn.
+    const prepare = this.prepareSessionReview;
+    if (prepare) {
+      const pending = tasks.filter((row) => row.folder && !row.landed && !row.draft && !row.running && !row.merging &&
+        row.pr?.state !== "merged" && (row.commits || row.latestReview || row.pr?.state === "open"));
+      const readNext = async () => {
+        for (let row = pending.pop(); row; row = pending.pop()) {
+          const status = await (this.deps.git ?? runGit)(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
+          const { head, entries } = readStatus(status.stdout);
+          if (status.code !== 0 || !head) {
+            row.workUnknown = true;
+            continue;
+          }
+          if (entries.length) row.hasUncommitted = true;
+          if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
+          const lane = await prepare(projectKey, row.id, head);
+          if (lane) row.suggestedLane = lane;
+          if (lane === null) row.workUnknown = true;
+          row.latestReview = this.latestReviewProvider?.(projectKey, row.id, head) ?? null;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));
+    }
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
     tasks.sort((a, b) => orderedAt(b).localeCompare(orderedAt(a)));
@@ -3294,14 +3322,22 @@ export class ProjectChat {
           }
         }
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
-        // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN (still computing) changes nothing.
+        // shows it too. Not while a turn runs, which may be resolving it; UNKNOWN cannot certify a mergeable head.
         if (!row.landed && row.pr?.state === "open" && !this.projects.get(key)?.turn) {
           const url = row.pr.url;
           const seen = await pullRequestState(row.root, url, this.deps.gh);
           // Report an external close or merge to the open inspector without initiating cleanup.
           if (seen && seen.state !== "open" && seen.number === row.pr?.number) observedPr = seen;
-          if (row.pr?.url === url && seen?.state === "open" && (seen.mergeable === "CONFLICTING" || seen.mergeable === "MERGEABLE")) {
-            this.markPullRequest(key, { conflicted: seen.mergeable === "CONFLICTING" });
+          if (row.pr?.url === url && !seen && row.pr.mergeableHead) {
+            this.markPullRequest(key, { conflicted: Boolean(row.pr.conflicted), mergeError: row.pr.mergeError });
+          }
+          if (row.pr?.url === url && seen?.state === "open" && seen.number === row.pr.number) {
+            const unknown = seen.mergeable !== "CONFLICTING" && seen.mergeable !== "MERGEABLE";
+            this.markPullRequest(key, {
+              conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
+              mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
+              mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
+            });
           }
         }
         const now = store.get(key) ?? row;
@@ -4465,6 +4501,7 @@ export class ProjectChat {
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId },
         spawnTracked,
         {
+          onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
           onMessageDelta: (replyKey, text, mode) => {
             this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(replyKey, text, mode, chosenModel));
           },

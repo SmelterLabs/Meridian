@@ -9,7 +9,7 @@ Written for `docs/`, so every link is relative to that folder.
 
 | Area | Bridge owner | Routes | UI surface |
 |---|---|---|---|
-| Accounts | [`account-types.ts`](../apps/bridge/src/account-types.ts), [`account-store.ts`](../apps/bridge/src/account-store.ts), [`account-api.ts`](../apps/bridge/src/account-api.ts), [`account-auth.ts`](../apps/bridge/src/account-auth.ts), [`account-enrollment.ts`](../apps/bridge/src/account-enrollment.ts), [`codex-home.ts`](../apps/bridge/src/codex-home.ts), [`pty-start.ts`](../apps/bridge/src/pty-start.ts) | `GET /accounts`, `PUT /accounts/policy` | Settings → Accounts ([`AccountSettings.tsx`](../apps/ui/src/settings/AccountSettings.tsx)); Account field of New terminal ([`NewTerminalDialog.tsx`](../apps/ui/src/mc/NewTerminalDialog.tsx)) |
+| Accounts | [`account-types.ts`](../apps/bridge/src/account-types.ts), [`account-store.ts`](../apps/bridge/src/account-store.ts), [`account-api.ts`](../apps/bridge/src/account-api.ts), [`account-auth.ts`](../apps/bridge/src/account-auth.ts), [`account-enrollment.ts`](../apps/bridge/src/account-enrollment.ts), [`codex-home.ts`](../apps/bridge/src/codex-home.ts), [`pty-start.ts`](../apps/bridge/src/pty-start.ts) | `GET /accounts`, `PUT /accounts/policy`, [account actions](#accounts) | Settings → Accounts ([`AccountSettings.tsx`](../apps/ui/src/settings/AccountSettings.tsx)); Account field of New terminal ([`NewTerminalDialog.tsx`](../apps/ui/src/mc/NewTerminalDialog.tsx)) |
 | Usage | [`usage/roster.ts`](../apps/bridge/src/usage/roster.ts) | `GET /usage`, `POST /usage/refresh` | Quota strip at the foot of the Terminals screen ([`UsageStrip.tsx`](../apps/ui/src/mc/UsageStrip.tsx), [`usageRoster.ts`](../apps/ui/src/mc/usageRoster.ts)) |
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
@@ -26,7 +26,7 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 
 | File | Owner | What | Write discipline |
 |---|---|---|---|
-| `accounts/policy.json` | `AccountStore` | Account policy document (`schemaVersion: 1`, `revision`, `enabled`, two provider policies) | Revisioned; a stale `expectedRevision` is refused with 409 and the current policy |
+| `accounts/policy.json` | `AccountStore` | Version 2 document with `revision`, `accounts` and two provider policies | Revisioned; a stale `expectedRevision` is refused with 409 and the current policy |
 | `accounts/health.json` | `AccountStore` | Per-account `state`, `checkedAt`, `resetAt`, `identityVerified` | Written by identity probes |
 | `profiles.json` | `ProfilesStore` | Profile document `{ revision, profiles }` | Revisioned; seeded from the shared baseline when missing; missing harnesses back-filled |
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
@@ -41,12 +41,33 @@ Outside app-data, the Bridge reads but never writes: each account home's `.crede
 
 ## Accounts
 
-**The account set is fixed in code.** There are six account ids, two Codex and four Claude
-(`KNOWN_ACCOUNTS` in [`account-types.ts`](../apps/bridge/src/account-types.ts)). Each binds to one folder
-under the user profile (see `ACCOUNT_HOME_NAMES` in [enrollment](../apps/bridge/src/account-enrollment.ts)).
-A folder that
-does not exist leaves its account unbound. Adding an account means a new id, a home name, a UI row
-(`ACCOUNT_ROWS` in `AccountSettings.tsx`) and the validators; the browser can never supply a path.
+**Roster.** `GET /accounts` returns `{policy, accounts, singleLoginProviders, launchAccounts}`. Group `accounts` by
+`provider` (Claude or Codex). Each row has a stable `id`, display `label` and the four health fields above.
+A new installation has the two standard CLI homes. The first read of a version-one policy imports all
+six legacy ids with their original home mappings, health, revision, primary and fallback choices.
+The former `enabled` flag is ignored. For compatibility the wire policy retains `schemaVersion: 1` and
+returns `enabled: true`. A client can omit `enabled` on save.
+
+**Account actions.** Send JSON to these authenticated POST routes. Roster edits return
+`{ok, id, policy}`. Refresh the roster on success or a revision conflict. Sign-in and verification
+return `{ok, account}`. Use the returned `identityVerified` to determine sign-in status.
+
+| Route | Body | Effect |
+|---|---|---|
+| `/accounts/add` | `{expectedRevision, provider, label}` | Creates an id with a random suffix. The account starts outside the fallback order. |
+| `/accounts/rename` | `{expectedRevision, id, label}` | Changes only the name. Labels are 1–64 characters without surrounding whitespace, paths or secrets. |
+| `/accounts/remove` | `{expectedRevision, id}` | Removes the binding and any fallback reference. Select another primary first. A saved terminal profile referencing the account blocks removal with HTTP 400, `code: "account_in_use"` and safe profile IDs in `profileIds`. Credential files remain on the host. |
+| `/accounts/sign-in` | `{id}` | Creates the home if missing, runs `claude auth login` or `codex login` on the host for up to three minutes, then verifies. |
+| `/accounts/verify` | `{id}` | Checks just this account immediately, bypassing cached health. |
+
+The Bridge chooses the home under the user profile. Legacy ids retain their original names and new
+ones use `.meridian-<id>`. The browser never supplies a path, executable or login credentials.
+
+**Single-login status.** [Read-only detection](../apps/bridge/src/single-login.ts) uses the same executable
+lookup as chat and reports `{provider, installed, authentication}` for OpenCode, Grok, Antigravity and Muse.
+`configured` means the local CLI file contains a recognized credential field with a value. A missing or
+empty store is `missing`. Unreadable or unfamiliar formats are `unknown`. Installation and credentials
+are independent. These checks do not start a CLI, validate a session online or expose account details.
 
 **Binding.** [`account-auth.ts`](../apps/bridge/src/account-auth.ts) admits a home only under the allowlisted
 roots (the user profile and app-data), refuses symlinked ancestors, and freezes the folder's identity in a
@@ -61,26 +82,30 @@ records `ready`, `login_required` or `temporary_failure`. The CLI is `MERIDIAN_C
 The refresh is skipped silently while a CLI update runs. The response is audited for secrets and paths
 before it is sent (`auditSecretFree`).
 
-**Policy.** One document for both providers: a `primary` per provider, a `fallbackOrder`, an
-`automaticFallback` flag, and a global `enabled` switch (default off with the built-in primary for each provider).
-`PUT /accounts/policy` validates the whole body in `validatePolicySavePayload` and
-refuses `automaticFallback: true` for Claude. Turning `enabled` on is refused with 409 unless every selected
-account is bound and identity-verified. Nothing reads `fallbackOrder` or `automaticFallback` at launch:
-automatic fallback is not implemented, and the UI shows it as unavailable.
+**Policy.** `PUT /accounts/policy` takes `{expectedRevision, policy}`. Each provider has one `primary`,
+an ordered `fallbackOrder` and an `automaticFallback` flag. All references must be distinct registered ids
+of that provider. A changed provider needs a bound, verified primary and, when automatic fallback is set,
+verified fallbacks. Choosing **Use as fallback** enables automatic failover for that provider. Removing
+the last active fallback turns it off. Accounts outside the active order are available for manual use.
+
+`launchAccounts` maps each provider to its effective default. With automatic failover on, the Bridge
+checks the primary and then each fallback against the current health and home bindings, choosing the
+first verified, ready account with a binding. If none qualifies or failover is off, it keeps the primary.
+This selection happens before launch. A failed turn is never retried under a different account.
 
 **Where the account is applied.**
 
 - *Terminal tiles.* The UI resolves the account (`resolveAccountId` in
-  [accountChoice.ts](../apps/ui/src/mc/accountChoice.ts)): the explicit pick, then the policy primary
-  (only when `enabled` is on, `policyPrimaryFor` in [`launchRoster.ts`](../apps/ui/src/mc/launchRoster.ts)), then
+  [accountChoice.ts](../apps/ui/src/mc/accountChoice.ts)): the explicit pick, then the effective default from the roster
+  (`policyPrimaryFor` in [`launchRoster.ts`](../apps/ui/src/mc/launchRoster.ts)), then
   the provider default, then the first account. The Bridge then turns `account_id` (or a profile's
   `accountRef`) into `CLAUDE_CONFIG_DIR` or `CODEX_HOME` on `POST /pty/start`
   ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)). An unknown, unbound or wrong-provider account refuses
   the start; no account requested means the CLI's own default home.
-- *Project chat and task sessions* look up the provider's policy `primary` without testing `enabled`
+- *Project chat and task sessions* resolve the same default from account health and policy
   (`resolveAccountEnv` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)). A saved primary change
   stamps older rows so a reopened conversation is not resumed under the other account.
-- A saved policy applies to the next Open or Restart; open tiles keep their account. The settings window
+- Open tiles keep their account until restarted. The settings window
   fires `meridian:accounts-changed` so the rail's cached policy updates at once.
 
 **Claude long-lived tokens.** When a Claude home holds `oauth-token.txt`, its value is passed as
@@ -94,7 +119,7 @@ automatic fallback is not implemented, and the UI shows it as unavailable.
 home's `.credentials.json` and calls the provider's OAuth usage endpoint; Codex reads `auth.json` and calls
 the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are spaced two seconds apart.
 
-- Results are cached five minutes. `POST /usage/refresh` bypasses the cache; concurrent refreshes share one
+- Results are cached five minutes or until the account revision changes. `POST /usage/refresh` bypasses the cache; concurrent refreshes share one
   run, but there is no minimum interval.
 - A failed fetch keeps the last good reading as `stale` with a note; with no earlier reading the status is
   `unknown` or `needs_login`. A window the provider did not report is listed in `unknownWindows`: absent is
@@ -217,9 +242,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 
 ## Gotchas
 
-- **Check the active account.** The routing switch affects tile defaults but does not gate the project chat policy lookup.
-- **`GET /accounts` is not free.** It may spawn up to six CLI status probes (20 s each) when identities
-  are more than five minutes old.
+- **`GET /accounts` is not free.** Each bound account without recent verification can require a CLI
+  probe of up to 20 seconds.
 - **The sidebar Recheck writes.** The updates button's Recheck calls `POST /models/inventory/refresh`, which
   can rewrite defaults when it finds a new model, and it does not update the tile pickers' cached list
   (only Settings → Updates publishes it).

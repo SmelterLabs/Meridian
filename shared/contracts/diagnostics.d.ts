@@ -50,12 +50,22 @@ export interface DiagnosticsUnsupportedEntry {
   readonly reason: string;
 }
 
+/** Local view only. Older Bridges and sanitized exports omit this entire block. */
+export interface DiagnosticsOperations {
+  /** A failed Runtime read is distinct from an empty terminal list. */
+  readonly terminals: readonly { id: string; harness: string }[] | null;
+  readonly previews: readonly { project: string; session: string; port: number; pid: number | null }[];
+  readonly recentErrors: readonly DiagnosticsLastError[];
+  readonly bridgeSource: { ui: string; bridge: string } | null;
+}
+
 /**
  * GET /diagnostics response: read-only support snapshot, facts never
  * actions. `unsupported` carries every gap and finding behind the numbers.
  */
 export interface DiagnosticsResponse {
   readonly schema: "meridian-diagnostics/v1";
+  readonly operations?: DiagnosticsOperations;
   readonly build: {
     readonly ui: DiagnosticsBuildEntry;
     readonly bridge: DiagnosticsBuildEntry;
@@ -70,6 +80,31 @@ export interface DiagnosticsResponse {
   readonly lifecycle: DiagnosticsLifecycle;
   readonly unsupported: readonly DiagnosticsUnsupportedEntry[];
   readonly generatedAt: string;
+}
+
+export type TokenUsagePeriod = "today" | "7d" | "30d" | "all";
+
+/** Null means that no reading for this counter was supplied. Cached reads are part of input. */
+export interface TokenCounts {
+  readonly input: number | null;
+  readonly output: number | null;
+  readonly cached: number | null;
+  readonly total: number;
+}
+
+export interface TokenUsageTotals extends TokenCounts {
+  readonly turns: number;
+}
+
+/** GET /diagnostics/token-usage?period=… uses the Bridge host's calendar. */
+export interface TokenUsageResponse {
+  readonly period: TokenUsagePeriod;
+  readonly since: string | null;
+  readonly asOf: string;
+  readonly incomplete: boolean;
+  readonly totals: TokenUsageTotals;
+  readonly byModel: readonly (TokenUsageTotals & { provider: string; model: string })[];
+  readonly byProject: readonly (TokenUsageTotals & { project: string })[];
 }
 
 /** Per-project task-home disk usage summary under `<taskHome>/<projectKey>`. */

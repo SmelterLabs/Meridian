@@ -1434,7 +1434,7 @@ it("renders distinct Merging… status and indicator in the task sidebar and act
   expect(statusIcon?.attributes.get("aria-label")).toBe("Merging…");
   const stand = noPrItem!.find((node) => node.attributes.get("class") === "project-chat-task-stand");
   expect(stand?.attributes.get("data-kind")).toBe("merging");
-  expect(stand?.textContent).toBe("Merging… · 2 commits");
+  expect(stand?.textContent).toBe("Merging…");
 
   const withPrItem = container.find((node) => node.attributes.get("data-status") === "merging" && node.textContent.includes("Ship PR feature"));
   expect(withPrItem).toBeDefined();
@@ -1474,7 +1474,7 @@ it("keeps PR controls in the right-side Pull Request rail, not above the compose
   const badge = chat.find(byClass("project-chat-conflict-badge"));
   expect(badge?.attributes.get("aria-label")).toBe("Pull request #42 has merge conflicts");
   expect(badge?.textContent).toBe("!");
-  expect(chat.find((node) => node.attributes.get("data-kind") === "conflict")?.textContent).toBe("PR #42 · conflict");
+  expect(chat.find((node) => node.attributes.get("class") === "project-chat-task-stand" && node.textContent.includes("conflict"))?.textContent).toBe("PR #42 · conflict");
 
   // Open the task: no Ship & Merge bar above the composer.
   await chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes("Fix rail"))!);
@@ -3866,7 +3866,7 @@ it("shows a live Reviewing indicator on task rows, includes reviewing tasks in A
   expect(statusIcon?.attributes.get("aria-label")).toBe("Reviewing…");
   const stand = reviewRow!.find((n) => n.attributes.get("class") === "project-chat-task-stand");
   expect(stand?.attributes.get("data-kind")).toBe("reviewing");
-  expect(stand?.textContent).toBe("Reviewing… · 2 commits");
+  expect(stand?.textContent).toBe("Reviewing…");
 
   // 2. Active filter pill includes the reviewing task in its count and filtered results; Needs you excludes it while reviewing.
   const activePill = chat.find((n) => n.attributes.get("class") === "project-chat-filter-pill" && n.textContent.includes("Active"))!;
@@ -4035,7 +4035,7 @@ it("syncs Review tab running state to the sidebar immediately without overriding
   expect(detailsBtn).toBeDefined();
   await chat.click(detailsBtn);
   expect(findTaskRow()?.attributes.get("data-status")).toBe("reviewing");
-  expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Reviewing… · 2 commits");
+  expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Reviewing…");
 
   // Even while the Review tab stays open with its stream's 'running' snapshot, a subsequent
   // 4 s session poll reporting the review completed clears 'Reviewing…' and stays authoritative.
@@ -4100,6 +4100,50 @@ it("updates the sidebar and Details together when a completed parallel plan's co
   }]);
 });
 
+it("keeps Round 2 on the row through an old poll, then follows a conflict merge without a change in count", async () => {
+  const approved = {
+    id: "second", round: 2, commitSha: "aabbccd", verdict: "approve", status: "completed",
+    model: "codex:review", finishedAt: "2026-01-02T10:00:00Z", findingCount: 0,
+  };
+  const run = { ...approved, findings: [], summary: "Approved", authorModel: null,
+    messages: [], screenshots: [], startedAt: approved.finishedAt };
+  const snapshot = { latest: run, history: [run], stale: false, headSha: run.commitSha,
+    suggestedModel: run.model, authorModel: null, uiFilesTouched: false };
+  const pr = { state: "open", number: 15, url: "https://example.invalid/pull/15", mergeableHead: run.commitSha };
+  const row = { id: "reviewed", title: "Review test", model: "codex:task", provider: "codex", kind: "task",
+    branch: "task/reviewed", folder: "copy", running: false, commits: 4, pr, landed: false,
+    createdAt: null, updatedAt: null, latestReview: { ...approved, stale: false, headSha: run.commitSha } };
+  const chat = await mountMainWorkspace({
+    projects: [{ key: "project-a", name: "Project", folder: "project" }],
+    tasks: [row], reviewSnapshot: snapshot,
+    status: () => ({
+      project: { key: "project-a", folder: "project", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: { ...row, headSha: snapshot.headSha, commits: [], changedFiles: [], uncommitted: [] },
+    }),
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: row.id }),
+      "meridian.taskDetailsOpen": "1",
+    },
+  });
+  const result = () => {
+    const item = chat.find((n) => n.nodeName === "LI" && n.textContent.includes(row.title))!;
+    return [item.attributes.get("data-tone"), item.find(byClass("project-chat-task-stand"))?.textContent,
+      chat.find((n) => n.attributes.get("data-testid") === "pr-review-pill")?.attributes.get("data-state")];
+  };
+  const ready = ["ready", "PR #15 · approved", "approved"];
+  expect(result()).toEqual(ready);
+  chat.setSessions([{ ...row, latestReview: { ...row.latestReview, id: "first", round: 1,
+    verdict: "changes_requested", sentBackAt: approved.finishedAt, stale: true } }]);
+  await chat.tickPoll();
+  expect(result()).toEqual(ready);
+  snapshot.headSha = "ffeeaa2";
+  snapshot.stale = true;
+  chat.setSessions([{ ...row, latestReview: { ...row.latestReview, headSha: snapshot.headSha, stale: true } }]);
+  await chat.tickPoll();
+  expect(result()).toEqual(["attention", "PR #15 · review out of date · re-review", "stale"]);
+  expect(chat.find((n) => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Review updates");
+});
+
 it("shows each review outcome on a task's sidebar row, and never shows a stale approval as approved", async () => {
   const review = {
     id: "rev-row-1", commitSha: "abc1234", model: "claude:claude-opus-4-6", status: "completed" as const,
@@ -4111,7 +4155,7 @@ it("shows each review outcome on a task's sidebar row, and never shows a stale a
     running: false, commits: 1, pr: null, landed: false, messageCount: 1, latestReview: null,
     createdAt: "2026-12-08T10:00:00.000Z", updatedAt: "2026-12-08T10:05:00.000Z", ...extra,
   });
-  const pr = { number: 101, url: "https://example.test/o/r/pull/101", state: "open" };
+  const pr = { number: 101, mergeableHead: "abc1234", url: "https://example.test/o/r/pull/101", state: "open" };
   const chat = await mountMainWorkspace({
     projects: [{ key: "project-a", name: "Alpha", folder: "C:/Projects/Alpha" }],
     tasks: [
@@ -4131,10 +4175,13 @@ it("shows each review outcome on a task's sidebar row, and never shows a stale a
 
   expect(shown("Unreviewed work")).toEqual(["Not reviewed · 1 commit", "none"]);
   expect(shown("Approved work")).toEqual(["Approved · ready to merge", "approved"]);
-  expect(shown("Sent back work")).toEqual(["Changes requested · 1 commit", "changes"]);
-  expect(shown("Moved on work")).toEqual(["Review out of date · 2 commits", "stale"]);
+  expect(shown("Sent back work")).toEqual(["Changes requested", "changes"]);
+  expect(shown("Moved on work")).toEqual(["Review out of date · re-review", "stale"]);
+  const stale = chat.find((n) => n.nodeName === "LI" && n.textContent.includes("Moved on pull request"))!;
+  expect(stale.attributes.get("data-tone")).toBe("attention");
+  expect(stale.find(byClass("project-chat-pr-pill"))?.textContent).toBe("#102");
   expect(shown("Approved pull request")).toEqual(["PR #101 · approved", "approved"]);
-  expect(shown("Moved on pull request")).toEqual(["PR #102 · review out of date", "stale"]);
+  expect(shown("Moved on pull request")).toEqual(["PR #102 · review out of date · re-review", "stale"]);
 });
 
 it("project actions menu closes after clicking Pin to top and other items", async () => {

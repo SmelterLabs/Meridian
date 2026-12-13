@@ -9,7 +9,7 @@ import { dropPlacementAt, type DropPlacement } from "../components/reorder";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
-  planProgressLabel, renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
+  planProgressLabel, planStepTone, renameChatSession, setChatSessionDone, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
@@ -135,7 +135,7 @@ function statusSortRank(row: ChatSessionSummary, unread = false): number {
   if (isTaskReviewing(row)) return 3;
   const status = taskStatus(row, { unread });
   if (status.kind === "done") return 8;
-  if (row.pr?.state === "open" && row.pr.conflicted) return 4;
+  if (taskStatusTone(status) === "failed") return 4;
   if (status.kind === "waiting" || status.kind === "pr" || status.kind === "replied") return 5;
   if (status.kind === "draft") return 6;
   if (status.kind === "idle") return 7;
@@ -750,8 +750,6 @@ export function ProjectSidebar({
               const isSelected = activeProject?.key === proj.key &&
                 (activeSessionId === row.id || (isMain && isViewingProjectChat));
               const unread = !isMain && isRowUnread(proj.key, row);
-              const status = taskStatus(row, { unread });
-              const progress = taskProgress(row).label;
               const checked = isTaskDone(row);
               const checkable = !isMain;
               const showPinBtn = Boolean(opts?.projectChatRow && !proj.protected);
@@ -761,19 +759,12 @@ export function ProjectSidebar({
                 : null;
               const hasPr = !isMain && Boolean(row.pr && row.pr.state !== "closed");
               const isConflicted = Boolean(row.pr?.state === "open" && row.pr.conflicted);
-              const standKind = status.kind === "merging" || status.kind === "reviewing"
-                ? status.kind
-                : isConflicted
-                  ? "conflict"
-                  : status.kind;
+              const status = taskStatus(chatAttentionSummary?.needsAttentionCount ? { ...row, needsAttention: true } : row,
+                { unread: unread || Boolean(chatAttentionSummary?.unreadOnlyCount) });
+              const tone = taskStatusTone(status);
               const standText = isMain
-                ? [
-                    row.running ? "Working" : "",
-                    projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : "",
-                  ].filter(Boolean).join(" · ")
-                : status.kind === "merging"
-                  ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
-                  : taskStatusText(status, progress);
+                ? [status.label, projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : ""].filter(Boolean).join(" · ")
+                : taskStatusText(status, row.commits);
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
@@ -809,6 +800,7 @@ export function ProjectSidebar({
                   data-landed={row.landed ? "true" : undefined}
                   data-pinned={showPinBtn && proj.pinned ? "true" : undefined}
                   data-status={status.kind}
+                  data-tone={tone}
                   data-attention={chatAttentionSummary?.kind ?? undefined}
                   {...(opts?.projectChatRow && proj.pinned ? { ...pinnedDragSourceProps(proj), ...pinnedDropTargetProps(proj) } : {})}
                   onContextMenu={(event) => openRowMenu(
@@ -831,7 +823,7 @@ export function ProjectSidebar({
                         {isDraft
                           // The pencil is the start button below: a button cannot sit inside this one, so this keeps its place.
                           ? <span className="project-chat-task-status" aria-hidden="true" />
-                          : <TaskStatusIcon row={row} unread={unread} />}
+                          : <TaskStatusIcon status={status} />}
                         {entry && <span className="project-chat-step-space" aria-hidden="true" data-step={entry.step.label} />}
                         <span className="project-chat-session-title">{displayTitle}</span>
                         {plan && (
@@ -853,7 +845,7 @@ export function ProjectSidebar({
                             #{row.pr.number}
                           </span>
                         )}
-                        {isConflicted && row.pr && (
+                        {isConflicted && tone === "failed" && row.pr && (
                           <span
                             className="project-chat-conflict-badge"
                             role="img"
@@ -861,14 +853,14 @@ export function ProjectSidebar({
                             title={`Pull request #${row.pr.number} has merge conflicts`}
                           >!</span>
                         )}
-                        {!isConflicted && row.cleanupError && (
+                        {!isConflicted && row.cleanupError && status.kind === "done" && (
                           <span
                             className="project-chat-conflict-badge"
                             data-testid="sidebar-cleanup-error-badge"
                             role="img"
                             aria-label={cleanupNotice(row.cleanupError)}
                             title={cleanupNotice(row.cleanupError)}
-                          >!</span>
+                          >{retainedFiles(row.cleanupError) ? "i" : "!"}</span>
                         )}
                       </span>
                       {isDraft && row.draftDependency && (
@@ -892,7 +884,7 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" data-kind={standKind} data-review={isMain ? undefined : status.review}>{standText}</span>
+                            <span className="project-chat-task-stand" title={standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{standText}</span>
                           </>
                         )}
                       </span>
@@ -1002,7 +994,7 @@ export function ProjectSidebar({
                         // A draft's steps have not run and its pane has no step view: its rows are plain text.
                         if (isDraft) {
                           return (
-                            <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>{stepSummary}</li>
+                            <li key={step.id} className="project-chat-plan-drawer-step" data-tone={planStepTone(step.status)} data-status={step.status}>{stepSummary}</li>
                           );
                         }
                         const stepOpen = openStepIndex === idx;
@@ -1012,7 +1004,7 @@ export function ProjectSidebar({
                             <button
                               type="button"
                               className={`project-chat-plan-drawer-step${stepOpen ? " is-selected" : ""}`}
-                              data-status={step.status}
+                              data-tone={planStepTone(step.status)} data-status={step.status}
                               aria-current={stepOpen ? "true" : undefined}
                               aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${STEP_STATUS_LABELS[step.status]})`}
                               title={`Open step ${idx + 1}: ${step.title}`}
@@ -1507,8 +1499,10 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
         const renderRow = (row: ChatSessionSummary) => {
           const checked = isTaskDone(row);
           const chatAttentionSummary = row.id === MAIN_SESSION ? projectChatAttention : undefined;
+          const status = taskStatus(chatAttentionSummary?.needsAttentionCount ? { ...row, needsAttention: true } : row,
+            { unread: Boolean(chatAttentionSummary?.unreadOnlyCount) });
           return (
-            <li key={row.id} className="project-chat-session-row" data-draft={row.draft ? "true" : undefined} data-done={checked ? "true" : undefined} data-landed={row.landed ? "true" : undefined} data-status={taskStatus(row).kind} data-attention={chatAttentionSummary?.kind ?? undefined}>
+            <li key={row.id} className="project-chat-session-row" data-draft={row.draft ? "true" : undefined} data-done={checked ? "true" : undefined} data-landed={row.landed ? "true" : undefined} data-status={status.kind} data-tone={taskStatusTone(status)} data-attention={chatAttentionSummary?.kind ?? undefined}>
               {row.id !== MAIN_SESSION && !row.draft && (
                 <input
                   type="checkbox"
@@ -1539,7 +1533,7 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
                 <span className="project-chat-session-text">
                   <span className="project-chat-session-title">{row.title}</span>
                   <span className="project-chat-session-meta">{formatProviderModelLabel(row.model)}</span>
-                  <SessionStand row={row} />
+                  <SessionStand row={row} status={status} />
                 </span>
                 {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
               </button>

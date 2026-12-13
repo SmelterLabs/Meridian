@@ -3,11 +3,10 @@ import { join } from "node:path";
 
 import type { AccountBindingRegistry } from "../account-auth.js";
 import {
-  KNOWN_ACCOUNTS,
+  DEFAULT_ACCOUNTS,
+  type AccountEntry,
   type AccountId,
   type AccountPolicyDocument,
-  getProviderForAccountId,
-  isAccountId,
 } from "../account-types.js";
 import type { Profile } from "../profiles.js";
 
@@ -216,6 +215,7 @@ export interface UsageRosterDeps {
   readonly fetch?: typeof fetch;
   readonly readTextFile?: (path: string) => string;
   readonly bindings?: AccountBindingRegistry;
+  readonly loadAccounts?: () => readonly AccountEntry[];
   readonly loadPolicy?: () => Promise<AccountPolicyDocument>;
   readonly loadProfiles?: () => Promise<readonly Profile[]>;
   readonly thresholds?: UsageThresholds;
@@ -265,11 +265,13 @@ export class UsageRosterService {
   private readonly fetchImpl: typeof fetch;
   private readonly readTextFile: (path: string) => string;
   private readonly bindings: AccountBindingRegistry | undefined;
+  private readonly loadAccounts: () => readonly AccountEntry[];
   private readonly loadPolicy: (() => Promise<AccountPolicyDocument>) | undefined;
   private readonly loadProfiles: (() => Promise<readonly Profile[]>) | undefined;
   private readonly thresholds: UsageThresholds;
   private cache: UsageRoster | null = null;
   private cacheAt = 0;
+  private cacheRevision: number | undefined;
   private previous = new Map<string, AccountMeter>();
   private refreshInFlight: Promise<UsageRoster> | null = null;
 
@@ -279,6 +281,7 @@ export class UsageRosterService {
     this.fetchImpl = deps.fetch ?? fetch;
     this.readTextFile = deps.readTextFile ?? readFileSyncUtf8;
     this.bindings = deps.bindings;
+    this.loadAccounts = deps.loadAccounts ?? (() => DEFAULT_ACCOUNTS);
     this.loadPolicy = deps.loadPolicy;
     this.loadProfiles = deps.loadProfiles;
     this.thresholds = deps.thresholds ?? DEFAULT_USAGE_THRESHOLDS;
@@ -286,7 +289,8 @@ export class UsageRosterService {
 
   async get(): Promise<UsageRoster> {
     const now = this.now();
-    if (this.cache && now - this.cacheAt < USAGE_CACHE_MS) {
+    if (this.cache && now - this.cacheAt < USAGE_CACHE_MS &&
+        this.cacheRevision === (await this.loadPolicy?.())?.revision) {
       return { ...this.cache, at: new Date(now).toISOString() };
     }
     return this.refresh();
@@ -356,18 +360,18 @@ export class UsageRosterService {
     const profiles = this.loadProfiles ? await this.loadProfiles() : [];
     const meters: AccountMeter[] = [];
     let claudeCalls = 0;
-    for (const accountId of this.enumerateAccounts(policy)) {
-      if (getProviderForAccountId(accountId) === "claude") {
-        if (this.willFetchClaude(accountId)) {
+    for (const account of this.loadAccounts()) {
+      if (account.provider === "claude") {
+        if (this.willFetchClaude(account.id)) {
           if (claudeCalls > 0) await this.sleep(CLAUDE_STAGGER_MS);
           claudeCalls += 1;
         }
-        meters.push(await this.fetchClaude(accountId));
+        meters.push(await this.fetchClaude(account));
         continue;
       }
-      meters.push(await this.fetchCodex(accountId));
+      meters.push(await this.fetchCodex(account));
     }
-    for (const meter of meters) this.previous.set(meter.accountId, meter);
+    this.previous = new Map(meters.map((meter) => [meter.accountId, meter]));
     const profileRows: ProfileQuota[] = profiles.map((profile) =>
       this.profileQuota(
         {
@@ -385,27 +389,10 @@ export class UsageRosterService {
       accounts: meters,
       profiles: profileRows,
     };
+    this.cacheRevision = policy?.revision;
     this.cache = roster;
     this.cacheAt = nowMs;
     return roster;
-  }
-
-  private enumerateAccounts(policy: AccountPolicyDocument | null): AccountId[] {
-    const ids: AccountId[] = [];
-    const seen = new Set<string>();
-    const add = (id: string): void => {
-      if (!isAccountId(id) || seen.has(id)) return;
-      seen.add(id);
-      ids.push(id);
-    };
-    for (const row of KNOWN_ACCOUNTS) add(row.id);
-    if (policy) {
-      for (const item of policy.policies) {
-        add(item.primary);
-        for (const id of item.fallbackOrder) add(id);
-      }
-    }
-    return ids;
   }
 
   private accountIdForProfile(
@@ -422,16 +409,17 @@ export class UsageRosterService {
   }
 
   private staleOrError(
-    accountId: AccountId,
+    known: AccountEntry,
     note: string,
     statusIfNoData: MeterStatus,
   ): AccountMeter {
-    const known = KNOWN_ACCOUNTS.find((row) => row.id === accountId)!;
+    const accountId = known.id;
     const previous = this.previous.get(accountId);
     const hasData = Boolean(previous?.weekly || previous?.fiveHour);
     if (hasData && previous) {
       return {
         ...previous,
+        label: known.label,
         status: "stale",
         note,
         source: "fetched",
@@ -464,10 +452,10 @@ export class UsageRosterService {
     );
   }
 
-  private async fetchClaude(accountId: AccountId): Promise<AccountMeter> {
-    const known = KNOWN_ACCOUNTS.find((row) => row.id === accountId)!;
+  private async fetchClaude(known: AccountEntry): Promise<AccountMeter> {
+    const accountId = known.id;
     const home = this.bindings?.resolve(accountId);
-    if (!home) return this.staleOrError(accountId, "no account home", "unknown");
+    if (!home) return this.staleOrError(known, "no account home", "unknown");
     const token = readCredentialField(
       join(home, ".credentials.json"),
       ["claudeAiOauth", "accessToken"],
@@ -476,9 +464,9 @@ export class UsageRosterService {
     if (!token) {
       const setupToken = readSetupToken(home, this.readTextFile);
       if (setupToken) {
-        return this.staleOrError(accountId, "year token cannot read usage", "unknown");
+        return this.staleOrError(known, "year token cannot read usage", "unknown");
       }
-      return this.staleOrError(accountId, "credentials missing", "needs_login");
+      return this.staleOrError(known, "credentials missing", "needs_login");
     }
     try {
       const response = await this.fetchImpl(CLAUDE_USAGE_URL, {
@@ -492,7 +480,7 @@ export class UsageRosterService {
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) {
-        return this.staleOrError(accountId, `HTTP ${response.status}`, "error");
+        return this.staleOrError(known, `HTTP ${response.status}`, "error");
       }
       const payload: unknown = await response.json();
       const parsed = parseClaudeUsage(payload);
@@ -510,14 +498,14 @@ export class UsageRosterService {
         unknownWindows: [],
       });
     } catch {
-      return this.staleOrError(accountId, "fetch failed", "error");
+      return this.staleOrError(known, "fetch failed", "error");
     }
   }
 
-  private async fetchCodex(accountId: AccountId): Promise<AccountMeter> {
-    const known = KNOWN_ACCOUNTS.find((row) => row.id === accountId)!;
+  private async fetchCodex(known: AccountEntry): Promise<AccountMeter> {
+    const accountId = known.id;
     const home = this.bindings?.resolve(accountId);
-    if (!home) return this.staleOrError(accountId, "no account home", "unknown");
+    if (!home) return this.staleOrError(known, "no account home", "unknown");
     const token = readCredentialField(
       join(home, "auth.json"),
       ["tokens", "access_token"],
@@ -529,7 +517,7 @@ export class UsageRosterService {
       this.readTextFile,
     );
     if (!token || !chatgptAccountId) {
-      return this.staleOrError(accountId, "credentials missing", "needs_login");
+      return this.staleOrError(known, "credentials missing", "needs_login");
     }
     try {
       const response = await this.fetchImpl(CODEX_USAGE_URL, {
@@ -543,7 +531,7 @@ export class UsageRosterService {
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) {
-        return this.staleOrError(accountId, `HTTP ${response.status}`, "error");
+        return this.staleOrError(known, `HTTP ${response.status}`, "error");
       }
       const payload: unknown = await response.json();
       const parsed = parseCodexUsage(payload);
@@ -561,7 +549,7 @@ export class UsageRosterService {
         unknownWindows: [],
       });
     } catch {
-      return this.staleOrError(accountId, "fetch failed", "error");
+      return this.staleOrError(known, "fetch failed", "error");
     }
   }
 }

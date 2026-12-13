@@ -615,23 +615,9 @@
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill {
-  border-color: transparent;
-  background: var(--glass-pill);
+  background: color-mix(in srgb, currentColor 10%, var(--glass-pill));
   box-shadow: var(--g-pill-shadow);
   backdrop-filter: var(--g-blur-pill);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="open"],
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="merging"] {
-  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
-  background: var(--ok-soft);
-  box-shadow: inset 0 1px 0 var(--glass-sheen);
-}
-
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pr-pill[data-state="conflict"] {
-  border-color: color-mix(in srgb, var(--err) 45%, transparent);
-  background: var(--err-soft);
-  box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-project-badge {

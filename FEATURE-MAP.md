@@ -39,7 +39,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Scaffold a named local repository and starter documents.
 - Optionally create and push a private or public GitHub repository.
-- Inspect host GitHub CLI connection and rescan after sign-in.
 - Search repositories or supply a clone target, parent and destination name.
 - Register a host folder and fill missing project files, including Git initialization when needed.
 - Inspect or link a remote, or create one for an existing folder (API).
@@ -92,7 +91,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Enforce a per-project open-task limit separate from finished work and chats.
 - Search across projects and tasks; filter active, waiting, draft or idle work.
 - Group by project, status, date or none; order independently and reset defaults.
-- Track unread replies, approval requests, activity, review outcome and merge status.
+- Read the [sidebar status](TECHNICAL-GUIDE.md#sidebar-status-vocabulary) across tasks, plans, steps, pull requests and Project Chat. Green means ready, amber needs a choice, red signals a failure or conflict, blue or violet means active and grey means resting. Approved work with open warnings stays amber and offers both shipping and sending warnings in Review. Approval survives repeated base updates when every merge is clean and preserves the reviewed changes.
 - [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
 - Keep recent rows stable during turns and show finished work by completion time.
 - Inspect detected subagent activity separately from the parent conversation.
@@ -168,8 +167,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Discover recognized local sign-ins and toggle account routing.
-- Choose primary Claude and Codex accounts manually and handle conflicting saves.
+- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
+- Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
+- Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
+- Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
@@ -183,7 +184,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)
 
-- Inspect service health, provenance, lifecycle, freshness and sanitized support information.
+- Check [System Health](TECHNICAL-GUIDE.md#diagnostics) for service failures and version differences. Expand **Support Details** to inspect builds, probes, freshness and lifecycle or copy a sanitized support bundle.
+- See open terminals, running task previews with their listening ports and the ten most recent errors since the Bridge started.
+- Compare [recorded token usage](TECHNICAL-GUIDE.md#recorded-token-usage) for today, 7 days, 30 days or all time by provider/model and project, including reported input, output and cached reads.
 - Measure task storage by project and warn on low free space with remembered dismissal.
 - Sweep all tasks or one project and inspect reclaimed space and skipped work.
 - Reconcile task folders on startup and periodically, retaining uncertain work.
