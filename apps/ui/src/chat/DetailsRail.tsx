@@ -337,7 +337,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const effectiveLane = currentLive?.lane ?? null;
   // Screenshots are read here, once, so the recommendation and the Review section agree on them.
   const visualProof = useTaskVisualProof(project.key, sessionId, {
-    // A draft has no copy yet, so there is nothing to capture or to have captured.
+    // A draft has no copy yet, so its session has saved no screenshots.
     enabled: Boolean(isWorktreeTask && task && !task.draft),
     refreshKey: `${taskStatusData?.headSha ?? ""}|${task?.running ? 1 : 0}|${task?.lastTurnAt ?? ""}|${tick}`,
   });

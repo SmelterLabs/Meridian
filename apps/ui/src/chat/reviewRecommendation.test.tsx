@@ -119,7 +119,7 @@ beforeEach(() => {
   // The rail's preview control reads its own status; keep it off the stubbed review stream.
   vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue({ state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" });
   // Likewise the task's screenshots: none, unless a test says otherwise.
-  vi.spyOn(visualProofTransport, "fetchVisualProof").mockResolvedValue({ eligible: false, skipReason: "no-script", capturing: false, capture: null });
+  vi.spyOn(visualProofTransport, "fetchVisualProof").mockResolvedValue({ capture: null });
   ({ container } = installTestDom(new Map()));
 });
 
@@ -733,9 +733,8 @@ describe("recommended next action in the task rail", () => {
 
   it("on the Fast lane, screenshots of the current commit sit at the bottom of Review and the recommendation points at them", async () => {
     vi.mocked(visualProofTransport.fetchVisualProof).mockResolvedValue({
-      eligible: true, skipReason: null, capturing: false,
       capture: {
-        commitSha: HEAD, capturedAt: "2026-12-08T10:09:00Z", ok: true, stale: false, detail: null, log: "",
+        commitSha: HEAD, capturedAt: "2026-12-08T10:09:00Z", stale: false,
         shots: [{ name: "01-order-summary.png", caption: "Order summary", bytes: 10 }],
       },
     });
