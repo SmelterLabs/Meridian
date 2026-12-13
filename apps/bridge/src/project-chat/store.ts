@@ -7,12 +7,14 @@ import type {
   ProjectChatFileRef,
   ProjectChatMessage,
   ProjectChatSessionKind,
+  TaskPlanRun,
 } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { PROJECT_CONTEXT_MAX_BYTES, clampUtf8 } from "./context-brief.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
+import { readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 
@@ -91,6 +93,8 @@ export interface PersistedSessionMeta {
   reviewLane?: TaskReviewLane;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
   cleanupError?: string;
+  /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
+  plan?: TaskPlanRun;
 }
 
 export const MAX_MESSAGE = 64 * 1024;
@@ -448,6 +452,10 @@ export class ProjectChatStore {
                   return limitedString(seed?.path, 1024) && limitedString(seed?.sha256, 64)
                     ? [{ path: seed.path, sha256: seed.sha256 }] : [];
                 }).slice(0, 4000);
+              }
+              if (obj.plan !== undefined) {
+                const plan = readPersistedPlanRun(obj.plan);
+                if (plan) row.plan = plan;
               }
               map.set(key, row);
             }

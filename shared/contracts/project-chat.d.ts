@@ -77,6 +77,29 @@ export interface ProjectChatPullRequest {
   revertPrUrl?: string;
 }
 export type ProjectChatSessionKind = "task" | "project-chat";
+export type TaskPlanStepStatus = "pending" | "running" | "done" | "failed" | "skipped";
+export type TaskPlanState = "idle" | "running" | "paused" | "completed" | "failed";
+export interface TaskPlanStepInput {
+  title: string;
+  prompt: string;
+}
+export interface TaskPlanStep {
+  id: string;
+  title: string;
+  prompt: string;
+  status: TaskPlanStepStatus;
+  /** Commit SHA after this step completed, when it produced commits. */
+  commitSha?: string;
+  /** Failure reason when status is "failed". */
+  error?: string;
+}
+/** Ordered multi-step plan executed sequentially on one task's shared branch and worktree. */
+export interface TaskPlanRun {
+  state: TaskPlanState;
+  /** 0-based index of the active or next step, or `steps.length` when completed. */
+  currentStepIndex: number;
+  steps: TaskPlanStep[];
+}
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   id: string;
@@ -119,6 +142,8 @@ export interface ProjectChatSessionSummary {
   reviewLaneOverride?: TaskReviewLane | null;
   /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
   cleanupError?: string;
+  /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
+  plan?: TaskPlanRun;
   createdAt: string | null;
   /** When anything about the session last changed, mid-turn saves included. Not what the list is ordered by. */
   updatedAt: string | null;
@@ -154,8 +179,17 @@ export interface ProjectChatSessionCreate {
    *  a started task gets it after the prompt in its opening turn, a draft keeps it as `draftContext`. */
   context?: boolean;
   /** Live tasks only: send `prompt` as the opening turn before responding, so the returned session is
-   *  already running. Needs a non-blank `prompt`. */
+   *  already running. Needs a non-blank `prompt` (or `planSteps`). */
   start?: boolean;
+  /** Optional ordered steps (2–24) turning this task into a Grouped Plan Run on one shared branch. */
+  planSteps?: TaskPlanStepInput[];
+}
+/** POST /project-chat/plan/start | pause | retry | skip. */
+export interface ProjectChatPlanAction {
+  project: string;
+  session: string;
+  /** Optional 0-based step index for `/project-chat/plan/retry`. */
+  stepIndex?: number;
 }
 /** GET /project-chat/context?project=KEY: the brief a task created with `context: true` would inherit now.
  *  It holds pointers to the project's guide documents and the tail of its most recently used Project Chat,
