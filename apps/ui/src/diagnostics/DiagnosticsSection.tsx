@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { TaskDiskPanel } from "./TaskDiskPanel";
+import { TokenUsagePanel } from "./TokenUsagePanel";
 import {
   copyDiagnosticsExport,
   getDiagnosticsState,
@@ -13,19 +14,18 @@ import {
 /** The Diagnostics section, inline in the settings window. Fetches on show and on Refresh only. */
 export function DiagnosticsSection() {
   const state = useSyncExternalStore(subscribeDiagnostics, getDiagnosticsState, getDiagnosticsState);
-  const [diskRefreshNonce, setDiskRefreshNonce] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   useEffect(() => {
     showDiagnostics();
     return () => hideDiagnostics();
   }, []);
   const handleRefresh = () => {
     refreshDiagnostics();
-    setDiskRefreshNonce((n) => n + 1);
+    setRefreshNonce((n) => n + 1);
   };
   return (
     <div className="settings-diagnostics">
       <DiagnosticsView
-        diskPanel={<TaskDiskPanel refreshNonce={diskRefreshNonce} />}
         data={state.data}
         loading={state.loading}
         error={state.error}
@@ -38,7 +38,10 @@ export function DiagnosticsSection() {
           </span>
         )}
         onRetry={handleRefresh}
-      />
+      >
+        <TaskDiskPanel refreshNonce={refreshNonce} />
+        <TokenUsagePanel refreshNonce={refreshNonce} />
+      </DiagnosticsView>
     </div>
   );
 }

@@ -294,6 +294,19 @@ The authenticated [Bridge report](apps/bridge/src/features/diagnostics.ts) inclu
 
 [Recent Errors](apps/bridge/src/diagnostic-errors.ts) keeps the ten newest HTTP server failures, Runtime check failures and CLI spawn failures in memory for this Bridge instance. Rechecking a continuing outage does not create more entries. Descriptions use known operations and failure categories so command lines, request data and child output never enter the history. **Copy support bundle** uses a separate `GET /diagnostics?export=1` with the [metadata allowlist](apps/bridge/src/diagnostics.ts). The export skips process collection and excludes the activity block. The [client](apps/ui/src/transport/diagnostics.ts) rejects a bundle that contains it.
 
+### Recorded token usage
+
+The [CLI drivers](apps/bridge/src/project-chat/cli-drivers.ts) report token counts at turn settlement for Project Chat, tasks, parallel plan steps, reviews and reviewer replies. [The ledger](apps/bridge/src/usage/tokens.ts) appends one record to `token-usage.jsonl` in Bridge app data with the completion timestamp, project key, selected provider and model, and counts. Keeping it separate from transcripts prevents a resave or a browser reconnect from counting the turn again and preserves history through task cleanup. It contains no prompts, paths, credentials, account IDs or session IDs. A write failure is logged and the conversation continues. Old transcripts, terminal tiles and account quota percentages supply no turn counts.
+
+[Provider counters](apps/bridge/src/usage/cli-usage.ts) use the following rules.
+
+- Claude's [streaming result](https://code.claude.com/docs/en/agent-sdk/cost-tracking) supplies main-loop usage for that turn. Input includes uncached input, cache reads and cache creation. The cumulative model map would count earlier work again.
+- Codex [usage notifications](https://developers.openai.com/codex/app-server/) carry the thread total and the last response. Sum each distinct response for the active turn, using the running total to ignore repeated notifications. A resumed thread's total can include work from before recording started.
+- ACP drivers use completed prompt usage when supplied, including steering prompts settled in that turn. Context-window gauges are excluded. This assumes prompt-level counters. An agent supplying session totals in that field can overstate usage.
+- Prefer the provider's total. Without one, require both input and output before summing. Keep absent counters null and sum only supplied values. A provider that reports no usable usage contributes no row.
+
+The authenticated `GET /diagnostics/token-usage?period=today|7d|30d|all` streams the ledger into totals and descending provider/model and project groups. The default is today. Date ranges start at midnight on the Bridge host and include today, so daylight saving changes do not shift boundaries. Bad records set an incomplete flag. The [panel](apps/ui/src/diagnostics/TokenUsagePanel.tsx) requests the selected period independently of service health, discards obsolete responses and distinguishes unavailable data from an empty period. See [ledger tests](apps/bridge/src/usage/tokens.test.ts) and [Diagnostics tests](apps/ui/src/Titlebar.diagnostics.test.tsx).
+
 ## Troubleshooting
 
 - **UI absent or mismatched:** check `ui.served`, the UI directory and the UI/Bridge source stamps. A documentation commit can change HEAD without changing either package. Do not restart the Runtime to repair a stale page.

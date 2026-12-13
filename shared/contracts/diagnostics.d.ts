@@ -82,6 +82,31 @@ export interface DiagnosticsResponse {
   readonly generatedAt: string;
 }
 
+export type TokenUsagePeriod = "today" | "7d" | "30d" | "all";
+
+/** Null means that no reading for this counter was supplied. Cached reads are part of input. */
+export interface TokenCounts {
+  readonly input: number | null;
+  readonly output: number | null;
+  readonly cached: number | null;
+  readonly total: number;
+}
+
+export interface TokenUsageTotals extends TokenCounts {
+  readonly turns: number;
+}
+
+/** GET /diagnostics/token-usage?period=… uses the Bridge host's calendar. */
+export interface TokenUsageResponse {
+  readonly period: TokenUsagePeriod;
+  readonly since: string | null;
+  readonly asOf: string;
+  readonly incomplete: boolean;
+  readonly totals: TokenUsageTotals;
+  readonly byModel: readonly (TokenUsageTotals & { provider: string; model: string })[];
+  readonly byProject: readonly (TokenUsageTotals & { project: string })[];
+}
+
 /** Per-project task-home disk usage summary under `<taskHome>/<projectKey>`. */
 export interface TaskDiskProjectEntry {
   readonly projectKey: string;

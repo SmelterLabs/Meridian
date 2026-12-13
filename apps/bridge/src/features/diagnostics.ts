@@ -11,6 +11,7 @@ import {
   type DiagnosticsInputs,
 } from "../diagnostics.js";
 import { TaskDiskMonitor } from "../task-disk.js";
+import { isTokenPeriod, readTokenUsage } from "../usage/tokens.js";
 import { fetchLiveRuntimeSessions } from "../cli-updates.js";
 import type { DiagnosticErrors } from "../diagnostic-errors.js";
 import type { DiagnosticsOperations } from "../../../../shared/contracts/diagnostics.js";
@@ -130,6 +131,27 @@ export function createDiagnostics(
       taskDiskMonitor.invalidate();
     },
     async handle(req: IncomingMessage, res: ServerResponse, { method, path, url }: FeatureRoute): Promise<boolean> {
+      if (path === "/diagnostics/token-usage") {
+        if (!requireAuth(req, res)) return true;
+        if (method !== "GET") {
+          res.setHeader("Allow", "GET");
+          sendJson(res, 405, { error: "Method not allowed." });
+          return true;
+        }
+        const period = url.searchParams.get("period") ?? "today";
+        if (!isTokenPeriod(period) || url.searchParams.size > 1 ||
+            (url.searchParams.size && !url.searchParams.has("period"))) {
+          sendJson(res, 400, { error: "Choose one period (today, 7d, 30d or all)." });
+          return true;
+        }
+        try {
+          const report = await readTokenUsage(config.appDataDir, period);
+          sendJson(res, 200, { ...report });
+        } catch {
+          sendJson(res, 500, { error: "Could not read recorded token usage." });
+        }
+        return true;
+      }
       if (path === "/diagnostics/task-disk") {
         if (!requireAuth(req, res)) return true;
         if (method !== "GET") {

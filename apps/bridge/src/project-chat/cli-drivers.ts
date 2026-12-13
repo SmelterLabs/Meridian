@@ -2,6 +2,9 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { ProjectChatPermission } from "../../../../shared/contracts/project-chat.js";
+import type { TokenCounts } from "../../../../shared/contracts/diagnostics.js";
+import { CodexTurnUsage, turnCounts } from "../usage/cli-usage.js";
+import { addCounts } from "../usage/tokens.js";
 import {
   ChatBackendError, ChatExitError, JsonRpcStdio, OutputTail, describeCliExit, fields, limitedString,
   sanitizeCliDiagnostic, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
@@ -26,6 +29,7 @@ export interface PreparedAttachment {
 }
 
 export interface ChatDriverCallbacks {
+  onUsage?(counts: TokenCounts): void;
   onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
   onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
   onPermission(req: {
@@ -392,6 +396,9 @@ export class ClaudeDriver implements ChatDriver {
       this.currentTurn = null;
       this.streamedReplies.clear();
       if (turn) {
+        // In streaming input mode result.usage is per turn. modelUsage is session-wide.
+        const usage = turnCounts(frame.usage);
+        if (usage && !refused) this.cb.onUsage?.(usage);
         if (failed && !turn.interrupted) {
           const reason = said || "Claude turn failed.";
           turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
@@ -475,6 +482,7 @@ export class ClaudeDriver implements ChatDriver {
 /* ------------------------------------------------------------------ */
 
 export class CodexDriver implements ChatDriver {
+  private readonly usage = new CodexTurnUsage();
   readonly provider = "codex" as const;
   readonly exited: Promise<void>;
   private readonly rpc: JsonRpcStdio;
@@ -567,6 +575,12 @@ export class CodexDriver implements ChatDriver {
   }
 
   private onNotification(method: string, params: Fields): void {
+    if (method === "thread/tokenUsage/updated") {
+      if (params.threadId !== this.threadId || !limitedString(params.turnId, 256)) return;
+      if (this.activeTurn?.turnId && this.activeTurn.turnId !== params.turnId) return;
+      this.usage.update(params.turnId, params.tokenUsage, !!this.activeTurn);
+      return;
+    }
     if (method === "item/agentMessage/delta") {
       if (limitedString(params.itemId, 256) && typeof params.delta === "string" && params.delta) {
         this.streamedReplies.add(params.itemId);
@@ -615,7 +629,11 @@ export class CodexDriver implements ChatDriver {
       const turnObj = fields(params.turn);
       const turn = this.activeTurn;
       if (!turn) return;
+      if (params.threadId && params.threadId !== this.threadId) return;
+      if (turn.turnId && turnObj?.id && turnObj.id !== turn.turnId) return;
       this.activeTurn = null;
+      const usage = this.usage.finish(turnObj?.id ?? turn.turnId) ?? turnCounts(turnObj?.usage);
+      if (usage) this.cb.onUsage?.(usage);
       this.streamedReplies.clear();
       const status = turnObj?.status;
       if (status === "failed" && !turn.interrupted) {
@@ -744,6 +762,7 @@ const ACP_MODES: Record<AcpProvider, readonly string[]> = {
 const ACP_NO_MODEL = new Set(["subscription-default", "default"]);
 
 export class AcpDriver implements ChatDriver {
+  private usage: TokenCounts | null = null;
   readonly exited: Promise<void>;
   private readonly rpc: JsonRpcStdio;
   private sessionId = "";
@@ -906,6 +925,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short"> {
+    this.usage = null;
     this.replySegment++;
     this.replyEmitted = false;
     const prompt: Fields[] = [];
@@ -924,6 +944,10 @@ export class AcpDriver implements ChatDriver {
       () => this.advanceReplySegment(),
     ));
     while (this.steers.size) await Promise.all(this.steers);
+    // Only completed prompt usage counts. A session/update context gauge is not a token bill.
+    const main = turnCounts(result?.usage);
+    const usage = main ? addCounts(this.usage, main) : this.usage;
+    if (usage) this.cb.onUsage?.(usage);
     if (result?.stopReason === "cancelled") return "interrupted";
     return result?.stopReason === "end_turn" ? "finished" : "cut-short";
   }
@@ -936,7 +960,10 @@ export class AcpDriver implements ChatDriver {
       () => this.advanceReplySegment(),
     );
     // `send` waits for this prompt however it ends; a CLI that refuses it tells the caller, which says so in the chat.
-    const settled = sent.then(() => {}, () => {}).finally(() => this.steers.delete(settled));
+    const settled = sent.then((response) => {
+      const counts = turnCounts(fields(response)?.usage);
+      if (counts) this.usage = addCounts(this.usage, counts);
+    }, () => {}).finally(() => this.steers.delete(settled));
     this.steers.add(settled);
     await sent;
   }

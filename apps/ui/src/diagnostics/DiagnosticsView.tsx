@@ -23,7 +23,7 @@ export interface DiagnosticsViewProps {
   readonly sanitizedExport: DiagnosticsResponse | null;
   readonly onCopyExport: (exported: DiagnosticsResponse) => void;
   readonly copyStatus?: ReactNode;
-  readonly diskPanel?: ReactNode;
+  readonly children?: ReactNode;
   readonly onRetry?: () => void;
 }
 
@@ -297,12 +297,12 @@ function SupportDetails({ data, sanitizedExport, onCopyExport, copyStatus }: Dia
   );
 }
 
-/** Keep storage mounted across report loading, failure and refresh. */
+/** Keep independent usage panels mounted across report loading, failure and refresh. */
 export function DiagnosticsView(props: DiagnosticsViewProps) {
   return (
     <section className="diagnostics-stack" aria-label="Diagnostics">
       <SystemHealth {...props} />
-      {props.diskPanel}
+      {props.children}
       {props.data && <ActivityCards operations={props.data.operations} />}
       <SupportDetails {...props} />
     </section>

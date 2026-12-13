@@ -328,6 +328,104 @@
   white-space: nowrap;
 }
 
+.token-periods {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 3px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-inner);
+}
+
+.token-periods button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 5px 10px;
+  background: transparent;
+  border: none;
+  border-radius: var(--dt-radius-sm);
+}
+
+.token-periods button:hover {
+  background: var(--control-hover);
+}
+
+.token-periods button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--panel);
+}
+
+.token-periods button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.token-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  padding: var(--dt-space-3) 0;
+  border-block: 1px solid var(--line);
+  gap: var(--dt-space-3);
+}
+
+.token-metrics dt,
+.token-breakdown h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.token-metrics dd {
+  margin: 4px 0 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.token-breakdown ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.token-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--dt-space-2);
+  margin: var(--dt-space-3) 0 var(--dt-space-1);
+}
+
+.token-row .diagnostics-value {
+  flex-shrink: 0;
+}
+
+.token-share {
+  background: var(--line);
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.token-share > div {
+  height: 100%;
+  background: var(--accent);
+}
+
+@media (max-width: 850px) {
+  .token-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 720px) {
   .diagnostics-grid {
     grid-template-columns: minmax(0, 1fr);

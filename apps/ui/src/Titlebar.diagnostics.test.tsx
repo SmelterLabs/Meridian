@@ -288,6 +288,7 @@ describe("Diagnostics section (in the settings window)", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
     diagnosticsPanelForTests.reset();
   });
 
@@ -313,6 +314,44 @@ describe("Diagnostics section (in the settings window)", () => {
     await settle();
     expect(load).toHaveBeenCalledTimes(2);
     expect(loadExport).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads usage independently, switches periods, ignores late results and refreshes the selection", async () => {
+    const requests: string[] = [];
+    let release: () => void = () => {};
+    vi.stubGlobal("fetch", async (input: string) => {
+      const url = new URL(input);
+      if (!url.pathname.endsWith("/token-usage")) return new Response("{}", { status: 404 });
+      const period = url.searchParams.get("period")!;
+      requests.push(period);
+      if (period === "7d") await new Promise<void>((resolve) => { release = resolve; });
+      if (period === "30d") return new Response("{}", { status: 500 });
+      const empty = period === "today";
+      const totals = empty ? { total: 0, input: null, output: null, cached: null, turns: 0 }
+        : { total: 130, input: 100, output: 30, cached: null, turns: 2 };
+      return Response.json({
+        period, since: null, asOf: RAW.generatedAt, incomplete: false, totals,
+        byModel: empty ? [] : [{ ...totals, provider: "codex", model: period === "7d" ? "late" : "test-model" }],
+        byProject: empty ? [] : [{ ...totals, project: "sample-project" }],
+      });
+    });
+    await openPanel();
+    expect(bodyText()).toContain("No token usage recorded for this period.");
+    await fire(buttonNamed("7d"), "click");
+    expect(bodyText()).toContain("Loading token usage");
+    await fire(buttonNamed("30d"), "click");
+    expect(bodyText()).toContain("Could not load token usage");
+    expect(bodyText()).not.toContain("No token usage recorded");
+    await fire(buttonNamed("All time"), "click");
+    release();
+    await settle();
+    expect(buttonNamed("All time").getAttribute("aria-pressed")).toBe("true");
+    expect(bodyText()).toContain("Total tokens130Input100Output30Cached reads—");
+    expect(bodyText()).toContain("codex / test-model");
+    expect(bodyText()).toContain("sample-project");
+    expect(bodyText()).not.toContain("codex / late");
+    await fire(buttonNamed("Refresh"), "click");
+    expect(requests).toEqual(["today", "7d", "30d", "all", "all"]);
   });
 
   it("copies the sanitized export, not the displayed response, and says so", async () => {

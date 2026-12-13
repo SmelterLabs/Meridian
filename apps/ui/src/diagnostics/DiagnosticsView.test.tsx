@@ -188,7 +188,7 @@ describe("DiagnosticsView states", () => {
   }
 
   it("leads with health and keeps technical details and copy inside a closed disclosure", () => {
-    const tree = renderView({ data: healthy(), diskPanel: "Task Disk Usage" });
+    const tree = renderView({ data: healthy(), children: "Task Disk Usage" });
     const text = textContent(tree);
     expect(text).toMatch(/System Health.*All systems healthy.*Task Disk Usage.*Active Processes & Ports.*Recent Errors.*Support Details/);
     expect(text).toContain("No open terminals.");
