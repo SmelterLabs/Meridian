@@ -281,6 +281,24 @@ describe("ReviewSection", () => {
     await fire(again, "onPointerCancel", pointer(110));
     expect(saveMock).toHaveBeenCalledTimes(1);
     expect(byTestId(container, "review-ladder-row-0")!.getAttribute("data-dragging")).toBeNull();
+
+    // Capture lost with no pointer-up or cancel (the window lost focus mid-drag) also ends the drag,
+    // and the next drag works.
+    await fire(again, "onPointerDown", pointer(20));
+    await fire(again, "onPointerMove", pointer(110));
+    await fire(again, "onLostPointerCapture", pointer(110));
+    expect(saveMock).toHaveBeenCalledTimes(1);
+    expect(byTestId(container, "review-ladder-row-0")!.getAttribute("data-dragging")).toBeNull();
+    expect(byTestId(container, "review-ladder-row-1")!.style.transform ?? "").toBe("");
+
+    // The capture a browser releases after an ordinary drop does not undo or announce anything.
+    await fire(again, "onPointerDown", pointer(20));
+    await fire(again, "onPointerMove", pointer(75));
+    await fire(again, "onPointerUp", pointer(75));
+    await fire(again, "onLostPointerCapture", pointer(75));
+    expect(saveMock).toHaveBeenCalledTimes(2);
+    expect(saveMock.mock.calls[1]![0].rankedModels).toEqual(THREE);
+    expect(byTestId(container, "review-ladder-announcer")?.textContent).toBe("Claude · Opus 4.6 moved to position 2 of 3.");
   });
 
   it("moves a tile with the keyboard, announces each step, and saves on the drop only", async () => {

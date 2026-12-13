@@ -277,6 +277,11 @@ export function useReorderList({ keys, labelOf, onReorder }: ReorderListOptions)
     onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => {
       if (pointerRef.current?.pointerId === event.pointerId) cancel();
     },
+    // The browser can take the pointer away with no pointer-up or cancel (the window loses focus with
+    // the button held). After a normal drop this finds no drag left, because the drop cleared it first.
+    onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) => {
+      if (pointerRef.current?.pointerId === event.pointerId) cancel();
+    },
     // Space, Enter and a screen reader's own "activate" all arrive as a click with no pointer behind it.
     onClick: (event: ReactMouseEvent<HTMLElement>) => {
       if (event.detail !== 0) return;
