@@ -2349,7 +2349,7 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
     expect(await reviewWith("claude:claude-sonnet-4-6")).toBeUndefined();
   });
 
-  it("keeps an approved review non-stale after a clean origin/main merge that preserves the feature diff, and marks stale on real code edits", async () => {
+  it("keeps an approved review across consecutive clean base merges and rejects intervening task commits", async () => {
     const dataDir = makeTempDir();
     const repoDir = makeTempDir("meridian-review-diffhash-repo-");
     const originDir = makeTempDir("meridian-review-diffhash-origin-");
@@ -2480,19 +2480,55 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
       syncedWithBase: true,
     });
 
-    // Across a Bridge restart (fresh TaskReviewRunner), persisted verifiedHeadSha keeps sidebar summary non-stale!
+    await runner.dispose();
+    // The saved proof survives a Bridge restart.
     const restarted = new TaskReviewRunner(dataDir, settingsStore, {
       getTask: () => task,
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
       resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
       spawnCli,
+      git: countingGit,
     });
     expect(restarted.latestSummary("proj-1", "sess-diff", mergedSha)).toMatchObject({
       verdict: "approve",
       stale: false,
       syncedWithBase: true,
     });
-    await restarted.dispose();
+    const syncBase = (name: string) => {
+      writeFileSync(join(repoDir, "base.txt"), name + "\n");
+      runGitSync(["add", "base.txt"]);
+      runGitSync(["commit", "-q", "-m", name]);
+      runGitSync(["push", "-q", "origin", "main"]);
+      runGitSync(["merge", "-q", "--no-edit", "origin/main"], taskDir);
+      return runGitSync(["rev-parse", "HEAD"], taskDir);
+    };
+    const assertCurrent = async (head: string) => {
+      await restarted.prepareSession("proj-1", "sess-diff", head);
+      expect(restarted.latestSummary("proj-1", "sess-diff", head)).toMatchObject({
+        commitSha: reviewedSha, headSha: head, verdict: "approve", stale: false, syncedWithBase: true,
+      });
+      expect(await restarted.snapshot("proj-1", "sess-diff")).toMatchObject({
+        headSha: head, stale: false, syncedWithBase: true,
+      });
+    };
+    // The first clean sync was verified before the restart. A second one keeps the approval.
+    const beforeSecond = fullDiffCalls;
+    await assertCurrent(syncBase("second sync"));
+    expect(fullDiffCalls).toBe(beforeSecond + 1);
+
+    // Two syncs between polls must each be checked exactly once.
+    const beforeCatchUp = fullDiffCalls;
+    syncBase("third sync");
+    await assertCurrent(syncBase("fourth sync"));
+    expect(fullDiffCalls).toBe(beforeCatchUp + 2);
+
+    // A matching final patch cannot hide a non-merge commit inside the chain.
+    runGitSync(["switch", "-qc", "task/interrupted"], taskDir);
+    runGitSync(["commit", "--allow-empty", "-qm", "unreviewed task commit"], taskDir);
+    const interrupted = syncBase("interrupted sync");
+    expect((await restarted.snapshot("proj-1", "sess-diff")).stale).toBe(true);
+    expect(restarted.latestSummary("proj-1", "sess-diff", interrupted)?.stale).toBe(true);
+    runGitSync(["switch", "-q", "task/diffhash"], taskDir);
 
     // CRLF vs LF line-ending changes on a changed line must produce distinct normalized diffs.
     const lfPatch = "diff --git a/f.ts b/f.ts\nindex 111..222 100644\n--- a/f.ts\n+++ b/f.ts\n@@ -1,1 +1,1 @@\n-old\n+new\n";
@@ -2506,16 +2542,16 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
     runGitSync(["commit", "-q", "-m", "change feature"], taskDir);
     const editedSha = runGitSync(["rev-parse", "HEAD"], taskDir);
 
-    const afterEdit = await runner.snapshot("proj-1", "sess-diff");
+    const afterEdit = await restarted.snapshot("proj-1", "sess-diff");
     expect(afterEdit.headSha).toBe(editedSha);
     expect(afterEdit.stale).toBe(true);
     expect(afterEdit.syncedWithBase).toBeUndefined();
-    expect(runner.latestSummary("proj-1", "sess-diff", editedSha)).toMatchObject({
+    expect(restarted.latestSummary("proj-1", "sess-diff", editedSha)).toMatchObject({
       stale: true,
     });
 
-    await runner.dispose();
-  });
+    await restarted.dispose();
+  }, 20000);
 
   it("refuses start() and reply() with 409 on merged-but-unlanded tasks", async () => {
     const dir = mkdtempSync(join(tmpdir(), "meridian-review-merged-"));

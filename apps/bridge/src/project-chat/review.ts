@@ -2458,14 +2458,22 @@ export class TaskReviewRunner {
     const git = this.deps.git ?? runGit;
     const cleanSync = async () => {
       if (!latest.diffHash) return false;
-      const info = await git(["show", "-s", "--format=%T %P", head], task.folder);
-      const [tree, first, second, extra] = info.stdout.trim().split(/ +/);
-      if (info.code || !tree || first !== latest.commitSha || !second || extra) return false;
-      const ref = base ?? await resolveReviewDiffBase(task, git);
-      if (!ref || (await git(["merge-base", "--is-ancestor", second, ref], task.folder)).code !== 0) return false;
-      const merge = await git(["merge-tree", "--write-tree", first, second], task.folder);
-      if (merge.code !== 0 || merge.stdout.trim() !== tree) return false;
-      return await computeFeatureDiffHash(task.folder, second, git, head) === latest.diffHash;
+      // Several syncs can land between polls. Only a reconstruction verified for this
+      // review can shorten the walk back to the reviewed commit.
+      let ref = base;
+      let tip = head;
+      while (tip !== latest.commitSha && tip !== latest.verifiedHeadSha) {
+        const info = await git(["show", "-s", "--format=%T %P", tip], task.folder);
+        const [tree, first, second, extra] = info.stdout.trim().split(/ +/);
+        if (info.code || !tree || !first || !second || extra) return false;
+        ref ??= await resolveReviewDiffBase(task, git);
+        if (!ref || (await git(["merge-base", "--is-ancestor", second, ref], task.folder)).code !== 0) return false;
+        const merge = await git(["merge-tree", "--write-tree", first, second], task.folder);
+        if (merge.code !== 0 || merge.stdout.trim() !== tree) return false;
+        if (await computeFeatureDiffHash(task.folder, second, git, tip) !== latest.diffHash) return false;
+        tip = first;
+      }
+      return true;
     };
     const matched = await cleanSync().catch(() => false);
     const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched };
