@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 /** Which plan step's inspector is open. One at a time for the whole page: the sidebar's step rows and the
- *  task pane's progress track both set it, and the task pane shows it. It is not saved: a reload opens the
- *  plan's transcript. */
+ *  task pane's progress track both set it, the task pane shows it, and opening any sidebar row (the plan's
+ *  own included) clears it. It is not saved: a reload opens the plan's transcript. */
 export interface PlanStepSelection {
   project: string;
   session: string;

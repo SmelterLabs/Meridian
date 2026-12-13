@@ -273,11 +273,11 @@ describe("PlanProgressTrack", () => {
     expect(stepRows().map((n) => n.getAttribute("aria-current"))).toEqual([null, null, "true"]);
     expect(findAll(host, (n) => n.tagName === "LI").map((n) => (n.getAttribute("class") ?? "").includes("is-selected")))
       .toEqual([false, false, true]);
-    // The open step's row, and Back to plan, both return to the plan's transcript.
+    // The open step's row returns to the plan's transcript. The bar has no button for it: the step view's
+    // own Back to plan and the plan's sidebar row do that.
+    expect(findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Back to plan")).toHaveLength(0);
     act(() => clickNode(stepRows()[2]!));
-    expect(onSelectStep).toHaveBeenLastCalledWith(null);
-    act(() => clickNode(findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Back to plan")[0]!));
-    expect(onSelectStep).toHaveBeenCalledTimes(3);
+    expect(onSelectStep).toHaveBeenCalledTimes(2);
     expect(onSelectStep).toHaveBeenLastCalledWith(null);
   });
 
