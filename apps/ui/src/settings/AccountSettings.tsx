@@ -1,21 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ProviderIcon } from "../chat/ChatModelPicker";
 import { useModalFocus } from "../components/useModalFocus";
-
+import { GitHubSection } from "./GitHubSettings";
 import {
-  AccountClientError,
-  AccountRevisionConflictError,
-  loadAccountServiceTruth,
-  saveAccountPolicy,
-  type AccountServiceTruth,
-  type SavedAccountPolicy,
+  AccountClientError, AccountRevisionConflictError, checkAccount, editAccount,
+  loadAccountServiceTruth, saveAccountPolicy,
+  type AccountEdit, type AccountServiceTruth, type IdentityAction, type SavedAccountPolicy,
 } from "./accountClient";
 import type {
-  AccountId,
-  AccountPolicyDocument,
-  AccountProvider,
-  AccountState,
-  ProviderPolicy,
-  PublicAccount,
+  AccountId, AccountPolicyDocument, AccountProvider, AccountState, ProviderPolicy,
+  PublicAccount, SingleLoginStatus, SingleProvider,
 } from "./harnessTypes";
 import "./account-settings.css";
 
@@ -26,6 +20,8 @@ export interface AccountSettingsServices {
     policy: AccountPolicyDocument;
     signal: AbortSignal;
   }): Promise<SavedAccountPolicy>;
+  edit: typeof editAccount;
+  check: typeof checkAccount;
 }
 
 export interface AccountSettingsProps {
@@ -37,479 +33,351 @@ export interface AccountSettingsProps {
 
 const DEFAULT_SERVICES: AccountSettingsServices = {
   load: (signal) => loadAccountServiceTruth({ signal }),
-  save: ({ expectedRevision, policy, signal }) =>
-    saveAccountPolicy({ expectedRevision, policy, signal }),
+  save: saveAccountPolicy,
+  edit: editAccount,
+  check: checkAccount,
 };
-
-const ACCOUNT_ROWS: readonly {
-  id: AccountId;
-  provider: AccountProvider;
-  fallbackLabel: string;
-}[] = [
-  { id: "codex_personal", provider: "codex", fallbackLabel: "Personal" },
-  { id: "codex_work_1", provider: "codex", fallbackLabel: "Work1" },
-  { id: "claude_personal", provider: "claude", fallbackLabel: "Personal" },
-  { id: "claude_personal_2", provider: "claude", fallbackLabel: "Personal 2" },
-  { id: "claude_work", provider: "claude", fallbackLabel: "Work" },
-  { id: "claude_work_2", provider: "claude", fallbackLabel: "Work 2" },
-];
 
 const STATE_LABELS: Record<AccountState, string> = {
-  ready: "Ready",
-  exhausted: "Exhausted",
-  login_required: "Login required",
-  temporary_failure: "Temporarily unavailable",
-  unknown: "Unknown",
-  disabled: "Unavailable",
+  ready: "Verified", exhausted: "Limit reached", login_required: "Signed out",
+  temporary_failure: "Check failed", unknown: "Not verified", disabled: "Unavailable",
 };
 
-const LOAD_FAILURE = "Couldn't load Meridian chat accounts. Try again.";
-const SAVE_FAILURE = "Couldn't save Meridian chat accounts. Try again.";
-const READINESS_FAILURE =
-  "Selected accounts are not ready. Sign in and verify each selected account before enabling routing.";
-const CONFLICT_FAILURE =
-  "Account settings changed on another device. Current service policy loaded; review it and save again.";
+const SINGLES = [
+  ["opencode", "OpenCode", "opencode auth login"],
+  ["grok", "Grok", "grok login"],
+  ["antigravity", "Antigravity", "agy login"],
+  ["muse", "Muse", "muse login"],
+] as const;
 
-/** True when the on-screen choices differ from what the service has saved. */
-function hasUnsavedChanges(draft: AccountPolicyDocument, saved: AccountPolicyDocument): boolean {
-  return JSON.stringify(draft) !== JSON.stringify(saved);
-}
-
-function clonePolicy(policy: AccountPolicyDocument): AccountPolicyDocument {
-  return {
-    schemaVersion: 1,
-    revision: policy.revision,
-    enabled: policy.enabled,
-    policies: policy.policies.map((entry) => ({
-      provider: entry.provider,
-      primary: entry.primary,
-      fallbackOrder: [...entry.fallbackOrder],
-      automaticFallback: entry.automaticFallback,
-    })),
-  };
-}
-
-function updateProviderPolicy(
-  document: AccountPolicyDocument,
-  provider: AccountProvider,
-  update: (policy: ProviderPolicy) => ProviderPolicy,
-): AccountPolicyDocument {
-  return {
-    ...document,
-    policies: document.policies.map((policy) =>
-      policy.provider === provider ? update(policy) : policy,
-    ),
-  };
-}
-
-function selectedAccountIds(policy: AccountPolicyDocument): Set<AccountId> {
-  const selected = new Set<AccountId>();
-  for (const provider of policy.policies) {
-    selected.add(provider.primary);
-    if (provider.automaticFallback) {
-      for (const fallback of provider.fallbackOrder) selected.add(fallback);
-    }
-  }
-  return selected;
-}
-
-function canSelect(account: PublicAccount | undefined): boolean {
-  return !!account && account.identityVerified &&
-    (account.state === "ready" || account.state === "unknown");
-}
-
-function identityLabel(account: PublicAccount | undefined, selected: boolean): string {
-  if (account?.identityVerified) return "Identity verified";
-  if (selected) return "Selected · identity unverified";
-  return "Identity unknown";
-}
-
-function formatTimestamp(value: string): string {
-  const timestamp = new Date(value);
-  if (Number.isNaN(timestamp.getTime())) return "Unknown time";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(timestamp);
-}
-
-function safeLoadMessage(error: unknown): string {
-  return error instanceof AccountClientError ? error.message : LOAD_FAILURE;
-}
-
-function safeSaveMessage(error: unknown): string {
-  if (error instanceof AccountRevisionConflictError) return CONFLICT_FAILURE;
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    error.status === 409
-  ) {
-    return READINESS_FAILURE;
-  }
-  return error instanceof AccountClientError ? error.message : SAVE_FAILURE;
-}
-
-function AccountRow({
-  descriptor,
-  account,
-  selected,
-  control,
-}: {
-  descriptor: (typeof ACCOUNT_ROWS)[number];
-  account: PublicAccount | undefined;
-  selected: boolean;
-  control?: React.ReactNode;
+function SingleLogins({ rows, loading, refresh }: {
+  rows: readonly SingleLoginStatus[];
+  loading: boolean;
+  refresh: () => void;
 }) {
-  const available = canSelect(account);
-  const state = account?.state ?? "disabled";
+  const [details, setDetails] = useState<SingleProvider | null>(null);
   return (
-    <div
-      className={`account-settings-account-row${available ? "" : " is-unavailable"}`}
-      data-testid={`account-row-${descriptor.id}`}
-    >
-      <div className="account-settings-account-main">
-        {control}
-        <div>
-          <div className="account-settings-account-label">
-            {account?.label ?? descriptor.fallbackLabel}
-          </div>
-          <div className="account-settings-account-identity">
-            {identityLabel(account, selected)}
-          </div>
-        </div>
+    <section className="login-section">
+      <div className="login-heading">
+        <h3>Single-login providers</h3>
+        <button type="button" disabled={loading} onClick={refresh}>{loading ? "Checking…" : "Check again"}</button>
       </div>
-      <div className={`account-settings-state state-${state}`}>
-        {STATE_LABELS[state]}
+      <p>Each CLI manages its own login. Meridian checks for saved credentials on this computer.</p>
+      <div className="login-list">
+        {SINGLES.map(([provider, name, command]) => {
+          const row = rows.find((item) => item.provider === provider);
+          const configured = row?.authentication === "configured";
+          const open = details === provider;
+          return (
+            <div key={provider} className="login-single">
+              <div className="login-single-row">
+                <strong><ProviderIcon model={provider} size={18} />{name}</strong>
+                <span>{!row ? "Unknown" : row.installed ? "Installed" : "Not installed"}</span>
+                <span className={configured ? "login-ok" : ""}>
+                  {configured ? "Sign-in saved" : row?.authentication === "missing" ? "Signed out" : "Sign-in unknown"}
+                </span>
+                <button type="button" aria-expanded={open} onClick={() => setDetails(open ? null : provider)}>
+                  {open ? "Hide steps" : row && !row.installed ? "Set up" : configured ? "Sign-in help" : "Sign in"}
+                </button>
+              </div>
+              {open && <p className="login-instructions">
+                {row && !row.installed ? `Install ${name} on this computer first. ` : ""}
+                Run <code>{command}</code> in a terminal on this computer, finish signing in, then choose <b>Check again</b>.
+              </p>}
+            </div>
+          );
+        })}
       </div>
-      <div className="account-settings-times">
-        {account?.checkedAt ? `Checked ${formatTimestamp(account.checkedAt)}` : "Not checked"}
-        {account?.resetAt ? <span>{`Resets ${formatTimestamp(account.resetAt)}`}</span> : null}
-      </div>
-    </div>
+    </section>
   );
 }
 
-/**
- * The accounts body, without the dialog shell: the standalone dialog below
- * renders it inside its panel, and the settings window renders it inline in
- * its Accounts section. It loads on mount (never before it is shown).
- */
-export function AccountSettingsBody({
-  services = DEFAULT_SERVICES,
-  onClose,
-}: {
-  services?: AccountSettingsServices;
-  onClose?: () => void;
-}) {
-  const [truth, setTruth] = useState<AccountServiceTruth | null>(null);
-  const [draft, setDraft] = useState<AccountPolicyDocument | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const requestSequence = useRef(0);
-  const loadController = useRef<AbortController | null>(null);
-  const saveController = useRef<AbortController | null>(null);
-  const focusRefreshPending = useRef(false);
-  // What the last load showed and what the maintainer has picked since, read by
-  // refresh so a background reload cannot wipe an unsaved pick.
-  const truthRef = useRef<AccountServiceTruth | null>(null);
-  const draftRef = useRef<AccountPolicyDocument | null>(null);
-  truthRef.current = truth;
-  draftRef.current = draft;
+function ready(account: PublicAccount) {
+  return account.identityVerified && account.state === "ready";
+}
 
-  const refresh = useCallback(async ({
-    preserveNotice = false,
-    preserveError = false,
-  }: {
-    preserveNotice?: boolean;
-    preserveError?: boolean;
-  } = {}) => {
-    const sequence = ++requestSequence.current;
-    loadController.current?.abort();
+function timestamp(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+}
+
+type Editor = { action: "add" | "rename" | "remove"; provider: AccountProvider; id?: AccountId; label: string };
+
+function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save, check }: {
+  policy: ProviderPolicy;
+  accounts: PublicAccount[];
+  busy: boolean;
+  editor: Editor | null;
+  setEditor: (editor: Editor | null) => void;
+  edit: (change: AccountEdit) => void;
+  save: (next: ProviderPolicy) => void;
+  check: (action: IdentityAction, id: AccountId) => void;
+}) {
+  const { provider, primary, fallbackOrder, automaticFallback } = policy;
+  const name = provider === "claude" ? "Claude" : "Codex";
+  const fallbacks = automaticFallback ? fallbackOrder : [];
+  const order = [primary, ...fallbacks];
+  const rank = (id: AccountId) => order.includes(id) ? order.indexOf(id) : order.length;
+  const sorted = accounts.filter((row) => row.provider === provider).sort((a, b) => rank(a.id) - rank(b.id));
+  const blocked = busy || !!editor;
+  const commitOrder = (next: AccountId[], first = primary) =>
+    save({ provider, primary: first, fallbackOrder: next, automaticFallback: next.length > 0 });
+
+  function changeRole(id: AccountId, role: string) {
+    const next = fallbacks.filter((candidate) => candidate !== id);
+    if (role === "primary") {
+      const previous = sorted.find((row) => row.id === primary);
+      if (fallbacks.includes(id) && previous && ready(previous)) next.unshift(primary);
+      commitOrder(next, id);
+    } else {
+      if (role === "fallback") next.push(id);
+      commitOrder(next);
+    }
+  }
+
+  function move(index: number, step: number) {
+    const next = [...fallbacks];
+    const item = next.splice(index, 1)[0];
+    if (item) next.splice(index + step, 0, item);
+    commitOrder(next);
+  }
+
+  function form(id?: AccountId) {
+    if (!editor || editor.provider !== provider || editor.id !== id) return null;
+    const label = editor.label.trim();
+    const remove = editor.action === "remove";
+    const invalid = !label || /[\\/:=]|\b(?:sk-|bearer\s|basic\s|CODEX_HOME\b|CLAUDE_CONFIG_DIR\b)/i.test(label);
+    return (
+      <form className="login-editor" onSubmit={(event) => {
+        event.preventDefault();
+        if (busy || (!remove && invalid)) return;
+        if (id) edit(remove ? { action: "remove", id } : { action: "rename", id, label });
+        else edit({ action: "add", provider, label });
+      }}>
+        {remove ? <span>Remove <b>{label}</b> from Meridian? Its files will stay on this computer.</span> :
+          <label>Account name
+            <input autoFocus required maxLength={64} value={editor.label} disabled={busy}
+              placeholder="e.g. Work" onChange={(e) => setEditor({ ...editor, label: e.currentTarget.value })} />
+          </label>}
+        <button type="submit" className={remove ? "login-danger" : "login-accent"} disabled={busy || (!remove && invalid)}>
+          {remove ? "Remove account" : id ? "Save name" : "Add account"}
+        </button>
+        <button type="button" disabled={busy} onClick={() => setEditor(null)}>Cancel</button>
+        {!remove && label && invalid && <span>Use a name without paths or secrets.</span>}
+      </form>
+    );
+  }
+
+  return (
+    <section aria-label={name} className="login-list">
+      <div className="login-heading login-provider">
+        <h4><ProviderIcon model={provider} size={20} />{name}</h4>
+        <button type="button" className="login-add" disabled={blocked} aria-label={`Add ${name} account`}
+          onClick={() => setEditor({ action: "add", provider, label: "" })}>+ Add account</button>
+      </div>
+      {form()}
+      {sorted.map((account) => {
+        const { id, label, checkedAt, resetAt } = account;
+        const index = fallbacks.indexOf(id);
+        const role = id === primary ? "primary" : index >= 0 ? "fallback" : "manual";
+        const verified = ready(account);
+        const title = `${name} ${label}`;
+        return (
+          <div key={id} className="login-entry" data-testid={`account-row-${id}`}>
+            <div className="login-row">
+              <div className="login-name">
+                <b>{label}</b>
+                <span className={verified ? "login-ok" : ""} title={checkedAt ? "Checked " + timestamp(checkedAt) : "Not checked"}>
+                  {verified ? "Verified" : account.state === "ready" ? "Not verified" : STATE_LABELS[account.state]}
+                  {resetAt && ` · Resets ${timestamp(resetAt)}`}
+                </span>
+              </div>
+              <div className="login-order">
+                {role === "primary" ? <strong className="login-primary">Primary</strong> :
+                  <select aria-label={title + " role"} value={role} disabled={blocked || (!verified && index < 0)}
+                    onChange={(event) => changeRole(id, event.currentTarget.value)}>
+                    <option value="primary" disabled={!verified}>Make primary</option>
+                    <option value="fallback" disabled={!verified}>{index >= 0 ? `Fallback ${index + 1}` : "Use as fallback"}</option>
+                    <option value="manual">Manual only</option>
+                  </select>}
+                {index >= 0 && fallbacks.length > 1 && <>
+                  <button type="button" disabled={blocked || index === 0} aria-label={`Move ${title} up`}
+                    onClick={() => move(index, -1)}>↑</button>
+                  <button type="button" disabled={blocked || index === fallbacks.length - 1} aria-label={`Move ${title} down`}
+                    onClick={() => move(index, 1)}>↓</button>
+                </>}
+              </div>
+              <div className="login-actions">
+                <button type="button" disabled={blocked} onClick={() => check("verify", id)}>Verify</button>
+                {!verified && <button type="button" className="login-accent" disabled={blocked}
+                  onClick={() => check("sign-in", id)}>Sign in</button>}
+                <button type="button" title="Rename" disabled={blocked} aria-label={`Rename ${title}`}
+                  onClick={() => setEditor({ action: "rename", id, provider, label })}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z"/></svg>
+                </button>
+                <button type="button" title={id === primary ? "Choose another primary first" : "Remove"}
+                  disabled={blocked || id === primary} aria-label={`Remove ${title}`}
+                  onClick={() => setEditor({ action: "remove", id, provider, label })}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+                </button>
+              </div>
+            </div>
+            {form(id)}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?: AccountSettingsServices }) {
+  const [truth, setTruth] = useState<AccountServiceTruth | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const current = useRef<AbortController | null>(null);
+  const writing = useRef(false);
+  const revision = useRef<number | undefined>(undefined);
+  const pendingFocus = useRef(false);
+
+  const refresh = useCallback(async (message = "") => {
+    if (writing.current) {
+      pendingFocus.current = true;
+      return;
+    }
+    current.current?.abort();
     const controller = new AbortController();
-    loadController.current = controller;
-    setLoading(true);
-    if (!preserveError) setError(null);
-    if (!preserveNotice) setNotice(null);
+    current.current = controller;
+    setBusy("Checking accounts…");
+    setError(message);
+    setNotice("");
     try {
-      const nextTruth = await services.load(controller.signal);
-      if (controller.signal.aborted || sequence !== requestSequence.current) return;
-      // Coming back to the window reloads the service's policy. An unsaved pick
-      // survives that reload unless the saved policy itself moved underneath
-      // it; the old behaviour silently reset the radio button (the maintainer,
-      // 2026-11-20: "it didn't really do anything").
-      const previousTruth = truthRef.current;
-      const pending = draftRef.current;
-      const keepPending =
-        !!previousTruth && !!pending &&
-        hasUnsavedChanges(pending, previousTruth.policy) &&
-        previousTruth.policy.revision === nextTruth.policy.revision;
-      setTruth(nextTruth);
-      if (!keepPending) setDraft(clonePolicy(nextTruth.policy));
-    } catch (caught) {
-      if (controller.signal.aborted || sequence !== requestSequence.current) return;
-      setError(safeLoadMessage(caught));
-    } finally {
-      if (!controller.signal.aborted && sequence === requestSequence.current) {
-        setLoading(false);
+      const loaded = await services.load(controller.signal);
+      if (!controller.signal.aborted) {
+        if (revision.current !== loaded.policy.revision) setEditor(null);
+        revision.current = loaded.policy.revision;
+        setTruth(loaded);
       }
+    } catch {
+      if (!controller.signal.aborted) setError("Couldn’t load accounts. Check the connection and try again.");
+    } finally {
+      if (!controller.signal.aborted) setBusy("");
     }
   }, [services]);
 
   useEffect(() => {
     void refresh();
+    const focus = () => void refresh();
+    window.addEventListener("focus", focus);
     return () => {
-      requestSequence.current += 1;
-      loadController.current?.abort();
-      saveController.current?.abort();
-      focusRefreshPending.current = false;
+      window.removeEventListener("focus", focus);
+      current.current?.abort();
+      writing.current = false;
     };
   }, [refresh]);
 
-  useEffect(() => {
-    const handleFocus = () => {
-      if (saveController.current) {
-        focusRefreshPending.current = true;
-        return;
-      }
-      void refresh();
-    };
-    window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
-  }, [refresh]);
-
-  const handleSave = async () => {
-    if (!draft || saving) return;
-    saveController.current?.abort();
+  async function run(message: string, operation: (signal: AbortSignal) => Promise<[AccountServiceTruth, string]>) {
+    if (busy || writing.current) return;
+    writing.current = true;
     const controller = new AbortController();
-    saveController.current = controller;
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    let refreshAfterSave = false;
-    let preserveSaveError = false;
+    current.current = controller;
+    setBusy(message);
+    setError("");
+    setNotice("");
+    let conflict = "";
     try {
-      const saved = await services.save({
-        expectedRevision: truth?.policy.revision ?? draft.revision,
-        policy: clonePolicy(draft),
-        signal: controller.signal,
-      });
+      const [next, success] = await operation(controller.signal);
       if (controller.signal.aborted) return;
-      setTruth((current) => current ? { ...current, policy: saved.policy } : current);
-      setDraft(clonePolicy(saved.policy));
-      setNotice("Saved — applies to the next Restart or Open of a tile");
-      refreshAfterSave = true;
-      // The rail keeps a cached copy of this policy for launches (Restart,
-      // Open, Reopen). Its poll is slow; a save must reach that cache now,
-      // or the next Restart still runs under the previous primary (the maintainer,
-      // 2026-09-24: "I select the other account ... it's staying on the
-      // previous login").
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("meridian:accounts-changed"));
-      }
-    } catch (caught) {
+      revision.current = next.policy.revision;
+      setTruth(next);
+      setNotice(success);
+      setEditor(null);
+      window.dispatchEvent(new Event("meridian:accounts-changed"));
+    } catch (err) {
       if (controller.signal.aborted) return;
-      if (caught instanceof AccountRevisionConflictError) {
-        setTruth((current) => current
-          ? { ...current, policy: caught.currentPolicy }
-          : current);
-        setDraft(clonePolicy(caught.currentPolicy));
+      if (err instanceof AccountRevisionConflictError) {
+        conflict = "Accounts changed elsewhere. Review the latest list and try again.";
+        setEditor(null);
+      } else {
+        setError(err instanceof AccountClientError && err.status === 409
+          ? "Verify the primary and fallback accounts before changing their order."
+          : message.startsWith("Sign in") ? "Sign-in didn’t finish. Check the CLI on this computer and try again."
+          : "Couldn’t update the account. Check the connection and try again.");
       }
-      setError(safeSaveMessage(caught));
-      preserveSaveError = true;
     } finally {
-      if (saveController.current === controller) saveController.current = null;
       if (!controller.signal.aborted) {
-        setSaving(false);
-        if (refreshAfterSave || focusRefreshPending.current) {
-          const preserveNotice = refreshAfterSave;
-          focusRefreshPending.current = false;
-          void refresh({
-            preserveNotice,
-            preserveError: preserveSaveError,
-          });
+        writing.current = false;
+        setBusy("");
+        if (conflict || pendingFocus.current) {
+          pendingFocus.current = false;
+          void refresh(conflict);
         }
       }
     }
-  };
+  }
 
-  const accountById = new Map(truth?.accounts.map((account) => [account.id, account]));
-  const selected = draft ? selectedAccountIds(draft) : new Set<AccountId>();
-  const codexPolicy = draft?.policies.find((entry) => entry.provider === "codex");
-  const claudePolicy = draft?.policies.find((entry) => entry.provider === "claude");
-  const codexFallbackId = codexPolicy?.primary === "codex_work_1"
-    ? "codex_personal"
-    : "codex_work_1";
-  const codexFallbackLabel = codexFallbackId === "codex_personal" ? "Personal" : "Work1";
-  const unsaved = !!draft && !!truth && hasUnsavedChanges(draft, truth.policy);
+  function save(change: ProviderPolicy) {
+    if (!truth) return;
+    const policy = { ...truth.policy, policies: truth.policy.policies.map((row) =>
+      row.provider === change.provider ? change : row) };
+    void run("Saving order…", async (signal) => {
+      const saved = await services.save({ expectedRevision: policy.revision, policy, signal });
+      return [{ ...truth, policy: saved.policy }, "Account order saved."];
+    });
+  }
+
+  function edit(change: AccountEdit) {
+    if (!truth) return;
+    void run("Saving account…", async (signal) => {
+      const { id, policy } = await services.edit(change, truth.policy.revision, { signal });
+      const accounts = [...truth.accounts];
+      if (change.action === "add") {
+        accounts.push({ id, label: change.label, provider: change.provider, state: "login_required",
+          checkedAt: null, resetAt: null, identityVerified: false });
+        return [{ ...truth, policy, accounts }, "Account added. Sign in to use it."];
+      }
+      const updated = change.action === "remove" ? accounts.filter((row) => row.id !== id)
+        : accounts.map((row) => row.id === id ? { ...row, label: change.label } : row);
+      return [{ ...truth, policy, accounts: updated }, change.action === "remove" ? "Account removed." : "Account renamed."];
+    });
+  }
+
+  function check(action: IdentityAction, id: AccountId) {
+    if (!truth) return;
+    void run(action === "verify" ? "Verifying…" : "Sign in using the browser on this computer…", async (signal) => {
+      const account = await services.check(action, id, { signal });
+      return [{ ...truth, accounts: truth.accounts.map((row) => row.id === id ? account : row) },
+        ready(account) ? "Account verified." : "Couldn’t verify this account. Try signing in."];
+    });
+  }
 
   return (
-    <>
-        {loading && !truth ? (
-          <div className="account-settings-loading" role="status">
-            Loading Meridian chat accounts…
-          </div>
-        ) : null}
-
-        {error && !truth ? (
-          <div className="account-settings-load-error" role="alert">
-            <span>{error}</span>
-            <button
-              type="button"
-              data-testid="account-settings-retry"
-              onClick={() => void refresh()}
-            >
-              Retry
-            </button>
-          </div>
-        ) : null}
-
-        {draft && truth ? (
-          <>
-            <div className="account-settings-global-warning" role="note">
-              <label>
-                <input
-                  type="checkbox"
-                  data-testid="account-settings-enabled"
-                  checked={draft.enabled}
-                  onChange={(event) => setDraft({
-                    ...draft,
-                    enabled: event.currentTarget.checked,
-                  })}
-                />
-                Enable Meridian chat account routing
-              </label>
-              <strong>
-                {draft.enabled
-                  ? "Routing is on"
-                  : "Routing is off. Existing chat account behavior stays unchanged."}
-              </strong>
-              <span>Global setting · Revision {truth.policy.revision}</span>
-            </div>
-
-            <div className="account-settings-provider-grid">
-              <fieldset className="account-settings-provider">
-                <legend>Codex</legend>
-                <p>Choose the primary account. Launches use only the primary — automatic fallback is unavailable.</p>
-                <div className="account-settings-account-list">
-                  {ACCOUNT_ROWS.filter((entry) => entry.provider === "codex").map((descriptor) => {
-                    const account = accountById.get(descriptor.id);
-                    const control = (
-                      <input
-                        type="radio"
-                        name="codex-primary"
-                        value={descriptor.id}
-                        data-testid={descriptor.id === "codex_personal" ? "codex-primary" : "codex-primary-work1"}
-                        aria-label={`Codex ${account?.label ?? descriptor.fallbackLabel} primary`}
-                        checked={codexPolicy?.primary === descriptor.id}
-                        disabled={!canSelect(account)}
-                        onChange={() => setDraft(updateProviderPolicy(
-                          draft,
-                          "codex",
-                          (policy) => ({
-                            ...policy,
-                            primary: descriptor.id,
-                            fallbackOrder: [descriptor.id === "codex_personal" ? "codex_work_1" : "codex_personal"],
-                          }),
-                        ))}
-                      />
-                    );
-                    return (
-                      <AccountRow
-                        key={descriptor.id}
-                        descriptor={descriptor}
-                        account={account}
-                        selected={selected.has(descriptor.id)}
-                        control={control}
-                      />
-                    );
-                  })}
-                </div>
-                <label className="account-settings-fallback-toggle">
-                  <input
-                    type="checkbox"
-                    data-testid="account-settings-codex-auto"
-                    checked={!!codexPolicy?.automaticFallback}
-                    disabled
-                  />
-                  Automatic fallback to {codexFallbackLabel} is unavailable — launches use the
-                  primary account.
-                </label>
-              </fieldset>
-
-              <fieldset className="account-settings-provider">
-                <legend>Claude</legend>
-                <p>Choose one account manually. Automatic Claude fallback is not offered.</p>
-                <div className="account-settings-account-list">
-                  {ACCOUNT_ROWS.filter((entry) => entry.provider === "claude").map((descriptor) => {
-                    const account = accountById.get(descriptor.id);
-                    return (
-                      <AccountRow
-                        key={descriptor.id}
-                        descriptor={descriptor}
-                        account={account}
-                        selected={selected.has(descriptor.id)}
-                        control={(
-                          <input
-                            type="radio"
-                            name="account-settings-claude-primary"
-                            value={descriptor.id}
-                            aria-label={`Select Claude ${account?.label ?? descriptor.fallbackLabel}`}
-                            checked={claudePolicy?.primary === descriptor.id}
-                            disabled={!canSelect(account)}
-                            onChange={() => setDraft(updateProviderPolicy(
-                              draft,
-                              "claude",
-                              (policy) => ({
-                                ...policy,
-                                primary: descriptor.id,
-                                fallbackOrder: policy.fallbackOrder.filter((id) => id !== descriptor.id),
-                              }),
-                            ))}
-                          />
-                        )}
-                      />
-                    );
-                  })}
-                </div>
-              </fieldset>
-            </div>
-
-            <div className="account-settings-feedback" aria-live="polite">
-              {saving ? <span role="status">Saving…</span> : null}
-              {notice ? <span className="is-success" role="status">{notice}</span> : null}
-              {error ? <span className="is-error" role="alert">{error}</span> : null}
-              {loading ? <span className="is-refreshing">Refreshing service truth…</span> : null}
-            </div>
-
-            <footer className={`account-settings-actions${unsaved ? " has-unsaved" : ""}`}>
-              {unsaved ? (
-                <span className="account-settings-unsaved" data-testid="account-settings-unsaved" role="status">
-                  Not saved yet. Press Save to apply your change.
-                </span>
-              ) : null}
-              {onClose ? <button type="button" onClick={onClose}>{unsaved ? "Close without saving" : "Close"}</button> : null}
-              <button
-                type="button"
-                className="account-settings-save"
-                data-testid="account-settings-save"
-                disabled={saving || loading}
-                onClick={() => void handleSave()}
-              >
-                {saving ? "Saving…" : "Save for next Restart/Open"}
-              </button>
-            </footer>
-          </>
-        ) : null}
-    </>
+    <div className="account-settings-body">
+      <section className="login-section">
+        <h3>Multiple logins per provider</h3>
+        <p>Use several accounts with the same CLI. For automatic failover, choose “Use as fallback”. If the primary is unavailable, new sessions use the first verified fallback in order.</p>
+        {(busy || notice || error) && <div className="login-feedback" role={error ? "alert" : "status"}>
+          {busy || error || notice}
+          {error && !busy && <button type="button" data-testid="account-settings-retry" onClick={() => void refresh()}>Retry</button>}
+        </div>}
+        {truth && (["claude", "codex"] as const).map((provider) => {
+          const policy = truth.policy.policies.find((row) => row.provider === provider);
+          return policy && <ProviderLogins key={provider} policy={policy} accounts={truth.accounts} busy={!!busy}
+            editor={editor} setEditor={setEditor} edit={edit} save={save} check={check} />;
+        })}
+      </section>
+      {truth && <SingleLogins rows={truth.singleLoginProviders ?? []} loading={!!busy} refresh={() => void refresh()} />}
+      <section className="login-section">
+        <h3>Integrations</h3>
+        <GitHubSection />
+      </section>
+    </div>
   );
 }
 
-/** The standalone dialog the rail opens today: the body above in its own panel. */
 export function AccountSettings({
   open,
   onClose,
@@ -532,10 +400,9 @@ export function AccountSettings({
       >
         <header className="account-settings-header">
           <div>
-            <div className="account-settings-eyebrow">Meridian chat accounts</div>
             <h2 id="account-settings-title">Account settings</h2>
             <p id="account-settings-scope">
-              Applies to all Meridian Codex/Claude chat tiles. Changes never relabel or interrupt a current turn.
+              Changes apply to new turns and terminal launches.
             </p>
             {harness ? (
               <p className="account-settings-origin">
@@ -554,7 +421,7 @@ export function AccountSettings({
             ×
           </button>
         </header>
-        <AccountSettingsBody services={services} onClose={onClose} />
+        <AccountSettingsBody services={services} />
       </section>
     </div>
   );

@@ -157,9 +157,6 @@ export function validatePolicyDocument(doc: unknown): doc is AccountPolicyDocume
     if (new Set(ids).size !== ids.length ||
         ids.some((id) => !isAccountId(id) || getProviderForAccountId(id) !== policy.provider)) return false;
     if (typeof policy.automaticFallback !== "boolean") return false;
-    if (policy.provider === "claude" && policy.automaticFallback) {
-      return false;
-    }
   }
 
   return seenProviders.has("codex") && seenProviders.has("claude");
@@ -429,6 +426,7 @@ export class AccountStore {
           const provider = policy.policies.find((p) => p.provider === entry.provider)!;
           if (provider.primary === id) throw new PolicyValidationError("Choose another primary before removing this account.");
           provider.fallbackOrder = provider.fallbackOrder.filter((other) => other !== id);
+          if (!provider.fallbackOrder.length) provider.automaticFallback = false;
           next.splice(index, 1);
         }
       }

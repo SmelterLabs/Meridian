@@ -16,7 +16,7 @@ import {
   RevisionConflictError,
   validatePolicyDocument,
 } from "./account-store.js";
-import type { AccountBindingRegistry } from "./account-auth.js";
+import { launchAccountId, type AccountBindingRegistry } from "./account-auth.js";
 import { singleLoginStatuses } from "./single-login.js";
 import type { ACCOUNT_ACTION_PATHS } from "./routes-table.js";
 
@@ -122,11 +122,7 @@ export function validatePolicySavePayload(body: unknown):
   }
 
   if (!validatePolicyDocument(policy)) {
-    const rows = (policy as Record<string, unknown>).policies;
-    const unsupported = Array.isArray(rows) && rows.some((row) =>
-      row?.provider === "claude" && row.automaticFallback === true);
-    const error = unsupported ? "Automatic fallback is not supported for Claude." : "Invalid account policy.";
-    return { ok: false, status: 400, error };
+    return { ok: false, status: 400, error: "Invalid account policy." };
   }
   if (policy.revision !== expectedRevision) {
     return { ok: false, status: 400, error: "Policy revision must match expectedRevision." };
@@ -204,7 +200,10 @@ export class AccountApi {
       (this.services.singleLogins ?? singleLoginStatuses)(),
     ]);
 
-    const body = { policy, accounts, singleLoginProviders };
+    const launchAccounts = Object.fromEntries(policy.policies.map((row) => [
+      row.provider, launchAccountId(row, accounts, this.services.accountBindings),
+    ]));
+    const body = { policy, accounts, singleLoginProviders, launchAccounts };
     auditSecretFree(body);
     sendJson(res, 200, body);
   }

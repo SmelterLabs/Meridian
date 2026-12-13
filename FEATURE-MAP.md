@@ -39,7 +39,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Scaffold a named local repository and starter documents.
 - Optionally create and push a private or public GitHub repository.
-- Inspect host GitHub CLI connection and rescan after sign-in.
 - Search repositories or supply a clone target, parent and destination name.
 - Register a host folder and fill missing project files, including Git initialization when needed.
 - Inspect or link a remote, or create one for an existing folder (API).
@@ -168,9 +167,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Add, rename, remove, sign in and verify Claude and Codex accounts through the [Accounts API](docs/providers.md#accounts).
-- Choose a primary and order fallbacks per provider. Conflicting saves require a refresh.
-- Read installation and local credential status for OpenCode, Grok, Antigravity and Muse.
+- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**.
+- Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
+- Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
+- Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.

@@ -12,7 +12,7 @@ On an empty list choose **Project**. Otherwise choose **Add project** under **Pr
 - **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
 - **Open Local Folder**: choose **Choose local folder…** and select a folder on the host computer. Use a clean checkout. **This can change files**: Meridian can initialize Git, add missing project guides and instructions, and commit them. This setup also runs on clones. Check the resulting changes if the repository has its own commit rules.
 
-For GitHub actions open **Settings → GitHub**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
+For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
 
 Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
@@ -164,7 +164,12 @@ Use the title-bar **↻** to restart a terminal or **✕** to close it. After a 
 
 ## Accounts, models and usage
 
-Open **Settings → Accounts** to check the primary Claude and Codex sign-ins. Routing is always on. A primary change applies to the next conversation turn or terminal launch. Existing terminals keep their account until restarted. If a choice is unavailable, check the tool’s sign-in on the host and refresh. Ordering fallbacks does not switch accounts automatically.
+Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
+
+- **Multiple logins per provider.** Under Claude or Codex, choose **Add account**, name it, then choose **Sign in**. Use **Verify** to check an existing sign-in. The pencil renames an account. The trash button removes it from Meridian and leaves its files on the host. Choose another primary before removing the current one.
+- **Automatic failover.** Choose **Make primary** for your preferred login. Choose **Use as fallback** on other verified logins and use the arrows to set their order. If the primary is unavailable, Meridian selects the first available verified fallback for a new launch. **Manual only** keeps an account out of automatic selection. A specific terminal choice overrides this order. Running terminals and turns keep their account.
+- **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
+- **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 

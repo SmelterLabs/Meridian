@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AccountClientError,
   AccountRevisionConflictError,
   type AccountServiceTruth,
   type SavedAccountPolicy,
@@ -15,6 +16,10 @@ import type {
   AccountPolicyDocument,
   PublicAccount,
 } from "./harnessTypes";
+vi.mock("../transport/github", () => ({
+  getGitHubStatus: async () => ({ installed: true, authenticated: true, username: "sample" }),
+}));
+
 class FakeNode {
   nodeType = 0;
   parentNode: FakeNode | null = null;
@@ -97,6 +102,10 @@ class FakeElement extends FakeNode {
     super();
     this.nodeName = tag.toUpperCase();
     this.tagName = tag.toUpperCase();
+  }
+
+  get options() {
+    return this.children;
   }
 
   get children() {
@@ -358,11 +367,10 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function policy(revision = 7, enabled = false): AccountPolicyDocument {
+function policy(revision = 7): AccountPolicyDocument {
   return {
     schemaVersion: 1,
     revision,
-    enabled,
     policies: [
       {
         provider: "codex",
@@ -437,8 +445,16 @@ const accounts: PublicAccount[] = [
   },
 ];
 
-function truth(revision = 7, enabled = false): AccountServiceTruth {
-  return { policy: policy(revision, enabled), accounts };
+function truth(revision = 7): AccountServiceTruth {
+  return {
+    policy: policy(revision), accounts,
+    singleLoginProviders: [
+      { provider: "opencode", installed: true, authentication: "configured" },
+      { provider: "grok", installed: true, authentication: "missing" },
+      { provider: "antigravity", installed: false, authentication: "unknown" },
+      { provider: "muse", installed: true, authentication: "unknown" },
+    ],
+  };
 }
 
 function services(
@@ -448,7 +464,24 @@ function services(
     applies: "next_turn" as const,
   })),
 ): AccountSettingsServices {
-  return { load, save };
+  return {
+    load, save,
+    edit: vi.fn(async (change, revision) => ({
+      policy: policy(revision + 1), id: change.action === "add" ? "codex_1234567890abcdef1234567890abcdef" : change.id,
+    })),
+    check: vi.fn(async (_action, id) => ({ ...(accounts.find((row) => row.id === id) ?? { ...accounts[0]!, id, label: "Team" }), state: "ready" as const, identityVerified: true })),
+  };
+}
+
+function button(container: FakeNode, name: string) {
+  const found = walk(container, (el) => el.tagName === "BUTTON" && el.textContent === name)[0];
+  if (!found) throw new Error("Button missing " + name);
+  return found;
+}
+
+async function changeValue(input: FakeElement, value: string) {
+  const key = Object.keys(input).find((k) => k.startsWith("__reactProps"))!;
+  await act(async () => (input as any)[key].onChange({ currentTarget: { value } }));
 }
 
 let root: Root | null = null;
@@ -495,360 +528,152 @@ describe("AccountSettings", () => {
     expect(doc.activeElement).toBe(composer);
   });
 
-  it("loads one global disabled-by-default panel and renders all six truthful rows", async () => {
+  it("shows only returned accounts, the four independent logins and GitHub under Integrations", async () => {
     const pending = deferred<AccountServiceTruth>();
-    const { container } = await mount({
-      services: services(vi.fn(() => pending.promise)),
-    });
-    expect(container.textContent).toContain("Loading Meridian chat accounts");
-    pending.resolve(truth());
+    const load = vi.fn().mockReturnValue(pending.promise);
+    const { container } = await mount({ services: services(load), harness: undefined });
+    expect(container.textContent).toContain("Checking accounts");
+    pending.resolve({ ...truth(), accounts: accounts.slice(0, 4) });
     await settle();
-
     expect(byAttr(container, "role", "dialog").getAttribute("aria-modal")).toBe("true");
-    expect(container.textContent).toContain("Applies to all Meridian Codex/Claude chat tiles");
-    expect(container.textContent).toContain("Routing is off. Existing chat account behavior stays unchanged.");
-    expect(container.textContent).toContain("Opened from a Codex tile");
-    expect(walk(container, (element) => element.className.includes("account-settings-account-row"))).toHaveLength(6);
-    expect(container.textContent).toContain("PersonalIdentity verifiedReady");
-    expect(container.textContent).toContain("Work1Identity verifiedExhausted");
-    expect(container.textContent).toContain("Resets Sep 8, 12:30 PM");
-    expect(container.textContent).toContain("Personal 2Selected · identity unverifiedUnknown");
-    expect(container.textContent).toContain("WorkIdentity unknownLogin required");
-    expect(byTestId(container, "account-row-claude_personal_2").className).toContain("is-unavailable");
-    expect(byTestId(container, "account-row-claude_work").className).toContain("is-unavailable");
-  });
-
-  it("renders the rail-initiated panel without an originating tile or origin line", async () => {
-    const { container } = await mount({ harness: undefined });
-    await settle();
-
-    const panel = byAttr(container, "role", "dialog");
-    expect(panel).toBeTruthy();
-    expect(panel.getAttribute("data-initiating-harness")).toBeNull();
-    expect(container.textContent).not.toContain("Opened from a");
-    // Everything else still renders when no harness is given.
-    expect(container.textContent).toContain("Applies to all Meridian Codex/Claude chat tiles");
-    expect(
-      walk(container, (element) => element.className.includes("account-settings-account-row")),
-    ).toHaveLength(6);
-    expect(byTestId(container, "account-settings-close")).toBeTruthy();
-  });
-
-  it("lets either verified Codex account become primary and saves the other as fallback", async () => {
-    const save = vi.fn(async ({ policy: next }: Parameters<AccountSettingsServices["save"]>[0]) => ({
-      policy: { ...next, revision: next.revision + 1 },
-      applies: "next_turn" as const,
-    }));
-    const switchableAccounts = accounts.map((account) =>
-      account.id === "codex_work_1" ? { ...account, state: "ready" as const } : account,
-    );
-    const { container } = await mount({
-      services: services(vi.fn(async () => ({ policy: policy(), accounts: switchableAccounts })), save),
-    });
-    await settle();
-
-    const personal = byTestId(container, "codex-primary");
-    const work1 = byTestId(container, "codex-primary-work1");
-    expect(personal.checked).toBe(true);
-    expect(personal.disabled).toBe(false);
-    expect(work1.disabled).toBe(false);
-
-    work1.checked = true;
-    await click(work1);
-    await click(byTestId(container, "account-settings-save"));
-    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
-      policy: expect.objectContaining({
-        policies: expect.arrayContaining([expect.objectContaining({
-          provider: "codex",
-          primary: "codex_work_1",
-          fallbackOrder: ["codex_personal"],
-        })]),
-      }),
-    }));
-
-    personal.checked = true;
-    await click(personal);
-    await click(byTestId(container, "account-settings-save"));
-    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
-      policy: expect.objectContaining({
-        policies: expect.arrayContaining([expect.objectContaining({
-          provider: "codex",
-          primary: "codex_personal",
-          fallbackOrder: ["codex_work_1"],
-        })]),
-      }),
-    }));
-  });
-
-  it("says a changed pick is not saved yet and keeps it when the window regains focus", async () => {
-    const switchableAccounts = accounts.map((account) =>
-      account.id === "codex_work_1" ? { ...account, state: "ready" as const } : account,
-    );
-    const load = vi.fn(async () => ({ policy: policy(), accounts: switchableAccounts }));
-    const { container, win } = await mount({ services: services(load) });
-    await settle();
-    expect(container.textContent).not.toContain("Not saved yet");
-
-    const work1 = byTestId(container, "codex-primary-work1");
-    work1.checked = true;
-    await click(work1);
-    expect(byTestId(container, "account-settings-unsaved").textContent).toContain("Not saved yet");
-    expect(container.textContent).toContain("Close without saving");
-
-    // Switching to another window and back reloads the saved policy; the pick stays.
-    await act(async () => win.dispatchEvent({ type: "focus" }));
-    await settle();
+    expect(container.textContent).toContain("Multiple logins per provider");
+    expect(container.textContent).toContain("automatic failover");
+    expect(walk(container, (node) => node.className === "login-row")).toHaveLength(4);
+    expect(container.textContent).not.toMatch(/Routing is|Revision|Restart or Open|Opened from|Enable Meridian/);
+    expect(container.textContent).toContain("Single-login providers");
+    expect(container.textContent).toContain("Sign-in saved");
+    expect(container.textContent).toContain("Not installed");
+    expect(container.textContent).toContain("Sign-in unknown");
+    expect(container.textContent).toContain("Integrations");
+    expect(byTestId(container, "settings-github").textContent).toContain("Connected as @sample");
+    await click(button(container, "Sign-in help"));
+    expect(container.textContent).toContain("opencode auth login");
+    await click(button(container, "Check again"));
     expect(load).toHaveBeenCalledTimes(2);
-    expect(byTestId(container, "codex-primary-work1").checked).toBe(true);
-    expect(container.textContent).toContain("Not saved yet");
-  });
-
-
-  it("disables an unverified Codex account and names the current fallback", async () => {
-    const unverified = accounts.map((account) =>
-      account.id === "codex_work_1"
-        ? { ...account, state: "ready" as const, identityVerified: false }
-        : account,
-    );
-    const first = await mount({
-      services: services(vi.fn(async () => ({ policy: policy(), accounts: unverified }))),
-    });
-    await settle();
-    expect(byTestId(first.container, "codex-primary-work1").disabled).toBe(true);
-    expect(first.container.textContent).toContain("Choose the primary account. Launches use only the primary");
-    expect(first.container.textContent).toContain("Automatic fallback to Work1 is unavailable");
-
-    await act(async () => root?.unmount());
-    root = null;
-    const workPrimary = policy();
-    workPrimary.policies[0] = {
-      ...workPrimary.policies[0],
-      primary: "codex_work_1",
-      fallbackOrder: ["codex_personal"],
-    };
-    const second = await mount({
-      services: services(vi.fn(async () => ({
-        policy: workPrimary,
-        accounts: accounts.map((account) =>
-          account.id === "codex_work_1" ? { ...account, state: "ready" as const } : account,
-        ),
-      }))),
-    });
-    await settle();
-    expect(byTestId(second.container, "codex-primary-work1").checked).toBe(true);
-    expect(second.container.textContent).toContain("Automatic fallback to Personal is unavailable");
-  });
-
-  it("keeps the Claude group manual and unchanged", async () => {
-    const { container } = await mount();
-    await settle();
-
-    const claudeChoices = walk(
-      container,
-      (element) => element.getAttribute("name") === "account-settings-claude-primary",
-    );
-    expect(claudeChoices).toHaveLength(4);
-    expect(claudeChoices.map((choice) => choice.value)).toEqual([
-      "claude_personal",
-      "claude_personal_2",
-      "claude_work",
-      "claude_work_2",
-    ]);
-    expect(claudeChoices.map((choice) => choice.disabled)).toEqual([false, true, true, true]);
-    expect(walk(
-      container,
-      (element) => String(element.getAttribute("aria-label")).includes("Automatic Claude fallback"),
-    )).toHaveLength(0);
-  });
-
-  it("preserves the whole policy and loaded revision when one control is edited and saved", async () => {
-    const pendingSave = deferred<SavedAccountPolicy>();
-    const save = vi.fn(() => pendingSave.promise);
-    const load = vi.fn()
-      .mockResolvedValueOnce(truth())
-      .mockResolvedValueOnce({ ...truth(8, true), policy: {
-        ...policy(8, true),
-        policies: [policy(8, true).policies[0], {
-          ...policy(8, true).policies[1],
-          primary: "claude_personal",
-        }],
-      } });
-    const service = services(load, save);
-    const { container } = await mount({ services: service });
-    await settle();
-
-    const enable = byTestId(container, "account-settings-enabled");
-    enable.checked = true;
-    await click(enable);
-    // Automatic fallback is exposed but not executed by any launch path, so
-    // the toggle is disabled; the stored value must survive the save as-is.
-    const codexAutomaticFallback = byTestId(container, "account-settings-codex-auto");
-    expect(codexAutomaticFallback.disabled).toBe(true);
-    expect(codexAutomaticFallback.checked).toBe(true);
-    const claudePersonal = byAttr(container, "value", "claude_personal");
-    claudePersonal.checked = true;
-    await click(claudePersonal);
-    await click(byTestId(container, "account-settings-save"));
-
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({
-      expectedRevision: 7,
-      policy: {
-        schemaVersion: 1,
-        revision: 7,
-        enabled: true,
-        policies: [
-          {
-            provider: "codex",
-            primary: "codex_personal",
-            fallbackOrder: ["codex_work_1"],
-            automaticFallback: true,
-          },
-          {
-            provider: "claude",
-            primary: "claude_personal",
-            fallbackOrder: [],
-            automaticFallback: false,
-          },
-        ],
-      },
-    }));
-    expect(container.textContent).toContain("Saving");
-    pendingSave.resolve({
-      policy: {
-        ...policy(8, true),
-        policies: [policy(8, true).policies[0], {
-          ...policy(8, true).policies[1],
-          primary: "claude_personal",
-        }],
-      },
-      applies: "next_turn",
-    });
-    await settle();
-    expect(container.textContent).toContain("Saved — applies to the next Restart or Open of a tile");
-    expect(container.textContent).toContain("Revision 8");
     expect(storageSet).not.toHaveBeenCalled();
   });
 
-  it("promises next Restart/Open on save and marks automatic fallback unavailable (R10)", async () => {
-    const { container } = await mount();
-    await settle();
-    expect(byTestId(container, "account-settings-save").textContent).toBe(
-      "Save for next Restart/Open",
-    );
-    expect(container.textContent).not.toContain("Save for next turn");
-    const codexAutomaticFallback = byTestId(container, "account-settings-codex-auto");
-    expect(codexAutomaticFallback.disabled).toBe(true);
-    expect(container.textContent).toContain("Automatic fallback to Work1 is unavailable");
-    expect(container.textContent).toContain("Launches use only the primary");
-    expect(container.textContent).not.toContain("The other one is the fallback");
+  it("adds, signs in, verifies, renames and confirms removal of a generated account", async () => {
+    const service = services();
+    const id = "codex_1234567890abcdef1234567890abcdef";
+    const { container, win } = await mount({ services: service });
+    const changed = vi.fn();
+    win.addEventListener("meridian:accounts-changed", changed);
+    await click(byAttr(container, "aria-label", "Add Codex account"));
+    const submit = async (name?: string) => {
+      if (name) await changeValue(walk(container, (el) => el.tagName === "INPUT")[0]!, name);
+      await dispatch(walk(container, (el) => el.tagName === "FORM")[0]!, "submit");
+    };
+    await submit("  Team  ");
+    expect(service.edit).toHaveBeenCalledWith({ action: "add", provider: "codex", label: "Team" }, 7, expect.anything());
+    const row = () => byTestId(container, "account-row-" + id);
+    expect(byAttr(row(), "aria-label", "Codex Team role").disabled).toBe(true);
+    await click(button(row(), "Sign in"));
+    await click(button(row(), "Verify"));
+    expect(service.check).toHaveBeenCalledWith("sign-in", id, expect.anything());
+    expect(service.check).toHaveBeenCalledWith("verify", id, expect.anything());
+    await click(byAttr(row(), "aria-label", "Rename Codex Team"));
+    await submit("Studio");
+    expect(service.edit).toHaveBeenCalledWith({ action: "rename", id, label: "Studio" }, 8, expect.anything());
+    await click(byAttr(row(), "aria-label", "Remove Codex Studio"));
+    expect(service.edit).toHaveBeenCalledTimes(2);
+    await submit();
+    expect(service.edit).toHaveBeenCalledWith({ action: "remove", id }, 9, expect.anything());
+    expect(container.textContent).not.toContain("Studio");
+    expect(changed).toHaveBeenCalledTimes(5);
   });
 
-  it("shows safe readiness and revision-conflict guidance without claiming success", async () => {
-    const readinessSave = vi.fn(async () => {
-      throw Object.assign(new Error("Account request failed (409). Try again."), {
-        name: "AccountClientError",
-        code: "request_failed",
-        status: 409,
-      });
-    });
-    const first = await mount({ services: services(undefined, readinessSave) });
-    await settle();
-    await click(byTestId(first.container, "account-settings-save"));
-    await settle();
-    expect(first.container.textContent).toContain("Selected accounts are not ready");
-    expect(first.container.textContent).not.toContain("Saved —");
-
-    await act(async () => root?.unmount());
-    root = null;
-    const conflictSave = vi.fn(async () => {
-      throw new AccountRevisionConflictError(policy(12, true));
-    });
-    const second = await mount({ services: services(undefined, conflictSave) });
-    await settle();
-    await click(byTestId(second.container, "account-settings-save"));
-    await settle();
-    expect(second.container.textContent).toContain("changed on another device");
-    expect(second.container.textContent).toContain("Revision 12");
-    expect(second.container.textContent).toContain("review it and save again");
-    expect(second.container.textContent).not.toContain("Saved —");
-  });
-
-  it("uses fixed bounded load/save failures and never renders native details", async () => {
-    const hostile = "Bearer secret-sentinel C:\\Users\\dev\\private-auth.json";
-    const service = services(
-      vi.fn(async () => { throw new Error(hostile); }),
-      vi.fn(async () => { throw new Error(hostile); }),
-    );
+  it("saves primary and ordered fallback changes immediately and preserves the other provider", async () => {
+    const initial = truth();
+    initial.policy.policies[1]!.primary = "claude_personal";
+    const load = vi.fn(async () => ({ ...initial, accounts: accounts.map((row) =>
+      ({ ...row, state: "ready" as const, identityVerified: true })) }));
+    const service = services(load);
     const { container } = await mount({ services: service });
-    await settle();
-    expect(container.textContent).toContain("Couldn't load Meridian chat accounts. Try again.");
-    expect(container.textContent).not.toContain("secret-sentinel");
+    const choose = (label: string, role: string) => changeValue(byAttr(container, "aria-label", label + " role"), role);
+    await choose("Claude Work", "fallback");
+    await choose("Claude Work 2", "fallback");
+    await click(byAttr(container, "aria-label", "Move Claude Work 2 up"));
+    expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRevision: 9, policy: expect.objectContaining({ policies: [
+        initial.policy.policies[0],
+        { provider: "claude", primary: "claude_personal", automaticFallback: true, fallbackOrder: ["claude_work_2", "claude_work"] },
+      ] }),
+    }));
+    await choose("Claude Work", "manual");
+    await choose("Codex Work1", "primary");
+    expect(service.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRevision: 11, policy: expect.objectContaining({ policies: [
+        { provider: "codex", primary: "codex_work_1", automaticFallback: true, fallbackOrder: ["codex_personal"] },
+        { provider: "claude", primary: "claude_personal", automaticFallback: true, fallbackOrder: ["claude_work_2"] },
+      ] }),
+    }));
+    expect(byAttr(container, "aria-label", "Remove Codex Work1").disabled).toBe(true);
+  });
 
+  it.each([
+    [new AccountRevisionConflictError(policy(12)), "changed elsewhere", 2],
+    [new AccountClientError("internal", "request_failed", 409), "Verify the primary", 1],
+    [new Error("internal"), "Couldn’t update", 1],
+  ] as const)("handles a failed save without exposing details (%s)", async (error, message, calls) => {
+    const service = services(undefined, vi.fn(async () => { throw error; }));
+    const { container } = await mount({ services: service });
+    await changeValue(byAttr(container, "aria-label", "Claude Personal role"), "primary");
+    expect(container.textContent).toContain(message);
+    expect(container.textContent).not.toMatch(/internal|order saved/);
+    expect(service.load).toHaveBeenCalledTimes(calls);
+  });
+
+  it("keeps GitHub available on a load failure and allows retry", async () => {
+    const load = vi.fn().mockRejectedValueOnce(new Error("private")).mockResolvedValueOnce(truth());
+    const { container } = await mount({ services: services(load) });
+    expect(container.textContent).not.toContain("private");
+    expect(byTestId(container, "settings-github")).toBeTruthy();
     await click(byTestId(container, "account-settings-retry"));
-    await settle();
-    expect(container.textContent).not.toContain("private-auth");
+    expect(container.textContent).toContain("Single-login providers");
   });
 
-  it("lets newer focus refreshes replace stale service responses", async () => {
+  it("ignores stale focus responses", async () => {
     const first = deferred<AccountServiceTruth>();
-    const second = deferred<AccountServiceTruth>();
-    const load = vi.fn()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
+    const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce(truth());
     const { container, win } = await mount({ services: services(load) });
-
     await act(async () => win.dispatchEvent({ type: "focus" }));
-    second.resolve(truth(22, true));
+    first.resolve({ ...truth(), accounts: [] });
     await settle();
-    expect(container.textContent).toContain("Revision 22");
-    expect(container.textContent).toContain("Routing is on");
-
-    first.resolve(truth(3, false));
-    await settle();
-    expect(container.textContent).toContain("Revision 22");
-    expect(container.textContent).not.toContain("Revision 3");
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(byTestId(container, "account-row-codex_personal")).toBeTruthy();
   });
 
-  it("defers focus refresh while saving so service responses cannot cross", async () => {
-    const pendingSave = deferred<SavedAccountPolicy>();
-    const load = vi.fn()
-      .mockResolvedValueOnce(truth())
-      .mockResolvedValueOnce(truth(9, true));
-    const save = vi.fn(() => pendingSave.promise);
-    const { container, win } = await mount({ services: services(load, save) });
-    await settle();
-
-    await click(byTestId(container, "account-settings-save"));
+  it("defers a focus refresh until saving completes", async () => {
+    const pending = deferred<SavedAccountPolicy>();
+    const service = services(undefined, vi.fn(() => pending.promise));
+    const { container, win } = await mount({ services: service });
+    await changeValue(byAttr(container, "aria-label", "Claude Personal role"), "primary");
     await act(async () => win.dispatchEvent({ type: "focus" }));
-    expect(load).toHaveBeenCalledTimes(1);
-
-    pendingSave.resolve({ policy: policy(8, true), applies: "next_turn" });
+    expect(service.load).toHaveBeenCalledTimes(1);
+    pending.resolve({ policy: policy(8), applies: "next_turn" });
     await settle();
-    expect(load).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("Revision 9");
-    expect(container.textContent).toContain("Saved — applies to the next Restart or Open of a tile");
+    expect(service.load).toHaveBeenCalledTimes(2);
   });
 
   it("aborts stale work after close and refetches on every reopen", async () => {
     const pending = deferred<AccountServiceTruth>();
     const load = vi.fn()
       .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(truth(31, true));
+      .mockResolvedValueOnce(truth(31));
     const service = services(load);
     const { container, props } = await mount({ services: service });
     const firstSignal = load.mock.calls[0]?.[0] as AbortSignal;
 
     await act(async () => root?.render(<AccountSettings {...props} open={false} />));
     expect(firstSignal.aborted).toBe(true);
-    pending.resolve(truth(2, false));
+    pending.resolve(truth(2));
     await settle();
     expect(container.textContent).toBe("");
 
     await act(async () => root?.render(<AccountSettings {...props} open />));
     await settle();
     expect(load).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("Revision 31");
+    expect(container.textContent).toContain("Single-login providers");
   });
 
   it("focuses the dialog, closes on Escape/button, and restores the initiating control", async () => {

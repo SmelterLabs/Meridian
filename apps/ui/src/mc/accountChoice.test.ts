@@ -66,7 +66,6 @@ describe("account choice", () => {
       profiles: [],
       accounts: ACCOUNTS,
       accountPolicy: {
-        enabled: true,
         policies: [
           { provider: "codex", primary: "codex_work_1", fallbackOrder: ["codex_personal"], automaticFallback: true },
           { provider: "claude", primary: "claude_work", fallbackOrder: [], automaticFallback: false },
@@ -77,19 +76,6 @@ describe("account choice", () => {
     expect(resolveAccountId(ACCOUNTS, "claude", null)).toBe("claude_work");
     // The explicit pick still beats the cached policy.
     expect(resolveAccountId(ACCOUNTS, "codex", "codex_personal")).toBe("codex_personal");
-    // Routing switched off in the dialog: the policy no longer resolves.
-    publishLaunchRoster({
-      profiles: [],
-      accounts: ACCOUNTS,
-      accountPolicy: {
-        enabled: false,
-        policies: [
-          { provider: "codex", primary: "codex_work_1", fallbackOrder: ["codex_personal"], automaticFallback: true },
-          { provider: "claude", primary: "claude_work", fallbackOrder: [], automaticFallback: false },
-        ],
-      },
-    });
-    expect(resolveAccountId(ACCOUNTS, "codex", null)).toBe("codex_personal");
     resetLaunchRosterForTesting();
   });
 

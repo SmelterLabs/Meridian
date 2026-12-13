@@ -41,7 +41,7 @@ Outside app-data, the Bridge reads but never writes: each account home's `.crede
 
 ## Accounts
 
-**Roster.** `GET /accounts` returns `{policy, accounts, singleLoginProviders}`. Group `accounts` by
+**Roster.** `GET /accounts` returns `{policy, accounts, singleLoginProviders, launchAccounts}`. Group `accounts` by
 `provider` (Claude or Codex). Each row has a stable `id`, display `label` and the four health fields above.
 A new installation has the two standard CLI homes. The first read of a version-one policy imports all
 six legacy ids with their original home mappings, health, revision, primary and fallback choices.
@@ -85,22 +85,27 @@ before it is sent (`auditSecretFree`).
 **Policy.** `PUT /accounts/policy` takes `{expectedRevision, policy}`. Each provider has one `primary`,
 an ordered `fallbackOrder` and an `automaticFallback` flag. All references must be distinct registered ids
 of that provider. A changed provider needs a bound, verified primary and, when automatic fallback is set,
-verified fallbacks. Claude rejects automatic fallback. The order is stored for manual selection.
-Launch does not automatically retry another account.
+verified fallbacks. Choosing **Use as fallback** enables automatic failover for that provider. Removing
+the last active fallback turns it off. Accounts outside the active order are available for manual use.
+
+`launchAccounts` maps each provider to its effective default. With automatic failover on, the Bridge
+checks the primary and then each fallback against the current health and home bindings, choosing the
+first verified, ready account with a binding. If none qualifies or failover is off, it keeps the primary.
+This selection happens before launch. A failed turn is never retried under a different account.
 
 **Where the account is applied.**
 
 - *Terminal tiles.* The UI resolves the account (`resolveAccountId` in
-  [accountChoice.ts](../apps/ui/src/mc/accountChoice.ts)): the explicit pick, then the policy primary
+  [accountChoice.ts](../apps/ui/src/mc/accountChoice.ts)): the explicit pick, then the effective default from the roster
   (`policyPrimaryFor` in [`launchRoster.ts`](../apps/ui/src/mc/launchRoster.ts)), then
   the provider default, then the first account. The Bridge then turns `account_id` (or a profile's
   `accountRef`) into `CLAUDE_CONFIG_DIR` or `CODEX_HOME` on `POST /pty/start`
   ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)). An unknown, unbound or wrong-provider account refuses
   the start; no account requested means the CLI's own default home.
-- *Project chat and task sessions* look up the provider's policy `primary`
+- *Project chat and task sessions* resolve the same default from account health and policy
   (`resolveAccountEnv` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)). A saved primary change
   stamps older rows so a reopened conversation is not resumed under the other account.
-- A saved policy applies to the next Open or Restart; open tiles keep their account. The settings window
+- Open tiles keep their account until restarted. The settings window
   fires `meridian:accounts-changed` so the rail's cached policy updates at once.
 
 **Claude long-lived tokens.** When a Claude home holds `oauth-token.txt`, its value is passed as

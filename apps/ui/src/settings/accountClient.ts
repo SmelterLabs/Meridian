@@ -7,6 +7,7 @@ import type {
   AccountState,
   ProviderPolicy,
   PublicAccount,
+  SingleLoginStatus,
 } from "./harnessTypes";
 
 export type AccountClientErrorCode =
@@ -50,6 +51,8 @@ export interface AccountClientOptions {
 export interface AccountServiceTruth {
   readonly policy: AccountPolicyDocument;
   readonly accounts: PublicAccount[];
+  readonly singleLoginProviders?: SingleLoginStatus[];
+  readonly launchAccounts?: Partial<Record<AccountProvider, AccountId>>;
 }
 
 export interface SavedAccountPolicy {
@@ -57,14 +60,12 @@ export interface SavedAccountPolicy {
   readonly applies: "next_turn";
 }
 
-const ACCOUNT_IDS: readonly AccountId[] = [
-  "codex_personal",
-  "codex_work_1",
-  "claude_personal",
-  "claude_personal_2",
-  "claude_work",
-  "claude_work_2",
-];
+export type AccountEdit =
+  | { action: "add"; provider: AccountProvider; label: string }
+  | { action: "rename"; id: AccountId; label: string }
+  | { action: "remove"; id: AccountId };
+
+export type IdentityAction = "verify" | "sign-in";
 
 const ACCOUNT_STATES: readonly AccountState[] = [
   "ready",
@@ -89,7 +90,7 @@ function isProvider(value: unknown): value is AccountProvider {
 }
 
 function isAccountId(value: unknown): value is AccountId {
-  return ACCOUNT_IDS.some((accountId) => accountId === value);
+  return typeof value === "string" && /^(claude|codex)_[a-z0-9_]{1,64}$/.test(value);
 }
 
 function isAccountState(value: unknown): value is AccountState {
@@ -142,7 +143,7 @@ function normalizePolicy(value: unknown): AccountPolicyDocument | null {
   if (!isRecord(value)) return null;
   if (value.schemaVersion !== 1) return null;
   if (!Number.isInteger(value.revision) || Number(value.revision) < 1) return null;
-  if (typeof value.enabled !== "boolean" || !Array.isArray(value.policies)) {
+  if (!Array.isArray(value.policies)) {
     return null;
   }
   if (value.policies.length !== 2) return null;
@@ -160,7 +161,6 @@ function normalizePolicy(value: unknown): AccountPolicyDocument | null {
   return {
     schemaVersion: 1,
     revision: Number(value.revision),
-    enabled: value.enabled,
     policies,
   };
 }
@@ -259,7 +259,7 @@ function requestFailure(status: number): AccountClientError {
 
 function requestInit(
   options: AccountClientOptions,
-  method: "GET" | "PUT",
+  method: "GET" | "PUT" | "POST",
   body?: string,
 ): RequestInit {
   return {
@@ -293,7 +293,36 @@ export async function loadAccountServiceTruth(
     seen.add(account.id);
     accounts.push(account);
   }
-  return { policy, accounts };
+  const result: AccountServiceTruth = { policy, accounts };
+  const launchAccounts: Partial<Record<AccountProvider, AccountId>> = {};
+  if (value.launchAccounts !== undefined) {
+    if (!isRecord(value.launchAccounts)) throw invalidResponse();
+    for (const row of policy.policies) {
+      const id = value.launchAccounts[row.provider];
+      if (!isAccountId(id) || !seen.has(id) ||
+          !(id === row.primary || (row.automaticFallback && row.fallbackOrder.includes(id)))) throw invalidResponse();
+      launchAccounts[row.provider] = id;
+    }
+  }
+  const singleLoginProviders: SingleLoginStatus[] = [];
+  if (value.singleLoginProviders !== undefined) {
+    if (!Array.isArray(value.singleLoginProviders)) throw invalidResponse();
+    for (const entry of value.singleLoginProviders) {
+      if (!isRecord(entry)) throw invalidResponse();
+      const { provider, installed, authentication } = entry;
+      if ((provider !== "opencode" && provider !== "grok" && provider !== "antigravity" && provider !== "muse") ||
+          typeof installed !== "boolean" || singleLoginProviders.some((row) => row.provider === provider) ||
+          (authentication !== "configured" && authentication !== "unknown" && authentication !== "missing")) {
+        throw invalidResponse();
+      }
+      singleLoginProviders.push({ provider, installed, authentication });
+    }
+  }
+  return {
+    ...result,
+    ...(value.launchAccounts ? { launchAccounts } : {}),
+    ...(value.singleLoginProviders ? { singleLoginProviders } : {}),
+  };
 }
 
 export async function saveAccountPolicy(
@@ -318,6 +347,17 @@ export async function saveAccountPolicy(
     requestInit(options, "PUT", body),
   );
 
+  await checkWrite(response);
+  const value = await responseJson(response);
+  if (!isRecord(value) || value.ok !== true || value.applies !== "next_turn") {
+    throw invalidResponse();
+  }
+  const policy = normalizePolicy(value.policy);
+  if (!policy) throw invalidResponse();
+  return { policy, applies: "next_turn" };
+}
+
+async function checkWrite(response: Response): Promise<void> {
   if (!response.ok) {
     if (response.status === 409) {
       let value: unknown;
@@ -331,12 +371,33 @@ export async function saveAccountPolicy(
     }
     throw requestFailure(response.status);
   }
+}
 
+async function postAction(action: AccountEdit["action"] | IdentityAction, body: object, options: AccountClientOptions) {
+  const response = await fetchAccountResponse(
+    options, requestUrl(options, "/accounts/" + action), requestInit(options, "POST", JSON.stringify(body)),
+  );
+  await checkWrite(response);
   const value = await responseJson(response);
-  if (!isRecord(value) || value.ok !== true || value.applies !== "next_turn") {
+  if (!isRecord(value) || value.ok !== true) throw invalidResponse();
+  return value;
+}
+
+export async function editAccount(edit: AccountEdit, expectedRevision: number, options: AccountClientOptions = {}) {
+  const fields = edit.action === "add" ? { provider: edit.provider, label: edit.label }
+    : edit.action === "rename" ? { id: edit.id, label: edit.label } : { id: edit.id };
+  const result = await postAction(edit.action, { ...fields, expectedRevision }, options);
+  const policy = normalizePolicy(result.policy);
+  if (!policy || policy.revision !== expectedRevision + 1 || !isAccountId(result.id) ||
+      (edit.action === "add" ? !accountMatchesProvider(result.id, edit.provider) : result.id !== edit.id)) {
     throw invalidResponse();
   }
-  const policy = normalizePolicy(value.policy);
-  if (!policy) throw invalidResponse();
-  return { policy, applies: "next_turn" };
+  return { policy, id: result.id };
+}
+
+export async function checkAccount(action: IdentityAction, id: AccountId, options: AccountClientOptions = {}) {
+  const result = await postAction(action, { id }, options);
+  const account = normalizePublicAccount(result.account);
+  if (!account || account.id !== id) throw invalidResponse();
+  return account;
 }

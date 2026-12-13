@@ -185,7 +185,7 @@ describe("account-api", () => {
       }
     });
 
-    it("rejects unsupported Claude automatic fallback", () => {
+    it("accepts ordered Claude failover", () => {
       const policy = makeValidPolicyDoc({
         policies: [
           {
@@ -197,8 +197,8 @@ describe("account-api", () => {
           {
             provider: "claude",
             primary: "claude_personal",
-            fallbackOrder: [],
-            automaticFallback: true, // Unsupported!
+            fallbackOrder: ["claude_work", "claude_personal_2"],
+            automaticFallback: true,
           },
         ],
       });
@@ -207,10 +207,7 @@ describe("account-api", () => {
         expectedRevision: 1,
         policy,
       });
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error).toMatch(/automatic fallback/i);
-      }
+      expect(result.ok).toBe(true);
     });
 
     it("rejects provider and account mismatch", () => {

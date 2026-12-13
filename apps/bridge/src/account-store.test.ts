@@ -445,7 +445,7 @@ describe("AccountStore", () => {
   });
 
   describe("strict durable policy", () => {
-    it("rejects policy with unsupported Claude automatic fallback on save", async () => {
+    it("rejects an unregistered Claude fallback on save", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
 
@@ -467,13 +467,13 @@ describe("AccountStore", () => {
       ).rejects.toThrow(PolicyValidationError);
     });
 
-    it("rejects Claude automaticFallback true on load", async () => {
+    it("rejects malformed automaticFallback on load", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       await store.getPolicy();
       const loaded = JSON.parse(
         await readFile(store.policyFilePath, "utf8"),
       ) as AccountPolicyDocument;
-      loaded.policies[1]!.automaticFallback = true;
+      Object.assign(loaded.policies[1]!, { automaticFallback: "false" });
       await writeFile(
         store.policyFilePath,
         `${JSON.stringify(loaded, null, 2)}\n`,
