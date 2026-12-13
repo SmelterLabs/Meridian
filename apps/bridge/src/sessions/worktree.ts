@@ -716,6 +716,7 @@ export const DISPOSABLE_CACHE_DIRS = new Set([
   "coverage",
   "playwright-report",
   "test-results",
+  ".review-ui",
 ]);
 
 /** Specific nested generated directories (matched by trailing path segments) safe to discard on landing. */
