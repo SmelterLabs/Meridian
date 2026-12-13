@@ -99,6 +99,12 @@ describe("injectAccountIntoPtyStart", () => {
     expect(JSON.parse(out.toString("utf8"))).toEqual({ ...sent, env: { DISABLE_AUTOUPDATER: "1" } });
   }
 
+  it.each(["cmd", "powershell", "pwsh", "bash", "wsl"])("forwards the freeform %s launch unchanged", async program => {
+    const input = body({ program, model: "", effort: "", permission_mode: "", resume: "", terminal_kind: "freeform",
+      fast: false, viewer: "terminal-viewer", viewer_version: 1 });
+    expect(await injectAccountIntoPtyStart(input, deps())).toBe(input);
+  });
+
   it("adds CLAUDE_CONFIG_DIR for a claude profile and leaves every other field untouched", async () => {
     const input = body({ profile_id: "claude-work" });
     const out = await injectAccountIntoPtyStart(input, deps());

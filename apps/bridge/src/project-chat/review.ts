@@ -3546,14 +3546,18 @@ export class TaskReviewRunner {
       await this.closeActiveReviewDrivers(active, bounded);
     };
 
+    let attemptedResume = false;
     const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
       const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
       if (active.canceling || this.disposed) return "interrupted";
-      if ((run.cliAccountId ?? null) !== (accountId ?? null)) {
+      // An absent field is a legacy run with unknown ownership. Only an explicit
+      // null records an unbound launch. Fresh sessions get the stored review context.
+      if (run.cliAccountId !== (accountId ?? null)) {
         resumeId = undefined;
         run.cliSessionId = null;
         run.cliAccountId = accountId ?? null;
       }
+      attemptedResume = Boolean(resumeId);
 
       const driver = await createChatDriver(
         {
@@ -3599,7 +3603,7 @@ export class TaskReviewRunner {
             ? err.message
             : String(err);
         const canRetryFresh = Boolean(
-          initialResumeId &&
+          attemptedResume &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&

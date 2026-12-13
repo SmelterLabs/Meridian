@@ -15,7 +15,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(initial: ProjectSettings, inventory?: unknown) {
+async function mount(initial: ProjectSettings, inventory?: unknown, hasStoredOverrides = false) {
   const { container } = installTestDom(new Map());
   vi.stubGlobal("fetch", vi.fn(async () => {
     if (!inventory) throw new Error("No account inventory");
@@ -32,7 +32,7 @@ async function mount(initial: ProjectSettings, inventory?: unknown) {
     throw new Error("No live inventory");
   });
   root = createRoot(container as unknown as Element);
-  await act(async () => root.render(<ProjectDefaults projectKey="orchard" leaveGuard={leaveGuard} onSaved={onSaved} />));
+  await act(async () => root.render(<ProjectDefaults projectKey="orchard" hasStoredOverrides={hasStoredOverrides} leaveGuard={leaveGuard} onSaved={onSaved} />));
   const field = (name: string, index = 0) => findAll(container, node => node.getAttribute("aria-label") === name)[index]!;
   const button = (name: string) => findOne(container, node => node.tagName === "BUTTON" && node.textContent === name);
   async function fire(node: TestNode, handler: string, value = "") {
@@ -114,6 +114,25 @@ it("can clear a stale provider independently and keeps edits on a refused save",
   expect(ui.onSaved).not.toHaveBeenCalled();
   await ui.save();
   expect(ui.patch).toHaveBeenLastCalledWith({ accounts: { claude: null } });
+});
+
+it("clears whitespace-only commands without turning a blank inherited command into an override", async () => {
+  const ui = await mount({ gateCommand: "pnpm test", previewCommand: "pnpm dev" });
+  await ui.click("Workspace");
+  await ui.change("Verification command", "  ");
+  await ui.change("Preview command", " \t ");
+  ui.patch.mockResolvedValueOnce({});
+  await ui.save();
+  expect(ui.patch).toHaveBeenCalledWith({ gateCommand: null, previewCommand: null });
+  await ui.change("Verification command", "  ");
+  expect(ui.button("Save changes").disabled).toBe(true);
+});
+
+it("allows Reset even when none of the stored preferences could be recovered", async () => {
+  const ui = await mount({}, undefined, true);
+  expect(ui.button("Reset to global").disabled).toBe(false);
+  await ui.click("Reset to global");
+  expect(ui.patch).toHaveBeenCalledOnce();
 });
 
 it("resets every category immediately and shows the inherited result", async () => {

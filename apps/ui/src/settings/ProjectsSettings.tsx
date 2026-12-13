@@ -273,6 +273,7 @@ export function ProjectsSettings({
             </header>
             {selected.key ? (
               <ProjectDefaults key={selected.key} projectKey={selected.key} leaveGuard={leaveGuard}
+                hasStoredOverrides={selected.project_settings !== undefined || selected.preview_command !== undefined}
                 onSaved={() => { onRefreshProjects(); notifyProjectsChanged(); }} />
             ) : (() => {
               const saved = selected.preview_command ?? "";

@@ -114,7 +114,8 @@ export async function reserveSessionNames(
 export async function createSessionWorktree(
   { root, folder, branch }: TaskPlace, git: GitRunner = runGit, baseBranch?: string,
 ): Promise<string> {
-  const refs = baseBranch ? [`refs/remotes/origin/${baseBranch}`, `refs/heads/${baseBranch}`] : ["HEAD"];
+  // A remote-tracking ref is a cache and can be older than unpublished local commits.
+  const refs = baseBranch ? [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`] : ["HEAD"];
   let base = "";
   for (const ref of refs) {
     const head = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], root);

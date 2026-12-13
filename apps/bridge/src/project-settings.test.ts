@@ -7,6 +7,7 @@ import type { ModelFleetSnapshot } from "./model-fleet-types.js";
 import { patchProjectSettings, projectEffort, projectModel, readProjectSettings } from "./project-settings.js";
 import { RegistryWriter } from "./registry-writer.js";
 import { createSessionWorktree } from "./sessions/worktree.js";
+import { terminalShells } from "./terminal-shells.js";
 
 let dir: string;
 let path: string;
@@ -38,12 +39,21 @@ it("uses live models and efforts, falling back within the CLI if a model disappe
   const { task } = await patch({ model: "codex:new", effort: "high" });
   expect(projectModel(task, models, fleet)).toBe("codex:new");
   expect(projectEffort(task, "codex:new", fleet)).toBe("high");
-  expect(projectEffort({ effort: "high" }, "codex:new", fleet)).toBe("high");
+  expect(projectEffort({ effort: "high" }, "codex:new", fleet)).toBeUndefined();
+  expect(projectEffort({ effort: "high" }, models[0]!.id, fleet)).toBe("high");
   expect(projectEffort(task, models[0]!.id, fleet)).toBeUndefined();
   expect(projectModel(task, models.slice(0, 2), fleet)).toBe("codex:current");
   expect((await patch({ model: null, effort: null })).task).toEqual(inherited);
   expect(projectModel((await patch(null)).task, models, fleet)).toBe(models[0]!.id);
   expect(JSON.parse(await readFile(path, "utf8"))).toEqual([{ key: "sample", folder: dir, pinned: true, extension: { keep: true } }]);
+});
+
+it.each(terminalShells)("round-trips the %s shell ID and restores Command Prompt by inheritance", async terminalShell => {
+  const writer = new RegistryWriter(path);
+  await patchProjectSettings(writer, "sample", { terminalShell }, accounts);
+  expect(await readProjectSettings(path, "sample")).toEqual({ terminalShell });
+  await patchProjectSettings(writer, "sample", { terminalShell: null }, accounts);
+  expect(await readProjectSettings(path, "sample")).toEqual({});
 });
 
 it("leaves the previous overrides intact when atomic replacement fails", async () => {
@@ -62,5 +72,33 @@ it("refuses an unknown base without creating a worktree from HEAD", async () => 
     refs.push(args.at(-1)!);
     return { code: 1, stdout: "", stderr: "" };
   }, "release")).rejects.toThrow("Cannot find base branch release");
-  expect(refs).toEqual(["refs/remotes/origin/release^{commit}", "refs/heads/release^{commit}"]);
+  expect(refs).toEqual(["refs/heads/release^{commit}", "refs/remotes/origin/release^{commit}"]);
+});
+
+it.each([true, false])("pins the named local base before the remote cache (local exists: %s)", async local => {
+  const place = { root: dir, branch: "task/example", folder: join(dir, "copy") };
+  const base = await createSessionWorktree(place, async args => {
+    if (args[0] === "worktree") {
+      expect(args.at(-1)).toBe(local ? "local-tip" : "cached-tip");
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    const remote = args.at(-1) === "refs/remotes/origin/release^{commit}";
+    return { code: remote || local ? 0 : 1, stdout: remote ? "cached-tip" : "local-tip", stderr: "" };
+  }, "release");
+  expect(base).toBe(local ? "local-tip" : "cached-tip");
+});
+
+it("recovers valid preferences independently and lets a patch repair malformed storage", async () => {
+  const row = { key: "sample", folder: dir, project_settings: {
+    unknown: 1, reviewLane: "deep", task: 123, projectChat: { cli: "bogus" }, gateCommand: ["invalid"],
+    accounts: { claude: "claude_work", codex: false }, terminalShell: "unlisted.exe",
+  } };
+  await writeFile(path, JSON.stringify([row]));
+  const valid = { reviewLane: "deep", accounts: { claude: "claude_work" } };
+  expect(await readProjectSettings(path, "sample")).toEqual(valid);
+  const writer = new RegistryWriter(path);
+  await expect(patchProjectSettings(writer, "sample", { reviewLane: "bad" }, accounts)).rejects.toThrow("Invalid review lane");
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual([row]);
+  expect(await patchProjectSettings(writer, "sample", { task: { cli: "codex" } }, accounts))
+    .toEqual({ ...valid, task: { cli: "codex" } });
 });

@@ -15,7 +15,7 @@ import {
   type NewTerminalLaunch,
 } from "./NewTerminalDialog";
 import type { RailProfile } from "./railLabel";
-import type { Project } from "./projectModel";
+import { SHELL_LABELS, type Project } from "./projectModel";
 
 const PROJECT = { key: "atlas", name: "Atlas", folder: "C:\\Projects\\Atlas" };
 const TASK_FOLDER = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
@@ -223,13 +223,22 @@ describe("NewTerminalDialog", () => {
     expect(closed).toBe(1);
   });
 
-  it("prefills the project account and runs the configured program for Shell", async () => {
-    await mount(undefined, { accounts: { claude: "claude_work" }, terminalShell: "pwsh" });
+  it.each(Object.keys(SHELL_LABELS) as Array<keyof typeof SHELL_LABELS>)("launches Shell as %s without CLI options", async terminalShell => {
+    await mount(undefined, { accounts: { claude: "claude_work" }, terminalShell });
     expect(field("terminal-account").value).toBe("claude_work");
-    expect(optionLabels("terminal-program")).toContain("Shell · PowerShell 7");
+    expect(optionLabels("terminal-program")).toContain(terminalShell === "cmd" ? "Shell" : "Shell · " + SHELL_LABELS[terminalShell]);
     choose("terminal-program", "cmd");
     click(openButton());
-    expect(opened[0]).toMatchObject({ harness: "pwsh", model: "" });
+    expect(opened[0]).toEqual({
+      harness: terminalShell, folder: PROJECT.folder, model: "", opts: { fast: false, terminalKind: "freeform" },
+    });
+  });
+
+  it("never forwards an arbitrary program from the project registry", async () => {
+    await mount(undefined, { terminalShell: "unknown.exe" as "cmd" });
+    choose("terminal-program", "cmd");
+    click(openButton());
+    expect(opened[0].harness).toBe("cmd");
   });
 
   it("opens the picked CLI, model and account in a task's copy and names the task", async () => {

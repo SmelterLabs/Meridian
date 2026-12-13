@@ -25,7 +25,8 @@ const resetAll: ProjectSettingsPatch = {
 function projectChanges(saved: ProjectSettings, draft: ProjectSettings): ProjectSettingsPatch {
   const patch: ProjectSettingsPatch = {};
   for (const key of ["reviewLane", "reviewInstructions", "baseBranch", "gateCommand", "previewCommand", "terminalShell"] as const) {
-    if (JSON.stringify(saved[key]) !== JSON.stringify(draft[key])) Object.assign(patch, { [key]: draft[key] ?? null });
+    const next = key === "gateCommand" || key === "previewCommand" ? draft[key]?.trim() || undefined : draft[key];
+    if (JSON.stringify(saved[key]) !== JSON.stringify(next)) Object.assign(patch, { [key]: next ?? null });
   }
   for (const key of ["task", "projectChat", "accounts"] as const) {
     const before: Record<string, string | undefined> = { ...saved[key] };
@@ -102,11 +103,12 @@ function LaunchFields({ target, value = {}, fleet, onChange }: {
 
 type Props = {
   projectKey: string;
+  hasStoredOverrides?: boolean;
   leaveGuard: MutableRefObject<SettingsLeaveGuard | null>;
   onSaved: () => void;
 };
 
-export function ProjectDefaults({ projectKey, leaveGuard, onSaved }: Props) {
+export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, onSaved }: Props) {
   const [section, setSection] = useState<Section>("Review");
   const [saved, setSaved] = useState<ProjectSettings>();
   const [draft, setDraft] = useState<ProjectSettings>({});
@@ -263,7 +265,7 @@ export function ProjectDefaults({ projectKey, leaveGuard, onSaved }: Props) {
     {error && <p role="alert" className="settings-project-error">{error}</p>}
     <div className="pd-actions">
       <button type="button" className="settings-project-button" title="Reset all settings for this project to global defaults"
-        disabled={saving || (!dirty && !Object.keys(saved).length)}
+        disabled={saving || (!dirty && !hasStoredOverrides && !Object.keys(saved).length)}
         onClick={() => void save(true)}>Reset to global</button>
       <span role="status">{saving ? "Saving…" : dirty ? "Unsaved changes" : notice}</span>
       <button type="submit" className="settings-project-button" disabled={saving || !dirty}>Save changes</button>

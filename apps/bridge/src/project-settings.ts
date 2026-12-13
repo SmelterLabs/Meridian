@@ -9,6 +9,7 @@ import { validatePreviewCommand } from "./project-chat/preview.js";
 import { PREVIEW_COMMAND_FIELD, projectPreviewCommand, readProjectRegistryRows, type ProjectRegistryRow } from "./project-registry.js";
 import { isValidProjectKey, type RegistryWriter } from "./registry-writer.js";
 import { MAX_INSTRUCTIONS_LENGTH } from "./review-settings.js";
+import { isTerminalShell } from "./terminal-shells.js";
 
 export class ProjectSettingsError extends Error {}
 
@@ -54,7 +55,8 @@ export function projectEffort(defaults: ProjectLaunchDefaults | undefined, id: s
   const parsed = parseProviderModel(id);
   if (!defaults || !parsed || (parsed.provider !== "codex" && parsed.provider !== "claude")) return undefined;
   const { cli, primary } = selectedModel(defaults, fleet);
-  if ((defaults.cli || defaults.model) && cli !== parsed.provider) return undefined;
+  // An effort without a CLI is validated against the inherited provider, too.
+  if (cli !== parsed.provider) return undefined;
   const effort = defaults.effort ?? primary.effort;
   return effortOptionsForModel(parsed.provider, parsed.modelId, fleet?.harnesses).includes(effort) ? effort : undefined;
 }
@@ -127,8 +129,7 @@ function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {
     result.baseBranch = baseBranch;
   }
   if (terminalShell !== undefined) {
-    check(terminalShell === "cmd" || terminalShell === "powershell" || terminalShell === "pwsh"
-      || terminalShell === "bash" || terminalShell === "wsl", "Unknown terminal shell.");
+    check(isTerminalShell(terminalShell), "Unknown terminal shell.");
     result.terminalShell = terminalShell;
   }
   for (const field of ["gateCommand", "previewCommand"] as const) {
@@ -140,14 +141,44 @@ function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {
   return result;
 }
 
-function overrides(row: ProjectRegistryRow) {
-  const raw = object(row.project_settings ?? {}, keys);
+// A corrupt preference must not prevent opening Chat or resetting the project.
+// Recover independent saved fields, including each account separately. Incoming
+// patches still go through strict validation as a single atomic change.
+function overrides(row: ProjectRegistryRow): ProjectSettings {
+  const raw = row.project_settings;
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const previewCommand = projectPreviewCommand(row);
-  return previewCommand ? { ...raw, previewCommand } : raw;
+  const fields = previewCommand ? { ...source, previewCommand } : source;
+  try {
+    return decode(fields);
+  } catch (error) {
+    if (!(error instanceof ProjectSettingsError)) throw error;
+  }
+  const saved: ProjectSettings = {};
+  function recover(field: string, value: unknown) {
+    try {
+      const valid = decode({ [field]: value });
+      Object.assign(saved, valid);
+    } catch (error) {
+      if (!(error instanceof ProjectSettingsError)) throw error;
+    }
+  }
+  for (const field of keys) {
+    const value = fields[field];
+    if (value == null) continue;
+    if (field === "accounts" && typeof value === "object" && !Array.isArray(value)) {
+      for (const [provider, id] of Object.entries(value)) {
+        recover(field, { ...saved.accounts, [provider]: id });
+      }
+    } else {
+      recover(field, value);
+    }
+  }
+  return saved;
 }
 
 export async function readProjectSettings(path: string | undefined, key: string): Promise<ProjectSettings> {
-  return decode(overrides(projectRow(await readProjectRegistryRows(path), key)));
+  return overrides(projectRow(await readProjectRegistryRows(path), key));
 }
 
 export async function patchProjectSettings(
@@ -169,7 +200,7 @@ export async function patchProjectSettings(
   const fleet = patch.task || patch.projectChat ? await modelFleet?.snapshot() : undefined;
   return writer.rmw(list => {
     const row = projectRow(list, key);
-    const result = decode(overrides(row), patch, fleet);
+    const result = decode({ ...overrides(row) }, patch, fleet);
     // Keep the existing preview editor and runner on one source of truth.
     const { previewCommand, ...settings } = result;
     if (previewCommand) row[PREVIEW_COMMAND_FIELD] = previewCommand;

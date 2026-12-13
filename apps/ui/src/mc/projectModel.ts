@@ -1,8 +1,7 @@
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
+import shellLabels from "../../../../shared/terminal-shells.json";
 
-export const SHELL_LABELS = {
-  cmd: "Command Prompt", powershell: "Windows PowerShell", pwsh: "PowerShell 7", bash: "Bash", wsl: "WSL",
-} satisfies Record<NonNullable<ProjectSettings["terminalShell"]>, string>;
+export const SHELL_LABELS = shellLabels satisfies Record<NonNullable<ProjectSettings["terminalShell"]>, string>;
 
 export interface Project {
   project_settings?: ProjectSettings;

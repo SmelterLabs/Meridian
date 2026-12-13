@@ -83,8 +83,15 @@ describe("McRail workflow-first order", () => {
     expect(findNode(tree, (node) => node.type === NewTerminalDialog)).toBeUndefined();
 
     findNode(tree, (node) => node.props?.["data-testid"] === "mc-new-terminal").props.onClick();
-    tree = rerenderRail(props);
-    const dialog = findNode(tree, (node) => node.type === NewTerminalDialog);
+    const body = { nodeType: 1 };
+    vi.stubGlobal("document", { body });
+    try {
+      tree = rerenderRail(props);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const portal = findNode(tree, (node) => node.containerInfo === body);
+    const dialog = findNode(portal, (node) => node.type === NewTerminalDialog);
     expect(dialog.props.project).toBe(activeProject);
     expect(dialog.props.onOpen).toBe(onNewTerminal);
 

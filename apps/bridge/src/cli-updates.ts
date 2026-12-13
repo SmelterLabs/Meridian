@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { ProcessRunner } from "./bounded-spawn.js";
+import { terminalShells } from "./terminal-shells.js";
 import {
   ALL_CLI_IDS,
   CLI_DISPLAY_NAMES,
@@ -51,7 +52,7 @@ const DEFAULT_LATEST_VERSION_TTL_MS = 30 * 60 * 1000;
 const RUNTIME_KNOWN_HARNESSES = new Set([
   "claude",
   "codex",
-  "cmd",
+  ...terminalShells,
   "grok",
   "antigravity",
   "copilot",

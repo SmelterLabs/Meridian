@@ -632,6 +632,17 @@ describe("project settings", () => {
     expect(await readFile(join(root, "registry.json"), "utf8")).toBe(before);
   });
 
+  it("keeps chat and Reset available when stored settings are not an object", async () => {
+    const path = join(root, "registry.json");
+    const rows = JSON.parse(await readFile(path, "utf8"));
+    rows[0].project_settings = "damaged";
+    await writeFile(path, JSON.stringify(rows));
+    expect(await (await settings()).json()).toEqual({});
+    expect((await connect()).first.model).toBe("claude:claude-opus-5-5");
+    expect(await (await settings({ task: null, accounts: null, reviewLane: null })).json()).toEqual({});
+    expect(JSON.parse(await readFile(path, "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
+  });
+
   it("uses independent defaults for new chats and tasks and respects explicit and saved choices", async () => {
     await gitRepo(alpha);
     await runGit(["branch", "release/test"], alpha);
