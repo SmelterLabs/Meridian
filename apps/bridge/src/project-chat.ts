@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatSessionSummary, ProjectChatStatus, TaskPlanStepInput,
+  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -31,6 +31,9 @@ import {
   MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, planStepCommitMessage, readyPlanStepIndices,
   runningPlanStepIndices,
 } from "./project-chat/plan-run.js";
+import {
+  composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
+} from "./project-chat/plan-step-log.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import {
@@ -93,6 +96,8 @@ type Turn = {
   };
   /** Set when this turn is executing a specific 0-based step of a Grouped Plan Run. */
   planStepIndex?: number;
+  /** Why the turn failed, as said to the person: a plan step that fails this way keeps the reason. */
+  failure?: string;
 };
 type ToolRow = { message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
 type Conversation = {
@@ -568,10 +573,12 @@ function snapshot(state: ProjectState): Snapshot {
   };
 }
 
-function publish(state: ProjectState, event: ProjectChatEvent): void {
+/** `only` narrows the event to the streams that asked for its kind (plan step events are opt-in). */
+function publish(state: ProjectState, event: ProjectChatStreamEvent, only?: WeakSet<ServerResponse>): void {
   if (!state.streams.size) return;
   const line = JSON.stringify(event) + "\n";
   for (const stream of state.streams) {
+    if (only && !only.has(stream)) continue;
     if (stream.destroyed || stream.writableLength + Buffer.byteLength(line) > MAX_HISTORY * 8) {
       state.streams.delete(stream);
       stream.destroy();
@@ -604,6 +611,57 @@ function trimHistory(conversation: Conversation): boolean {
     changed = true;
   }
   return changed;
+}
+
+/** Applies one tool-call update from a CLI driver to the rows held for it, the same way for a chat's own
+ *  transcript and for a parallel plan step's log. Null when there is nothing to show; `created` means the
+ *  row is new; `appended` is the text just added to it; `silent` means nothing a reader would see changed. */
+function applyToolCall(
+  tools: Map<string, ToolRow>,
+  toolId: string,
+  title: string,
+  status: string,
+  text: string,
+  opts?: { append?: boolean | undefined; editPath?: string | undefined },
+): { message: ProjectChatMessage; created: boolean; appended?: string; silent?: boolean } | null {
+  let tool = tools.get(toolId);
+  const existing = tool !== undefined;
+  if (!tool) {
+    if (!title || tools.size >= MAX_MESSAGES) return null;
+    const path = opts?.editPath;
+    tool = {
+      message: { id: randomUUID(), role: "tool", text: "", title: title.slice(0, 1024), status: status || "running" },
+      start: text,
+      path,
+      before: path === undefined ? undefined : fileText(path),
+    };
+    tools.set(toolId, tool);
+  }
+  const created = !existing;
+  if (title) tool.message.title = title.slice(0, 1024);
+  if (status) tool.message.status = status;
+  if (existing && tool.path === undefined && opts?.editPath && tool.before === undefined && tool.message.status === "running") {
+    tool.path = opts.editPath;
+    tool.before = fileText(opts.editPath);
+  }
+  if (existing && !tool.start && text && !opts?.append && tool.message.status === "running") tool.start = text;
+  if (tool.path !== undefined && (status === "completed" || status === "failed")) {
+    const after = fileText(tool.path);
+    const diff = tool.before === undefined || after === undefined ? "" : lineDiff(tool.before, after);
+    tool.message.text = (diff || text).slice(0, MAX_TOOL_TEXT);
+  } else if (opts?.append) {
+    const separator = tool.message.text && tool.message.text === tool.start && !tool.message.text.endsWith("\n") ? "\n" : "";
+    const slice = (separator + text).slice(0, Math.max(0, MAX_TOOL_TEXT - tool.message.text.length));
+    if (!slice) return { message: tool.message, created, silent: true };
+    tool.message.text += slice;
+    return { message: tool.message, created, appended: slice };
+  } else if (text) {
+    const combined = tool.start && text !== tool.start && !text.startsWith(tool.start)
+      ? `${tool.start}\n${text}`
+      : text;
+    tool.message.text = combined.slice(0, MAX_TOOL_TEXT);
+  }
+  return { message: tool.message, created };
 }
 
 function fileText(path: string): string | undefined {
@@ -699,6 +757,11 @@ export class ProjectChat {
   }>>();
   /** Per-task promise chain serializing parallel step merges into the shared plan branch. */
   private readonly planMergeQueues = new Map<string, Promise<void>>();
+  /** The log of every plan step attempt running now, keyed by storeKey -> stepIndex. A finished attempt's
+   *  log is in its file (`ProjectChatStore.stepLogPath`), not here. */
+  private readonly planStepRecorders = new Map<string, Map<number, PlanStepRecorder>>();
+  /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
+  private readonly planStepStreams = new WeakSet<ServerResponse>();
   /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
    *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
   private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
@@ -1728,7 +1791,7 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean } = {}): Promise<void> {
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean } = {}): Promise<void> {
     const state = this.state(project);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
@@ -1774,6 +1837,15 @@ export class ProjectChat {
       permission: null,
     } : snapshot(state);
     res.write(JSON.stringify(shown) + "\n");
+    if (opts.planSteps) {
+      // Caught up and subscribed in one go, with nothing awaited between: no step output can fall in a gap.
+      const plan = this.loadStore().get(streamKey)?.plan;
+      for (const [stepIndex, recorder] of this.planStepRecorders.get(streamKey) ?? []) {
+        const step = plan && composePlanStepLog(plan, stepIndex, recorder.log, true);
+        if (step) res.write(JSON.stringify({ type: "plan-step", step } satisfies ProjectChatStreamEvent) + "\n");
+      }
+      this.planStepStreams.add(res);
+    }
   }
 
   /** A findings POST acknowledges the append, not just the reservation of a turn.
@@ -1810,6 +1882,7 @@ export class ProjectChat {
       conversation.messages.push(message);
       const key = storeKey(project.key, project.session);
       publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+      this.mirrorPlanStepRow(key, running, message, "replace");
       this.persistConversation(key, conversation);
       const steer: Promise<void> = running.driver.steer(text)
         .catch(() => {
@@ -1975,6 +2048,7 @@ export class ProjectChat {
       // could not start the turn. "Could not complete the turn." alone tells the person nothing to act on.
       if (conversation) conversation.faulted = true;
       const reason = failureReason(error);
+      if (reason) turn.failure = reason;
       publish(state, { type: "error", message: `Could not complete the turn${reason ? `: ${reason}` : "."}` });
     }).finally(async () => {
       if (turn.permission) this.clearPermission(state, null);
@@ -2253,14 +2327,20 @@ export class ProjectChat {
         } finally {
           if (ownedMerge) this.merging.delete(key);
           this.operations.delete(operation);
-          if (turn.planStepIndex !== undefined && !mergedPr && !this.disposed && !this.closing.has(key) && project.session) {
-            this.settlePlanStep(project, key, turn.planStepIndex, {
-              terminal,
-              cutShort,
-              interrupting: turn.interrupting,
-              commitFailed,
-              commitSha: commitShaAfter,
-            });
+          if (turn.planStepIndex !== undefined) {
+            if (!mergedPr && !this.disposed && !this.closing.has(key) && project.session) {
+              this.settlePlanStep(project, key, turn.planStepIndex, {
+                terminal,
+                cutShort,
+                interrupting: turn.interrupting,
+                commitFailed,
+                commitSha: commitShaAfter,
+                failure: turn.failure,
+              });
+            }
+            // A step whose plan could not be settled (the task merged or is closing, the Bridge is stopping)
+            // still ends its log; one already ended above is left as it is.
+            this.settlePlanStepLog(key, turn.planStepIndex);
           }
           if (!this.disposed && this.activeTurns === 0 && this.deps.onChatIdle) {
             try { this.deps.onChatIdle(); } catch { /* Never break turn teardown. */ }
@@ -2742,6 +2822,7 @@ export class ProjectChat {
     else conversation.messages.push(message);
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else publish(state, { type: "message", message, mode: "replace" });
+    this.mirrorPlanStepRow(auto.key, turn, message, "replace");
   }
 
   private handleMessageDelta(
@@ -2792,6 +2873,8 @@ export class ProjectChat {
     if (trimHistory(conversation)) publish(state, snapshot(state));
     else if (appendFrom !== null) publish(state, { type: "message", message: { ...message, text: text.slice(appendFrom) }, mode: "append" });
     else publish(state, { type: "message", message, mode: "replace" });
+    if (appendFrom !== null) this.mirrorPlanStepRow(key, turn, { ...message, text: text.slice(appendFrom) }, "append");
+    else this.mirrorPlanStepRow(key, turn, message, "replace");
     this.scheduleSave(key, state, conversation);
   }
 
@@ -2815,48 +2898,14 @@ export class ProjectChat {
       turn.permission = null;
       publish(state, { type: "permission", permission: null });
     }
-    let tool = conversation.tools.get(toolId);
-    const existing = tool !== undefined;
-    if (!tool) {
-      if (!title || conversation.tools.size >= MAX_MESSAGES) return;
-      const path = opts?.editPath;
-      tool = {
-        message: { id: randomUUID(), role: "tool", text: "", title: title.slice(0, 1024), status: status || "running" },
-        start: text,
-        path,
-        before: path === undefined ? undefined : fileText(path),
-      };
-      conversation.tools.set(toolId, tool);
-      conversation.messages.push(tool.message);
-    }
-    if (title) tool.message.title = title.slice(0, 1024);
-    if (status) tool.message.status = status;
-    if (existing && tool.path === undefined && opts?.editPath && tool.before === undefined && tool.message.status === "running") {
-      tool.path = opts.editPath;
-      tool.before = fileText(opts.editPath);
-    }
-    if (existing && !tool.start && text && !opts?.append && tool.message.status === "running") tool.start = text;
-    if (tool.path !== undefined && (status === "completed" || status === "failed")) {
-      const after = fileText(tool.path);
-      const diff = tool.before === undefined || after === undefined ? "" : lineDiff(tool.before, after);
-      tool.message.text = (diff || text).slice(0, MAX_TOOL_TEXT);
-    } else if (opts?.append) {
-      const separator = tool.message.text && tool.message.text === tool.start && !tool.message.text.endsWith("\n") ? "\n" : "";
-      const remaining = MAX_TOOL_TEXT - tool.message.text.length;
-      if (remaining <= 0) return;
-      const slice = (separator + text).slice(0, remaining);
-      if (!slice) return;
-      tool.message.text += slice;
-      publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: { ...tool.message, text: slice }, mode: "append" });
-      this.scheduleSave(key, state, conversation);
-      return;
-    } else if (text) {
-      const combined = tool.start && text !== tool.start && !text.startsWith(tool.start)
-        ? `${tool.start}\n${text}`
-        : text;
-      tool.message.text = combined.slice(0, MAX_TOOL_TEXT);
-    }
-    publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: tool.message, mode: "replace" });
+    const applied = applyToolCall(conversation.tools, toolId, title, status, text, opts);
+    if (!applied) return;
+    if (applied.created) conversation.messages.push(applied.message);
+    if (applied.silent) return;
+    const shown = applied.appended !== undefined ? { ...applied.message, text: applied.appended } : applied.message;
+    const mode = applied.appended !== undefined ? "append" : "replace";
+    publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: shown, mode });
+    this.mirrorPlanStepRow(key, turn, shown, mode);
     this.scheduleSave(key, state, conversation);
   }
 
@@ -4149,6 +4198,106 @@ export class ProjectChat {
     const framed = formatPlanStepPrompt(row.plan, stepIndex);
     const promptText = context ? withProjectContext(framed, context) : framed;
     this.send(project, promptText, [], { planStepIndex: stepIndex });
+    this.beginPlanStepLog(key, stepIndex, promptText, false);
+  }
+
+  /** Starts the log of a step attempt: from here its output is recorded, saved and sent to the streams that
+   *  asked for plan step events. Replaces the log of any earlier attempt at the same step. */
+  private beginPlanStepLog(key: string, stepIndex: number, sentPrompt: string, parallel: boolean): void {
+    const step = this.loadStore().get(key)?.plan?.steps[stepIndex];
+    if (!step) return;
+    const earlier = readPersistedPlanStepLog(this.chatStore.readStepLog(key, stepIndex));
+    const recorder = new PlanStepRecorder({
+      stepId: step.id,
+      attempt: (earlier?.stepId === step.id ? earlier.attempt : 0) + 1,
+      sentPrompt,
+      parallel,
+      startedAt: new Date().toISOString(),
+    });
+    let recorders = this.planStepRecorders.get(key);
+    if (!recorders) {
+      recorders = new Map();
+      this.planStepRecorders.set(key, recorders);
+    }
+    recorders.set(stepIndex, recorder);
+    this.savePlanStepLog(key, stepIndex, recorder);
+    this.publishPlanStepLog(key, stepIndex, recorder, "plan-step");
+  }
+
+  private savePlanStepLog(key: string, stepIndex: number, recorder: PlanStepRecorder): void {
+    recorder.savedAt = Date.now();
+    if (!this.chatStore.trySaveStepLog(key, stepIndex, recorder.log)) {
+      this.deps.log?.("[project-chat] a plan step's log could not be saved just now; the next save writes it");
+    }
+  }
+
+  private publishPlanStepLog(key: string, stepIndex: number, recorder: PlanStepRecorder, type: "plan-step" | "plan-step-settled"): void {
+    const state = this.projects.get(key);
+    const plan = this.loadStore().get(key)?.plan;
+    const step = state && plan && composePlanStepLog(plan, stepIndex, recorder.log, type === "plan-step");
+    if (!state || !step) return;
+    if (type === "plan-step") {
+      publish(state, { type, step }, this.planStepStreams);
+    } else {
+      const { messages: _messages, ...settled } = step;
+      publish(state, { type, step: settled }, this.planStepStreams);
+    }
+  }
+
+  /** Adds what a running step just said or did to its log, and tells the streams watching plan steps. */
+  private recordPlanStepRow(
+    key: string,
+    stepIndex: number,
+    change: (recorder: PlanStepRecorder) => { message: ProjectChatMessage; mode: "append" | "replace" } | null,
+  ): void {
+    const recorder = this.planStepRecorders.get(key)?.get(stepIndex);
+    const changed = recorder && change(recorder);
+    if (!recorder || !changed) return;
+    const state = this.projects.get(key);
+    if (state) {
+      publish(state, { type: "plan-step-message", stepIndex, stepId: recorder.log.stepId, ...changed }, this.planStepStreams);
+    }
+    // Saved while it runs as a chat's transcript is: what a step said outlives a Bridge that stops mid-step.
+    if (Date.now() - recorder.savedAt >= IN_FLIGHT_SAVE_MS) this.savePlanStepLog(key, stepIndex, recorder);
+  }
+
+  /** A sequential step runs as a turn of the task's own chat: each row of that turn is also the step's. */
+  private mirrorPlanStepRow(key: string, turn: Turn, message: ProjectChatMessage, mode: "append" | "replace"): void {
+    if (turn.planStepIndex === undefined) return;
+    this.recordPlanStepRow(key, turn.planStepIndex, (recorder) => recorder.upsert(message, mode));
+  }
+
+  /** Ends a step attempt's log with how the plan now holds the step: done, failed, or (left pending)
+   *  interrupted. Nothing happens when the attempt's log was already ended. */
+  private settlePlanStepLog(key: string, stepIndex: number): void {
+    const recorders = this.planStepRecorders.get(key);
+    const recorder = recorders?.get(stepIndex);
+    if (!recorders || !recorder) return;
+    recorders.delete(stepIndex);
+    if (recorders.size === 0) this.planStepRecorders.delete(key);
+    const row = this.loadStore().get(key);
+    const step = row?.plan?.steps[stepIndex];
+    const outcome = step?.status === "done" ? "done" : step?.status === "failed" ? "failed" : "interrupted";
+    recorder.finish(outcome, new Date().toISOString(), step?.error);
+    // A task that was closed meanwhile has no row and no files left: its log is not written back.
+    if (!row) return;
+    this.savePlanStepLog(key, stepIndex, recorder);
+    this.publishPlanStepLog(key, stepIndex, recorder, "plan-step-settled");
+  }
+
+  /** One step of a task's Grouped Plan Run in full: its prompt, and the output, tool calls, summary, commit
+   *  and error of its latest attempt. A running step answers with what it has said so far (`live`). */
+  planStepLog(projectKey: string, session: string, stepIndex: number): TaskPlanStepLog {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!session || session === MAIN_SESSION) throw new ProjectChatError(400, "Only a task can run a grouped plan.");
+    const key = storeKey(projectKey, session);
+    const plan = this.loadStore().get(key)?.plan;
+    if (!plan) throw new ProjectChatError(404, "This task does not have a grouped plan.");
+    const recorder = this.planStepRecorders.get(key)?.get(stepIndex);
+    const log = recorder?.log ?? readPersistedPlanStepLog(this.chatStore.readStepLog(key, stepIndex));
+    const step = composePlanStepLog(plan, stepIndex, log, Boolean(recorder));
+    if (!step) throw new ProjectChatError(400, "Invalid plan step index.");
+    return step;
   }
 
   /** Dispatches the next ready step or parallel wave for a Grouped Plan Run.
@@ -4228,7 +4377,10 @@ export class ProjectChat {
     workerMap.set(stepIndex, worker);
 
     let worktreeCreated = false;
-    let replyText = "";
+    const tools = new Map<string, ToolRow>();
+    const framed = formatPlanStepPrompt(plan, stepIndex, { parallel: true });
+    const fullPrompt = context ? withProjectContext(framed, context) : framed;
+    this.beginPlanStepLog(key, stepIndex, fullPrompt, true);
     try {
       await createPlanStepWorktree(root, parentBranch, subFolder, subBranch, this.deps.git);
       worktreeCreated = true;
@@ -4253,10 +4405,17 @@ export class ProjectChat {
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId },
         spawnTracked,
         {
-          onMessageDelta: (_replyKey, text, mode) => {
-            replyText = mode === "replace" ? text : replyText + text;
+          onMessageDelta: (replyKey, text, mode) => {
+            this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(replyKey, text, mode, chosenModel));
           },
-          onToolCall: () => {},
+          onToolCall: (toolId, title, status, text, toolOpts) => {
+            const applied = applyToolCall(tools, toolId, title, status, text, toolOpts);
+            if (!applied || applied.silent) return;
+            const { message, appended } = applied;
+            this.recordPlanStepRow(key, stepIndex, (recorder) => appended !== undefined
+              ? recorder.upsert({ ...message, text: appended }, "append")
+              : recorder.upsert(message, "replace"));
+          },
           onPermission: (req) => {
             const allow = req.options.find((o) => o.kind === "allow_once" || o.kind === "allow_always") ?? req.options[0];
             req.respond(allow?.id ?? null);
@@ -4272,8 +4431,6 @@ export class ProjectChat {
         plan.state = "paused";
         return;
       }
-      const framed = formatPlanStepPrompt(plan, stepIndex, { parallel: true });
-      const fullPrompt = context ? withProjectContext(framed, context) : framed;
       const terminal = await driver.send(fullPrompt, []);
       driver.close();
       await driver.exited.catch(() => {});
@@ -4323,11 +4480,8 @@ export class ProjectChat {
       if (merged.changed) {
         row.commits = (row.commits ?? 0) + 1;
       }
-      const summarySnippet = replyText.trim().slice(0, 280);
-      this.appendPlanNotice(
-        key,
-        `Step ${stepNum}/${total} (${step.title}) finished and merged.${summarySnippet ? `\n${summarySnippet}` : ""}`,
-      );
+      const closingReply = planStepClosingReply(this.planStepRecorders.get(key)?.get(stepIndex)?.log.messages ?? []);
+      this.appendPlanNotice(key, planStepMergedNotice(stepNum, total, step.title, closingReply));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       step.status = "failed";
@@ -4346,6 +4500,7 @@ export class ProjectChat {
       if (map && map.size === 0) this.parallelPlanWorkers.delete(key);
       row.updatedAt = new Date().toISOString();
       this.trySave();
+      this.settlePlanStepLog(key, stepIndex);
       this.onParallelWaveStepSettled(project, key);
     }
   }
@@ -4406,6 +4561,8 @@ export class ProjectChat {
       interrupting: boolean;
       commitFailed: boolean;
       commitSha?: string | undefined;
+      /** Why the turn failed, when the CLI or the Bridge said. */
+      failure?: string | undefined;
     },
   ): void {
     const row = this.loadStore().get(key);
@@ -4422,6 +4579,7 @@ export class ProjectChat {
       plan.currentStepIndex = stepIndex;
       row.updatedAt = now;
       this.trySave();
+      this.settlePlanStepLog(key, stepIndex);
       this.appendPlanNotice(key, `Plan paused on Step ${stepNum}/${total}: ${step.title}. Click Resume to continue or send a message to steer.`);
       return;
     }
@@ -4432,11 +4590,14 @@ export class ProjectChat {
         ? "Changes could not be committed."
         : outcome.cutShort
           ? "The model's reply was cut short."
-          : "The step turn failed.";
+          : outcome.failure
+            ? `The step turn failed: ${outcome.failure}`.slice(0, 400)
+            : "The step turn failed.";
       plan.state = "failed";
       plan.currentStepIndex = stepIndex;
       row.updatedAt = now;
       this.trySave();
+      this.settlePlanStepLog(key, stepIndex);
       this.appendPlanNotice(key, `Plan stopped on Step ${stepNum}/${total} (${step.title}): ${step.error}`, "failed");
       return;
     }
@@ -4444,6 +4605,7 @@ export class ProjectChat {
     step.status = "done";
     delete step.error;
     if (outcome.commitSha) step.commitSha = outcome.commitSha;
+    this.settlePlanStepLog(key, stepIndex);
     if (isPlanAllFinished(plan)) {
       plan.state = "completed";
       plan.currentStepIndex = total;
@@ -4872,6 +5034,10 @@ export class ProjectChat {
         trimHistory(state.conversation);
         this.persistConversation(key, state.conversation);
       }
+    }
+    // What each running plan step has said so far is on disk before anything is stopped.
+    for (const [key, recorders] of this.planStepRecorders) {
+      for (const [stepIndex, recorder] of recorders) this.savePlanStepLog(key, stepIndex, recorder);
     }
     for (const workers of this.parallelPlanWorkers.values()) {
       for (const worker of workers.values()) {

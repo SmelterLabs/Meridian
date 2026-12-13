@@ -122,6 +122,11 @@ the whole message), `model`, `title`, `turn` (`running` → `interrupting`? → 
 `failed`), `permission`, `error`. A stream whose unsent buffer exceeds 16 MiB is destroyed
 (`publish`). At most 8 streams per session (`MAX_STREAMS`, 429).
 
+With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines for a Grouped Plan Run:
+`plan-step`, `plan-step-message` and `plan-step-settled`, each naming its step. A stream that does not ask
+is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
+(`TaskPlanStepLog`).
+
 Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carries the run),
 `error`. At most 8 per task.
 
