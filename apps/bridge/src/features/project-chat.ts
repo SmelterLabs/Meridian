@@ -6,6 +6,7 @@ import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-
 import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
+import { PROJECT_CONTEXT_MAX_BYTES } from "../project-chat/context-brief.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
@@ -85,6 +86,11 @@ export function createProjectChatFeature(
         sendJson(res, 200, { ...await chat.projectStatus(root, rawSession ?? undefined) });
         return true;
       }
+      if (path === "/project-chat/context") {
+        const context = chat.projectContext(root);
+        sendJson(res, 200, { context, bytes: Buffer.byteLength(context), maxBytes: PROJECT_CONTEXT_MAX_BYTES });
+        return true;
+      }
       const assertTaskHomeOutsideProjects = () => {
         // A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by
         // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.
@@ -110,6 +116,12 @@ export function createProjectChatFeature(
         if (body?.prompt !== undefined && (typeof body.prompt !== "string" || body.prompt.length > 32_768)) {
           throw new ProjectChatError(400, "prompt must be a string up to 32768 characters.");
         }
+        if (body?.context !== undefined && typeof body.context !== "boolean") {
+          throw new ProjectChatError(400, "context must be a boolean.");
+        }
+        if (body?.start !== undefined && typeof body.start !== "boolean") {
+          throw new ProjectChatError(400, "start must be a boolean.");
+        }
         const projectChat = body?.projectChat === true;
         const draft = body?.draft === true;
         const after = body?.after;
@@ -132,6 +144,8 @@ export function createProjectChatFeature(
           after,
           condition,
           prompt: body?.prompt as string | undefined,
+          context: body?.context === true,
+          start: body?.start === true,
         });
         sendJson(res, 200, { ok: true, session });
         return true;

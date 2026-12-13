@@ -103,6 +103,9 @@ export interface ProjectChatSessionSummary {
   draft?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
   draftPrompt?: string;
+  /** The project context brief saved with a draft created with `context: true`. Sent after the prompt in
+   *  the opening turn when the draft is started. */
+  draftContext?: string;
   /** Advisory, resolved against the entire project before sidebar filtering. */
   draftDependency?: string | undefined;
   messageCount?: number;
@@ -127,6 +130,40 @@ export interface ProjectChatSessionSummary {
    *  sections and the Merged group are ordered by (newest first), whatever ordering is selected. Absent or
    *  null on a task finished before the field existed: order those by `lastTurnAt`, `updatedAt`, `createdAt`. */
   completedAt?: string | null;
+}
+/** POST /project-chat/session/create. With neither `projectChat` nor `draft` it creates a live task in its own
+ *  worktree; the opening turn then comes from POST /project-chat/send unless `start` is set. Responds
+ *  `{ ok: true, session: ProjectChatSessionSummary }`. */
+export interface ProjectChatSessionCreate {
+  project: string;
+  /** Up to 120 characters; a live task without one is titled from its first turn. */
+  title?: string;
+  /** `<provider>:<modelId>`; the default model when omitted. */
+  model?: string;
+  /** Open another Project Chat tab instead of a task. */
+  projectChat?: boolean;
+  /** Save a draft: no worktree, branch or CLI process until it is started. */
+  draft?: boolean;
+  /** The draft's saved prompt, or the opening prompt when `start` is set. Up to 32768 characters. */
+  prompt?: string;
+  /** Drafts only: task session ids whose merge this draft waits for (advisory). */
+  after?: string[];
+  /** Drafts only: an extra requirement in plain words, up to 512 characters. */
+  condition?: string;
+  /** Give the task the project context brief (see `ProjectChatContextBrief`). Needs `start` or `draft`:
+   *  a started task gets it after the prompt in its opening turn, a draft keeps it as `draftContext`. */
+  context?: boolean;
+  /** Live tasks only: send `prompt` as the opening turn before responding, so the returned session is
+   *  already running. Needs a non-blank `prompt`. */
+  start?: boolean;
+}
+/** GET /project-chat/context?project=KEY: the brief a task created with `context: true` would inherit now.
+ *  It holds pointers to the project's guide documents and the tail of its most recently used Project Chat,
+ *  and is never longer than `maxBytes` of UTF-8. Empty when the project has neither. */
+export interface ProjectChatContextBrief {
+  context: string;
+  bytes: number;
+  maxBytes: number;
 }
 /** POST /project-chat/pr: `{ merge: false }` opens a PR through a turn; `{ merge: true }` (default) ships and
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a

@@ -21,6 +21,10 @@ import { taskPreview } from "../../../shared/task-preview.js";
 import { DEFAULT_CLAUDE_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
+import {
+  BRIEFING_FILES, compactExcerpt, existingGuides, handoffMessages, projectContextBrief, recentWithinBudget,
+  speakerLabel, withProjectContext,
+} from "./project-chat/context-brief.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
@@ -228,9 +232,6 @@ const UNAVAILABLE = "Project chat is unavailable.";
 
 const PROVIDERS: readonly ChatProvider[] = CHAT_PROVIDERS;
 
-/** Read from the project's own folder, when they are there, before a task does anything else. */
-const BRIEFING_FILES = ["AGENTS.md", "CLAUDE.md", "TECHNICAL-GUIDE.md", "current-work.md", ".claude/current-work.md"];
-
 const SPAWN_TASK_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "pm", "spawn_task.py");
 
 /** What a Project Chat session is told ahead of its first message: it never does work itself. Every piece
@@ -257,7 +258,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
  *  an agent its role from the folder it is in do not know this folder. So the note names the role, and the
  *  files by their full path in the project's own folder. */
 function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): string {
-  const guides = BRIEFING_FILES.filter((name) => existsSync(join(root, name))).map((name) => join(root, name));
+  const guides = existingGuides(root, BRIEFING_FILES);
   return [
     `[Meridian] You are a task session in the project "${projectKey}".`,
     `Your copy of the project is ${folder}, on branch ${branch}. Make every change there. The project's own folder is ${root}: read from it, never write to it.`,
@@ -294,12 +295,6 @@ export interface TaskHandoffContext {
   review?: TaskHandoffReviewContext | null | undefined;
 }
 
-function compactExcerpt(text: string, maxChars: number): string {
-  const collapsed = text.trim().replace(/\s+/g, " ");
-  if (collapsed.length <= maxChars) return collapsed;
-  return `${collapsed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
 /** Structured, bounded handoff prepended once when the CLI session being prompted has not seen the
  *  conversation (another model/provider, another account, or a session that could not be resumed).
  *  For task sessions, includes a structured Handoff Brief (goal, git commits/files, open review blockers,
@@ -309,9 +304,7 @@ export function conversationHandoff(
   context?: TaskHandoffContext,
 ): string {
   const MAX_CHARS = 16_000;
-  const usable = messages.filter(
-    (msg) => !(msg.role === "tool" || (msg.role === "notice" && (msg.status === "model" || msg.status?.startsWith("reviewer-"))) || !msg.text.trim()),
-  );
+  const usable = handoffMessages(messages);
 
   const briefParts: string[] = [];
   if (context) {
@@ -379,18 +372,8 @@ export function conversationHandoff(
 
   const briefBlock = briefParts.length > 0 ? `## Handoff Brief\n${briefParts.join("\n")}` : "";
   const transcriptBudget = briefBlock ? Math.max(2_000, MAX_CHARS - briefBlock.length - 400) : MAX_CHARS;
-  const lines: string[] = [];
-  let total = 0;
-  for (let i = usable.length - 1; i >= 0; i--) {
-    const msg = usable[i]!;
-    const who = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : "Note";
-    const entry = `${who}: ${msg.text.trim().slice(0, 3000)}`;
-    if (total + entry.length > transcriptBudget && lines.length > 0) break;
-    lines.push(entry);
-    total += entry.length;
-  }
+  const lines = recentWithinBudget(usable, transcriptBudget, (msg) => `${speakerLabel(msg.role)}: ${msg.text.trim().slice(0, 3000)}`);
   if (!briefBlock && !lines.length) return "";
-  lines.reverse();
   if (!briefBlock) {
     return `[Meridian] Continuing this conversation in a new CLI session. Prior messages:\n\n${lines.join("\n\n")}\n\n[Meridian] New message follows.\n\n`;
   }
@@ -2894,6 +2877,7 @@ export class ProjectChat {
       ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
       ...(row?.draft ? {
         draft: true, draftPrompt: row.draftPrompt ?? "",
+        ...(row.draftContext ? { draftContext: row.draftContext } : {}),
         draftDependency: draftDependency(this.loadStore(), row),
       } : {}),
       messageCount: stats.messageCount,
@@ -3616,8 +3600,28 @@ export class ProjectChat {
     row.linked = linked;
   }
 
+  /** The compact context brief a quick task of this project inherits: pointers to the project's guide
+   *  documents and the tail of its most recently used Project Chat (the main chat or one of its tabs).
+   *  Read-only, and bounded by `PROJECT_CONTEXT_MAX_BYTES`. */
+  projectContext(project: { key: string; folder: string }): string {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    let latest: { key: string; at: string } | undefined;
+    for (const [key, row] of this.loadStore()) {
+      const chat = key === project.key || this.isProjectChatRow(key, row, project.key);
+      if (!chat || !(this.projects.get(key)?.conversation?.messages.length || row.messageCount)) continue;
+      const at = row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
+      if (!latest || at > latest.at) latest = { key, at };
+    }
+    const messages = latest
+      ? this.projects.get(latest.key)?.conversation?.messages ?? this.chatStore.getMessages(latest.key)
+      : [];
+    return projectContextBrief(project.folder, messages);
+  }
+
   /** Creates a task (in its own git worktree), a lightweight draft task (`draft: true`, no worktree or CLI yet),
-   *  or a secondary project-chat tab (`projectChat: true`, running in the project's own root folder). */
+   *  or a secondary project-chat tab (`projectChat: true`, running in the project's own root folder).
+   *  `context` gives a task the project context brief: a draft keeps it beside its prompt until it is started,
+   *  and `start` (a live task only) sends the prompt, with the brief, as the opening turn before returning. */
   async createSession(
     project: { key: string; folder: string },
     opts: {
@@ -3628,9 +3632,18 @@ export class ProjectChat {
       after?: string[] | undefined;
       condition?: string | undefined;
       prompt?: string | undefined;
+      context?: boolean | undefined;
+      start?: boolean | undefined;
     },
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const opening = opts.start ? (opts.prompt ?? "").trim().slice(0, 32_768) : "";
+    if (opts.start && (opts.draft || opts.projectChat || !opening)) {
+      throw new ProjectChatError(400, "Starting at once needs a task prompt.");
+    }
+    if (opts.context && (opts.projectChat || !(opts.draft || opts.start))) {
+      throw new ProjectChatError(400, "Project context goes to a task that starts at once or is saved as a draft.");
+    }
     const models = await this.buildModels();
     const model = opts.model ?? models.find((m) => m.id === `claude:${DEFAULT_CLAUDE_MODEL}`)?.id ?? models[0]?.id;
     const parsed = model ? parseProviderModel(model) : null;
@@ -3668,6 +3681,9 @@ export class ProjectChat {
       return this.summary(key, row, id, model);
     }
 
+    // Read once, when the task is asked for: a draft keeps what Project Chat was saying at that moment.
+    const context = opts.context ? this.projectContext(project) : "";
+
     if (opts.draft) {
       const store = this.loadStore();
       this.requireOpenTaskSlot(store, project.key);
@@ -3689,6 +3705,7 @@ export class ProjectChat {
         draft: true,
         titleProtected: true,
         draftPrompt,
+        ...(context ? { draftContext: context } : {}),
         ...(opts.after || opts.condition ? { draftWait: {
           ...(opts.after ? { after: opts.after } : {}),
           ...(opts.condition ? { condition: opts.condition.trim() } : {}),
@@ -3743,7 +3760,6 @@ export class ProjectChat {
       delete row.creating;
       this.saveStoreOrThrow();
       this.creating.delete(key);
-      return this.summary(key, row, id, model);
     } catch (error) {
       // Whatever step failed, this is now an unfinished create nothing owns: undone like any other.
       row.creating = true;
@@ -3751,6 +3767,9 @@ export class ProjectChat {
       await this.settleInterrupted();
       throw error;
     }
+    // The task exists from here on, whatever becomes of its opening turn.
+    if (opening) this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), []);
+    return this.summary(key, row, id, model);
   }
 
   /** Updates a draft task's saved title, prompt, or model. Refuses with 409 if the session is not a draft. */
@@ -3816,7 +3835,8 @@ export class ProjectChat {
   }
 
   /** Converts a draft task into a real worktree task cut from the project's current HEAD, runs task preparation,
-   *  clears its draft state, and immediately kicks off the opening turn when its prompt is non-empty. */
+   *  clears its draft state, and immediately kicks off the opening turn when its prompt is non-empty. A context
+   *  brief saved with the draft goes out with that prompt, and leaves the row either way. */
   async startDraft(
     project: { key: string; folder: string },
     session: string,
@@ -3874,6 +3894,7 @@ export class ProjectChat {
       draftWait: row.draftWait,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
+      draftContext: row.draftContext,
       model: row.model,
       provider: row.provider,
       updatedAt: row.updatedAt,
@@ -3908,6 +3929,7 @@ export class ProjectChat {
       await this.prepareWorktree(row, place, parsed.provider);
       delete row.draft;
       delete row.draftPrompt;
+      delete row.draftContext;
       delete row.draftWait;
       delete row.creating;
       row.commits = 0;
@@ -3930,7 +3952,7 @@ export class ProjectChat {
     }
 
     if (finalPrompt.trim()) {
-      this.send({ key: project.key, folder: place.folder, session }, finalPrompt.trim(), []);
+      this.send({ key: project.key, folder: place.folder, session }, withProjectContext(finalPrompt.trim(), before.draftContext), []);
     }
     return this.summary(key, row, session, model);
   }

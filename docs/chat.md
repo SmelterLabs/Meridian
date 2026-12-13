@@ -17,6 +17,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`features/preview.ts`](../apps/bridge/src/features/preview.ts) | HTTP edge for `/project-chat/preview/*`; owns the `PreviewRunner` and registers it with `ProjectChat` as the task preview stopper. |
 | [`routes-table.ts`](../apps/bridge/src/routes-table.ts) | `PROJECT_CHAT_PATHS`, `REVIEW_PATHS`, `PREVIEW_PATHS`, `DEPLOY_PATHS` and their methods. A path missing here answers 404 even if a handler exists. |
 | [`project-chat.ts`](../apps/bridge/src/project-chat.ts) | `ProjectChat`: conversations, turns, briefings, auto-titles, end-of-turn commit, pull requests, Ship & Merge, landing, task create/start/close, interrupted-state settlement, idle-driver eviction, idle build-cache pruning. |
+| [`project-chat/context-brief.ts`](../apps/bridge/src/project-chat/context-brief.ts) | The project context brief a quick task inherits and its byte cap, plus the message filter, one-line excerpt and budget walk it shares with `conversationHandoff`. |
 | [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
 | [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
 | [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
@@ -76,6 +77,9 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `recoverOrphanedRunningTools` runs on every first read of a transcript: `running`/`pending` tool rows
   become `interrupted`, a restart notice is appended once, and `reviewer-pending` notices become
   `reviewer-error`.
+* A draft row may hold `draftContext`, the project context brief saved with it (§8.5). It is at most
+  `PROJECT_CONTEXT_MAX_BYTES` (4096 bytes), clamped again on load, and removed when the draft starts.
+  No other row holds conversation text.
 * `refreshDraftWaits` runs on every index save and delete, so draft prerequisite evidence is refreshed
   in the same write that changes a PR state or removes a row.
 
@@ -277,12 +281,20 @@ conflicts and ship the revert branch.
    (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
    drops the row only when git is seen to hold neither.
 
+7. With `start`, the trimmed prompt is sent as the opening turn (`send`) once the row is ready, before
+   the summary is returned; with `context` as well, the brief follows the prompt in that message (§8.5).
+   The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
+
+A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
+`context` the brief as `draftContext`. Without `start`, a live create's `prompt` only names the copy.
+
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
 ### 8.2 Draft start (`startDraft`)
 
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
-are removed, `commits = 0`, and the saved prompt is sent as the first turn. On failure the row is put
+are removed, `commits = 0`, and the saved prompt is sent as the first turn, followed by the draft's
+`draftContext` when it has one (§8.5). On failure the row is put
 back as a draft. The failure path does not use `settleInterrupted`: inspect Git for a residual copy if the rollback was unable to finish.
 
 ### 8.3 Close (`closeSession`)
@@ -330,6 +342,23 @@ session) and each sweep:
   `gone` → finish a manual close, but leave a merged row for the guarded landing retry; `unknown` → leave it.
 * `creating` row not owned by a running create: undo; a draft row being started returns to a plain draft,
   any other row is dropped. A row is settled by one read at a time (`settling`).
+
+### 8.5 Project context brief (`projectContext`)
+
+`ProjectChat.projectContext` picks the project's most recently used Project Chat (the main chat or a
+tab, by `lastTurnAt`, among those with messages), takes its live messages or else its saved transcript,
+and passes them with the project folder to `projectContextBrief`:
+
+1. Header line: background, not instructions.
+2. Full paths of the guide documents that exist in the project folder, at most 1 KiB.
+3. The newest of the last eight handed-over messages (`handoffMessages`: no tool rows, model notices,
+   reviewer notices or empty messages) that fit what is left, oldest first, each one line of at most
+   500 characters.
+4. `clampUtf8` to `PROJECT_CONTEXT_MAX_BYTES`, as a backstop; it never splits a character.
+
+It is empty when the project has neither guides nor a conversation, and then nothing is added or saved.
+`createSession` reads it once, before the row is made. `GET /project-chat/context` returns it with its
+byte length and the cap. Reading it opens no CLI and saves nothing.
 
 ## 9. Review engine (`TaskReviewRunner`)
 
@@ -519,6 +548,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Sync with base before merge | [`project-chat-autosync.test.ts`](../apps/bridge/src/project-chat-autosync.test.ts) |
 | `mergedAt` / `doneAt` | [`project-chat-completion-time.test.ts`](../apps/bridge/src/project-chat-completion-time.test.ts) |
 | Drafts | [`project-chat-drafts.test.ts`](../apps/bridge/src/project-chat-drafts.test.ts) |
+| Project context brief and its cap, create with `start` and `context`, unchanged create calls | [`project-chat-quick-task.test.ts`](../apps/bridge/src/project-chat-quick-task.test.ts) |
 | Open-task limit | [`project-chat-open-task-limit.test.ts`](../apps/bridge/src/project-chat-open-task-limit.test.ts) |
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
