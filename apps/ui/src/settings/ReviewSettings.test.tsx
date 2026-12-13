@@ -395,6 +395,47 @@ describe("ReviewSection", () => {
     expect(reactProps(toggle).checked).toBe(true);
   });
 
+  it("ends a drag cleanly when a refused save takes the held tile out of the list", async () => {
+    let refuse: (() => void) | null = null;
+    const saveMock = vi.fn((next: ReviewSettings) => new Promise<ReviewSettings>((done, fail) => {
+      if (refuse) done(next);
+      else refuse = () => fail(new Error("Bridge offline."));
+    }));
+    const { container } = await mountReviewSection({
+      initial: settings({ rankedModels: THREE.slice(0, 2) }),
+      saveSettings: saveMock,
+    });
+
+    // The added tile shows at once, while its save is still on the way; it is picked up and dragged to the top.
+    await fire(byTestId(container, "review-add-button")!, "onClick");
+    expect(ladder(container)).toHaveLength(3);
+    const handle = byTestId(container, "review-drag-handle-2")!;
+    await fire(handle, "onPointerDown", pointer(100));
+    await fire(handle, "onPointerMove", pointer(10));
+    expect(byTestId(container, "review-ladder-row-0")!.style.transform).toBe("translateY(40px)");
+
+    await act(async () => refuse!());
+    await act(async () => {});
+
+    // The tile is gone, and nothing it left behind is still shifted, marked or held.
+    expect(ladder(container)).toEqual(THREE.slice(0, 2));
+    for (const row of [0, 1]) {
+      const tile = byTestId(container, `review-ladder-row-${row}`)!;
+      expect(tile.style.transform ?? "").toBe("");
+      expect(tile.getAttribute("data-drop-position")).toBeNull();
+    }
+    expect(byTestId(container, "review-ladder-list")!.getAttribute("class")).toBe("settings-review-list");
+    expect(byTestId(container, "review-ladder-announcer")?.textContent).toBe("Move cancelled. That item is no longer in the list.");
+
+    // The next drag is not blocked by the one that was cut short.
+    const first = byTestId(container, "review-drag-handle-0")!;
+    await fire(first, "onPointerDown", pointer(20));
+    await fire(first, "onPointerMove", pointer(75));
+    await fire(first, "onPointerUp", pointer(75));
+    expect(saveMock).toHaveBeenCalledTimes(2);
+    expect(saveMock.mock.calls[1]![0].rankedModels).toEqual([THREE[1], THREE[0]]);
+  });
+
   it("sends changes one at a time, in the order they were made", async () => {
     const release: Array<() => void> = [];
     const saveMock = vi.fn((next: ReviewSettings) => new Promise<ReviewSettings>((done) => release.push(() => done(next))));

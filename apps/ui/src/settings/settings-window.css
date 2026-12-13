@@ -740,10 +740,12 @@
 }
 /* Pinned to the bottom of the visible section, whatever the scroll position: where a save is
    confirmed or refused, and where Save and Discard appear while the instructions are unsaved.
-   The negative margins carry it across the section's own padding, edge to edge. */
+   The section gives up its bottom padding to the bar, so `bottom: 0` is the section's own edge
+   and no offset has to cancel a padding. The side margins carry the bar edge to edge. */
+.settings-section:has(> .settings-review) { padding-bottom: 0; }
 .settings-review-savebar {
   position: sticky;
-  bottom: -18px;
+  bottom: 0;
   z-index: 4;
   display: flex;
   flex-wrap: wrap;
@@ -751,7 +753,7 @@
   justify-content: space-between;
   gap: 6px 12px;
   min-height: 30px;
-  margin: auto -20px -18px;
+  margin: auto -20px 0;
   padding: 7px 20px;
   border-top: 1px solid var(--panel-border);
   background: var(--panel);
@@ -827,8 +829,7 @@
     padding: 12px 14px 6px;
   }
   .settings-review-savebar {
-    bottom: -14px;
-    margin: auto -14px -14px;
+    margin: auto -14px 0;
     padding: 7px 14px;
   }
 }

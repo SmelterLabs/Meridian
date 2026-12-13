@@ -81,7 +81,10 @@ function findScrollParent(start: RowElement | null | undefined): ScrollParent | 
 }
 
 export function useReorderList({ keys, labelOf, onReorder }: ReorderListOptions) {
-  const [held, setHeldState] = useState<HeldRow | null>(null);
+  const [heldState, setHeldState] = useState<HeldRow | null>(null);
+  // A held row can leave the list under the pointer (a refused save takes back a row just added).
+  // From that render on nothing is held; the effect below then clears what the drag left running.
+  const held = heldState && keys.includes(heldState.key) ? heldState : null;
   const [announcement, setAnnouncement] = useState("");
   const heldRef = useRef<HeldRow | null>(null);
   const pointerRef = useRef<PointerDrag | null>(null);
@@ -141,6 +144,15 @@ export function useReorderList({ keys, labelOf, onReorder }: ReorderListOptions)
     setAnnouncement(`${label(current.key)} moved to ${place(current.index)}.`);
     reorder(moveKeyToIndex(list, current.key, current.index), current.key);
   }, [setHeld, stopPointer]);
+
+  // The held row is gone: no pointer-up, cancel or blur will come from it, so end the drag here.
+  const heldRowGone = heldState !== null && held === null;
+  useEffect(() => {
+    if (!heldRowGone) return;
+    stopPointer();
+    setHeld(null);
+    setAnnouncement("Move cancelled. That item is no longer in the list.");
+  }, [heldRowGone, setHeld, stopPointer]);
 
   // The row's handle can lose focus when a drop moves its row in the page; give it back.
   useEffect(() => {
