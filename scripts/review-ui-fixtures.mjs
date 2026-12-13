@@ -294,7 +294,7 @@ async function openTask(page, title) {
 
 /**
  * Every sidebar row, measured the way a person meets it: at rest, under the pointer and holding keyboard
- * focus. The controls and labels on a row's first line must each have their own space inside the row,
+ * focus. The controls, the labels on a row's first line and its second line must each have their own space inside the row,
  * and the title must keep some of it. Returns one sentence per fault found.
  */
 const MEASURE_ROWS = `((state) => {
@@ -320,6 +320,8 @@ const MEASURE_ROWS = `((state) => {
     const parts = [...row.querySelectorAll([
       ".project-chat-session-title", ".project-chat-plan-badge", ".project-chat-pr-pill", ".project-chat-conflict-badge",
       ".project-chat-step-chip", ".project-chat-draft-start", ".project-chat-row-end button", ".project-chat-row-end input",
+      // Line two as a whole: it runs under the end slot on a task row and must stop short of it on a project's row.
+      ".project-chat-row-line2",
     ].join(","))].map((el) => ({ el, name: el.getAttribute("aria-label") ?? el.className, box: shown(el) })).filter((part) => part.box);
     for (const { el, name, box } of parts) {
       // A control is its own click target: what the pointer meets at its middle is the control itself.
