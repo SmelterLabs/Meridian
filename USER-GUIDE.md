@@ -54,6 +54,14 @@ For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build
 
 Read **Waiting for…**, **Check:** and **Ready to start** before starting. Marking a prerequisite done does not prove it merged. Check ambiguous or manual conditions yourself. These labels guide your decision; they do not schedule the next step or prevent an early manual start.
 
+### Grouped Plan Runs
+
+When multi-step work belongs on one shared branch and one final pull request, Project Chat can create a **Grouped Plan Run** instead of separate draft rows.
+
+- In the sidebar, a Grouped Plan Run appears as **one row** with a step pill (`2/4`). Click its chevron to expand or collapse the ordered step list inline.
+- Inside the task, the **Plan progress track** above the conversation shows every step's status and gives you **Start plan**, **Pause after step** (finishes the active step cleanly, then stops), **Resume**, **Retry step**, and **Skip step**.
+- You can steer in the chat at any time while paused or after a failure, then resume. Once all steps finish, preview, review, and **Ship & Merge** run once for the whole branch.
+
 ### Find work across projects
 
 Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
