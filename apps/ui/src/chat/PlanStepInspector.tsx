@@ -142,7 +142,7 @@ export function PlanStepInspector({
       <div className="project-chat-reading plan-step-inspector-body">
         <div className="plan-step-inspector-nav">
           <button type="button" className="plan-track-btn plan-step-back" onClick={onBack}>
-            <span aria-hidden="true">←</span> All steps
+            <span aria-hidden="true">←</span> Back to plan
           </button>
           {canAct && (
             <button
