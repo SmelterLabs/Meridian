@@ -902,7 +902,7 @@ export function ProjectSidebar({
                         current={{ row, step: entry.step }}
                         series={entry.series}
                         stateOf={(item) => sidebarState(item, isRowUnread(proj.key, item))}
-                        onSelect={(id) => onSelectTask(proj.key, id, proj.folder)}
+                        onSelect={(id) => openRow(proj.key, id, proj.folder)}
                       />
                     )}
                     {isDraft && (

@@ -516,6 +516,29 @@ describe("right-click in the sidebar", () => {
       expect(stepRows().map(current)).toEqual([null, null]);
       expect(current(planRow())).toBe("true");
     });
+
+    it("opens the plan itself, or a sibling, from the series chip's list: picking a task there closes the step", () => {
+      mount("project", { alphaSessions: sessions, activeTask: "plan-1" });
+      act(() => clearPlanStepSelection());
+      fire(labelled("Show plan steps for Launch 1/2: Grouped feature"), "click");
+      const pickFromChip = (index: number) => {
+        fire(labelled("Show steps for Launch, step 1/2"), "click");
+        const list = all((n) => n.getAttribute("role") === "dialog" && n.getAttribute("aria-label") === "Steps for Launch")[0]!;
+        fire(findAll(list, (n) => n.tagName === "BUTTON")[index]!, "click");
+      };
+
+      fire(stepRows()[1]!, "click");
+      expect(stepRows().map(current)).toEqual([null, "true"]);
+      pickFromChip(0);
+      expect(handlers.onSelectTask).toHaveBeenLastCalledWith("alpha", "plan-1", "/projects/alpha");
+      expect(stepRows().map(current)).toEqual([null, null]);
+      expect(current(planRow())).toBe("true");
+
+      fire(stepRows()[1]!, "click");
+      pickFromChip(1);
+      expect(handlers.onSelectTask).toHaveBeenLastCalledWith("alpha", "task-2", "/projects/alpha");
+      expect(stepRows().map(current)).toEqual([null, null]);
+    });
   });
 
   it("keeps a draft plan's steps as plain text: there is no step view to open before it starts", () => {
