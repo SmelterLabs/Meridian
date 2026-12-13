@@ -41,6 +41,7 @@ import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileD
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
+import { PlanProgressTrack } from "./PlanProgressTrack";
 import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
@@ -1188,6 +1189,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onActivity={onConversationActivity}
           onSubagents={onConversationSubagents}
           onTitle={onTitle}
+          onPlanUpdated={(updated) => handleDraftUpdated(activeProject, updated)}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
           onSessionContextMenu={sessionMenu.onContextMenu}
@@ -1628,7 +1630,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, composerInsert, onComposerInsertConsumed, onSessionContextMenu, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, onPlanUpdated, composerInsert, onComposerInsertConsumed, onSessionContextMenu, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1649,6 +1651,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   ) => void;
   onSubagents?: (sessionId: string, subagents: LiveSubagent[]) => void;
   onTitle?: (title: string) => void;
+  onPlanUpdated?: (session: ChatSessionSummary) => void;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
   /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
@@ -2192,6 +2195,17 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </button>
         )}
       </Header>
+
+      {task?.plan && (
+        <PlanProgressTrack
+          projectKey={project.key}
+          sessionId={sessionId}
+          plan={task.plan}
+          runningTurn={turnId !== null}
+          readOnly={readOnly}
+          onPlanUpdated={onPlanUpdated}
+        />
+      )}
 
       <TranscriptView
         projectName={project.name}

@@ -9,7 +9,7 @@ import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
-  renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
+  planProgressLabel, renameChatSession, setChatSessionDone, taskProgress, taskStatus, taskStatusText,
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
@@ -367,6 +367,7 @@ export function ProjectSidebar({
   onAddProject: () => void;
 }) {
   const [completedOpen, setCompletedOpen] = useState<Record<string, boolean>>({});
+  const [expandedPlans, setExpandedPlans] = useState<Record<string, boolean>>({});
   const [moreProjectsOpen, setMoreProjectsOpen] = useState(false);
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(readSidebarFilter);
   const [groupBy, setGroupBy] = useState<SidebarGroupBy>(readSidebarGroupBy);
@@ -768,6 +769,9 @@ export function ProjectSidebar({
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
+              const plan = !isMain ? row.plan : undefined;
+              const planKey = `${proj.key}:${row.id}`;
+              const planExpanded = Boolean(plan && expandedPlans[planKey]);
               const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
               const rowTooltip = opts?.projectChatRow
                 ? `${proj.name} — Project chat (works in the project folder)`
@@ -812,7 +816,16 @@ export function ProjectSidebar({
                           ? <span className="project-chat-task-status" aria-hidden="true" />
                           : <TaskStatusIcon row={row} unread={unread} />}
                         {entry && <span className="project-chat-step-space" aria-hidden="true" data-step={entry.step.label} />}
-                        <span className="project-chat-session-title">{displayTitle}</span>
+                        <span className="project-chat-session-title">{displayTitle}</span>
+                        {plan && (
+                          <span
+                            className="project-chat-plan-badge"
+                            data-state={plan.state}
+                            title={`Plan: ${planProgressLabel(plan)} (${plan.state})`}
+                          >
+                            {planProgressLabel(plan)}
+                          </span>
+                        )}
                         {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
                         {hasPr && row.pr && (
                           <span
@@ -875,6 +888,24 @@ export function ProjectSidebar({
                         onSelect={(id) => onSelectTask(proj.key, id, proj.folder)}
                       />
                     )}
+                    {plan && (
+                      <button
+                        type="button"
+                        className="project-chat-icon-btn project-chat-plan-toggle"
+                        aria-expanded={planExpanded}
+                        aria-label={planExpanded ? `Hide plan steps for ${row.title}` : `Show plan steps for ${row.title}`}
+                        title={planExpanded ? "Hide plan steps" : "Show plan steps"}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setExpandedPlans((prev) => ({ ...prev, [planKey]: !prev[planKey] }));
+                        }}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                      >
+                        <span className={`project-chat-plan-chevron${planExpanded ? " is-open" : ""}`} aria-hidden="true">
+                          <IconChevron />
+                        </span>
+                      </button>
+                    )}
                     {isDraft && (
                       <button
                         type="button"
@@ -931,7 +962,24 @@ export function ProjectSidebar({
                         </button>
                       </div>
                     )}
-                  </div>
+                  </div>
+                  {plan && planExpanded && (
+                    <ol
+                      className="project-chat-plan-drawer"
+                      data-testid={`plan-drawer-${row.id}`}
+                      aria-label={`Steps for ${row.title}`}
+                    >
+                      {plan.steps.map((step, idx) => (
+                        <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>
+                          <span className="project-chat-plan-drawer-glyph" aria-hidden="true">
+                            {step.status === "done" ? "✓" : step.status === "running" ? "●" : step.status === "failed" ? "!" : step.status === "skipped" ? "–" : "○"}
+                          </span>
+                          <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
+                          <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
                 </li>
               );
             };
