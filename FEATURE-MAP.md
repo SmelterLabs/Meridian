@@ -117,9 +117,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
-- Compare rounds against the relevant task replies and commits.
+- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved results followed by acknowledgements. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
+- See why a review returned no verdict and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
 - Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
-- Insert actionable findings into the task draft, edit them and send once.
+- Compare rounds against task replies and commits. Edit the findings draft before sending.
 - Track a send-back through working, fixes ready or a reply without new commits.
 - Re-review changed work with Round 2+ locked to verifying prior blockers and direct regressions.
 - Cap automated review at 2 rounds and present a 4-action Decision Card (One more targeted fix, Switch model & fix, Ship anyway, Stop & rethink) instead of looping.

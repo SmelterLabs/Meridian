@@ -8,6 +8,7 @@ import type {
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
 } from "../../../../shared/contracts/review";
+import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import * as httpTransport from "../transport/http";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
@@ -25,6 +26,8 @@ import {
   detectNoNewCommits,
   detectReviewDeadlock,
   formatFindingsForTask,
+  formatTargetedFixForTask,
+  summaryFromSnapshot,
   mergeReviewSnapshot,
 } from "./TaskReviewPanel";
 function byTestId(root: TestNode, id: string): TestNode {
@@ -2846,6 +2849,89 @@ describe("Review deadlock detection & stale send-back protection", () => {
     expect(warning.textContent).toContain("No new commits since Round 2");
     expect(warning.textContent).toContain("aaa1111");
     expect(byTestId(container, "review-run-btn").getAttribute("title")).toContain("No new commits since Round 2");
+    stream.close();
+  });
+
+  it("shows the selected round, copies earlier findings as a reference and only hands off current evidence", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const blocker = { severity: "blocker" as const, file: "cart.ts", line: 18,
+      title: "Shipping on empty carts", detail: "An empty cart qualifies.", suggestedFix: "Check item count first." };
+    const old = makeRun({ round: 1, findings: [blocker], sentBackAt: "2026-01-01" });
+    const middle = makeRun({ round: 2, id: "second", verdict: "approve", summary: "Approved with one note.",
+      findings: [{ severity: "warning", title: "Rounding", detail: "Totals can differ by one cent." }] });
+    const current = makeRun({ round: 3, id: "third", verdict: "approve", summary: "Safe to merge.",
+      findings: [{ ...blocker, severity: "warning", title: "Test coverage", detail: "No empty cart test.", suggestedFix: "Add an empty cart case." }] });
+    const snapshot = makeSnapshot({ latest: current, history: [current, middle, old] });
+    const latestReview = summaryFromSnapshot(snapshot);
+    expect(chatClient.taskReviewState(latestReview).state).toBe("advisory");
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    const insert = vi.fn();
+    const live = vi.fn();
+    mount(<TaskReviewPanel project="test" session="test" task={makeTask({ latestReview })}
+      onLiveChange={live} availableModels={SAMPLE_MODELS} onSendFindings={insert} />);
+    await flush();
+    expect(byTestId(container, "review-findings").textContent).toContain("Add an empty cart case.");
+    const select = byTestId(container, "review-history-select");
+    setSelectValue(select, "second");
+    expect(byTestId(container, "review-verdict-pill").textContent).toBe("Approved");
+    expect(byTestId(container, "review-findings").textContent).toContain("Totals can differ by one cent.");
+    setSelectValue(select, old.id);
+    expect(byTestIdOptional(container, "review-superseded-details")).toBeUndefined();
+    expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
+    expect(byTestId(container, "review-verdict-pill").textContent).toBe("Changes requested");
+    const findings = byTestId(container, "review-findings").textContent;
+    for (const text of ["blocker", "cart.ts:18", blocker.title, blocker.detail, blocker.suggestedFix]) {
+      expect(findings).toContain(text);
+      expect(formatTargetedFixForTask(old).toLowerCase()).toContain(text.toLowerCase());
+    }
+    click(byTestId(container, "review-copy-findings"));
+    await flush();
+    const copied = writeText.mock.calls[0]![0];
+    expect(copied).toContain("Earlier review · Round 1 · abcdef1");
+    expect(copied).toContain(blocker.suggestedFix);
+    expect(sentReviewHeader(copied)).toBeUndefined();
+    expect(insert).not.toHaveBeenCalled();
+    expect(live.mock.calls.at(-1)?.[0].summary).toMatchObject({ id: "third", verdict: "approve", warningCount: 1 });
+    setSelectValue(select, current.id);
+    click(byTestId(container, "review-lifecycle-send-back-btn"));
+    expect(insert).toHaveBeenCalledWith(expect.stringContaining("[WARNING] (cart.ts:18) Test coverage"), "third");
+    expect(insert.mock.calls[0]![0]).toContain("No empty cart test.");
+    expect(insert.mock.calls[0]![0]).toContain("Suggested fix: Add an empty cart case.");
+    expect(insert.mock.calls[0]![0]).not.toContain(blocker.title);
+    stream.close();
+  });
+
+  it("shows why a verdict is missing in Details and retries the same head only on request", async () => {
+    const run = makeRun({ verdict: null, round: 3, summary: "I couldn't read the last file.",
+      resultIssue: "The reviewer wrote a reply but left out the verdict block.", findings: [] });
+    const snapshot = makeSnapshot({ latest: run, history: [run], lane: "deep" });
+    const task = makeTask({ latestReview: summaryFromSnapshot(snapshot) });
+    expect(chatClient.taskStatus(task).label).toBe("No verdict · re-review");
+    expect(chatClient.taskProgress({ ...task, lane: "fast" }).sentence).not.toContain("ready to ship");
+    vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(makeStatus({ headSha: run.commitSha }));
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const start = vi.spyOn(reviewTransport, "startTaskReview").mockResolvedValue({ ok: true, reviewId: "retry", model: run.model });
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    mount(<TaskDetailsDrawer project={{ key: "meridian", name: "Test", folder: "project" }}
+      sessionId={task.id} task={task} models={SAMPLE_MODELS} signalKey="test" onClose={() => {}} />);
+    await flush();
+    expect(byTestId(container, "pr-review-pill").textContent).toContain("No verdict");
+    expect(container.textContent).not.toMatch(/ready to ship|approved/i);
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toContain(run.resultIssue);
+    expect(byTestId(container, "review-summary").textContent).toBe(run.summary);
+    expect(byTestIdOptional(container, "review-rerun-unchanged-warning")).toBeUndefined();
+    expect(start).not.toHaveBeenCalled();
+    const retry = byTestId(container, "review-stale-rerun-btn");
+    expect(retry.disabled).toBe(false);
+    click(retry);
+    await flush();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ session: task.id, lane: "deep", effort: "deep" }));
     stream.close();
   });
 

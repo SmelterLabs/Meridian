@@ -39,6 +39,7 @@ export interface TaskReviewFinding {
   line?: number;
   title: string;
   detail: string;
+  suggestedFix?: string;
 }
 
 export interface TaskReviewScreenshot {
@@ -73,6 +74,8 @@ export interface TaskReviewRun {
   /** A read-only question is active. In a summary this covers any round of the task. */
   followUpRunning?: boolean;
   verdict: TaskReviewVerdict | null;
+  /** A completed response with no usable decision. Distinct from a deliberate comment. */
+  resultIssue?: string;
   summary: string;
   findings: TaskReviewFinding[];
   /** Plain-English risk assessment (`low` | `medium` | `high`) reported by the reviewer. */

@@ -394,12 +394,12 @@ export function describeReviewLifecycle(
     stage: "comment",
     tone: "warn",
     round,
-    title: `Comment · Round ${round}`,
-    detail: snapshot?.syncedWithBase && shortHead
-      ? `Diff unchanged · HEAD ${shortHead}`
-      : `up to date with ${shortCommit}`,
+    title: `${verdictLabel(latest.verdict)} · Round ${round}`,
+    detail: latest.resultIssue || (latest.verdict === "comment"
+      ? "The reviewer left a comment without approving the changes."
+      : "The review ended without a usable verdict."),
     commitSha: shortCommit,
-    showRerun: false,
+    showRerun: !ctx.merged,
     rerunLabel: "Re-review",
     showSendBack: false,
     superseded: false,
@@ -633,6 +633,21 @@ export function laneLabel(lane: TaskReviewLane): string {
   return "Standard";
 }
 
+function findingLocation(finding: TaskReviewFinding): string {
+  if (!finding.file) return finding.line ? `Line ${finding.line}` : "";
+  return finding.line ? `${finding.file}:${finding.line}` : finding.file;
+}
+
+function findingLines(findings: readonly TaskReviewFinding[]): string[] {
+  return findings.flatMap((finding, index) => {
+    const loc = findingLocation(finding);
+    const lines = [`${index + 1}. [${finding.severity.toUpperCase()}]${loc ? ` (${loc})` : ""} ${finding.title}`];
+    if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) lines.push(`   ${finding.detail.trim()}`);
+    if (finding.suggestedFix) lines.push(`   Suggested fix: ${finding.suggestedFix}`);
+    return lines;
+  });
+}
+
 export function formatTargetedFixForTask(run: TaskReviewRun): string {
   const blockers = run.findings.filter((finding) => finding.severity === "blocker");
   const targets = blockers.length > 0 ? blockers : actionableFindings(run.findings);
@@ -643,15 +658,7 @@ export function formatTargetedFixForTask(run: TaskReviewRun): string {
   ];
   if (targets.length > 0) {
     lines.push("", "Open blockers:");
-    targets.forEach((finding, index) => {
-      const loc = finding.file
-        ? ` (${finding.file}${finding.line ? `:${finding.line}` : ""})`
-        : "";
-      lines.push(`${index + 1}. [${finding.severity.toUpperCase()}]${loc} ${finding.title}`);
-      if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) {
-        lines.push(`   ${finding.detail.trim()}`);
-      }
-    });
+    lines.push(...findingLines(targets));
   } else if (run.summary.trim()) {
     lines.push("", `Summary: ${run.summary.trim()}`);
   }
@@ -683,6 +690,65 @@ export function pickAlternateModel(
   return candidates[0] ?? null;
 }
 
+function ReviewFindings({ run, round, earlier }: { run: TaskReviewRun; round: number; earlier: boolean }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
+  // Quote every line, including embedded newlines. Pasting this into a draft
+  // must never match a send-back header, even for another round on the same SHA.
+  const reference = [
+    `${earlier ? "Earlier review" : "Review"} · Round ${round} · ${run.commitSha.slice(0, 7)} · ${verdictLabel(run.verdict)}`,
+    ...findingLines(run.findings),
+  ].join("\n").replace(/^/gm, "> ");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(reference);
+      setCopyState("copied");
+    } catch {
+      setCopyState("manual");
+    }
+  }
+  const list = (
+    <ul className="task-review-finding-list">
+      {run.findings.map((finding, idx) => (
+        <li key={idx} className="task-review-finding-item" data-severity={finding.severity}>
+          <div className="task-review-finding-head">
+            <span className="task-review-severity" data-severity={finding.severity}>{finding.severity}</span>
+            <span className="task-review-finding-loc">{findingLocation(finding)}</span>
+          </div>
+          <div className="task-review-finding-title">{finding.title}</div>
+          {finding.detail && finding.detail !== finding.title && (
+            <p className="task-review-finding-detail">{finding.detail}</p>
+          )}
+          {finding.suggestedFix && (
+            <p className="task-review-finding-detail"><strong>Suggested fix</strong> · {finding.suggestedFix}</p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <div className="task-review-findings" data-testid="review-findings">
+      <div className="task-review-finding-head">
+        <h5 className="task-review-subheading">Findings ({run.findings.length})</h5>
+        <button type="button" className="project-chat-pill-btn" data-testid="review-copy-findings" onClick={() => void copy()}>
+          {copyState === "copied" ? "Copied" : "Copy findings"}
+        </button>
+      </div>
+      {copyState === "manual" && (
+        <label className="task-review-label">
+          Clipboard unavailable. Select and copy these findings.
+          <textarea readOnly rows={5} value={reference} onFocus={event => event.currentTarget.select()} />
+        </label>
+      )}
+      {run.findings.every(finding => finding.severity === "nit") ? (
+        <details className="task-review-nits-details" data-testid="review-nits-details">
+          <summary className="task-review-nits-summary">Minor nits ({run.findings.length})</summary>
+          {list}
+        </details>
+      ) : list}
+    </div>
+  );
+}
+
 export function formatFindingsForTask(run: TaskReviewRun): string {
   const lines = [reviewSendBackHeader(run)];
   if (run.summary.trim()) {
@@ -691,15 +757,7 @@ export function formatFindingsForTask(run: TaskReviewRun): string {
   const actionable = actionableFindings(run.findings);
   if (actionable.length > 0) {
     lines.push("", "Findings:");
-    actionable.forEach((finding, index) => {
-      const loc = finding.file
-        ? ` (${finding.file}${finding.line ? `:${finding.line}` : ""})`
-        : "";
-      lines.push(`${index + 1}. [${finding.severity.toUpperCase()}]${loc} ${finding.title}`);
-      if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) {
-        lines.push(`   ${finding.detail.trim()}`);
-      }
-    });
+    lines.push(...findingLines(actionable));
   }
   return lines.join("\n");
 }
@@ -1227,11 +1285,11 @@ export function TaskReviewPanel({
             ? "No reviewer model available."
             : null;
 
-  const canStart = !isRunning && !starting && disabledReason === null;
+  const canStart = !isRunning && !starting && !task.merging && !postingPr && disabledReason === null;
 
   const handleStart = useCallback(async (overrideModel?: string) => {
     const targetModel = overrideModel ?? effectiveModel;
-    if (isRunning || starting || isMerged || task.running || task.commits === 0 || !targetModel) return;
+    if (isRunning || starting || isMerged || task.running || task.merging || task.commits === 0 || !targetModel) return;
     setStarting(true);
     setActionError(null);
     setStreamError(null);
@@ -1251,7 +1309,7 @@ export function TaskReviewPanel({
     } finally {
       setStarting(false);
     }
-  }, [isRunning, starting, isMerged, task.running, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane]);
+  }, [isRunning, starting, isMerged, task.running, task.merging, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane]);
 
   const handleLaneChange = useCallback(async (nextLane: TaskReviewLane | null) => {
     if (isRunning || starting || savingLane || isMerged) return;
@@ -1467,7 +1525,7 @@ export function TaskReviewPanel({
   const isSupersededRun = Boolean(
     selectedRun &&
     selectedRun.status !== "running" &&
-    ((isViewingLatest && lifecycle?.superseded) || (!isViewingLatest && selectedRun.sentBackAt)),
+    isViewingLatest && lifecycle?.superseded,
   );
   const demoteSend = recommendation?.action === "decide" || recommendation?.action === "check_work" || busy || task.running;
   // A round that re-reviewed a commit an earlier round had reviewed says so, in place of a deadlock.
@@ -1484,7 +1542,7 @@ export function TaskReviewPanel({
     const index = history.findIndex((run) => run.status === "completed");
     return index < 0 ? null : { run: history[index]!, round: runRoundNumber(history[index]!, history, index) };
   }, [history]);
-  const rerunUnchangedWarning = !isMerged && !isRunning && lastCompleted && snapshot?.headSha &&
+  const rerunUnchangedWarning = !isMerged && !isRunning && latestRun?.status === "completed" && latestRun.verdict && latestRun.verdict !== "comment" && lastCompleted && snapshot?.headSha &&
     snapshot.headSha === lastCompleted.run.commitSha && !hasUncommitted
     ? `No new commits since Round ${lastCompleted.round} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
     : null;
@@ -1507,13 +1565,16 @@ export function TaskReviewPanel({
   );
   const canSendFindings = canSendRunFindings(selectedRun);
   const canSendLatestFindings = canSendRunFindings(latestRun);
+  const sendUnavailable = Boolean(isRunning || task.running || task.merging || !snapshot?.headSha ||
+    headMismatch || loadError || snapshot.historyUnavailable || (pollAhead && (polled?.id !== latestRun?.id ||
+      polled?.sentBackAt || polled?.followUpRunning || polled?.stale || polled?.verdict !== latestRun?.verdict)));
 
   // Insertion only edits the draft. The committed chat message owns the handoff.
   const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
-    if (!canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
+    if (!isViewingLatest || sendUnavailable || !canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
         targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
     onSendFindings?.(formatFindingsForTask(targetRun), targetRun.id);
-  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded]);
+  }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded, isViewingLatest, sendUnavailable]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
 
@@ -1532,138 +1593,8 @@ export function TaskReviewPanel({
     lifecycle?.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt,
   );
 
-  return (
-    <div className="task-review-panel" data-testid="task-review-panel">
-      {showRecommendation && !(advisory && recommendation?.action === "ship_merge") && (
-        <RecommendationLine
-          recommendation={recommendation}
-          evidence={evidence}
-          decisionActions={effectiveDecisionActions}
-        />
-      )}
-      {/* Top Review Lifecycle Banner */}
-      {lifecycle && (
-        <section
-          className="task-review-lifecycle"
-          data-testid="review-lifecycle-banner"
-          data-stage={lifecycle.stage}
-          data-tone={lifecycle.tone}
-          aria-label="Review status"
-          role="status"
-        >
-          {roundTrail.length > 0 && (
-            <div className="task-review-round-trail" data-testid="review-round-trail" aria-label="Review rounds">
-              {roundTrail.map((step, idx) => (
-                <span key={`${step}-${idx}`} className="task-review-round-step">
-                  {idx > 0 && <span className="task-review-round-sep" aria-hidden="true">→</span>}
-                  <span className={idx === roundTrail.length - 1 ? "task-review-round-step-current" : undefined}>
-                    {step}
-                  </span>
-                </span>
-              ))}
-            </div>
-          )}
-          <div className="task-review-lifecycle-main">
-            <div className="task-review-lifecycle-copy">
-              <div className="task-review-lifecycle-title-row">
-                {lifecycle.stage === "running" ? (
-                  <span className="project-chat-task-spinner task-review-lifecycle-spinner" aria-hidden="true" />
-                ) : (
-                  <span className="task-review-lifecycle-dot" data-tone={lifecycle.tone} aria-hidden="true" />
-                )}
-                <span className="task-review-lifecycle-title" data-testid="review-lifecycle-title">
-                  {lifecycle.title}
-                </span>
-                <span className="task-review-sha-pill" data-testid="review-lifecycle-sha">
-                  {lifecycle.nextCommitSha
-                    ? `${lifecycle.commitSha} → ${lifecycle.nextCommitSha}`
-                    : lifecycle.commitSha}
-                </span>
-              </div>
-              <p className="task-review-lifecycle-detail" data-testid="review-lifecycle-detail">
-                {lifecycle.detail}{advisory && advisoryShip?.baseUpdate ? ` · ${advisoryShip.baseUpdate}` : ""}
-              </p>
-            </div>
-            {lifecycle.showRerun && (
-              <button
-                type="button"
-                className="project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"
-                data-testid="review-stale-rerun-btn"
-                data-prominence="primary"
-                data-recommended={recommendsReview && canStart ? "true" : undefined}
-                disabled={!canStart}
-                title={disabledReason ?? undefined}
-                onClick={() => void handleStart()}
-              >
-                {starting ? "Starting…" : lifecycle.rerunLabel}
-              </button>
-            )}
-            {advisory && latestRun && (
-              <div className="task-review-advisory">
-                <ul>
-                  {latestRun.findings.filter((finding) => finding.severity === "warning").map((finding, index) => (
-                    <li key={index}>{finding.title || finding.detail}</li>
-                  ))}
-                </ul>
-                <div className="task-review-advisory-actions">
-                  {advisoryShip && (
-                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" onClick={advisoryShip.onClick}>
-                      {advisoryShip.label}
-                    </button>
-                  )}
-                  {canSendLatestFindings && (
-                    <button type="button" className="project-chat-pill-btn" data-testid="review-lifecycle-send-back-btn"
-                      onClick={() => handleSendBack(latestRun)}>
-                      Send warnings to task
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            {!advisory && lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
-              <button
-                type="button"
-                className={demoteSend
-                  ? "project-chat-pill-btn task-review-lifecycle-btn task-review-run-btn-secondary"
-                  : "project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"}
-                data-testid="review-lifecycle-send-back-btn"
-                data-prominence={demoteSend ? "secondary" : "primary"}
-                data-recommended={recommendsSend ? "true" : undefined}
-                onClick={() => void handleSendBack(latestRun)}
-              >
-                Send findings to task
-              </button>
-            )}
-            {lifecycle.stage === "sent_back" && latestRun?.sentBackAt && (
-              <button
-                type="button"
-                className="project-chat-pill-btn task-review-lifecycle-btn task-review-sent-back-btn"
-                data-testid="review-lifecycle-sent-back-btn"
-                data-sent-back="true"
-                disabled
-              >
-                Sent back ✓
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-
-      {showNoNewCommits && noNewCommits && (
-        <div
-          className="task-review-banner task-review-banner-warn"
-          data-testid="review-no-new-commits-notice"
-          role="status"
-        >
-          <span>
-            No new commits since Round {noNewCommits.sinceRound} — the task has not committed fixes yet.
-            Round {noNewCommits.round} reviewed the same work.
-          </span>
-        </div>
-      )}
-
-      {/* Controls card (hidden once the task is merged unless a review is still running) */}
-      {(!isMerged || isRunning) && (
+  // Keep Stop above live activity and put the finished result before the next run's settings.
+  const controls = (!isMerged || isRunning) && (
       <section className="task-review-controls" aria-label="Review controls">
         <div className="task-review-field">
           <label className="task-review-label" htmlFor={modelSelectId}>Reviewer model</label>
@@ -1877,24 +1808,10 @@ export function TaskReviewPanel({
           </p>
         )}
       </section>
-      )}
+  );
 
-      {loadError && (
-        <div className="task-review-banner task-review-banner-error" role="alert">
-          <span>{loadError}</span>
-        </div>
-      )}
-      {streamError && (
-        <div className="task-review-banner task-review-banner-error" data-testid="review-stream-error" role="alert">
-          <span>{streamError}</span>
-        </div>
-      )}
-      {actionError && (
-        <div className="task-review-banner task-review-banner-error" role="alert">
-          <span>{actionError}</span>
-        </div>
-      )}
-
+  return (
+    <div className="task-review-panel" data-testid="task-review-panel">
       {/* History switcher */}
       {history.length > 1 && (
         <div className="task-review-history">
@@ -1930,6 +1847,152 @@ export function TaskReviewPanel({
         </div>
       )}
 
+      {showRecommendation && (!selectedRun || isViewingLatest) &&
+        !(advisory && recommendation?.action === "ship_merge") &&
+        !(latestRun?.resultIssue && lifecycle?.stage === "comment" && recommendsReview && canStart) && (
+        <RecommendationLine
+          recommendation={recommendation}
+          evidence={evidence}
+          decisionActions={effectiveDecisionActions}
+        />
+      )}
+      {/* Top Review Lifecycle Banner */}
+      {isViewingLatest && lifecycle && (
+        <section
+          className="task-review-lifecycle"
+          data-testid="review-lifecycle-banner"
+          data-stage={lifecycle.stage}
+          data-tone={lifecycle.tone}
+          aria-label="Review status"
+          role="status"
+        >
+          {roundTrail.length > 0 && (
+            <div className="task-review-round-trail" data-testid="review-round-trail" aria-label="Review rounds">
+              {roundTrail.map((step, idx) => (
+                <span key={`${step}-${idx}`} className="task-review-round-step">
+                  {idx > 0 && <span className="task-review-round-sep" aria-hidden="true">→</span>}
+                  <span className={idx === roundTrail.length - 1 ? "task-review-round-step-current" : undefined}>
+                    {step}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="task-review-lifecycle-main">
+            <div className="task-review-lifecycle-copy">
+              <div className="task-review-lifecycle-title-row">
+                {lifecycle.stage === "running" ? (
+                  <span className="project-chat-task-spinner task-review-lifecycle-spinner" aria-hidden="true" />
+                ) : (
+                  <span className="task-review-lifecycle-dot" data-tone={lifecycle.tone} aria-hidden="true" />
+                )}
+                <span className="task-review-lifecycle-title" data-testid="review-lifecycle-title">
+                  {lifecycle.title}
+                </span>
+                <span className="task-review-sha-pill" data-testid="review-lifecycle-sha">
+                  {lifecycle.nextCommitSha
+                    ? `${lifecycle.commitSha} → ${lifecycle.nextCommitSha}`
+                    : lifecycle.commitSha}
+                </span>
+              </div>
+              <p className="task-review-lifecycle-detail" data-testid="review-lifecycle-detail">
+                {lifecycle.detail}{advisory && advisoryShip?.baseUpdate ? ` · ${advisoryShip.baseUpdate}` : ""}
+              </p>
+            </div>
+            {lifecycle.showRerun && (
+              <button
+                type="button"
+                className="project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"
+                data-testid="review-stale-rerun-btn"
+                data-prominence="primary"
+                data-recommended={recommendsReview && canStart ? "true" : undefined}
+                disabled={!canStart}
+                title={disabledReason ?? undefined}
+                onClick={() => void handleStart()}
+              >
+                {starting ? "Starting…" : lifecycle.rerunLabel}
+              </button>
+            )}
+            {advisory && latestRun && (
+              <div className="task-review-advisory">
+                <ul>
+                  {latestRun.findings.filter((finding) => finding.severity === "warning").map((finding, index) => (
+                    <li key={index}>{finding.title || finding.detail}</li>
+                  ))}
+                </ul>
+                <div className="task-review-advisory-actions">
+                  {advisoryShip && (
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-advisory-ship" onClick={advisoryShip.onClick}>
+                      {advisoryShip.label}
+                    </button>
+                  )}
+                  {canSendLatestFindings && (
+                    <button type="button" className="project-chat-pill-btn" data-testid="review-lifecycle-send-back-btn"
+                      disabled={sendUnavailable} onClick={() => handleSendBack(latestRun)}>
+                      Send warnings to task
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {!advisory && lifecycle.showSendBack && canSendLatestFindings && latestRun && !latestRun.sentBackAt && (
+              <button
+                type="button"
+                className={demoteSend
+                  ? "project-chat-pill-btn task-review-lifecycle-btn task-review-run-btn-secondary"
+                  : "project-chat-pill-btn project-chat-pr-primary task-review-lifecycle-btn"}
+                data-testid="review-lifecycle-send-back-btn"
+                data-prominence={demoteSend ? "secondary" : "primary"}
+                data-recommended={recommendsSend ? "true" : undefined}
+                disabled={sendUnavailable} onClick={() => void handleSendBack(latestRun)}
+              >
+                Send findings to task
+              </button>
+            )}
+            {lifecycle.stage === "sent_back" && latestRun?.sentBackAt && (
+              <button
+                type="button"
+                className="project-chat-pill-btn task-review-lifecycle-btn task-review-sent-back-btn"
+                data-testid="review-lifecycle-sent-back-btn"
+                data-sent-back="true"
+                disabled
+              >
+                Sent back ✓
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {showNoNewCommits && noNewCommits && (
+        <div
+          className="task-review-banner task-review-banner-warn"
+          data-testid="review-no-new-commits-notice"
+          role="status"
+        >
+          <span>
+            No new commits since Round {noNewCommits.sinceRound} — the task has not committed fixes yet.
+            Round {noNewCommits.round} reviewed the same work.
+          </span>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="task-review-banner task-review-banner-error" role="alert">
+          <span>{loadError}</span>
+        </div>
+      )}
+      {streamError && (
+        <div className="task-review-banner task-review-banner-error" data-testid="review-stream-error" role="alert">
+          <span>{streamError}</span>
+        </div>
+      )}
+      {actionError && (
+        <div className="task-review-banner task-review-banner-error" role="alert">
+          <span>{actionError}</span>
+        </div>
+      )}
+
       {/* Loading / empty state */}
       {loading && !snapshot && (
         <p className="project-chat-details-muted" role="status">Loading review…</p>
@@ -1951,6 +2014,8 @@ export function TaskReviewPanel({
           <span>{selectedRun.dirtyWarning}</span>
         </div>
       )}
+
+      {isRunning && controls}
 
       {/* Live running stream (fresh review only; follow-ups stream below the verdict card) */}
       {selectedRun && selectedRun.status === "running" && (
@@ -2113,8 +2178,21 @@ export function TaskReviewPanel({
                 </div>
               )}
 
-            {selectedRun.summary && (
+            {selectedRun.resultIssue && (!isViewingLatest || lifecycle?.superseded) && (
+              <div className="task-review-banner task-review-banner-warn" data-testid="review-result-issue">
+                {selectedRun.resultIssue}
+              </div>
+            )}
+            {selectedRun.summary && (selectedRun.resultIssue && selectedRun.summary.includes("```") ? (
+              <details>
+                <summary>Reviewer reply</summary>
+                <p className="task-review-summary" data-testid="review-summary">{selectedRun.summary}</p>
+              </details>
+            ) : (
               <p className="task-review-summary" data-testid="review-summary">{selectedRun.summary}</p>
+            ))}
+            {selectedRun.findings.length > 0 && (
+              <ReviewFindings key={selectedRun.id} run={selectedRun} round={selectedRound} earlier={!isViewingLatest} />
             )}
 
             {selectedRun.changeGroups && selectedRun.changeGroups.length > 0 && (
@@ -2161,64 +2239,6 @@ export function TaskReviewPanel({
                       <li key={idx}>{check}</li>
                     ))}
                   </ul>
-                )}
-              </div>
-            )}
-
-            {selectedRun.findings.length > 0 && selectedCounts && (
-              <div className="task-review-findings" data-testid="review-findings">
-                {selectedCounts.actionableCount === 0 ? (
-                  <details className="task-review-nits-details" data-testid="review-nits-details">
-                    <summary className="task-review-nits-summary">
-                      Minor nits ({selectedCounts.nitCount})
-                    </summary>
-                    <ul className="task-review-finding-list">
-                      {selectedRun.findings.map((finding, idx) => (
-                        <li key={idx} className="task-review-finding-item" data-severity={finding.severity}>
-                          <div className="task-review-finding-head">
-                            <span className="task-review-severity" data-severity={finding.severity}>
-                              {finding.severity}
-                            </span>
-                            {finding.file && (
-                              <span className="task-review-finding-loc" title={`${finding.file}${finding.line ? `:${finding.line}` : ""}`}>
-                                {finding.file}{finding.line ? `:${finding.line}` : ""}
-                              </span>
-                            )}
-                          </div>
-                          <div className="task-review-finding-title">{finding.title}</div>
-                          {finding.detail && finding.detail !== finding.title && (
-                            <p className="task-review-finding-detail">{finding.detail}</p>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : (
-                  <>
-                    <h5 className="task-review-subheading">
-                      Findings ({selectedRun.findings.length})
-                    </h5>
-                    <ul className="task-review-finding-list">
-                      {selectedRun.findings.map((finding, idx) => (
-                        <li key={idx} className="task-review-finding-item" data-severity={finding.severity}>
-                          <div className="task-review-finding-head">
-                            <span className="task-review-severity" data-severity={finding.severity}>
-                              {finding.severity}
-                            </span>
-                            {finding.file && (
-                              <span className="task-review-finding-loc" title={`${finding.file}${finding.line ? `:${finding.line}` : ""}`}>
-                                {finding.file}{finding.line ? `:${finding.line}` : ""}
-                              </span>
-                            )}
-                          </div>
-                          <div className="task-review-finding-title">{finding.title}</div>
-                          {finding.detail && finding.detail !== finding.title && (
-                            <p className="task-review-finding-detail">{finding.detail}</p>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </>
                 )}
               </div>
             )}
@@ -2278,7 +2298,7 @@ export function TaskReviewPanel({
                       data-recommended={recommendsSend && !bannerShowsSend && isViewingLatest && !selectedRun.sentBackAt && !sendSuperseded ? "true" : undefined}
                       data-sent-back={selectedRun.sentBackAt ? "true" : undefined}
                       data-superseded-send={sendSuperseded ? "true" : undefined}
-                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded}
+                      disabled={Boolean(selectedRun.sentBackAt) || sendSuperseded || sendUnavailable}
                       title={sendTitle}
                       onClick={() => void handleSendBack(selectedRun)}
                     >
@@ -2331,6 +2351,8 @@ export function TaskReviewPanel({
           </details>
         ) : verdictCard;
       })()}
+
+      {!isRunning && controls}
 
       {/* Live follow-up stream directly below the verdict card (no layout jump on completion) */}
       {selectedRun && isFollowUpRunning && (
