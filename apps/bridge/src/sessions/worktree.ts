@@ -257,7 +257,7 @@ async function ownWorktree(folder: string, git: GitRunner): Promise<boolean> {
  *  stands, and one entry for each path that is changed, new or in conflict. */
 const STATUS = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
 
-function readStatus(stdout: string): { head: string; ref: string; entries: string[] } {
+export function readStatus(stdout: string): { head: string; ref: string; entries: string[] } {
   const lines = stdout.split(/\r?\n/).filter(Boolean);
   const header = (name: string) => lines.find((line) => line.startsWith(`# ${name} `))?.slice(name.length + 3) ?? "";
   const head = header("branch.oid");
@@ -363,6 +363,8 @@ export interface TaskPullRequest {
   /** Head commit SHA of the PR as reported by GitHub (used to verify an externally squash-merged branch has no post-merge local commits). */
   headSha?: string;
   /** GitHub reported the open pull request cannot merge cleanly into its base. */
+  /** Ephemeral mergeability evidence from the last open PR status read. */
+  mergeableHead?: string;
   conflicted?: boolean;
   /** Why the last merge attempt was refused, as `gh` said it. */
   mergeError?: string;

@@ -8,6 +8,7 @@ import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 export type ReviewStatusKind =
   | "running"
   | "approved"
+  | "advisory"
   | "issues"
   | "warnings"
   | "sent_back"
@@ -53,7 +54,7 @@ export function describeReviewStatus(
   if (summary.status === "canceled") {
     return { kind: "canceled", pillLabel: "Review canceled", shortLabel: "Canceled" };
   }
-  if (!opts.merged && summary.sentBackAt) {
+  if (!opts.merged && summary.sentBackAt && (summary.verdict !== "approve" || summary.blockerCount)) {
     return { kind: "sent_back", pillLabel: "Sent back to task", shortLabel: "Sent back" };
   }
 
@@ -71,7 +72,14 @@ export function describeReviewStatus(
     return { kind: "issues", pillLabel: `Reviewed · ${label}`, shortLabel: label };
   }
   if (summary.verdict === "approve") {
+    if (warningCount && !summary.sentBackAt) {
+      const label = `Approved · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
+      return { kind: "advisory", pillLabel: label, shortLabel: label };
+    }
     return { kind: "approved", pillLabel: `Approved · Round ${round}`, shortLabel: "Approved" };
+  }
+  if (summary.verdict === "changes_requested" && !warningCount) {
+    return { kind: "issues", pillLabel: `Changes requested · Round ${round}`, shortLabel: "Changes requested" };
   }
   if (warningCount >= 1) {
     const label = `${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;

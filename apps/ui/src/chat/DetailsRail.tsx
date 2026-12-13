@@ -11,7 +11,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -142,6 +142,8 @@ function persistDetailsWidth(width: number): void {
   }
 }
 
+export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts">;
+
 export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onClose }: {
   project: RegisteredProject;
   sessionId: string;
@@ -156,7 +158,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   signalKey: string;
   sidebarWidth?: number;
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
-  onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null) => void) | undefined;
+  onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null, checks?: LiveRowChecks) => void) | undefined;
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
   onClose: () => void;
 }) {
@@ -272,7 +274,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const round = currentLive?.summary;
   const statusKey = JSON.stringify([
     sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, tick,
-    round?.id, round?.status, round?.revision, round?.finishedAt,
+    round?.id, round?.status, round?.revision, round?.finishedAt, task?.latestReview?.headSha,
   ]);
   const status = statusRead?.data.project.key === project.key && statusRead.data.task?.id === (task ? sessionId : undefined)
     ? statusRead.data : null;
@@ -290,7 +292,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     if (before?.sessionKey === sessionKey && !before.merged && isMerged) void appUpdateController.check(true);
   }, [sessionKey, isMerged]);
   const hasUncommitted = Boolean(taskStatusData && taskStatusData.uncommitted.length > 0);
-  const effectiveReviewSummary = task?.latestReview && (!round || olderReview(round, task.latestReview))
+  const effectiveReviewSummary = task?.latestReview && (!round || olderReview(round, task.latestReview)
+    || (currentLive?.evidence.needsVerification && task.latestReview.headSha && task.latestReview.headSha !== round.headSha))
     ? task.latestReview : round ?? null;
   const repliedAfterSendBack = Boolean(currentLive?.repliedAfterSendBack);
   const reviewStatus = isWorktreeTask
@@ -306,10 +309,18 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     setLive((prev) => value ? { ...value, sessionKey } : prev?.sessionKey === sessionKey ? null : prev);
   }, [sessionKey]);
   useEffect(() => {
-    if (currentLive?.summary && !currentLive.evidence.needsVerification) {
-      onReviewSummaryChange?.(project.key, sessionId, currentLive.summary);
-    }
-  }, [currentLive, onReviewSummaryChange, project.key, sessionId]);
+    // A poll can move HEAD without changing the review revision. Let the new status read
+    // settle before sending the previous snapshot back to the row.
+    if (!currentLive || currentLive.evidence.needsVerification || (!statusCurrent && statusRead)) return;
+    const checks = statusCurrent && taskStatusData ? {
+      pr: taskStatusData.pr,
+      suggestedLane: currentLive.suggestedLane,
+      reviewLaneOverride: currentLive.laneOverride,
+      hasUncommitted,
+      hasLocalConflicts: Boolean(taskStatusData.conflictingFiles?.length),
+    } : undefined;
+    onReviewSummaryChange?.(project.key, sessionId, currentLive.summary, checks);
+  }, [currentLive, onReviewSummaryChange, project.key, sessionId, statusCurrent, statusRead, taskStatusData, hasUncommitted]);
 
   const focusReviewSection = useCallback(() => {
     setFocusRequest((prev) => ({ id: "review", nonce: (prev?.nonce ?? 0) + 1 }));
@@ -352,7 +363,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     : null;
   const canAct = Boolean(task && !task.running && !task.merging && !isMerged) && currentActing === null;
   // Advice only: which of this task's buttons to press next. It changes no button's behaviour.
-  const recommendation = task && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
+  const planInProgress = task?.plan && task.plan.state !== "completed";
+  const recommendation = task && !planInProgress && !(pr?.state === "open" && pr.mergeError && !pr.conflicted) && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
       lane: currentLive.lane,
@@ -372,7 +384,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       behindCount,
       hasUncommitted,
       repliedAfterSendBack,
-      review: currentLive.summary,
+      review: effectiveReviewSummary,
     })
     : null;
   const alternateModel = task
@@ -430,7 +442,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       error: decisionError,
     }
     : undefined;
-  const recommendsMerge = recommendation?.action === "ship_merge" && !recommendation.blocked;
+  const advisory = reviewStatus?.kind === "advisory" && recommendation?.action === "ship_merge";
+  const rowTone = task ? taskStatusTone(taskStatus({
+    ...task, pr, latestReview: effectiveReviewSummary, hasUncommitted, hasLocalConflicts: conflictingFiles.length > 0,
+  })) : "rest";
+  const recommendsMerge = !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
   // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
   const mergeBtnClass = !recommendation || recommendsMerge
     ? "project-chat-pill-btn project-chat-pr-primary"
@@ -439,9 +455,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const prCollapsed = Boolean(sectionCollapsed.pr);
   const reviewCollapsed = Boolean(sectionCollapsed.review);
   const prActionsVisible = Boolean(status?.task && progress?.action && progress.action !== "view");
-  const showRecommendationInPr = Boolean(recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
+  const showRecommendationInPr = Boolean(!advisory && recommendation && recSection === "pr" && !prCollapsed && prActionsVisible);
   const showRecommendationInReview = Boolean(recommendation && recommendation.action !== "decide" && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
-  const showRecommendationAtRailTop = Boolean(recommendation && !showRecommendationInPr && !showRecommendationInReview);
+  const showRecommendationAtRailTop = Boolean(!advisory && recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
@@ -673,6 +689,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     const prBadge = pr ? (
       <span
         className="project-chat-section-status-pill"
+        data-tone={rowTone}
         data-state={pr.state === "open" && pr.conflicted ? "conflict" : pr.state}
       >
         #{pr.number}
@@ -781,7 +798,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   )}
                 </div>
               )}
-              {progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
+              {pr?.state === "open" && pr.mergeError && !pr.conflicted && !actionError && (
+                <p className="project-chat-sessions-error" role="alert">Merge failed · {pr.mergeError}</p>
+              )}
+              {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}
               {showRecommendationInPr && (
@@ -866,9 +886,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {revertNotice && <p className="project-chat-details-muted" role="status" data-testid="pr-revert-notice">{revertNotice}</p>}
               {actionError && <p className="project-chat-sessions-error" role="alert">{actionError}</p>}
               {cleanupError && (
-                <div className="project-chat-pr-conflict" role="alert" data-testid="task-cleanup-error">
+                <div className="project-chat-pr-conflict" role={retainedFiles(cleanupError) ? "status" : "alert"} data-testid="task-cleanup-error">
                   <div className="project-chat-pr-conflict-head">
-                    <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
+                    <span className="project-chat-conflict-badge" aria-hidden="true">{retainedFiles(cleanupError) ? "i" : "!"}</span>
                     <div className="project-chat-pr-conflict-summary">
                       <span>{cleanupNotice(cleanupError)}</span>
                       <span className="project-chat-pr-behind">
@@ -1014,6 +1034,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           merged={isMerged}
           hasUncommitted={hasUncommitted}
           recommendation={recommendation}
+          advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {
+            label: recommendation.label,
+            onClick: () => void act(progress.action === "merge" ? "merge" : "ship"),
+            ...(behindCount ? { baseUpdate: `Merging brings in newer work from ${prBase} first.` } : {}),
+          } : undefined}
           showRecommendation={showRecommendationInReview}
           visualProof={visualProof}
           availableModels={models}

@@ -145,7 +145,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
         sentBack: Boolean(review.sentBackAt),
         repeatedFindings: Boolean(review.repeatedFindings),
         ...(review.round ? { round: review.round } : {}),
-        ...(input.evidence?.sameCommitRereview ? { sameCommitRereview: true } : {}),
+        ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
         ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
         ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
         recommendation: normalizeReviewerRecommendation(review.recommendation),

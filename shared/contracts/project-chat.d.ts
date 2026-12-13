@@ -70,6 +70,8 @@ export interface ProjectChatPullRequest {
   url: string;
   state: "open" | "merged" | "closed";
   base?: string;
+  /** Last open PR head GitHub explicitly reported as mergeable. Absent while unknown. */
+  mergeableHead?: string;
   conflicted?: boolean;
   mergeError?: string;
   /** When it merged: GitHub's merge time, or when the merge was first seen. Absent on tasks merged before
@@ -202,6 +204,12 @@ export interface ProjectChatSessionSummary {
   latestReview?: TaskReviewSummary | null;
   /** Explicit per-task review lane override, when set. */
   reviewLaneOverride?: TaskReviewLane | null;
+  /** Suggested lane before the first review, when no override is set. */
+  suggestedLane?: TaskReviewLane;
+  /** Current copy checks used by the task list. */
+  workUnknown?: boolean;
+  hasUncommitted?: boolean;
+  hasLocalConflicts?: boolean;
   /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
   cleanupError?: string;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */

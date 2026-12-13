@@ -578,7 +578,7 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
     stream.close();
   });
 
-  it("shows green approved dot and pill for approved reviews even with non-blocking findings", async () => {
+  it("gives an advisory approval one amber message and both choices without a competing recommendation", async () => {
     const approvedWithNits = makeRun({
       id: "rev-2",
       verdict: "approve",
@@ -604,17 +604,19 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
         model: "codex:gpt-6.2-sol",
         status: "completed",
         verdict: "approve",
-        findingCount: 2,
+        findingCount: 1,
         stale: false,
         finishedAt: "2026-12-08T10:07:00Z",
       },
     });
 
+    const insert = vi.fn();
     mount(
       <TaskDetailsDrawer
         project={{ key: "meridian", name: "Meridian", folder: "C:/Dev/Meridian" }}
         sessionId="sess-1"
         task={task}
+        onInsertComposerText={insert}
         models={SAMPLE_MODELS}
         signalKey="2::0:0:0:0"
         onClose={() => {}}
@@ -624,14 +626,33 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
 
     const reviewSection = byTestId(container, "right-rail-section-review");
     const indicator = findOne(reviewSection, (n) => (n.getAttribute("class") ?? "").includes("project-chat-section-review-indicator"));
-    expect(indicator.getAttribute("data-state")).toBe("approved");
-    expect(indicator.getAttribute("title")).toBe("Approved · Round 1");
+    expect(indicator.getAttribute("data-state")).toBe("advisory");
+    expect(indicator.getAttribute("title")).toBe("Approved · 1 warning");
     const dot = findOne(indicator, (n) => (n.getAttribute("class") ?? "").includes("project-chat-section-review-dot"));
-    expect(dot.getAttribute("data-state")).toBe("approved");
+    expect(dot.getAttribute("data-state")).toBe("advisory");
 
     const pill = byTestId(container, "pr-review-pill");
-    expect(pill.getAttribute("data-state")).toBe("approved");
-    expect(pill.textContent).toContain("Approved · Round 1");
+    expect(pill.getAttribute("data-state")).toBe("advisory");
+    expect(pill.textContent).toContain("Approved · 1 warning");
+    const banner = byTestId(container, "review-lifecycle-banner");
+    expect(banner.getAttribute("data-tone")).toBe("warn");
+    expect(banner.textContent).toContain("Approved with 1 advisory warning");
+    expect(banner.textContent).toContain("Minor edge case");
+    expect(byTestId(banner, "review-advisory-ship").textContent).toBe("Ship & Merge");
+    expect(byTestIdOptional(container, "next-action-recommendation")).toBeUndefined();
+    const send = byTestId(banner, "review-lifecycle-send-back-btn");
+    expect(send.textContent).toBe("Send warnings to task");
+    click(send);
+    expect(insert).toHaveBeenCalledWith(expect.stringContaining("Minor edge case"), "rev-2");
+    expect(banner.getAttribute("data-stage")).toBe("advisory");
+    const sent = { ...approvedWithNits, revision: 2, sentBackAt: "2026-12-08T10:08:00Z" };
+    await act(async () => {
+      stream.push({ type: "snapshot", snapshot: makeSnapshot({ latest: sent, history: [sent] }) });
+    });
+    await flush();
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("approved");
+    expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
+    expect(byTestId(container, "next-action-recommendation").textContent).toContain("Ship & Merge");
     stream.close();
   });
 
@@ -1919,7 +1940,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     const blockerPill = byTestId(container, "review-findings-pill");
     expect(blockerPill.getAttribute("data-tone")).toBe("danger");
     expect(blockerPill.textContent).toBe("1 issue");
-    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("danger");
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("warn");
 
     // 2. Warning-only + nit => AMBER/YELLOW findings pill (warn), NEVER red
     const warningRun = makeRun({

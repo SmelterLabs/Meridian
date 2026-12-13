@@ -77,6 +77,16 @@
   min-width: 0;
 }
 
+.task-review-advisory {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-review-advisory ul { margin: 0 0 10px; padding-left: 18px; }
+.task-review-advisory li + li { margin-top: 4px; }
+.task-review-advisory-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.task-review-advisory-actions .project-chat-pill-btn { flex: 1 1 auto; }
+
 .task-review-lifecycle-copy {
   display: flex;
   flex-direction: column;
