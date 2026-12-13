@@ -226,4 +226,65 @@ describe("PlanProgressTrack", () => {
     const pauseBtn = findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Pause after wave")[0];
     expect(pauseBtn).toBeTruthy();
   });
+
+  const mixedPlan = () => makePlan({
+    state: "failed",
+    currentStepIndex: 1,
+    steps: [
+      { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done", commitSha: "abc1234def" },
+      { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", error: "The step turn failed." },
+      { id: "step-3", title: "Update docs", prompt: "Write guide", status: "pending" },
+    ],
+  });
+  const stepRows = () => findAll(host, (n) => (n.getAttribute("class") ?? "").split(" ").includes("plan-track-step-open"));
+
+  it("offers the inline Retry on a failed step only, never on a finished one", async () => {
+    const plan = mixedPlan();
+    const retrySpy = vi.spyOn(chatClient, "retryPlanStep").mockResolvedValue(fakeSummary({ ...plan, state: "running" }));
+    act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={plan} runningTurn={false} onSelectStep={() => {}} />);
+    });
+    const rows = findAll(host, (n) => n.tagName === "LI");
+    const retryIn = (row: TestNode) => findAll(row, (n) => n.tagName === "BUTTON" && n.textContent === "Retry");
+    expect(rows.map((row) => row.getAttribute("data-status"))).toEqual(["done", "failed", "pending"]);
+    expect(rows.map((row) => retryIn(row).length)).toEqual([0, 1, 0]);
+    await act(async () => { clickNode(retryIn(rows[1]!)[0]!); });
+    expect(retrySpy).toHaveBeenCalledWith("meridian", "plan-1", 1);
+  });
+
+  it("makes every step row a button that opens that step, and marks the open one", () => {
+    const onSelectStep = vi.fn();
+    const render = (selected: number | null) => act(() => {
+      root.render(
+        <PlanProgressTrack
+          projectKey="meridian" sessionId="plan-1" plan={mixedPlan()} runningTurn={false}
+          selectedStepIndex={selected} onSelectStep={onSelectStep}
+        />,
+      );
+    });
+    render(null);
+    expect(stepRows().map((n) => n.tagName)).toEqual(["BUTTON", "BUTTON", "BUTTON"]);
+    expect(stepRows()[0]!.getAttribute("aria-label")).toBe("Step 1 of 3: Build schema (Done)");
+    expect(findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Back to plan")).toHaveLength(0);
+    act(() => clickNode(stepRows()[2]!));
+    expect(onSelectStep).toHaveBeenLastCalledWith(2);
+
+    render(2);
+    expect(stepRows().map((n) => n.getAttribute("aria-current"))).toEqual([null, null, "true"]);
+    expect(findAll(host, (n) => n.tagName === "LI").map((n) => (n.getAttribute("class") ?? "").includes("is-selected")))
+      .toEqual([false, false, true]);
+    // The open step's row, and Back to plan, both return to the plan's transcript.
+    act(() => clickNode(stepRows()[2]!));
+    expect(onSelectStep).toHaveBeenLastCalledWith(null);
+    act(() => clickNode(findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Back to plan")[0]!));
+    expect(onSelectStep).toHaveBeenCalledTimes(3);
+    expect(onSelectStep).toHaveBeenLastCalledWith(null);
+  });
+
+  it("keeps the step rows as plain text where no step can be opened (a draft's preview)", () => {
+    act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={makePlan()} runningTurn={false} isDraft />);
+    });
+    expect(stepRows().map((n) => n.tagName)).toEqual(["SPAN", "SPAN", "SPAN"]);
+  });
 });

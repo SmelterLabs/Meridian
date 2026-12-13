@@ -42,6 +42,8 @@ import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
 import { PlanProgressTrack } from "./PlanProgressTrack";
+import { PlanStepInspector } from "./PlanStepInspector";
+import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./planStepSelection";
 import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
@@ -1663,6 +1665,9 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const draftKey = `${project.key}\u0000${sessionId}`;
   const state = useSyncExternalStore(session.subscribe, session.getState);
+  const pickedStep = useSelectedPlanStep(project.key, sessionId);
+  /** The plan step whose inspector is shown in place of the transcript; null shows the plan's transcript. */
+  const selectedStep = pickedStep !== null && task?.plan && pickedStep < task.plan.steps.length ? pickedStep : null;
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
   const [draft, setDraftState] = useState(() => drafts.get(`${project.key}\u0000${sessionId}`) ?? "");
   const setDraft = useCallback((next: string | ((value: string) => string)) => {
@@ -2204,10 +2209,27 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           runningTurn={turnId !== null}
           readOnly={readOnly}
           onPlanUpdated={onPlanUpdated}
+          selectedStepIndex={selectedStep}
+          onSelectStep={(index) => index === null ? clearPlanStepSelection() : selectPlanStep(project.key, sessionId, index)}
+        />
+      )}
+
+      {task?.plan && selectedStep !== null && (
+        <PlanStepInspector
+          projectKey={project.key}
+          sessionId={sessionId}
+          plan={task.plan}
+          stepIndex={selectedStep}
+          liveLog={state.planSteps[selectedStep]}
+          runningTurn={turnId !== null}
+          readOnly={readOnly}
+          onBack={clearPlanStepSelection}
+          onPlanUpdated={onPlanUpdated}
         />
       )}
 
       <TranscriptView
+        hidden={selectedStep !== null}
         projectName={project.name}
         connection={state.connection}
         messages={state.messages}
@@ -2237,7 +2259,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
 
       <div className="project-chat-bottom">
         {/* Inside the dock, so it sits just above it however tall the dock is (a banner, the pull request bar). */}
-        {!atBottom && state.messages.length > 0 && (
+        {!atBottom && state.messages.length > 0 && selectedStep === null && (
           <button
             type="button"
             className="project-chat-scroll-bottom"

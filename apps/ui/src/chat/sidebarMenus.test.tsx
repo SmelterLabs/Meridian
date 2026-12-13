@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isContextMenuDivider, type ContextMenuAction, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, type ChatSessionSummary } from "./chatClient";
 import { TASK_SIDEBAR_GROUP_BY_KEY, type RegisteredProject } from "./chatShared";
+import { clearPlanStepSelection } from "./planStepSelection";
 import { ProjectSidebar } from "./ProjectSidebar";
 import {
   canPreviewFromSidebar, draftMenuItems, projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, taskMenuItems,
@@ -244,7 +245,7 @@ describe("right-click in the sidebar", () => {
     onResizeWidth: vi.fn(), onMarkTasksDone: vi.fn(), onReorderPinnedProject: vi.fn(), onAddProject: vi.fn(),
   };
 
-  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[] } = {}) {
+  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[]; alphaSessions?: ChatSessionSummary[] } = {}) {
     const mounted = installTestDom(new Map([[TASK_SIDEBAR_GROUP_BY_KEY, groupBy]]));
     doc = mounted.doc;
     handlers = makeHandlers();
@@ -253,7 +254,7 @@ describe("right-click in the sidebar", () => {
     act(() => root!.render(
       <ProjectSidebar
         projects={list}
-        sessionsByProject={{ alpha: [main, task, draft], beta: [main] }}
+        sessionsByProject={{ alpha: over.alphaSessions ?? [main, task, draft], beta: [main] }}
         activeProject={list[1]!}
         activeSessionId={MAIN_SESSION}
         isViewingProjectChat
@@ -403,6 +404,35 @@ describe("right-click in the sidebar", () => {
     expect(called(handlers)).toEqual([]);
     fire(menuItem("Open Project Chat"), "click");
     expect(handlers.onSelectTask).toHaveBeenCalledWith("alpha", MAIN_SESSION, "/projects/alpha");
+  });
+
+  it("opens a plan step from the task's step drawer: the task, and that step's view in its pane", () => {
+    const planned = session({
+      id: "plan-1", title: "Grouped feature", branch: "task/grouped", folder: "/tasks/grouped",
+      plan: {
+        state: "failed", currentStepIndex: 1,
+        steps: [
+          { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done" },
+          { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", error: "It broke." },
+        ],
+      },
+    });
+    mount("project", { alphaSessions: [main, planned] });
+    act(() => clearPlanStepSelection());
+    fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Grouped feature")[0]!, "click");
+    const steps = all(byClass("project-chat-plan-drawer-step"));
+    expect(steps.map((n) => n.tagName)).toEqual(["BUTTON", "BUTTON"]);
+    expect(steps.map((n) => n.getAttribute("aria-label"))).toEqual([
+      "Step 1 of 2: Build schema (Done)", "Step 2 of 2: Wire UI (Failed)",
+    ]);
+    expect(steps.some((n) => n.getAttribute("aria-current") === "true")).toBe(false);
+
+    fire(steps[1]!, "click");
+    expect(handlers.onSelectTask).toHaveBeenCalledWith("alpha", "plan-1", "/projects/alpha");
+    const after = all(byClass("project-chat-plan-drawer-step"));
+    expect(after.map((n) => n.getAttribute("aria-current"))).toEqual([null, "true"]);
+    expect((after[1]!.getAttribute("class") ?? "")).toContain("is-selected");
+    act(() => clearPlanStepSelection());
   });
 
   it("leaves Shift+Right-click to the browser on every kind of row", () => {

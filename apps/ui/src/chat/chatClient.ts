@@ -1,8 +1,8 @@
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatFileRef, ProjectChatInterrupt,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatFileRef, ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
-  TaskPlanRun, TaskPlanStep, TaskPlanStepInput,
+  ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -51,9 +51,25 @@ const permission = (value: unknown): value is ProjectChatPermission | null =>
     Array.isArray(value.options) && value.options.every((option) =>
       object(option) && string(option.id) && string(option.label) && string(option.kind)));
 
-function isChatEvent(value: unknown): value is ProjectChatEvent {
+const STEP_STATUSES = ["pending", "running", "done", "failed", "skipped"];
+/** A plan step as the Bridge describes it; `messages` is absent on a `plan-step-settled` event. */
+function planStepLog(value: unknown, withMessages: boolean): boolean {
+  return object(value) && typeof value.stepIndex === "number" && Number.isInteger(value.stepIndex) && value.stepIndex >= 0 &&
+    string(value.stepId) && string(value.title) && string(value.status) && STEP_STATUSES.includes(value.status) &&
+    string(value.prompt) && typeof value.live === "boolean" && typeof value.attempt === "number" &&
+    (!withMessages || (Array.isArray(value.messages) && value.messages.every(message)));
+}
+
+function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
   if (!object(value)) return false;
   switch (value.type) {
+    case "plan-step":
+      return planStepLog(value.step, true);
+    case "plan-step-settled":
+      return planStepLog(value.step, false);
+    case "plan-step-message":
+      return typeof value.stepIndex === "number" && string(value.stepId) && message(value.message) &&
+        (value.mode === "append" || value.mode === "replace");
     case "snapshot":
       return Array.isArray(value.messages) && value.messages.every(message) &&
         Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
@@ -97,11 +113,12 @@ async function readChat(
   project: string,
   session: string,
   signal: AbortSignal,
-  apply: (events: ProjectChatEvent[]) => void,
+  apply: (events: ProjectChatStreamEvent[]) => void,
   recover = false,
   beat: (keepAlive: boolean) => void = () => {},
 ): Promise<void> {
-  const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session });
+  // Only a task can hold a Grouped Plan Run: its stream also asks for each running step's own output.
+  const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
   const response = await requestBridge(
@@ -123,7 +140,7 @@ async function readChat(
       const lines = tail.split("\n");
       tail = done ? "" : lines.pop()!;
       if (!done) beat(lines.some((line) => !line.trim()));
-      const events: ProjectChatEvent[] = [];
+      const events: ProjectChatStreamEvent[] = [];
       try {
         for (const line of lines) {
           if (!line.trim()) continue;
@@ -191,6 +208,8 @@ const initialState = {
   pending: null as Pending | null,
   error: null as string | null,
   turnNotice: null as string | null,
+  /** Plan steps this stream has seen run, by step index: the latest attempt's output, live while it runs. */
+  planSteps: {} as Record<number, TaskPlanStepLog>,
 };
 
 /**
@@ -322,8 +341,27 @@ export class ChatSession {
     this.armGrace();
   }
 
-  private apply(event: ProjectChatEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
+  private apply(event: ProjectChatStreamEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
     switch (event.type) {
+      case "plan-step":
+        return { planSteps: { ...state.planSteps, [event.step.stepIndex]: event.step } };
+      case "plan-step-message": {
+        const held = state.planSteps[event.stepIndex];
+        if (!held || held.stepId !== event.stepId) return;
+        const previous = held.messages.find((row) => row.id === event.message.id);
+        const next = previous && event.mode === "append" ? appended(previous, event.message) : event.message;
+        const messages = previous ? held.messages.map((row) => row === previous ? next : row) : [...held.messages, next];
+        return { planSteps: { ...state.planSteps, [event.stepIndex]: { ...held, messages } } };
+      }
+      case "plan-step-settled": {
+        const held = state.planSteps[event.step.stepIndex];
+        // An attempt this stream never saw start has no rows here: the inspector reads it from the Bridge.
+        if (!held || held.stepId !== event.step.stepId || held.attempt !== event.step.attempt) {
+          const { [event.step.stepIndex]: _gone, ...rest } = state.planSteps;
+          return { planSteps: rest };
+        }
+        return { planSteps: { ...state.planSteps, [event.step.stepIndex]: { ...event.step, messages: held.messages } } };
+      }
       case "snapshot": {
         this.cancelAttempt = undefined;
         this.clearGrace();
@@ -335,6 +373,8 @@ export class ChatSession {
           models: event.models, model: event.model, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
           pending: null,
+          // Every step running now is sent again after the snapshot; one that ended meanwhile is read on demand.
+          planSteps: {},
           // What the CLI said about this turn is not in the snapshot: a quiet reopen must not wipe it.
           error: quiet && event.turnId === state.turnId && saidByCli(state.error) ? state.error : null,
           turnNotice: quiet ? (event.turnId === state.turnId ? state.turnNotice : null)
@@ -889,6 +929,21 @@ export async function retryPlanStep(project: string, session: string, stepIndex?
   );
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);
+}
+
+/** One step of a Grouped Plan Run in full: its brief and its latest attempt's output, tool calls and result. */
+export async function fetchPlanStep(project: string, session: string, stepIndex: number, signal?: AbortSignal): Promise<TaskPlanStepLog> {
+  const fallback = "Couldn’t load this step.";
+  const query = new URLSearchParams({ project, session, step: String(stepIndex) });
+  let reply: unknown;
+  try {
+    const response = await requestBridge(`${meridianPath("/project-chat/plan/step")}?${query}`, { ...(signal ? { signal } : {}) });
+    reply = await response.json();
+  } catch (error) {
+    throw new Error(bridgeRefusal(error) || fallback);
+  }
+  if (!object(reply) || !planStepLog(reply.step, true)) throw new Error(fallback);
+  return reply.step as TaskPlanStepLog;
 }
 
 export async function skipPlanStep(project: string, session: string): Promise<ChatSessionSummary> {

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatEvent, ProjectChatStreamEvent, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
-  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
+  ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
   shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, updateDraftSession,
 } from "./chatClient";
@@ -72,7 +72,7 @@ function stream() {
   return {
     body, cancel,
     bytes(data: Uint8Array) { writer.enqueue(data); },
-    event(event: ProjectChatEvent) { writer.enqueue(encode(JSON.stringify(event) + "\n")); },
+    event(event: ProjectChatStreamEvent) { writer.enqueue(encode(JSON.stringify(event) + "\n")); },
     end() { writer.close(); },
   };
 }
@@ -994,5 +994,69 @@ describe("a task's pull request", () => {
       sentence: "Pull request #19 was merged.",
       action: "view",
     });
+  });
+});
+
+describe("plan step events on a task's stream", () => {
+  const step = (over: Partial<TaskPlanStepLog> = {}): TaskPlanStepLog => ({
+    stepIndex: 1, stepId: "1b", title: "Part B", status: "running", prompt: "Do B", messages: [], live: true, attempt: 1, ...over,
+  });
+  function openTask() {
+    const session = new ChatSession("project-a", () => true, "task-1");
+    sessions.push(session);
+    session.connect();
+    return session;
+  }
+
+  it("asks a task's stream for plan steps, and never the project chat's", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response(stream().body));
+    vi.stubGlobal("fetch", fetch);
+    openTask();
+    open("project-a");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual([
+      "project=project-a&session=task-1&planSteps=1", "project=project-a",
+    ]);
+  });
+
+  it("keeps each running step's output apart, and its rows when the step settles", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = openTask();
+    wire.event(snapshot);
+    wire.event({ type: "plan-step", step: step({ stepIndex: 0, stepId: "1a", title: "Part A" }) });
+    wire.event({ type: "plan-step", step: step({ messages: [{ id: "b1", role: "assistant", text: "Caught" }] }) });
+    wire.event({ type: "plan-step-message", stepIndex: 1, stepId: "1b", mode: "append", message: { id: "b1", role: "assistant", text: " up" } });
+    wire.event({ type: "plan-step-message", stepIndex: 0, stepId: "1a", mode: "replace", message: { id: "a1", role: "tool", text: "$ ls", title: "Bash", status: "running" } });
+    // A row for a step this stream never saw start is not invented.
+    wire.event({ type: "plan-step-message", stepIndex: 2, stepId: "2", mode: "replace", message: { id: "c1", role: "assistant", text: "?" } });
+    await vi.waitFor(() => expect(session.getState().planSteps[0]?.messages).toHaveLength(1));
+    expect(session.getState().planSteps[1]!.messages).toEqual([{ id: "b1", role: "assistant", text: "Caught up" }]);
+    expect(session.getState().planSteps[2]).toBeUndefined();
+    // Step events leave the transcript alone.
+    expect(session.getState().messages).toEqual(snapshot.messages);
+    expect(session.getState().connection).toBe("connected");
+
+    const { messages: _messages, ...settled } = step({ status: "done", live: false, outcome: "done", commitSha: "abc1234", summary: "Caught up" });
+    wire.event({ type: "plan-step-settled", step: settled });
+    await vi.waitFor(() => expect(session.getState().planSteps[1]?.live).toBe(false));
+    expect(session.getState().planSteps[1]).toMatchObject({
+      status: "done", outcome: "done", commitSha: "abc1234", messages: [{ id: "b1", text: "Caught up" }],
+    });
+    expect(session.getState().planSteps[0]!.live).toBe(true);
+
+    // A new snapshot starts over: the Bridge sends every step still running again after it.
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().planSteps).toEqual({}));
+  });
+
+  it("reads one step in full, and refuses an answer that is not a step", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, step: step({ status: "done", live: false }) }))
+      .mockResolvedValueOnce(Response.json({ ok: true, step: { stepIndex: 1 } }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchPlanStep("project-a", "task-1", 1)).resolves.toMatchObject({ stepId: "1b", status: "done" });
+    expect(String(fetch.mock.calls[0]![0])).toContain("/project-chat/plan/step?project=project-a&session=task-1&step=1");
+    await expect(fetchPlanStep("project-a", "task-1", 1)).rejects.toThrow("Couldn’t load this step.");
   });
 });
