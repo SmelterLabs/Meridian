@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { replaceFileAtomicSync } from "../atomic-file.js";
 import type {
   ProjectChatAttachment,
   ProjectChatFileRef,
@@ -240,15 +241,9 @@ function cloneMessage(message: PersistedMessage): PersistedMessage {
 }
 
 function atomicWriteFile(targetPath: string, content: string): void {
-  const dir = dirname(targetPath);
-  mkdirSync(dir, { recursive: true });
-  const temp = join(dir, `.tmp-${randomUUID()}.tmp`);
-  try {
-    writeFileSync(temp, content, { flag: "wx", mode: 0o600 });
-    renameSync(temp, targetPath);
-  } finally {
-    rmSync(temp, { force: true });
-  }
+  replaceFileAtomicSync(targetPath, content, {
+    tmpPath: join(dirname(targetPath), `.tmp-${randomUUID()}.tmp`), ensureDir: true, write: { flag: "wx", mode: 0o600 },
+  });
 }
 
 function serializeTranscript(

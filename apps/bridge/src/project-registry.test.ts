@@ -1,4 +1,4 @@
-import { mkdir, readFile, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,6 +10,7 @@ import {
   readProjectRegistryRows,
   toDaemonProjectRow,
 } from "./project-registry.js";
+import { RegistryWriter } from "./registry-writer.js";
 
 describe("defaultProjectRegistryPath", () => {
   it("resolves under USERPROFILE, then HOME, else undefined", () => {
@@ -222,5 +223,41 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
     const row = { key: "atlas" };
     toDaemonProjectRow(row);
     expect(row).toEqual({ key: "atlas" });
+  });
+});
+
+describe("project list loads beside registry changes", () => {
+  it("never has a change's rename refused by a load of the same file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "meridian-registry-overlap-"));
+    const path = join(dir, "projects.json");
+    await writeFile(path, JSON.stringify([{ name: "Alpha", folder: "C:\\dev\\alpha", pinned: false }], null, 2), "utf8");
+    const refused: string[] = [];
+    const writer = new RegistryWriter(path, {
+      rename: async (from, to) => {
+        try {
+          await rename(from, to);
+        } catch (error) {
+          refused.push(String((error as NodeJS.ErrnoException).code));
+          throw error;
+        }
+      },
+    });
+
+    let loading = true;
+    const loads = Array.from({ length: 4 }, async () => {
+      while (loading) await readProjectRegistryRows(path);
+    });
+    try {
+      for (let round = 0; round < 40; round += 1) {
+        await writer.rmw((list) => ({ list: list.map((row) => ({ ...row, pinned: round % 2 === 0 })), result: null }));
+      }
+    } finally {
+      loading = false;
+      await Promise.all(loads);
+    }
+
+    expect(refused).toEqual([]);
+    expect(await readProjectRegistryRows(path)).toEqual([{ name: "Alpha", folder: "C:\\dev\\alpha" }]);
+    await rm(dir, { recursive: true, force: true });
   });
 });

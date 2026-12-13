@@ -1,15 +1,18 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { describe, expect, it } from "vitest";
 
+import { FileInUseError, RENAME_RETRY_DELAYS_MS } from "./atomic-file.js";
 import {
   type ProjectEntry,
   validateProjectEntries,
   normalizeFolder,
   RegistryWriter,
+  readRegistryFile,
 } from "./registry-writer.js";
 
 /* ------------------------------------------------------------------ */
@@ -238,6 +241,148 @@ describe("RegistryWriter rmw", () => {
       "backup failed",
     );
     expect(await readFile(registryPath, "utf8")).toBe(original);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+});
+
+describe("RegistryWriter when another program holds the registry", () => {
+  const pin = (writer: RegistryWriter) =>
+    writer.rmw((list) => ({ list: list.map((row) => ({ ...row, pinned: true })), result: null }));
+  const busy = (code: string) =>
+    Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
+
+  async function seed() {
+    const dir = await makeDir();
+    const registryPath = join(dir, "projects.json");
+    const original = JSON.stringify([baseEntry({ key: "proj", folder: "C:\\dev\\proj" })], null, 2);
+    await writeFile(registryPath, original, "utf8");
+    return { dir, registryPath, original };
+  }
+
+  it.each(["EPERM", "EACCES", "EBUSY"])("retries a rename refused with %s and then saves", async (code) => {
+    const { dir, registryPath } = await seed();
+    let attempts = 0;
+    const waits: number[] = [];
+    const writer = new RegistryWriter(registryPath, {
+      rename: async (from, to) => {
+        attempts += 1;
+        if (attempts <= 2) throw busy(code);
+        return rename(from, to);
+      },
+      sleep: async (ms) => { waits.push(ms); },
+    });
+
+    await pin(writer);
+
+    expect(attempts).toBe(3);
+    expect(waits).toEqual(RENAME_RETRY_DELAYS_MS.slice(0, 2));
+    const saved = JSON.parse(await readFile(registryPath, "utf8")) as Record<string, unknown>[];
+    expect(saved[0]!.pinned).toBe(true);
+    expect((await readdir(dir)).sort()).toEqual(["projects.json", "projects.json.bak"]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("gives up after the bounded backoff with a plain message and leaves the live file alone", async () => {
+    const { dir, registryPath, original } = await seed();
+    let attempts = 0;
+    const waits: number[] = [];
+    const writer = new RegistryWriter(registryPath, {
+      rename: async () => { attempts += 1; throw busy("EPERM"); },
+      sleep: async (ms) => { waits.push(ms); },
+    });
+
+    const failure = await pin(writer).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(FileInUseError);
+    expect((failure as Error).message).toBe(
+      "The project registry file is in use by another program, so the change was not saved. Try again in a moment.",
+    );
+    expect((failure as Error).message).not.toContain("EPERM");
+    expect(attempts).toBe(RENAME_RETRY_DELAYS_MS.length + 1);
+    expect(waits).toEqual(RENAME_RETRY_DELAYS_MS);
+    // The whole backoff fits inside the three seconds another writer waits for the registry lock.
+    expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(2_500);
+    expect(await readFile(registryPath, "utf8")).toBe(original);
+    expect(await readFile(`${registryPath}.bak`, "utf8")).toBe(original);
+    expect((await readdir(dir)).sort()).toEqual(["projects.json", "projects.json.bak"]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("saves the next change after one that gave up", async () => {
+    const { dir, registryPath } = await seed();
+    let held = true;
+    const writer = new RegistryWriter(registryPath, {
+      rename: async (from, to) => {
+        if (held) throw busy("EBUSY");
+        return rename(from, to);
+      },
+      sleep: async () => {},
+    });
+
+    await expect(pin(writer)).rejects.toBeInstanceOf(FileInUseError);
+    held = false;
+    await pin(writer);
+
+    const saved = JSON.parse(await readFile(registryPath, "utf8")) as Record<string, unknown>[];
+    expect(saved[0]!.pinned).toBe(true);
+    expect((await readdir(dir)).sort()).toEqual(["projects.json", "projects.json.bak"]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("does not retry an error that is not a held file", async () => {
+    const { dir, registryPath, original } = await seed();
+    let attempts = 0;
+    const writer = new RegistryWriter(registryPath, {
+      rename: async () => { attempts += 1; throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); },
+      sleep: async () => { throw new Error("must not wait"); },
+    });
+
+    await expect(pin(writer)).rejects.toThrow("disk full");
+    expect(attempts).toBe(1);
+    expect(await readFile(registryPath, "utf8")).toBe(original);
+    expect((await readdir(dir)).sort()).toEqual(["projects.json", "projects.json.bak"]);
+
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("never renames over the registry while this process is reading it", async () => {
+    const { dir, registryPath } = await seed();
+    let reading = 0;
+    let renamedDuringRead = false;
+    let renames = 0;
+    const slowRead = (async (path: string, encoding: "utf8") => {
+      reading += 1;
+      try {
+        await delay(15);
+        return await readFile(path, encoding);
+      } finally {
+        reading -= 1;
+      }
+    }) as typeof readFile;
+    const writer = new RegistryWriter(registryPath, {
+      rename: async (from, to) => {
+        renames += 1;
+        if (reading > 0) renamedDuringRead = true;
+        return rename(from, to);
+      },
+    });
+
+    // Project list loads arriving around two pin changes, as a double click on the star produces.
+    const work: Promise<unknown>[] = [];
+    for (let round = 0; round < 2; round += 1) {
+      work.push(readRegistryFile(registryPath, slowRead));
+      work.push(writer.rmw((list) => ({ list: list.map((row) => ({ ...row, pinned: round === 0 })), result: null })));
+      work.push(readRegistryFile(registryPath, slowRead));
+      await delay(5);
+    }
+    await Promise.all(work);
+
+    expect(renames).toBe(2);
+    expect(renamedDuringRead).toBe(false);
 
     await rm(dir, { recursive: true, force: true });
   });

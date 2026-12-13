@@ -1,7 +1,6 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withRegistryLock } from "./registry-lock.js";
-import { replaceRegistry, stripRetiredFields } from "./registry-writer.js";
+import { readRegistryFile, replaceRegistry, stripRetiredFields } from "./registry-writer.js";
 
 /** `%USERPROFILE%\.meridian\projects.json`, shared with the runtime. */
 export function defaultProjectRegistryPath(
@@ -91,7 +90,7 @@ export async function readProjectRegistryRows(
 async function loadRows(registryPath: string) {
   let raw: string;
   try {
-    raw = await readFile(registryPath, "utf8");
+    raw = await readRegistryFile(registryPath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") {

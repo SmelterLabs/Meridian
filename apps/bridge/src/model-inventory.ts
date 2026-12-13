@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { replaceFileAtomic } from "./atomic-file.js";
 
 import {
   scrubChildEnv,
@@ -376,19 +377,8 @@ export function createModelInventoryService(
   }
 
   async function writeStoredAtomic(doc: StoredModelInventoryDocument): Promise<void> {
-    await io.mkdir(dirname(storePath), { recursive: true });
     const tmpPath = `${storePath}.tmp.${process.pid}.${now().getTime()}.${tmpSeq++}`;
-    try {
-      await io.writeFile(tmpPath, JSON.stringify(doc, null, 2), "utf8");
-      await io.rename(tmpPath, storePath);
-    } catch (err) {
-      try {
-        await io.unlink(tmpPath);
-      } catch {
-        // Temp file may not exist if writeFile failed.
-      }
-      throw err;
-    }
+    await replaceFileAtomic(storePath, JSON.stringify(doc, null, 2), { tmpPath, io, ensureDir: true });
   }
 
   const codexFamiliesWith900k = new Set<string>();

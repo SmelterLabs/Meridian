@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { replaceFileAtomicSync } from "../atomic-file.js";
 import { StringDecoder } from "node:string_decoder";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat.js";
 import type {
@@ -2279,9 +2280,7 @@ export class TaskReviewRunner {
     const targetPath = this.reviewPath(key);
     const temp = join(this.reviewsDir, `.tmp-${randomUUID()}.tmp`);
     try {
-      mkdirSync(this.reviewsDir, { recursive: true });
-      writeFileSync(temp, json, { flag: "wx", mode: 0o600 });
-      renameSync(temp, targetPath);
+      replaceFileAtomicSync(targetPath, json, { tmpPath: temp, ensureDir: true, write: { flag: "wx", mode: 0o600 } });
       this.readFailureCache.delete(key);
       this.readErrorLogged.delete(key);
       return true;
