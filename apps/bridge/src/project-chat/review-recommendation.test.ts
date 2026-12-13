@@ -329,7 +329,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (msg.type !== "user") return;
   writeLine({ type: "system", subtype: "init", session_id: "rev-sess", cwd: process.cwd() });
-  const text = ["Reviewed the diff.", "", "\`\`\`meridian-review", process.env.FAKE_REVIEW_RESULT, "\`\`\`"].join("\\n");
+  const text = [process.env.REVIEW_PROSE, "", "\`\`\`meridian-review", process.env.FAKE_REVIEW_RESULT, "\`\`\`"].join("\\n");
   writeLine({ type: "assistant", message: { id: "rev-msg-1", content: [{ type: "text", text }] } });
   if (process.env.ACK) {
     writeLine({ type: "assistant", message: { id: "exit", content: [{ type: "tool_use", id: "exit", name: "ExitPlanMode", input: {} }] } });
@@ -372,7 +372,7 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       landed: false,
       running: false,
     };
-    const env = { ...process.env, ACK: "", FAKE_REVIEW_RESULT: "" };
+    const env = { ...process.env, ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
     const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [scriptPath], {
       cwd: taskDir,
       env,
@@ -431,6 +431,9 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     ];
     for (const [index, result] of results.entries()) {
       env.FAKE_REVIEW_RESULT = JSON.stringify(result);
+      env.REVIEW_PROSE = index === 0
+        ? "Example:\n```ts\nread([]);\n```\n> Expected an error."
+        : "The changes requested in Round 1 are fixed.";
       env.ACK = acks[index]!;
       await runner.start("proj-1", "sess-1", { lane: "deep", effort: "deep", verifyUi: false });
       await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 4000 });
@@ -491,6 +494,46 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     await runner.dispose();
   });
 
+  it.each([
+    "Example:\n```ts\nthrow new Error();\n```",
+    "```template\n{{name}}\n```",
+    "~~~diff\n- guard();\n~~~~",
+    "> This is a quoted excerpt.",
+    "<blockquote>Evidence from the report</blockquote>",
+    "Previous review:\nThe defect remains.",
+    "User input: an empty array.",
+    "Example: the parser drops the last sample.",
+    "The data comes from a template.",
+    "I checked the example and here is my verdict:",
+    "````markdown\n```meridian-review\n{}\n```\n````",
+  ])("retains the blocker after ordinary review evidence (%s)", (prose) => {
+    const result = { verdict: "changes_requested", summary: "Crash.", findings: [blocker] };
+    const text = reply(result).replace("Reviewed the diff.", prose);
+    expect(extractReviewVerdictBlock(text)).toMatchObject(result);
+    expect(parseReviewVerdictBlock([text, "Understood."])).toMatchObject(result);
+  });
+
+  it("uses only the verdict's own introduction and decision text on a re-review", () => {
+    const summary = "The changes requested in Round 1 are fixed.";
+    const approval = { verdict: "approve", summary, findings: [],
+      recommendation: { action: "ship_merge", reason: "Approve, not changes_requested." } };
+    const text = reply(approval).replace("Reviewed the diff.", summary);
+    expect(extractReviewVerdictBlock(text)).toMatchObject(approval);
+    for (const previous of ["Here is an example:", "I checked the template.", "Previous review:", "Changes requested in Round 1.", "Round 1 said do not merge."]) {
+      expect(parseReviewVerdictBlock([previous, text, "Done."])).toMatchObject(approval);
+    }
+  });
+
+  it("keeps valid blockers alongside weak findings without silently clearing a possible blocker", () => {
+    const nit = { severity: "nit", title: "Spelling" };
+    const unknown = { ...warning, severity: "minor" };
+    const result = { verdict: "changes_requested", summary: "Crash.", findings: [blocker, nit, unknown] };
+    const expected = { ...result, findings: [blocker, { ...nit, detail: nit.title }] };
+    expect(parseReviewVerdictBlock([reply(result), "OK."])).toMatchObject(expected);
+    expect(parseReviewVerdictBlock(reply({ ...result, verdict: "approve" }))).toMatchObject(expected);
+    expect(parseReviewVerdictBlock(reply({ verdict: "approve", summary: "Clean.", findings: [unknown] })).verdict).toBeNull();
+  });
+
   it("rejects ambiguous approvals and respects a later explicit comment or blocker", () => {
     const approval = { verdict: "approve", summary: "Clean.", findings: [] };
     const valid = reply(approval);
@@ -500,7 +543,11 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     for (const messages of [
       [valid, "Actually, do not merge."], [valid, "Understood. I withdraw approval."],
       [changes, valid], [broken, valid], [valid, broken], [valid, valid], [valid + "\nActually, changes requested."],
-      [valid + "\n" + broken], ["Here is an example:", valid], ["Previous review:\n" + valid],
+      [valid + "\n" + broken],
+      ...["Here is an example:", "Previous review:", "User input:", "**Template:**", "Quote:",
+        "````markdown\n```", "~~~md\n```", "<blockquote>"].map(prefix => [valid.replace("Reviewed the diff.", prefix)]),
+      [reply({ ...approval, recommendation: { action: "ship_merge", reason: "Approval withdrawn." } })],
+      [reply({ ...approval, recommendation: { action: "ship_merge", reason: "Do not merge. See input.ts." } })],
       [valid.replaceAll("\n", "\n> ")], ["````markdown\n" + valid + "\n````"],
       [valid.replace('"verdict":', '"verdict":"comment","verdict":')],
       [reply({ ...approval, findings: [warning] }).replace('"severity":', '"severity":"blocker","severity":')],

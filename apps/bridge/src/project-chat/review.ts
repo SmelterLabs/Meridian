@@ -998,13 +998,13 @@ function normalizeFinding(raw: unknown): TaskReviewFinding | null {
   const obj = raw as Record<string, unknown>;
   const title = typeof obj.title === "string" ? obj.title.trim() : "";
   const detail = typeof obj.detail === "string" ? obj.detail.trim() : "";
-  if (!title || !detail) return null;
+  if (!title && !detail) return null;
   const severity = obj.severity as TaskReviewFinding["severity"];
   if (!VALID_SEVERITIES.has(severity)) return null;
   const finding: TaskReviewFinding = {
     severity,
-    title,
-    detail,
+    title: title || detail.slice(0, 120),
+    detail: detail || title,
   };
   const fix = obj.suggestedFix ?? obj.suggestion ?? obj.fix;
   if (typeof fix === "string" && fix.trim()) finding.suggestedFix = fix.trim();
@@ -1013,8 +1013,49 @@ function normalizeFinding(raw: unknown): TaskReviewFinding | null {
   return finding;
 }
 
-function introducesExample(text: string): boolean {
-  return /\b(?:quot(?:e[ds]?|ing)|example|sample|template|(?:prior|previous) (?:verdict|review)|tool output|user (?:input|message))\b(?:\s*:|[^\n]*$)/i.test(text.trimEnd());
+function introducesExample(line: string): boolean {
+  const label = line.replace(/[*_`#]/g, "").trim()
+    .replace(/^(?:here(?: is|'s)|this is|for)\s+/i, "")
+    .replace(/^(?:an?|the)\s+/i, "");
+  return /^(?:(?:example|sample|template|quote)(?: (?:verdict|review|block))?|(?:prior|previous|quoted) (?:verdict|review)|tool output|user (?:input|message))\s*:?$/i.test(label) ||
+    /^(?:quoting |(?:example|sample|template|quote) (?:of |from |for )|(?:previous|prior) review (?:said|returned)\b)[^:]*:$/i.test(label);
+}
+
+/** Only a top-level terminal block can be the decision. A closed code sample
+ * or quotation earlier in the message has no bearing on the following prose. */
+function reviewBlock(text: string): { json: string } | { issue: string } {
+  const lines = text.trimEnd().split(/\r?\n/);
+  let openFence = "";
+  let quoteDepth = 0;
+  let previous = "";
+  for (const [index, line] of lines.entries()) {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openFence) {
+      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) openFence = "";
+      continue;
+    }
+    if (/^ {0,3}>/.test(line)) {
+      previous = "";
+      continue;
+    }
+    if (fence) {
+      if (!quoteDepth && fence[1] === "```" && /^meridian-review[ \t]*$/i.test(fence[2]!)) {
+        if (introducesExample(previous)) return { issue: "The verdict appears to be a quote or example." };
+        if (!/^ {0,3}```[ \t]*$/.test(lines.at(-1)!)) {
+          return { issue: "The verdict block is unfinished or followed by more text." };
+        }
+        return { json: lines.slice(index + 1, -1).join("\n") };
+      }
+      openFence = fence[1]!;
+      previous = "";
+      continue;
+    }
+    for (const [tag] of line.matchAll(/<\/?blockquote\b[^>]*>/gi)) {
+      quoteDepth = tag.startsWith("</") ? Math.max(0, quoteDepth - 1) : quoteDepth + 1;
+    }
+    if (line.trim()) previous = line;
+  }
+  return { issue: "The verdict appears inside a quote or code sample." };
 }
 
 /** JSON.parse keeps the last duplicate key, which can hide a verdict or blocker.
@@ -1034,20 +1075,18 @@ function duplicateReviewKeys(json: string): boolean {
   return false;
 }
 
-const contradictsApproval = /\b(?:changes[_ ]requested|request(?:ing)? changes|do not (?:merge|ship|approve)|not approved|cannot approve|approval (?:withdrawn|revoked)|unable to (?:complete|finish) (?:the )?review)\b/i;
+const contradictsApproval = /\b(?:do not (?:merge|ship|approve)|not approved|cannot approve|approval (?:withdrawn|revoked)|(?:withdraw|revoke) (?:my )?approval|unable to (?:complete|finish) (?:the )?review)\b/i;
 
 /**
  * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present.
  * Returns `null` when no valid block is found.
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
-  // Only a top-level, terminal fence can be the reviewer's own result. In particular,
-  // don't unwrap Markdown quotes, nested examples, or an earlier block before a correction.
-  const fence = /^ {0,3}```meridian-review[ \t]*\r?\n([\s\S]*?)\r?\n {0,3}```[ \t]*$/im.exec(assistantText);
-  if (!fence || assistantText.slice(fence.index + fence[0].length).trim()) return null;
-  const before = assistantText.slice(0, fence.index);
-  if (/^ {0,3}(?:```|~~~|>)|<blockquote/im.test(before) || introducesExample(before)) return null;
-  const json = fence[1]!;
+  const block = reviewBlock(assistantText);
+  return "json" in block ? parseReviewJson(block.json) : null;
+}
+
+function parseReviewJson(json: string): ParsedReviewVerdict | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
@@ -1062,11 +1101,16 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
       typeof obj.summary !== "string" || !obj.summary.trim()) return null;
   const summary = obj.summary.trim();
   let nitCount = 0;
+  let uncertainSeverity = false;
   const findings: TaskReviewFinding[] = [];
   for (const raw of obj.findings) {
     const finding = normalizeFinding(raw);
-    // A dropped or defaulted finding could hide a blocker.
-    if (!finding) return null;
+    if (!finding) {
+      // Keep the other findings. An unclassifiable entry or unreadable blocker
+      // can prevent approval, but cannot erase a request for changes.
+      if (raw?.severity !== "nit" && raw?.severity !== "warning") uncertainSeverity = true;
+      continue;
+    }
     if (finding.severity === "nit") {
       if (nitCount >= MAX_REVIEW_NITS) continue;
       nitCount += 1;
@@ -1075,7 +1119,7 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
   }
   const hasBlocker = findings.some((f) => f.severity === "blocker");
   const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasBlocker ? "changes_requested" : rawVerdict;
-  if (verdict === "approve" && contradictsApproval.test(before + "\n" + summary)) return null;
+  if (verdict === "approve" && (uncertainSeverity || contradictsApproval.test(summary))) return null;
   const result: ParsedReviewVerdict = { verdict, summary, findings };
   if (typeof obj.riskLevel === "string" && VALID_RISK_LEVELS.has(obj.riskLevel as TaskReviewRiskLevel)) {
     result.riskLevel = obj.riskLevel as TaskReviewRiskLevel;
@@ -1088,8 +1132,11 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
     if (groups.length > 0) result.changeGroups = groups;
   }
   const recommendation = normalizeReviewerRecommendation(obj.recommendation);
-  if (verdict === "approve" && recommendation && (recommendation.action === "send_findings" ||
-      contradictsApproval.test(recommendation.reason ?? ""))) return null;
+  // The display sanitizer may discard a reason containing a path. A withdrawal
+  // in the original decision still matters even if it cannot be shown as a label.
+  const reason = (obj.recommendation as { reason?: unknown } | null)?.reason;
+  if (verdict === "approve" && (recommendation?.action === "send_findings" ||
+      (typeof reason === "string" && contradictsApproval.test(reason)))) return null;
   if (recommendation && reviewerRecommendationAllowed(recommendation.action, {
     verdict,
     blockerCount: findings.filter((f) => f.severity === "blocker").length,
@@ -1152,14 +1199,11 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
   const candidate = candidates.at(-1);
   if (!candidate) return missing("The reviewer wrote a reply but left out the verdict block.");
   const index = replies.lastIndexOf(candidate);
-  const prefix = candidate.slice(0, candidate.search(/```meridian-review/i));
-  if (introducesExample(replies[index - 1] ?? "") || introducesExample(prefix) || /^ {0,3}>/m.test(prefix)) {
-    return missing("The verdict appears to be a quote or example.");
-  }
-  const parsed = extractReviewVerdictBlock(candidate);
+  const block = reviewBlock(candidate);
+  if ("issue" in block) return missing(block.issue);
+  const parsed = parseReviewJson(block.json);
   if (!parsed) return missing("The reviewer returned an invalid or incomplete verdict block.");
-  if (parsed.verdict === "approve" && (candidates.length > 1 ||
-      replies.slice(0, index).some(text => contradictsApproval.test(text)))) {
+  if (parsed.verdict === "approve" && candidates.length > 1) {
     return missing("The reviewer returned multiple decisions. Approval is unclear.");
   }
   const tail = replies.slice(index + 1);
