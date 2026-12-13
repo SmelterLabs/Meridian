@@ -46,7 +46,9 @@ const appended = (previous: ProjectChatMessage, next: ProjectChatMessage): Proje
   };
 };
 const model = (value: unknown): value is ProjectChatModel =>
-  object(value) && string(value.id) && string(value.label);
+  object(value) && string(value.id) && string(value.label) &&
+  (value.efforts === undefined || (Array.isArray(value.efforts) && value.efforts.every(string))) &&
+  (value.variantEffort === undefined || string(value.variantEffort));
 const permission = (value: unknown): value is ProjectChatPermission | null =>
   value === null || (object(value) && string(value.id) && string(value.title) &&
     Array.isArray(value.options) && value.options.every((option) =>
@@ -74,12 +76,13 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
     case "snapshot":
       return Array.isArray(value.messages) && value.messages.every(message) &&
         Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
+        (value.effort === undefined || string(value.effort)) &&
         (value.turnId === null || string(value.turnId)) &&
         typeof value.interrupting === "boolean" && permission(value.permission);
     case "message":
       return message(value.message) && (value.mode === "append" || value.mode === "replace");
     case "model":
-      return string(value.model);
+      return string(value.model) && (value.effort === undefined || string(value.effort));
     case "title":
       return string(value.title);
     case "turn":
@@ -186,7 +189,7 @@ type ChatCommand =
 
 const actionError = {
   send: "Couldn’t send the message. Try again.",
-  model: "Couldn’t change the model. Try again.",
+  model: "Couldn’t change the model or reasoning effort. Try again.",
   new: "Couldn’t start a new conversation. Try again.",
   permission: "Couldn’t submit the choice. Try again.",
   cancel: "Couldn’t stop this turn. Try again.",
@@ -199,6 +202,7 @@ const initialState = {
   messages: [] as ProjectChatMessage[],
   models: [] as ProjectChatModel[],
   model: "",
+  effort: undefined as string | undefined,
   title: null as string | null,
   turnId: null as string | null,
   // Identity stays stable while a live suffix grows. Snapshot text starts fully visible.
@@ -375,7 +379,7 @@ export class ChatSession {
         const quiet = state.connection === "reconnecting";
         return {
           connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
-          models: event.models, model: event.model, turnId: event.turnId, streaming: null,
+          models: event.models, model: event.model, effort: event.effort, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
           pending: null,
           // Every step running now is sent again after the snapshot; one that ended meanwhile is read on demand.
@@ -438,7 +442,7 @@ export class ChatSession {
           pendingPermission: event.permission?.id === state.pendingPermission ? state.pendingPermission : null,
         };
       case "model":
-        return { model: event.model, pending: state.pending?.route === "model" ? null : state.pending };
+        return { model: event.model, effort: event.effort, pending: state.pending?.route === "model" ? null : state.pending };
       case "title":
         return { title: event.title };
       case "error":
@@ -477,7 +481,7 @@ export class ChatSession {
       // A message may be sent while a turn runs: the Bridge hands it to that turn.
       if (state.pending || state.interrupting ||
           (route !== "send" && (state.turnId !== null || state.permission))) return false;
-      if (route === "model" && (command.body.model === state.model ||
+      if (route === "model" && ((command.body.model === state.model && (command.body.effort ?? state.effort) === state.effort) ||
           !state.models.some((entry) => entry.id === command.body.model))) return false;
       pending = { route };
       this.update({ pending, error: null, turnNotice: null });
@@ -499,13 +503,14 @@ export class ChatSession {
       if (!object(reply) || reply.ok !== true) throw new Error("Chat action was not accepted");
       // The Bridge has the message. A mid-turn send starts no turn, so no stream event would release it.
       if (route === "send" && this.state.pending === pending) this.update({ pending: null });
-    } catch {
+    } catch (failure) {
       if (route === "send") {
         if (pending && this.state.pending === pending) this.update({ pending: null, error: actionError.send });
         return false;
       }
       if (signal.aborted || !this.isSelected()) return true;
-      const error = actionError[route];
+      const error = route === "model" && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
+        ? failure.message : actionError[route];
       if (route === "cancel" && this.cancelAttempt === cancelAttempt) {
         this.cancelAttempt = undefined;
         this.update({ interrupting: false, error });
@@ -600,6 +605,7 @@ const taskReviewSummary = (value: unknown): value is TaskReviewSummary =>
 
 const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   object(value) && string(value.id) && string(value.title) && string(value.model) && string(value.provider) &&
+  (value.effort === undefined || string(value.effort)) &&
   (value.kind === undefined || value.kind === "task" || value.kind === "project-chat") &&
   (value.branch === null || string(value.branch)) && (value.folder === null || string(value.folder)) &&
   typeof value.running === "boolean" && (value.merging === undefined || typeof value.merging === "boolean") &&
@@ -886,7 +892,7 @@ export async function createChatSession(
   model: string,
   /** `start` sends `prompt` as the opening turn in the same request; `context` adds the project context brief,
    *  which the Bridge builds, to a started task's opening message or to a draft. */
-  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
+  opts?: { effort?: string | undefined; projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
 ): Promise<ChatSessionSummary> {
   const fallback = opts?.projectChat
     ? "Couldn’t open a new project chat tab."
@@ -897,6 +903,7 @@ export async function createChatSession(
     project,
     title,
     ...(model ? { model } : {}),
+    effort: opts?.effort,
     ...(opts?.projectChat ? { projectChat: true } : {}),
     ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
     ...(opts?.start ? { start: true } : {}),
@@ -910,7 +917,7 @@ export async function createChatSession(
 export async function updateDraftSession(
   project: string,
   session: string,
-  patch: { title?: string; prompt?: string; model?: string },
+  patch: { title?: string; prompt?: string; model?: string; effort?: string | undefined },
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t save the draft.";
   const reply = await postSession("session/draft", {
@@ -918,6 +925,7 @@ export async function updateDraftSession(
     session,
     ...(patch.title !== undefined ? { title: patch.title } : {}),
     ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+    effort: patch.effort,
     ...(patch.model !== undefined ? { model: patch.model } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
@@ -927,7 +935,7 @@ export async function updateDraftSession(
 export async function startDraftSession(
   project: string,
   session: string,
-  opts: { title?: string; prompt?: string; model?: string } = {},
+  opts: { title?: string; prompt?: string; model?: string; effort?: string | undefined } = {},
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t start the task.";
   const reply = await postSession("session/start", {
@@ -935,6 +943,7 @@ export async function startDraftSession(
     session,
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
+    effort: opts.effort,
     ...(opts.model !== undefined ? { model: opts.model } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);

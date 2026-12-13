@@ -13,6 +13,7 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
+import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
 import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
@@ -1367,13 +1368,14 @@ export function ProjectSidebar({
   );
 }
 
-export function SessionList({ project, sessions, selected, projectChatAttention, models, defaultModel, onSelect, onCreated, onChanged, listFailed }: {
+export function SessionList({ project, sessions, selected, projectChatAttention, models, defaultModel, defaultEffort, onSelect, onCreated, onChanged, listFailed }: {
   project: { key: string; name: string };
   sessions: ChatSessionSummary[] | null;
   selected: string;
   projectChatAttention?: ProjectChatAttentionSummary | undefined;
   models: ProjectChatModel[];
   defaultModel: string;
+  defaultEffort?: string | undefined;
   onSelect: (id: string) => void;
   onCreated: (row: ChatSessionSummary) => void;
   onChanged: () => void;
@@ -1381,22 +1383,21 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
 }) {
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
-  const [model, setModel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [completedOpen, setCompletedOpen] = useState(false);
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
-  const chosen = model || defaultModel;
+  const { model: chosen, effort, select } = useComposerModel("sidebar." + project.key, models, defaultModel, defaultEffort);
 
   async function start() {
     if (!title.trim() || !chosen || busy) return;
     setBusy("create");
     setError(null);
     try {
-      const created = await createChatSession(project.key, title.trim(), chosen);
+      const created = await createChatSession(project.key, title.trim(), chosen, { effort });
       setCreating(false);
       setTitle("");
-      setModel("");
+      select();
       onCreated(created);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn’t start the task.");
@@ -1477,7 +1478,7 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
             onChange={(event) => setTitle(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Escape") setCreating(false); }}
           />
-          {chosen && <ChatModelPicker models={models} model={chosen} disabled={busy !== null} onSelect={setModel} />}
+          {chosen && <ChatModelPicker models={models} model={chosen} effort={effort} disabled={busy !== null} onSelect={select} />}
           <div className="project-chat-newtask-actions">
             <button type="submit" className="project-chat-new-btn" disabled={!title.trim() || busy !== null}>
               {busy === "create" ? "Starting…" : "Start task"}

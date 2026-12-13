@@ -26,10 +26,19 @@ Select a project in **All**. Ask about the repository, paste a screenshot or des
 
 Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New** starts over in the current conversation; use another tab instead if you need both. Closing an extra tab removes that conversation after confirmation.
 
+## Choose a model and reasoning effort
+
+The button beside the message box shows the model and effort for the next turn. Open it and click a model name to switch. To change both at once, point to a row and click a level on that row. On touchscreens the levels appear under the name. The **Effort** buttons at the bottom change only the checked model. Each choice closes the picker immediately.
+
+- Type part of a model or provider name to search. Star a model to pin it in this browser. Favorites appear first in search results.
+- Use ↑ and ↓ to move through rows, ← and → to move through effort levels, and Enter to choose. Enter in a nonempty search picks the first result. Escape closes the picker.
+- A compatible choice carries over. Otherwise Meridian requests **Medium** when available. **Default** leaves the level to the provider. The picker explains when there is no adjustment. **900K** and **1M** identify context windows.
+- Project Chat, tasks, drafts and Quick Prompt use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
+
 ## Start or save a task
 
 1. Choose **New task** or the plus beside a project. Check **Project**. Describe what to change, what not to change and how to verify the result.
-2. Select the model. The picker groups choices by provider and model; choose a variant for the available effort or context size. The host needs the corresponding tool and an account that can use it.
+2. Check the inherited model and effort or [choose another](#choose-a-model-and-reasoning-effort). The host needs the corresponding tool and an account that can use it.
 3. Choose **Start task** or press Enter. Meridian makes a separate working copy and branch. The first message can appear before setup finishes. Wait for the task's response or error rather than starting a duplicate.
 4. At the end of a turn Meridian tries to commit changes in that copy. Check **Details** for commits and any files left uncommitted. Work in another task is not automatically included. Two branches can still conflict when merged.
 
@@ -48,7 +57,7 @@ Either way the task is given a short brief: where the project's guides are and t
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief and model without starting a tool or creating a branch. Save text, not files: keep attachments separately. Select the draft to edit **Title**, **Prompt** and model. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the brief, model and effort without starting a tool or creating a branch. Save text, not files: keep attachments separately. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 

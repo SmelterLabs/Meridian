@@ -26,6 +26,7 @@ export interface PersistedSessionMeta {
   /** Account id whose credential home `sessionId` belongs to (for account-managed providers). */
   accountId?: AccountId | undefined;
   model: string;
+  effort?: string | undefined;
   sessionId: string;
   /** Number of persisted messages in this session's transcript file. */
   messageCount: number;
@@ -400,6 +401,7 @@ export class ProjectChatStore {
               const row: PersistedSessionMeta = {
                 provider: parsed.provider,
                 model: obj.model,
+                effort: limitedString(obj.effort, 64) ? obj.effort : undefined,
                 sessionId,
                 messageCount,
                 lastAssistantMessageId,

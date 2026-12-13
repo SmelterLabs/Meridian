@@ -28,7 +28,7 @@ class SpawnTaskTests(unittest.TestCase):
             if path.startswith("/project-chat/sessions?"):
                 return {
                     "sessions": [
-                        {"id": "", "model": "antigravity:gemini-4-neon-medium"},
+                        {"id": "", "model": "antigravity:gemini-4-neon-medium", "effort": "medium"},
                         {"id": "older", "model": "claude:opus[1m]"},
                     ]
                 }
@@ -51,7 +51,7 @@ class SpawnTaskTests(unittest.TestCase):
         self.assertEqual(calls[1], (
             "POST",
             "/project-chat/session/create",
-            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium"},
+            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium", "effort": "medium"},
         ))
         self.assertEqual(calls[2], (
             "POST",

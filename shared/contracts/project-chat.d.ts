@@ -16,7 +16,14 @@ export interface ProjectChatSend {
   text: string;
   attachments: ProjectChatAttachment[];
 }
-export interface ProjectChatModel { id: string; label: string }
+export interface ProjectChatModel {
+  id: string;
+  label: string;
+  /** Chat driver options, in display order. "default" explicitly restores an opaque provider default. */
+  efforts?: readonly string[];
+  /** A concrete model variant whose id already selects this effort. */
+  variantEffort?: string;
+}
 export interface ProjectChatPermission {
   id: string;
   title: string;
@@ -43,9 +50,9 @@ export interface ProjectChatMessage {
 /** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
  *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines. */
 export type ProjectChatEvent =
-  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
+  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
   | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
-  | { type: "model"; model: string }
+  | { type: "model"; model: string; effort?: string | undefined }
   | { type: "title"; title: string }
   | { type: "turn"; turnId: string; state: "running" | "interrupting" | "finished" | "interrupted" | "failed" }
   | { type: "permission"; permission: ProjectChatPermission | null }
@@ -55,7 +62,7 @@ export type ProjectChatEvent =
  *  attachments wait for the turn to end (409). All mutations respond JSON {ok:true} on acceptance. */
 export interface ProjectChatInterrupt { project: string; turnId: string }
 export interface ProjectChatPermissionChoice { project: string; id: string; optionId: string | null }
-export interface ProjectChatModelChoice { project: string; model: string }
+export interface ProjectChatModelChoice { project: string; model: string; effort?: string | undefined }
 /** A task's pull request. `conflicted` is set when GitHub reports it cannot merge into its base (a refused
  *  merge, or `mergeable: CONFLICTING`); a push to it or a clean merge clears it. `mergeError` is the last refusal. */
 export interface ProjectChatPullRequest {
@@ -161,6 +168,7 @@ export interface ProjectChatSessionSummary {
   id: string;
   title: string;
   model: string;
+  effort?: string | undefined;
   provider: string;
   /** `"project-chat"` for `id === "main"` or any tab created with `projectChat: true`; `"task"` for worktree tasks. */
   kind?: ProjectChatSessionKind;
@@ -227,6 +235,7 @@ export interface ProjectChatSessionCreate {
   title?: string;
   /** `<provider>:<modelId>`; the default model when omitted. */
   model?: string;
+  effort?: string | undefined;
   /** Open another Project Chat tab instead of a task. */
   projectChat?: boolean;
   /** Save a draft: no worktree, branch or CLI process until it is started. */
