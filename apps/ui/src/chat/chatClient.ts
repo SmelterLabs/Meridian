@@ -776,7 +776,9 @@ export async function createChatSession(
   project: string,
   title: string,
   model: string,
-  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string },
+  /** `start` sends `prompt` as the opening turn in the same request; `context` adds the project context brief,
+   *  which the Bridge builds, to a started task's opening message or to a draft. */
+  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean },
 ): Promise<ChatSessionSummary> {
   const fallback = opts?.projectChat
     ? "Couldn’t open a new project chat tab."
@@ -789,6 +791,8 @@ export async function createChatSession(
     ...(model ? { model } : {}),
     ...(opts?.projectChat ? { projectChat: true } : {}),
     ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
+    ...(opts?.start ? { start: true } : {}),
+    ...(opts?.context ? { context: true } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);

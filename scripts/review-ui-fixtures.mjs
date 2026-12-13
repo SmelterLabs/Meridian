@@ -314,4 +314,18 @@ export const SHOTS = [
       await page.waitFor("[data-testid='visual-proof-shot-0'] img");
     },
   },
+  {
+    file: "07-quick-prompt.png",
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      // Opened the way a person would from inside a task: the shortcut, which targets the active project.
+      await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "q", altKey: true, bubbles: true, cancelable: true }))`);
+      await page.waitFor(".quick-task-popover .chat-model-trigger");
+      await page.evaluate(`(() => {
+        const box = document.querySelector(".quick-task-input");
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "The order summary total wraps onto two lines on a narrow screen. Keep it on one.");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+    },
+  },
 ];

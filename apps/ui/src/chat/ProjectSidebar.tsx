@@ -20,6 +20,7 @@ import {
   DEFAULT_SIDEBAR_GROUP_BY, DEFAULT_SIDEBAR_SORT_BY, SIDEBAR_GROUP_OPTIONS, SIDEBAR_SORT_OPTIONS, SidebarViewMenu,
   type SidebarGroupBy, type SidebarSortBy,
 } from "./SidebarViewMenu";
+import { IconQuickPrompt, QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
   IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
@@ -323,6 +324,7 @@ export function ProjectSidebar({
   onResizeWidth,
   onSelectTask,
   onOpenNewTask,
+  onOpenQuickPrompt,
   onRenameTask,
   onToggleTaskDone,
   onMarkTasksDone,
@@ -352,6 +354,8 @@ export function ProjectSidebar({
   onResizeWidth: (width: number) => void;
   onSelectTask: (projectKey: string, sessionId: string, projectFolder?: string) => void;
   onOpenNewTask: (projectKey: string) => void;
+  /** Opens the Quick Prompt composer for that project, over whatever tab is showing. */
+  onOpenQuickPrompt: (projectKey: string) => void;
   onRenameTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onToggleTaskDone: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onMarkTasksDone: (items: ReadonlyArray<{ proj: RegisteredProject; row: ChatSessionSummary }>) => void;
@@ -408,7 +412,7 @@ export function ProjectSidebar({
   const isClickSuppressed = () => suppressClickRef.current;
 
   const isActionDragTarget = (target: EventTarget | null) =>
-    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-pin, .project-chat-row-actions, .project-chat-draft-start"));
+    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-pin, .project-chat-row-quick, .project-chat-row-actions, .project-chat-draft-start"));
 
   const pinnedDragSourceProps = (proj: RegisteredProject) => {
     if (!proj.pinned || !canDragPinned) return {};
@@ -533,6 +537,23 @@ export function ProjectSidebar({
   const isSearching = normalizedQuery.length > 0;
   const selectedFilter = TASK_FILTERS.find(({ id }) => id === sidebarFilter);
   const showAll = !selectedFilter;
+  /** The Quick Prompt button of a project row. It is a button of its own beside the project's name, never inside
+   *  the name's button, so the name keeps selecting or folding the project. */
+  const quickPromptButton = (proj: RegisteredProject, className: string) => {
+    const label = `Quick prompt for ${proj.name}`;
+    return (
+      <button
+        type="button"
+        className={`project-chat-icon-btn ${className}`}
+        aria-label={label}
+        title={activeProject?.key === proj.key ? `${label} (${QUICK_PROMPT_SHORTCUT_LABEL})` : label}
+        onClick={(event) => { event.stopPropagation(); setMenuProjectKey(null); onOpenQuickPrompt(proj.key); }}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <IconQuickPrompt />
+      </button>
+    );
+  };
   const isRowUnread = (projectKey: string, row: ChatSessionSummary) => {
     const isActiveRow = draftProjectKey === null && activeProject?.key === projectKey && activeSessionId === row.id;
     return isTaskUnread(taskReadMap, projectKey, row, isActiveRow);
@@ -749,6 +770,7 @@ export function ProjectSidebar({
                   data-done={checked ? "true" : undefined}
                   data-landed={row.landed ? "true" : undefined}
                   data-has-pin={showPinBtn ? "true" : undefined}
+                  data-has-quick={opts?.projectChatRow ? "true" : undefined}
                   data-pinned={showPinBtn && proj.pinned ? "true" : undefined}
                   data-status={status.kind}
                   data-attention={chatAttentionSummary?.kind ?? undefined}
@@ -847,6 +869,7 @@ export function ProjectSidebar({
                         {startingDraft ? <span className="project-chat-task-spinner" /> : <IconDraft />}
                       </button>
                     )}
+                    {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
                     {showPinBtn && (
                       <button
                         type="button"
@@ -1159,6 +1182,7 @@ export function ProjectSidebar({
                           <IconStar filled={Boolean(proj.pinned)} />
                         </button>
                       )}
+                      {quickPromptButton(proj, "project-chat-group-quick")}
                       <button
                         type="button"
                         className="project-chat-icon-btn project-chat-group-add"
