@@ -435,6 +435,28 @@ describe("right-click in the sidebar", () => {
     act(() => clearPlanStepSelection());
   });
 
+  it("keeps a draft plan's steps as plain text: there is no step view to open before it starts", () => {
+    const draftPlan = session({
+      id: "draft-plan", title: "Planned later", draft: true,
+      plan: {
+        state: "idle", currentStepIndex: 0,
+        steps: [
+          { id: "step-1", title: "Build schema", prompt: "Create contract", status: "pending" },
+          { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "pending" },
+        ],
+      },
+    });
+    mount("project", { alphaSessions: [main, draftPlan] });
+    act(() => clearPlanStepSelection());
+    fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Planned later")[0]!, "click");
+    const steps = all(byClass("project-chat-plan-drawer-step"));
+    expect(steps.map((n) => n.tagName)).toEqual(["LI", "LI"]);
+    expect(steps.map((n) => n.textContent)).toEqual(["○1/2Build schema", "○2/2Wire UI"]);
+    fire(steps[0]!, "click");
+    expect(called(handlers)).toEqual([]);
+    expect(all(byClass("project-chat-plan-drawer-step")).some((n) => n.getAttribute("aria-current") === "true")).toBe(false);
+  });
+
   it("leaves Shift+Right-click to the browser on every kind of row", () => {
     mount("project");
     for (const node of [toggleOf("Alpha"), rowButton("Fix header"), rowButton("Tidy footer"), rowButton("Project chat")]) {

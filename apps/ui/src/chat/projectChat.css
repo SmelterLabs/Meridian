@@ -5345,10 +5345,13 @@ a.project-chat-preview-pill:hover {
   line-height: 1.35;
   text-align: left;
   color: var(--text-dim);
+}
+
+button.project-chat-plan-drawer-step {
   cursor: pointer;
 }
 
-.project-chat-plan-drawer-step:hover {
+button.project-chat-plan-drawer-step:hover {
   background: var(--control-hover);
   color: var(--text);
 }
