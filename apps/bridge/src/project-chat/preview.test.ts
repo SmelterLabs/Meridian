@@ -216,10 +216,15 @@ describe("readiness", () => {
     children[0]!.stdout.emit("data", "Local: http://localhost:5173/\n");
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(runner.status("a").state).toBe("starting");
+    expect(await runner.runningServers()).toEqual([]);
     listening.add(5173);
     expect(await until(() => runner.status("a").state === "ready")).toBe(true);
     expect(runner.status("a")).toMatchObject({ url: "http://localhost:5173/", port: 41_000 });
+    expect(await runner.runningServers()).toEqual([{ key: "a", port: 5173, pid: 5000 }]);
+    listening.clear();
+    expect(await runner.runningServers()).toEqual([]);
     await runner.dispose();
+    expect(await runner.runningServers()).toEqual([]);
   });
 
   it("waits out the grace period before trusting a printed address on another port", async () => {
