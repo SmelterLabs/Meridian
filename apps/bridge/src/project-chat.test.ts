@@ -1410,8 +1410,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     await chat.dispose();
     const stored = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
     const mainKey = Object.keys(stored).find((key) => stored[key]!.briefed?.startsWith("project-"))!;
-    expect(stored[mainKey]!.briefed).toMatch(/^project-3:/);
-    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-3:", "project-2:");
+    expect(stored[mainKey]!.briefed).toMatch(/^project-4:/);
+    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-4:", "project-3:");
     await writeFile(storePath(data), JSON.stringify(stored));
     chat = new ProjectChat(data, { spawnCli });
     await say(chat, { key: "alpha", folder: alpha }, "to a chat told the old rules");
@@ -1469,18 +1469,18 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain("answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate");
   });
 
-  it("has multi-step work created whole, numbered, with each step's dependency stated", () => {
-    expect(briefing).toContain("create ALL its tasks up front, the first runnable step as a live task and every later step with --draft");
+  it("defaults multi-step work to Grouped Plan Runs and keeps separate-PR task rules", () => {
+    expect(briefing).toContain("Multi-step work (default): create ONE Grouped Plan Run");
+    expect(briefing).toContain("--steps-file <json>");
+    expect(briefing).toContain("Separate tasks ONLY when the user asks for separate PRs or parallel branches");
     expect(briefing).toContain('"<Work name> N/M: <what this step does>"');
     expect(briefing).toContain('"Terminal updates 2/8: New terminal button"');
-    expect(briefing).toContain("steps that may run in parallel share a number with a letter (3a/8, 3b/8)");
-    expect(briefing).toContain("titles are limited to 120 characters");
+    expect(briefing).toContain("parallel: 3a/8, 3b/8");
+    expect(briefing).toContain("max 120 chars");
     expect(briefing).toContain("--after <session-id>");
     expect(briefing).toContain("--condition");
-    expect(briefing).toContain("Each brief's first line states its dependency in plain words");
     expect(briefing).toContain('"Step 3 of 8. Do not start until step 2 is merged."');
     expect(briefing).toContain('"No dependency; can run now."');
-    expect(briefing).toContain("reply with the full numbered list: step, title, live or draft, and what each waits for");
   });
 
   it("stays short, because it is paid for in every Project Chat session", () => {
