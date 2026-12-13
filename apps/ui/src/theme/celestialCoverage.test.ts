@@ -48,10 +48,8 @@ function references(input: string): string[] {
   return Array.from(input.matchAll(/var\(\s*(--[\w-]+)/gmu), (match) => match[1]);
 }
 
-// The mail/chat runtime bindings (--mail-account, --tile-agent,
-// --tile-surface) left with their deleted night-circuit surfaces in the
-// Stage 0 cleanup; no local runtime variables remain to allowlist.
 const localRuntimeVariables = new Map<string, string>([
+  ["--density-offset", "theme/appearance.ts sets the chat and terminal size adjustment"],
 ]);
 
 const libraryVariablePrefixes = ["--dv-", "--gs-", "--gridstack-"];

@@ -25,9 +25,16 @@ function installBrowser(initialTheme?: string) {
       if (type === "storage") storageListeners.delete(listener as (event: StorageEvent) => void);
     }),
   } as unknown as Window;
+  const properties = new Map<string, string>();
   const root = {
     dataset: {} as DOMStringMap,
-    style: { colorScheme: "" },
+    style: {
+      colorScheme: "",
+      setProperty(name: string, value: string) {
+        if (value) properties.set(name, value);
+        else properties.delete(name);
+      },
+    },
   } as unknown as HTMLElement;
 
   vi.stubGlobal("window", browserWindow);
@@ -35,6 +42,7 @@ function installBrowser(initialTheme?: string) {
 
   return {
     root,
+    properties,
     storage,
     dispatchStorage(newValue: string | null, key = "meridian.theme") {
       const event = { key, newValue, storageArea: storage } as StorageEvent;
@@ -52,6 +60,73 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("appearance preferences", () => {
+  it("restores all choices before rendering and adapts the accent across theme changes", async () => {
+    const browser = installBrowser("celestial");
+    const { initializeTheme, setTheme } = await import("./theme");
+    const { setAppearance, APPEARANCE_STORAGE_KEY, ACCENTS } = await import("./appearance");
+    initializeTheme();
+    setAppearance({ density: "Comfortable", accent: "Blue" });
+    setAppearance({ font: "Custom", customFont: "  Test Mono 2  " });
+    const saved = { density: "Comfortable", accent: "Blue", font: "Custom", customFont: "Test Mono 2" };
+    expect(JSON.parse(browser.storage.getItem(APPEARANCE_STORAGE_KEY)!)).toEqual(saved);
+    expect(browser.properties.get("--density-offset")).toBe("2px");
+    expect(browser.properties.get("--font-mono")).toBe('"Test Mono 2", monospace');
+    expect(browser.properties.get("--accent")).toBe(ACCENTS.Blue.light);
+    setTheme("dusk");
+    expect(browser.properties.get("--accent")).toBe(ACCENTS.Blue.dark);
+
+    browser.properties.clear();
+    vi.resetModules();
+    (await import("./theme")).initializeTheme();
+    const restored = await import("./appearance");
+    expect(restored.getAppearance()).toEqual(saved);
+    expect(browser.properties.get("--accent")).toBe(ACCENTS.Blue.dark);
+    expect(browser.root.dataset.accent).toBe("Blue");
+    expect(browser.properties.get("--font-mono")).toBe('"Test Mono 2", monospace');
+    expect(browser.properties.get("--density-offset")).toBe("2px");
+    browser.dispatchStorage("celestial");
+    expect(browser.properties.get("--accent")).toBe(ACCENTS.Blue.light);
+    restored.setAppearance({ accent: null, font: "Default", density: "Default" });
+    expect(browser.root.dataset.accent).toBeUndefined();
+    expect(Object.fromEntries(browser.properties)).toEqual({ "--density-offset": "0px" });
+  });
+
+  it("syncs other tabs, rejects invalid fields independently and releases overrides on removal", async () => {
+    const browser = installBrowser("night-circuit");
+    const { APPEARANCE_STORAGE_KEY, subscribeAppearance, getAppearance } = await import("./appearance");
+    (await import("./theme")).initializeTheme();
+    const listener = vi.fn();
+    const stop = subscribeAppearance(listener);
+    const receive = (value: string | null) => browser.dispatchStorage(value, APPEARANCE_STORAGE_KEY);
+    receive(JSON.stringify({ density: "Compact", font: "Consolas", accent: "Teal" }));
+    expect(browser.properties.get("--font-mono")).toBe('"Consolas", monospace');
+    expect(browser.properties.get("--density-offset")).toBe("-1px");
+    expect(browser.root.dataset.accent).toBe("Teal");
+    receive(JSON.stringify({ density: "Compact", font: "Custom", customFont: 'bad";color:red', accent: "constructor" }));
+    expect(Object.fromEntries(browser.properties)).toEqual({ "--density-offset": "-1px" });
+    expect(getAppearance().customFont).toBe("");
+    receive(JSON.stringify({ density: "__proto__", font: "var(--font)", accent: "#123456" }));
+    expect(getAppearance()).toMatchObject({ density: "Default", font: "Default", accent: null });
+    receive("{bad");
+    receive(null);
+    expect(listener).toHaveBeenCalledTimes(5);
+    stop();
+    receive(null);
+    expect(listener).toHaveBeenCalledTimes(5);
+    expect(browser.root.dataset.theme).toBe("night-circuit");
+  });
+
+  it("applies live choices even when storage is blocked", async () => {
+    const browser = installBrowser();
+    vi.mocked(browser.storage.setItem).mockImplementation(() => { throw new Error("quota"); });
+    (await import("./theme")).initializeTheme();
+    const { setAppearance } = await import("./appearance");
+    setAppearance({ font: "IBM Plex Mono" });
+    expect(browser.properties.get("--font-mono")).toBe('"IBM Plex Mono", monospace');
+  });
 });
 
 describe("theme state", () => {

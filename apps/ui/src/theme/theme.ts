@@ -1,3 +1,5 @@
+import { APPEARANCE_STORAGE_KEY, applyAppearance, restoreAppearance } from "./appearance";
+
 export type AtlasTheme = "celestial" | "night-circuit" | "dusk";
 
 /** Every theme, in the order the title-bar toggle steps through them. */
@@ -40,6 +42,7 @@ function applyTheme(theme: AtlasTheme) {
     if (typeof document === "undefined" || !document.documentElement) return;
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = isDarkTheme(theme) ? "dark" : "light";
+    applyAppearance();
     const meta = document.querySelector?.('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", THEME_CHROME_COLORS[theme]);
   } catch {
@@ -56,8 +59,8 @@ function publishTheme(theme: AtlasTheme) {
 
 function handleStorage(event: Event) {
   const storageEvent = event as StorageEvent;
-  if (storageEvent.key !== THEME_STORAGE_KEY) return;
-  publishTheme(parseTheme(storageEvent.newValue));
+  if (storageEvent.key === THEME_STORAGE_KEY) publishTheme(parseTheme(storageEvent.newValue));
+  if (storageEvent.key === APPEARANCE_STORAGE_KEY || storageEvent.key === null) restoreAppearance(storageEvent.newValue);
 }
 
 function getBrowserWindow(): Window | null {
@@ -90,6 +93,13 @@ export function initializeTheme(): AtlasTheme {
     currentTheme = DEFAULT_THEME;
   }
   applyTheme(currentTheme);
+  let appearance = null;
+  try {
+    appearance = browserWindow?.localStorage.getItem(APPEARANCE_STORAGE_KEY) ?? null;
+  } catch {
+    // Use the defaults when storage is disabled.
+  }
+  restoreAppearance(appearance);
   installStorageListener(browserWindow);
   return currentTheme;
 }

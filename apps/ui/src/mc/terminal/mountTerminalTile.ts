@@ -1,6 +1,7 @@
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
 import { detectEnvironment } from "../../transport";
 import { getTheme, subscribeTheme } from "../../theme/theme";
+import { DENSITIES, getAppearance, monoFamily, subscribeAppearance } from "../../theme/appearance";
 import { Terminal } from "@xterm/xterm";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { registerTerminal, unregisterTerminal } from "../terminalRegistry";
@@ -10,7 +11,7 @@ import { createPtyWriteCoalescer } from "../ptyWriteCoalescer";
 import { tryLoadWebglAddon } from "../webglRenderer";
 import { terminalThemeFor } from "../terminalTheme";
 import { watchColorSchemeMode } from "../colorSchemeReport";
-import { createTerminalLayout, DEFAULT_FONT_SIZE } from "./terminalLayout";
+import { createTerminalLayout } from "./terminalLayout";
 import { bindTerminalInput, connectTerminalOwnership, subscribeTerminalOutput, transport } from "./terminalConnection";
 import { releaseOwnership } from "../viewerOwnership";
 import type { HeldTerminalReplies } from "../heldTerminalReplies";
@@ -67,9 +68,11 @@ export function mountTerminalTile({
   // omitted from deps so updateParameters({ serialized: undefined }) cannot remount.
   const seed = attach ? undefined : serialized; // attached sessions replay from WebSocket
 
+  const baseSize = terminalFontSize(cwd, 13, terminalRole);
+  const defaultFamily = "Consolas, 'Cascadia Mono', monospace";
   const term = new Terminal({
-    fontFamily: "Consolas, 'Cascadia Mono', monospace",
-    fontSize: terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole),
+    fontFamily: defaultFamily,
+    fontSize: baseSize + DENSITIES[getAppearance().density],
     scrollback: TERMINAL_SCROLLBACK,
     theme: terminalThemeFor(getTheme()),
     minimumContrastRatio: 4.5,
@@ -125,12 +128,33 @@ export function mountTerminalTile({
   };
   if (attach && serialized) clearSeedParam();
 
-  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout } =
+  const { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont } =
     createTerminalLayout({
-      id, cwd, terminalRole, host, term, attach, seed, browserViewer, clearSeedParam,
+      id, host, term, attach, seed, browserViewer, clearSeedParam,
       demoteOnConflict, isReadOnly, isDisposed: () => disposed, hasStartLatchFired: () => startLatchFired,
       fireStartLatch: (grid) => fireStartLatch(grid),
     });
+
+  // xterm measures synchronously on a font change. Wait for a bundled face
+  // before selecting it so the fallback's cell width never sticks.
+  const updateFont = () => {
+    const appearance = getAppearance();
+    const size = baseSize + DENSITIES[appearance.density];
+    const family = monoFamily(appearance) || defaultFamily;
+    const apply = () => {
+      if (disposed || appearance !== getAppearance()) return;
+      if (term.options.fontFamily === family && term.options.fontSize === size) return;
+      term.options.fontFamily = family;
+      term.options.fontSize = size;
+      refitFont();
+    };
+    const spec = `${size}px ${family}`;
+    const fonts = host.ownerDocument?.fonts;
+    if (fonts && !fonts.check(spec)) void fonts.load(spec).then(apply, apply);
+    else apply();
+  };
+  updateFont();
+  cleanups.push(subscribeAppearance(updateFont));
 
   const writeCoalescer = createPtyWriteCoalescer((bytes, onComplete) => {
     term.write(bytes, onComplete);

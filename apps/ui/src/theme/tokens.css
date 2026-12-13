@@ -154,3 +154,21 @@
   --glass-glow-soft: rgba(176, 134, 58, 0.07);
 }
 
+/* A chosen accent follows the theme's contrast polarity. Leave surfaces,
+   status colours, brand marks and syntax highlighting under theme control. */
+:root[data-theme][data-accent] {
+  --accent-2: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  --focus-ring: var(--accent);
+  --chrome-focus-ring: var(--accent);
+  --chrome-active-line: var(--accent);
+  --chrome-active-text: var(--accent);
+  --chrome-active-bg: var(--accent-soft);
+  --glass-selected: color-mix(in srgb, var(--accent) 12%, transparent);
+  --glass-selected-edge: color-mix(in srgb, var(--accent) 42%, transparent);
+  --glass-bubble: var(--accent-soft);
+  --glass-fill: var(--accent);
+  --glass-fill-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --glass-on-fill: var(--panel);
+}
+
