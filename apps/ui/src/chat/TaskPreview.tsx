@@ -12,6 +12,23 @@ function said(failure: unknown, fallback: string): string {
   return message && !message.startsWith("Daemon HTTP") ? message : fallback;
 }
 
+/** What to tell the person when a start or a stop was refused. */
+export function previewFailureMessage(failure: unknown, action: "start" | "stop"): string {
+  return said(failure, action === "start" ? "Couldn’t start the preview." : "Couldn’t stop the preview.");
+}
+
+const TASK_PREVIEW_CHANGED_EVENT = "meridian:task-preview-changed";
+
+/** Says that a preview was started or stopped from somewhere other than the control below (a task's sidebar
+ *  menu), so a control that is on screen reads the state again without waiting for its next poll. */
+export function notifyTaskPreviewChanged(): void {
+  try {
+    window.dispatchEvent(new Event(TASK_PREVIEW_CHANGED_EVENT));
+  } catch {
+    // No window to tell: the control's own polling still finds the change.
+  }
+}
+
 /** `localhost:5173/app` for `http://localhost:5173/app`. */
 function shortAddress(url: string): string {
   return url.replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -54,6 +71,12 @@ export function TaskPreviewControl({ projectKey, sessionId }: { projectKey: stri
 
   useEffect(() => onPageResume(() => setTick((n) => n + 1)), []);
 
+  useEffect(() => {
+    const reread = () => setTick((n) => n + 1);
+    window.addEventListener(TASK_PREVIEW_CHANGED_EVENT, reread);
+    return () => window.removeEventListener(TASK_PREVIEW_CHANGED_EVENT, reread);
+  }, []);
+
   async function act(action: "start" | "stop") {
     if (busy) return;
     const key = taskKey;
@@ -63,7 +86,7 @@ export function TaskPreviewControl({ projectKey, sessionId }: { projectKey: stri
       const next = await (action === "start" ? startTaskPreview : stopTaskPreview)(projectKey, sessionId);
       setRead({ key, status: next });
     } catch (caught) {
-      setFailure({ key, message: said(caught, action === "start" ? "Couldn’t start the preview." : "Couldn’t stop the preview.") });
+      setFailure({ key, message: previewFailureMessage(caught, action) });
     } finally {
       setActing((current) => (current?.key === key ? null : current));
       setTick((n) => n + 1);

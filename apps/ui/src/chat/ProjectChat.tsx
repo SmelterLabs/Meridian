@@ -5,6 +5,8 @@ import {
 import type { ProjectChatAttachment, ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { taskPreview } from "../../../../shared/task-preview.js";
+import { startTaskPreview } from "../transport/preview";
+import { notifyTaskPreviewChanged, previewFailureMessage } from "./TaskPreview";
 import { meridianPath } from "../appPath";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
@@ -252,6 +254,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
               pinned: Boolean(row.pinned),
               order: typeof row.order === "number" ? row.order : undefined,
               protected: Boolean(row.protected),
+              previewCommand: typeof row.preview_command === "string" && row.preview_command.trim() ? row.preview_command : undefined,
             });
           }
         }
@@ -1007,6 +1010,24 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     void navigator.clipboard?.writeText(proj.folder).catch(() => {});
   }
 
+  function copyTaskBranch(_proj: RegisteredProject, row: ChatSessionSummary) {
+    if (row.branch) void navigator.clipboard?.writeText(row.branch).catch(() => {});
+  }
+
+  /** Preview from a task's sidebar menu: the start call the Preview button in the task's Pull Request section
+   *  makes. The task is opened as well, because that section is where the preview's state and its link are shown. */
+  async function previewTaskFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
+    setError(null);
+    selectTask(proj.key, row.id, proj.folder);
+    try {
+      await startTaskPreview(proj.key, row.id);
+    } catch (failure) {
+      setError(previewFailureMessage(failure, "start"));
+    } finally {
+      notifyTaskPreviewChanged();
+    }
+  }
+
   const addProjectDialog = addProjectOpen ? (
     <AddProjectDialog
       open
@@ -1067,6 +1088,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onOpenNewTask={openNewTask}
         onOpenQuickPrompt={(projectKey) => openQuickPrompt({ kind: "row", projectKey })}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
+        onPreviewTask={(proj, row) => void previewTaskFromSidebar(proj, row)}
+        onCopyTaskBranch={copyTaskBranch}
         onToggleTaskDone={(proj, row) => void toggleTaskDone(proj, row)}
         onMarkTasksDone={(items) => void markTasksDone(items)}
         onCloseTask={(proj, row) => void closeTask(proj, row)}

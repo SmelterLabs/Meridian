@@ -177,6 +177,7 @@ class TestNode {
   }
   addEventListener() {}
   focus() { (this.ownerDocument as { activeElement?: TestNode }).activeElement = this; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   contains(other: TestNode | null): boolean { return Boolean(other && this.find((node) => node === other)); }
   find(predicate: (node: TestNode) => boolean): TestNode | undefined {
     if (predicate(this)) return this;
@@ -681,6 +682,7 @@ it("re-engages auto-scroll when clicking the down arrow or manually scrolling ba
 
 const byClass = (name: string) => (node: TestNode) => node.attributes.get("class") === name;
 const byLabel = (label: string) => (node: TestNode) => node.attributes.get("aria-label") === label;
+const byRole = (role: string) => (node: TestNode) => node.attributes.get("role") === role;
 const isImg = (node: TestNode) => node.nodeName === "IMG";
 
 /** The sidebar's View options menu: one icon button whose menu holds the Grouping and Ordering submenus. */
@@ -4098,7 +4100,7 @@ it("project actions menu closes after clicking Pin to top and other items", asyn
     const trigger = chat.find(byLabel("Alpha actions"))!;
     expect(trigger).toBeDefined();
     await chat.click(trigger);
-    expect(chat.find(byClass("project-chat-group-menu"))).toBeDefined();
+    expect(chat.find(byRole("menu"))?.attributes.get("aria-label")).toBe("Alpha actions");
   };
 
   // Pin to top closes the menu.
@@ -4106,21 +4108,21 @@ it("project actions menu closes after clicking Pin to top and other items", asyn
   const pinItem = chat.find((n) => n.attributes.get("role") === "menuitem" && n.textContent === "Pin to top")!;
   expect(pinItem).toBeDefined();
   await chat.click(pinItem);
-  expect(chat.find(byClass("project-chat-group-menu"))).toBeUndefined();
+  expect(chat.find(byRole("menu"))).toBeUndefined();
 
   // Copy folder path closes the menu.
   await openMenu();
   const copyItem = chat.find((n) => n.attributes.get("role") === "menuitem" && n.textContent === "Copy folder path")!;
   expect(copyItem).toBeDefined();
   await chat.click(copyItem);
-  expect(chat.find(byClass("project-chat-group-menu"))).toBeUndefined();
+  expect(chat.find(byRole("menu"))).toBeUndefined();
 
   // New task closes the menu.
   await openMenu();
   const newTaskItem = chat.find((n) => n.attributes.get("role") === "menuitem" && n.textContent === "New task")!;
   expect(newTaskItem).toBeDefined();
   await chat.click(newTaskItem);
-  expect(chat.find(byClass("project-chat-group-menu"))).toBeUndefined();
+  expect(chat.find(byRole("menu"))).toBeUndefined();
 });
 
 it("renders merged-but-unlanded tasks as read-only with local-copy note in LandedFooter and in the Merged sidebar group", async () => {
@@ -4327,7 +4329,10 @@ it("drags and reorders pinned projects above and below each other in Group by Pr
   expect(headerOf("Alpha").find(byClass("project-chat-group-toggle"))?.attributes.get("aria-expanded")).toBe("true");
 
   await chat.click(chat.find(byLabel("Alpha actions"))!);
-  expect(chat.find(byClass("project-chat-group-menu"))).toBeDefined();
+  expect(chat.find(byRole("menu"))).toBeDefined();
+  // A second click on the button closes its menu.
+  await chat.click(chat.find(byLabel("Alpha actions"))!);
+  expect(chat.find(byRole("menu"))).toBeUndefined();
   await chat.click(chat.find(byLabel("New task in Alpha"))!);
   expect(chat.find(byLabel("Task prompt"))).toBeDefined();
   await chat.click(chat.find((n) => n.nodeName === "BUTTON" && n.textContent === "Cancel")!);

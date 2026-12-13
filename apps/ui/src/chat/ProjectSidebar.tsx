@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { groupTaskSeries, indexTaskSeries, type SeriesMember } from "./taskSeries";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { DropPlacement } from "../mc/projectActions";
 import { openSettings } from "../settings/settingsStore";
@@ -21,6 +22,7 @@ import {
   type SidebarGroupBy, type SidebarSortBy,
 } from "./SidebarViewMenu";
 import { IconQuickPrompt, QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
+import { projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, type SidebarMenuHandlers } from "./sidebarMenus";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
   IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
@@ -326,6 +328,8 @@ export function ProjectSidebar({
   onOpenNewTask,
   onOpenQuickPrompt,
   onRenameTask,
+  onPreviewTask,
+  onCopyTaskBranch,
   onToggleTaskDone,
   onMarkTasksDone,
   onCloseTask,
@@ -357,6 +361,9 @@ export function ProjectSidebar({
   /** Opens the Quick Prompt composer for that project, over whatever tab is showing. */
   onOpenQuickPrompt: (projectKey: string) => void;
   onRenameTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
+  /** Starts the task's preview, as the Preview button in the task's Pull Request section does. */
+  onPreviewTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
+  onCopyTaskBranch: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onToggleTaskDone: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   onMarkTasksDone: (items: ReadonlyArray<{ proj: RegisteredProject; row: ChatSessionSummary }>) => void;
   onCloseTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
@@ -376,7 +383,10 @@ export function ProjectSidebar({
   const [sortBy, setSortBy] = useState<SidebarSortBy>(readSidebarSortBy);
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const [menuProjectKey, setMenuProjectKey] = useState<string | null>(null);
+  // One themed menu for the whole sidebar: a right-click on a row and a project's "actions" button both open it.
+  const menu = useContextMenu();
+  /** The project whose "actions" button opened the menu, for that button's `aria-expanded`. */
+  const [menuButtonKey, setMenuButtonKey] = useState<string | null>(null);
   const [draggingProjectKey, setDraggingProjectKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ key: string; placement: DropPlacement } | null>(null);
   const dragSourceKeyRef = useRef<string | null>(null);
@@ -441,7 +451,7 @@ export function ProjectSidebar({
           event.preventDefault();
           return;
         }
-        setMenuProjectKey(null);
+        menu.close();
         dragSourceKeyRef.current = proj.key;
         dropTargetRef.current = null;
         setDraggingProjectKey(proj.key);
@@ -497,19 +507,33 @@ export function ProjectSidebar({
     };
   };
 
-  useEffect(() => {
-    if (!menuProjectKey) return;
-    const closeMenu = (event: PointerEvent) => {
-      if (!(event.target as HTMLElement | null)?.closest(".project-chat-group-menu-wrap")) setMenuProjectKey(null);
-    };
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setMenuProjectKey(null); };
-    document.addEventListener("pointerdown", closeMenu);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", closeMenu);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuProjectKey]);
+  const menuHandlers: SidebarMenuHandlers = {
+    onOpenQuickPrompt,
+    onOpenNewTask,
+    onSelectTask,
+    onOpenProjectTerminals,
+    onToggleProjectPin,
+    onMoveProjectBy,
+    onCopyProjectPath,
+    onOpenProjectSettings: () => openSettings("projects"),
+    onRemoveProject,
+    onRenameTask,
+    onPreviewTask,
+    onCopyTaskBranch,
+    onToggleTaskDone,
+    onCloseTask,
+    onStartDraft,
+  };
+
+  /** Answers a right-click on a row. `menu.open` decides between the themed menu and the browser's own
+   *  (Shift held), and nothing here selects, opens or folds the row. */
+  const openRowMenu = (event: ReactMouseEvent<HTMLElement>, items: ContextMenuItem[], label: string) => {
+    // React sends a portal's events to the component that rendered it: a right-click in a popup that a row
+    // rendered elsewhere on the page (a task's step list) is not a right-click on the row.
+    const target = event.target as Node | null;
+    if (target && event.currentTarget.contains && !event.currentTarget.contains(target)) return;
+    if (menu.open(event, items, label)) setMenuButtonKey(null);
+  };
 
   const toggleCollapsed = (key: string) => setCollapsed((prev) => {
     const next = new Set(prev);
@@ -547,7 +571,7 @@ export function ProjectSidebar({
         className={`project-chat-icon-btn ${className}`}
         aria-label={label}
         title={activeProject?.key === proj.key ? `${label} (${QUICK_PROMPT_SHORTCUT_LABEL})` : label}
-        onClick={(event) => { event.stopPropagation(); setMenuProjectKey(null); onOpenQuickPrompt(proj.key); }}
+        onClick={(event) => { event.stopPropagation(); onOpenQuickPrompt(proj.key); }}
         onDoubleClick={(event) => event.stopPropagation()}
       >
         <IconQuickPrompt />
@@ -775,6 +799,11 @@ export function ProjectSidebar({
                   data-status={status.kind}
                   data-attention={chatAttentionSummary?.kind ?? undefined}
                   {...(opts?.projectChatRow && proj.pinned ? { ...pinnedDragSourceProps(proj), ...pinnedDropTargetProps(proj) } : {})}
+                  onContextMenu={(event) => openRowMenu(
+                    event,
+                    sidebarRowMenuItems(proj, row, { projects, busy: busy !== null, startingDraft }, menuHandlers),
+                    sidebarRowMenuLabel(proj, row),
+                  )}
                 >
                   <div className="project-chat-session-row">
                     <button
@@ -877,7 +906,7 @@ export function ProjectSidebar({
                         aria-pressed={Boolean(proj.pinned)}
                         aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
                         title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                        onClick={() => { setMenuProjectKey(null); onToggleProjectPin(proj); }}
+                        onClick={() => onToggleProjectPin(proj)}
                       >
                         <IconStar filled={Boolean(proj.pinned)} />
                       </button>
@@ -1126,14 +1155,18 @@ export function ProjectSidebar({
                 reviewingCount,
                 waitingCount,
               } = entry;
-              const projIndex = projects.findIndex((p) => p.key === proj.key);
+              const actionsLabel = `${proj.name} actions`;
               const isCompletedOpen = Boolean(completedOpen[proj.key]) || (isSearching && visibleCompleted.length > 0);
-              const menuOpen = menuProjectKey === proj.key;
+              const menuOpen = menu.isOpen && menuButtonKey === proj.key;
               const foldKey = `p:${proj.key}`;
               const folded = !isSearching && collapsed.has(foldKey);
               return (
                 <section key={proj.key} className="project-chat-group" data-pinned={proj.pinned ? "true" : undefined} aria-label={proj.name} {...pinnedDropTargetProps(proj)}>
-                  <div className="project-chat-group-head" {...pinnedDragSourceProps(proj)}>
+                  <div
+                    className="project-chat-group-head"
+                    {...pinnedDragSourceProps(proj)}
+                    onContextMenu={(event) => openRowMenu(event, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel)}
+                  >
                     <button
                       type="button"
                       className="project-chat-group-toggle"
@@ -1192,55 +1225,21 @@ export function ProjectSidebar({
                       >
                         <IconPlus />
                       </button>
-                      <div className="project-chat-group-menu-wrap">
-                        <button
-                          type="button"
-                          className="project-chat-icon-btn project-chat-group-add"
-                          aria-label={`${proj.name} actions`}
-                          title={`${proj.name} actions`}
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpen}
-                          onClick={() => setMenuProjectKey(menuOpen ? null : proj.key)}
-                        >
-                          <IconMore />
-                        </button>
-                        {menuOpen && (
-                          <div className="project-chat-group-menu" role="menu" aria-label={`${proj.name} actions`}>
-                            <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onOpenNewTask(proj.key); }}>
-                              New task
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onOpenProjectTerminals(proj); }}>
-                              Open Terminals
-                            </button>
-                            {!proj.protected && (
-                              <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onToggleProjectPin(proj); }}>
-                                {proj.pinned ? "Unpin" : "Pin to top"}
-                              </button>
-                            )}
-                            {projIndex > 0 && (
-                              <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onMoveProjectBy(proj, -1); }}>
-                                Move up
-                              </button>
-                            )}
-                            {projIndex < projects.length - 1 && (
-                              <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onMoveProjectBy(proj, 1); }}>
-                                Move down
-                              </button>
-                            )}
-                            <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); onCopyProjectPath(proj); }}>
-                              Copy folder path
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setMenuProjectKey(null); openSettings("projects"); }}>
-                              Project settings…
-                            </button>
-                            {!proj.protected && (
-                              <button type="button" role="menuitem" className="project-chat-group-menu-danger" onClick={() => { setMenuProjectKey(null); onRemoveProject(proj); }}>
-                                Remove from Meridian…
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        className="project-chat-icon-btn project-chat-group-add"
+                        aria-label={actionsLabel}
+                        title={actionsLabel}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={(event) => {
+                          // The same list a right-click on this row opens. A second click closes it.
+                          setMenuButtonKey(proj.key);
+                          menu.openAt(event.currentTarget, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel);
+                        }}
+                      >
+                        <IconMore />
+                      </button>
                     </div>
                   </div>
                   {!folded && (
@@ -1283,8 +1282,9 @@ export function ProjectSidebar({
             <span>Project</span>
           </button>
         </div>
-      </nav>
-  );
+        {menu.element}
+      </nav>
+  );
 }
 
 export function SessionList({ project, sessions, selected, projectChatAttention, models, defaultModel, onSelect, onCreated, onChanged, listFailed }: {

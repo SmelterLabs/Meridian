@@ -655,7 +655,11 @@ export function Header({
   );
 }
 
-export type RegisteredProject = { key: string; name: string; folder: string; pinned?: boolean; order?: number; protected?: boolean };
+export type RegisteredProject = {
+  key: string; name: string; folder: string; pinned?: boolean; order?: number; protected?: boolean;
+  /** The preview command saved for the project in Settings, when there is one. */
+  previewCommand?: string;
+};
 
 export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredProject[] {
   return [...list].sort((a, b) => {

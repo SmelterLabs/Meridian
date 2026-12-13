@@ -30,7 +30,7 @@ import "./contextMenu.css";
  *
  * `open` decides, through `shouldOpenThemedContextMenu`, whether the themed menu or the browser's own menu
  * answers the right-click. No caller repeats that check. A menu button can use the same component through
- * `openAt(button, items)`, which places the menu under the button.
+ * `openAt(button, items)`, which places the menu under the button and closes it again on a second click.
  */
 
 /** One actionable row of the menu. */
@@ -189,6 +189,8 @@ export type ContextMenuProps = {
   container?: Element | null;
   /** Takes focus back when the menu closes. Defaults to whatever had focus when the menu mounted. */
   restoreFocusTo?: FocusTarget | null;
+  /** The button the menu hangs from. A press on it is left to the button, whose click closes the menu. */
+  anchorElement?: { contains?: (node: any) => boolean } | null;
 };
 
 /**
@@ -203,6 +205,7 @@ export function ContextMenu({
   focusFirst = false,
   container,
   restoreFocusTo,
+  anchorElement,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef(new Map<number, HTMLElement>());
@@ -266,7 +269,11 @@ export function ContextMenu({
       return Boolean(target && typeof menu.contains === "function" && menu.contains(target));
     };
     const onPointerDown = (event: Event) => {
-      if (!inside(event)) dismiss();
+      if (inside(event)) return;
+      // A press on the button the menu hangs from is the button's to answer: dismissing here would let the
+      // click that follows open the menu again.
+      if (anchorElement?.contains?.(event.target)) return;
+      dismiss();
     };
     // A menu taller than the viewport scrolls; only scrolling something else closes it.
     const onScroll = (event: Event) => {
@@ -290,7 +297,7 @@ export function ContextMenu({
       view?.removeEventListener("resize", onAway);
     };
     // The container too: a menu moved into another layer is a new element.
-  }, [dismiss, container]);
+  }, [dismiss, container, anchorElement]);
 
   const focusItem = (index: number) => {
     setActiveIndex(index);
@@ -431,6 +438,7 @@ type OpenEvent = PassThroughEvent & {
 
 type AnchorElement = {
   getBoundingClientRect: () => ContextMenuAnchor;
+  contains?: (node: any) => boolean;
 };
 
 type OpenState = {
@@ -439,6 +447,8 @@ type OpenState = {
   focusFirst: boolean;
   container: Element | null;
   restoreFocusTo: FocusTarget | null;
+  /** Set for a menu opened with `openAt`. */
+  anchorElement: AnchorElement | null;
   ariaLabel?: string;
 };
 
@@ -448,7 +458,8 @@ export type ContextMenuController = {
    * the browser or a terminal (see `shouldOpenThemedContextMenu`) or there was nothing to show.
    */
   open: (event: OpenEvent, items: readonly ContextMenuItem[], ariaLabel?: string) => boolean;
-  /** Open the same menu under a button, for a row's "more actions" control. */
+  /** Open the same menu under a button, for a row's "more actions" control. Called again for the button whose
+   *  menu is open, it closes the menu: the button is a toggle. */
   openAt: (element: AnchorElement, items: readonly ContextMenuItem[], ariaLabel?: string) => void;
   close: () => void;
   isOpen: boolean;
@@ -540,6 +551,7 @@ export function useContextMenu(): ContextMenuController {
       show(event.target, event.button === 2, {
         items,
         ariaLabel,
+        anchorElement: null,
         anchor: { left: event.clientX, top: event.clientY, right: event.clientX, bottom: event.clientY },
         focusFirst: event.button !== 2,
       });
@@ -550,16 +562,21 @@ export function useContextMenu(): ContextMenuController {
 
   const openAt = useCallback<ContextMenuController["openAt"]>(
     (element, items, ariaLabel) => {
+      if (stateRef.current?.anchorElement === element) {
+        close();
+        return;
+      }
       if (!items.some((item) => !isContextMenuDivider(item))) return;
       const rect = element.getBoundingClientRect();
       show(element, false, {
         items,
         ariaLabel,
+        anchorElement: element,
         anchor: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
         focusFirst: true,
       });
     },
-    [show],
+    [show, close],
   );
 
   const element = useMemo(
@@ -572,6 +589,7 @@ export function useContextMenu(): ContextMenuController {
           focusFirst={state.focusFirst}
           container={state.container}
           restoreFocusTo={state.restoreFocusTo}
+          anchorElement={state.anchorElement}
           onClose={close}
         />
       ) : null,

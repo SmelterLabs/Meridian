@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TaskPreviewStatus } from "../../../../shared/contracts/preview";
 import * as previewTransport from "../transport/preview";
-import { TaskPreviewControl } from "./TaskPreview";
+import { TaskPreviewControl, notifyTaskPreviewChanged, previewFailureMessage } from "./TaskPreview";
 import { TestNode, findOne, findOptional, installTestDom } from "./testDom";
 
 const STOPPED: TaskPreviewStatus = {
@@ -133,4 +133,25 @@ it("does not show one task's preview on another task", async () => {
   await flush();
   expect(maybe("task-preview-pill")).toBeUndefined();
   expect(byTestId("task-preview-start")).toBeDefined();
+});
+
+it("reads the state again when a preview is started from somewhere else, and starts nothing itself", async () => {
+  const read = vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue(STOPPED);
+  const start = vi.spyOn(previewTransport, "startTaskPreview").mockResolvedValue(STARTING);
+  mount();
+  await flush();
+  expect(byTestId("task-preview").getAttribute("data-state")).toBe("stopped");
+
+  // The task's sidebar menu made the start call; the control is only told that something changed.
+  read.mockResolvedValue(READY);
+  act(() => notifyTaskPreviewChanged());
+  await flush();
+  expect(byTestId("task-preview").getAttribute("data-state")).toBe("ready");
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("words a refused start or stop, keeping what the Bridge said", () => {
+  expect(previewFailureMessage(new Error("No preview command for this project."), "start")).toBe("No preview command for this project.");
+  expect(previewFailureMessage(new Error("Daemon HTTP 500"), "start")).toBe("Couldn’t start the preview.");
+  expect(previewFailureMessage(undefined, "stop")).toBe("Couldn’t stop the preview.");
 });
