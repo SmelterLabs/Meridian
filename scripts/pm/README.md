@@ -4,7 +4,7 @@ Run these from the repository root. Their tests are not part of `pnpm gate`: run
 
 ## Task entry
 
-`python scripts/pm/spawn_task.py --help` lists the supported inputs without creating work. The [task helper](spawn_task.py) resolves a registered project key or folder (`--project`, by default the current folder) and takes `--title` plus `--prompt` or `--prompt-file`. A prompt of `-` reads standard input. Without a model override it uses the project's main chat selection.
+`python scripts/pm/spawn_task.py --help` lists the supported inputs without creating work. The [task helper](spawn_task.py) resolves a registered project key or folder (`--project`, by default the current folder) and takes `--title` plus `--prompt` or `--prompt-file`. A prompt of `-` reads standard input. Without a model override it uses the project's task default when configured, then its main chat selection.
 
 By default it creates a task and submits its first turn. `--draft` saves the prompt without a working copy or CLI process. Repeated `--after` values identify prerequisite task sessions in that project; `--condition` records checks for a person. Check the returned task in the sidebar. Creation and first delivery are separate operations: inspect the list before repeating a failed request. See [Project Chat and tasks](../../docs/chat.md).
 

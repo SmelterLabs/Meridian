@@ -1,0 +1,106 @@
+.settings-window .project-defaults {
+  container-type: inline-size;
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+}
+.settings-window .pd-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.settings-window .pd-nav button {
+  flex: 1;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.settings-window .pd-nav button:hover { background: var(--control-hover); }
+.settings-window .pd-nav button[aria-pressed="true"] {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--panel-border);
+  font-weight: 600;
+}
+.settings-window .project-defaults fieldset {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  gap: 12px;
+}
+.settings-window .pd-launch h4 { margin-bottom: 6px; }
+.settings-window .pd-launch + .pd-launch { padding-top: 12px; border-top: 1px solid var(--line); }
+.settings-window .pd-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.settings-window .pd-grid .pd-field:nth-child(3) { grid-column: 1 / -1; }
+.settings-window .pd-field { display: grid; gap: 5px; min-width: 0; }
+.settings-window .pd-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-window .pd-caption small {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 400;
+}
+.settings-window .pd-caption small[data-override="true"] { color: var(--focus-ring); font-weight: 600; }
+.settings-window .pd-caption small[data-override="true"]::before { content: "● "; font-size: 9px; }
+.settings-window .project-defaults :is(input, select, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+}
+.settings-window .project-defaults :is(select, summary) { cursor: pointer; }
+.settings-window .project-defaults input { font: 12px/1.5 var(--font-mono); }
+.settings-window .project-defaults textarea { resize: vertical; min-height: 72px; }
+.settings-window .project-defaults :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.settings-window .project-defaults :is(summary, .pd-global, .pd-actions span) { color: var(--text-dim); font-size: 12px; }
+.settings-window .project-defaults :is(.settings-note, .pd-global) { margin: 0; line-height: 1.5; }
+.settings-window .pd-global {
+  max-height: 100px;
+  overflow: auto;
+  padding: 4px 10px;
+  border-left: 2px solid var(--panel-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.settings-window .pd-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.settings-window .pd-actions button[type="submit"]:enabled {
+  background: var(--text);
+  color: var(--panel);
+  font-weight: 600;
+}
+@container (width < 380px) {
+  .settings-window .pd-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-window .pd-nav button { flex-basis: 42%; }
+  .settings-window .pd-actions span:not(:empty) { order: 1; flex-basis: 100%; }
+}

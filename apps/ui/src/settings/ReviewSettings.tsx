@@ -510,7 +510,7 @@ export function ReviewSection({
         <label htmlFor="review-custom-instructions" className="settings-switch-label">
           Custom review instructions
           <span className="settings-review-switch-hint">
-            Added to every review prompt, in every project. Saved with the Save button.
+            These apply globally. Repository rules come from AGENTS.md. Project instructions can append to or override these defaults.
           </span>
         </label>
         <textarea

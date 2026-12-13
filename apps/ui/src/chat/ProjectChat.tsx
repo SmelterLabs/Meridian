@@ -27,6 +27,7 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
+import { chatEffort } from "../../../../shared/chat-effort.js";
 import { useComposerModel } from "./modelPicker";
 import {
   getProjectChatTabAttention, markProjectChatTabRead, markTaskRead, projectChatTabKey, pruneTaskReadMap,
@@ -156,6 +157,19 @@ export function ProjectChat({ onClose, mode = "docked" }: { onClose: () => void;
   );
 }
 
+function composerDefaults(
+  main: ChatSessionSummary | undefined, kind: "task" | "chat", models: ProjectChatModel[], model: string, effort?: string,
+) {
+  const preferred = kind === "task" ? main?.defaultTaskModel : main?.defaultProjectChatModel;
+  const level = kind === "task" ? main?.defaultTaskEffort : main?.defaultProjectChatEffort;
+  if (preferred) return { model: preferred, effort: level };
+  // An effort-only setting is validated against the inherited Claude provider.
+  if (level && model.startsWith("claude:")) {
+    return { model, effort: chatEffort(models.find(entry => entry.id === model), level) };
+  }
+  return { model, effort };
+}
+
 function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void }) {
   const [projects, setProjects] = useState<RegisteredProject[] | null>(null);
   const [projectsError, setProjectsError] = useState(false);
@@ -172,7 +186,6 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setDraftProjectKeyState(key);
     writeNewTaskProject(key);
   }, []);
-  const taskChoice = useComposerModel("task", models, currentModel, currentEffort);
   const [busy, setBusy] = useState<string | null>(null);
   const [startingDrafts, setStartingDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const pendingDraftStartsRef = useRef<Map<string, { projectKey: string; row: ChatSessionSummary }>>(new Map());
@@ -190,7 +203,6 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The Quick Prompt composer: which project it targets while it is open, and its own model, busy and error state,
   // so that it never disturbs the tab underneath it.
   const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
-  const quickChoice = useComposerModel("quick", models, currentModel, currentEffort);
   const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
@@ -547,6 +559,10 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }, []);
 
   const targetProjectKey = draftProjectKey || activeProject?.key || projects?.[0]?.key || "";
+  const taskDefaults = composerDefaults(sessionsByProject[targetProjectKey]?.[0], "task", models, currentModel, currentEffort);
+  const taskChoice = useComposerModel("task", models, taskDefaults.model, taskDefaults.effort, targetProjectKey);
+  const quickDefaults = composerDefaults(sessionsByProject[quickProjectKey ?? ""]?.[0], "task", models, currentModel, currentEffort);
+  const quickChoice = useComposerModel("quick", models, quickDefaults.model, quickDefaults.effort, quickProjectKey ?? "");
   const { model: chosenModel, effort: chosenEffort } = taskChoice;
 
   /** The message a task was just started with: its conversation shows it until the chat itself has loaded. */
@@ -812,7 +828,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setError(null);
     try {
       const title = nextProjectChatTitle(projectChatTabs);
-      const created = await createChatSession(proj.key, title, currentModel, { projectChat: true, effort: currentEffort });
+      const initial = composerDefaults(sessionsByProject[proj.key]?.[0], "chat", models, currentModel, currentEffort);
+      const created = await createChatSession(proj.key, title, initial.model, { projectChat: true, effort: initial.effort });
       setSessionsByProject((prev) => {
         const rows = prev[proj.key];
         if (!rows || rows.some((r) => r.id === created.id)) return prev;
@@ -1168,7 +1185,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           model={chosenModel}
           busy={busy === "create"}
           error={error}
-          onChangeProject={(key) => setDraftProjectKey(key)}
+          onChangeProject={openNewTask}
           effort={chosenEffort}
           onSelectModel={taskChoice.select}
           onCancel={() => { taskChoice.select(); drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
@@ -1463,11 +1480,14 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
     setCurrentModel(model);
   }, []);
 
+  const taskDefaults = composerDefaults(sessions?.[0], "task", models, currentModel, currentEffort);
+
   async function openNewProjectChatTab() {
     if (tabBusy) return;
     setTabBusy(true);
     try {
-      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), currentModel, { projectChat: true, effort: currentEffort });
+      const initial = composerDefaults(sessions?.[0], "chat", models, currentModel, currentEffort);
+      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), initial.model, { projectChat: true, effort: initial.effort });
       listRequest.current++;
       setSessions((rows) => {
         if (!rows || rows.some(({ id }) => id === created.id)) return rows;
@@ -1536,8 +1556,8 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
           selected={isViewingProjectChat ? MAIN_SESSION : selected}
           projectChatAttention={summarizeProjectChatAttention(chatAttention, project.key, sessions ?? [], activeProjectChatKey)}
           models={models}
-          defaultModel={currentModel}
-          defaultEffort={currentEffort}
+          defaultModel={taskDefaults.model}
+          defaultEffort={taskDefaults.effort}
           onSelect={select}
           listFailed={listFailed}
           onCreated={(row) => {

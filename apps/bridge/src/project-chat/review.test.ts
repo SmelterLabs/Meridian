@@ -3718,7 +3718,12 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
-  it("detects newly dirtied worktree files during executeFollowUp and blocks verdict revision", async () => {
+  it.each([
+    { recorded: undefined, current: undefined, resume: false },
+    { recorded: undefined, current: "claude_work", resume: false },
+    { recorded: "claude_personal", current: "claude_work", resume: false },
+    { recorded: "claude_work", current: "claude_work", resume: true },
+  ] as const)("keeps follow-up context and the dirty guard with account $recorded -> $current", async ({ recorded, current, resume }) => {
     const dataDir = makeTempDir("meridian-review-followup-dirty-data-");
     const taskDir = makeTempDir("meridian-review-followup-dirty-task-");
     const scriptPath = join(taskDir, "fake-claude-followup.mjs");
@@ -3726,8 +3731,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       scriptPath,
       [
         "import { createInterface } from 'node:readline';",
+        "import { writeFileSync } from 'node:fs';",
         "const rl = createInterface({ input: process.stdin });",
-        "rl.on('line', () => {",
+        "rl.on('line', line => {",
+        "  writeFileSync(process.argv[2], line);",
         "  const block = '```meridian-review\\n{\"verdict\":\"approve\",\"summary\":\"Revised to approve.\",\"findings\":[]}\\n```';",
         "  console.log(JSON.stringify({ type: 'assistant', message: { id: 'f-1', content: [{ type: 'text', text: block }] } }));",
         "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
@@ -3750,7 +3757,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       summary: "Initial review found an issue.",
       findings: [{ severity: "blocker", title: "Bug", detail: "Fix bug." }],
       screenshots: [],
-      messages: [],
+      messages: [{ id: "prior", role: "assistant", text: "Previous reviewer explanation." }],
+      cliAccountId: recorded,
       cliSessionId: "claude-sess-prev",
       startedAt: "2026-12-09T10:00:00Z",
       finishedAt: "2026-12-09T10:01:00Z",
@@ -3789,14 +3797,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return { code: 0, stdout: "", stderr: "" };
     };
 
+    const promptPath = join(dataDir, "prompt.txt");
     const spawnRequests: ChatSpawnRequest[] = [];
     const runner = new TaskReviewRunner(dataDir, settingsStore, {
       getTask: (p, s) => (p === "proj" && s === "sess-1" ? taskState : null),
       getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
-      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      resolveAccountEnv: async () => ({ env: process.env, accountId: current }),
       spawnCli: (req) => {
         spawnRequests.push(req);
-        return spawn(process.execPath, [scriptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
+        return spawn(process.execPath, [scriptPath, promptPath], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] });
       },
       git,
     });
@@ -3822,7 +3831,16 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       snap = await runner.snapshot("proj", "sess-1");
     }
 
+    expect(spawnRequests).toHaveLength(1);
     expect(spawnRequests[0]?.readOnly).toBe(true);
+    expect(spawnRequests[0]?.resumeId).toBe(resume ? "claude-sess-prev" : undefined);
+    expect(snap.latest?.cliAccountId).toBe(current ?? null);
+    if (!resume) {
+      const sent = readFileSync(promptPath, "utf8");
+      expect(sent).toContain("Prior verdict: changes_requested");
+      expect(sent).toContain("Initial review found an issue.");
+      expect(sent).toContain("Previous reviewer explanation.");
+    }
     expect(snap.latest?.status).toBe("completed");
     expect(snap.latest?.dirtyWarning).toContain("violated read-only rule");
     expect(snap.latest?.dirtyWarning).toContain("src/mutated.ts");

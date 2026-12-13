@@ -20,7 +20,8 @@ export function createReviewFeature(
   const runner = new TaskReviewRunner(config.appDataDir, settingsStore, {
     getTask: (projectKey, sessionId) => chat.getTaskForReview(projectKey, sessionId),
     getAvailableModels: () => chat.getAvailableModels(),
-    resolveAccountEnv: (provider, cwd) => chat.resolveProviderEnv(provider, cwd),
+    projectSettings: key => chat.projectSettings(key),
+    resolveAccountEnv: (provider, cwd, key) => chat.resolveProviderEnv(provider, cwd, key),
     spawnCli: options.projectChatSpawn,
     log,
     onIdle,

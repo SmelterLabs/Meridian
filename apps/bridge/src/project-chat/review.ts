@@ -8,6 +8,7 @@ import { extname, join } from "node:path";
 import { replaceFileAtomicSync } from "../atomic-file.js";
 import { recordTokenUsage } from "../usage/tokens.js";
 import { StringDecoder } from "node:string_decoder";
+import type { ProjectSettings } from "../../../../shared/contracts/project-settings.js";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat.js";
 import type {
   TaskReviewBrowserMode,
@@ -933,7 +934,7 @@ export async function computeFeatureDiffHash(
 }
 
 async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Promise<string | null> {
-  let baseBranch = task.pr?.base?.trim() || "";
+  let baseBranch = task.pr?.base?.trim() || task.baseBranch || "";
   if (!baseBranch && task.root) {
     const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], task.root, 15_000).catch(() => null);
     if (originHead && originHead.code === 0) {
@@ -1901,6 +1902,7 @@ export interface TaskReviewInfo {
   readonly folder: string;
   readonly branch: string;
   readonly base?: string | undefined;
+  readonly baseBranch?: string | undefined;
   readonly title: string;
   readonly model: string;
   readonly lastCommitModel?: string | undefined;
@@ -1983,12 +1985,24 @@ function withCoderEvidence(task: TaskReviewInfo, run: TaskReviewRun, history: re
   return { ...rest, ...replyToHandoff(task, previous, history) };
 }
 
+function reviewLane(settings: ProjectSettings | undefined, task: TaskReviewInfo) {
+  return task.reviewLane ?? (settings?.reviewLane === "auto" ? undefined : settings?.reviewLane);
+}
+
+function reviewInstructions(global: string, project: ProjectSettings | undefined) {
+  const instructions = project?.reviewInstructions;
+  if (!instructions) return global;
+  return instructions.mode === "override" ? instructions.text : [global.trim(), instructions.text.trim()].filter(Boolean).join("\n\n");
+}
+
 export interface TaskReviewRunnerDeps {
+  readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly getTask: (projectKey: string, sessionId: string) => TaskReviewInfo | null;
   readonly getAvailableModels: () => Promise<ProjectChatModel[]>;
   readonly resolveAccountEnv: (
     provider: ChatProvider,
     cwd: string,
+    projectKey: string,
   ) => Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }>;
   readonly spawnCli?: ChatSpawnFn | undefined;
   readonly git?: GitRunner | undefined;
@@ -2871,9 +2885,10 @@ export class TaskReviewRunner {
       this.freshnessCache.delete(key);
       throw new ProjectChatError(404, "Unknown task session.");
     }
-    const [gitState, models] = await Promise.all([
+    const [gitState, models, project] = await Promise.all([
       this.readGitState(task),
       this.deps.getAvailableModels(),
+      this.deps.projectSettings?.(projectKey),
     ]);
     const settings = this.settingsStore.load();
     const authorModel = task.lastCommitModel ?? task.model ?? null;
@@ -2893,7 +2908,7 @@ export class TaskReviewRunner {
       ? this.computeNextFallbackModel(key, latest.commitSha, authorModel, models.map((m) => m.id), latest.model)
       : null;
     const laneOverride = task.reviewLane ?? null;
-    const lane: TaskReviewLane = laneOverride ?? gitState.suggestedLane;
+    const lane: TaskReviewLane = reviewLane(project, task) ?? gitState.suggestedLane;
     return {
       latest,
       history,
@@ -2985,9 +3000,10 @@ export class TaskReviewRunner {
     await this.deps.beforeStart?.(projectKey, sessionId);
     let started = false;
     try {
-      const [gitState, models] = await Promise.all([
+      const [gitState, models, project] = await Promise.all([
         this.readGitState(task),
         this.deps.getAvailableModels(),
+        this.deps.projectSettings?.(projectKey),
       ]);
       if (!gitState.diffBase || !gitState.headSha || gitState.commitCount === 0) {
         throw new ProjectChatError(409, "This task has no commits to review yet.");
@@ -3032,10 +3048,11 @@ export class TaskReviewRunner {
       );
       const shouldVerifyUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
       const uiVerifyMode: TaskReviewBrowserMode = opts.uiVerifyMode ?? settings.uiVerifyMode ?? DEFAULT_UI_VERIFY_MODE;
-      const effectiveLane: TaskReviewLane = opts.lane ?? latestTask.reviewLane ?? gitState.suggestedLane;
+      const requestedLane = opts.lane ?? reviewLane(project, latestTask);
+      const effectiveLane: TaskReviewLane = requestedLane ?? gitState.suggestedLane;
       const effort: TaskReviewEffort = opts.effort !== undefined
         ? (opts.effort === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT)
-        : (opts.lane === "deep" || latestTask.reviewLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
+        : (requestedLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
       // A re-review builds on the newest finished review of an earlier commit, when the same model ran it.
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
       const previousReview = existingHistory.find((entry) => entry.status === "completed");
@@ -3083,6 +3100,7 @@ export class TaskReviewRunner {
       this.publish(key, { type: "status", reviewId: run.id, status: "running", run });
 
       activeReview.done = this.executeReview(key, activeReview, {
+        projectKey,
         task: latestTask,
         baseRef: diffBase,
         provider: parsedModel.provider,
@@ -3090,7 +3108,7 @@ export class TaskReviewRunner {
         shouldVerifyUi,
         uiVerifyMode,
         effort,
-        instructions: settings.instructions,
+        instructions: reviewInstructions(settings.instructions, project),
         previous,
       });
 
@@ -3427,6 +3445,7 @@ export class TaskReviewRunner {
     key: string,
     active: ActiveReview,
     ctx: {
+      projectKey: string;
       task: TaskReviewInfo;
       baseRef: string;
       provider: ChatProvider;
@@ -3449,7 +3468,8 @@ export class TaskReviewRunner {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
       }
-      const { env } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
+      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      run.cliAccountId = accountId ?? null;
       if (active.canceling || this.disposed) {
         finalStatus = "canceled";
         return;
@@ -3644,9 +3664,18 @@ export class TaskReviewRunner {
       await this.closeActiveReviewDrivers(active, bounded);
     };
 
+    let attemptedResume = false;
     const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
-      const { env } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
+      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
       if (active.canceling || this.disposed) return "interrupted";
+      // An absent field is a legacy run with unknown ownership. Only an explicit
+      // null records an unbound launch. Fresh sessions get the stored review context.
+      if (run.cliAccountId !== (accountId ?? null)) {
+        resumeId = undefined;
+        run.cliSessionId = null;
+        run.cliAccountId = accountId ?? null;
+      }
+      attemptedResume = Boolean(resumeId);
 
       const driver = await createChatDriver(
         {
@@ -3692,7 +3721,7 @@ export class TaskReviewRunner {
             ? err.message
             : String(err);
         const canRetryFresh = Boolean(
-          initialResumeId &&
+          attemptedResume &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&

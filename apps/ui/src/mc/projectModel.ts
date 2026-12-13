@@ -1,5 +1,10 @@
+import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
+import shellLabels from "../../../../shared/terminal-shells.json";
+
+export const SHELL_LABELS = shellLabels satisfies Record<NonNullable<ProjectSettings["terminalShell"]>, string>;
 
 export interface Project {
+  project_settings?: ProjectSettings;
   /** Stable Phone Bridge registry key. Missing on legacy rows. */
   key?: string;
   name: string;
