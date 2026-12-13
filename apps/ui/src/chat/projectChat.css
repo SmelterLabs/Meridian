@@ -5535,6 +5535,12 @@ a.project-chat-preview-pill:hover {
   white-space: nowrap;
 }
 
+.plan-track-step-deps {
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 .plan-track-step-error {
   color: var(--err);
   font-size: 11.5px;

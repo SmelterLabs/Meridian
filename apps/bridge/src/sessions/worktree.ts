@@ -123,6 +123,67 @@ export async function createSessionWorktree({ root, folder, branch }: TaskPlace,
   return base;
 }
 
+/** Creates a temporary sub-worktree and branch off a Grouped Plan Run's shared branch so a parallel
+ *  step can edit files in isolation and then merge back into the plan branch. Returns the base commit. */
+export async function createPlanStepWorktree(
+  root: string,
+  parentBranch: string,
+  folder: string,
+  branch: string,
+  git: GitRunner = runGit,
+): Promise<string> {
+  const head = await git(["rev-parse", "--verify", "--quiet", `${parentBranch}^{commit}`], root);
+  const base = head.stdout.trim();
+  if (head.code !== 0 || !base) throw new Error(`Could not resolve plan branch ${parentBranch} for parallel step.`);
+  mkdirSync(dirname(folder), { recursive: true });
+  const added = await git(["worktree", "add", "-b", branch, folder, base], root, 180_000);
+  if (added.code !== 0) throw new Error(`Could not create parallel step worktree: ${added.stderr.trim().slice(0, 300)}`);
+  return base;
+}
+
+/** Merges a finished parallel plan step branch back into the shared plan worktree.
+ *  Aborts cleanly on conflict so the shared plan branch never remains in a half-merged state. */
+export async function mergePlanStepBranch(
+  parentFolder: string,
+  stepBranch: string,
+  message: string,
+  git: GitRunner = runGit,
+): Promise<
+  | { ok: true; commitSha: string; changed: boolean }
+  | { ok: false; conflict: boolean; conflicts: string[]; error: string }
+> {
+  const before = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
+  const merged = await git(["merge", "--no-ff", "-m", message, stepBranch], parentFolder, 120_000);
+  if (merged.code === 0) {
+    const after = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
+    return { ok: true, commitSha: after || before, changed: Boolean(after && after !== before) };
+  }
+  const status = await git(["status", "--porcelain"], parentFolder);
+  const conflicts = status.code === 0 ? parseUnmergedPaths(status.stdout) : [];
+  const combined = `${merged.stderr}\n${merged.stdout}`.trim();
+  const conflict = conflicts.length > 0 || isMergeConflict(combined);
+  await git(["merge", "--abort"], parentFolder).catch(() => {});
+  const detail = conflicts.length > 0
+    ? `Merge conflict with sibling parallel step in: ${conflicts.slice(0, 6).join(", ")}${conflicts.length > 6 ? ` (+${conflicts.length - 6} more)` : ""}`
+    : (combined.slice(0, 300) || "Could not merge parallel step branch.");
+  return { ok: false, conflict, conflicts, error: detail };
+}
+
+/** Best-effort cleanup of a temporary parallel plan step sub-worktree and branch. */
+export async function removePlanStepWorktree(
+  root: string,
+  folder: string,
+  branch: string,
+  git: GitRunner = runGit,
+): Promise<void> {
+  await git(["worktree", "remove", "--force", folder], root).catch(() => {});
+  if (existsSync(folder)) {
+    try { rmSync(folder, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+  await git(["worktree", "prune"], root).catch(() => {});
+  await git(["branch", "-D", branch], root).catch(() => {});
+}
+
 /** A task's folder that is missing while the task home it was made under is missing too: the home's drive
  *  is away, which says nothing about the task. (`<task home>\<project>\<task>`: the home is two levels up,
  *  and it is the row's own home that counts, whatever the home is set to now.) */

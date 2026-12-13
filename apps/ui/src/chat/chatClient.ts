@@ -591,13 +591,15 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
   return next;
 }
 
-/** Compact step progress label for a Grouped Plan Run (e.g. `2/4`). */
+/** Compact step progress label for a Grouped Plan Run (e.g. `2/4`, or `4∥ · 0/7` during a parallel wave). */
 export function planProgressLabel(plan: TaskPlanRun): string {
   const total = plan.steps.length;
   if (!total) return "0/0";
   if (plan.state === "completed") return `${total}/${total}`;
   const completed = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  const runningCount = plan.steps.filter((s) => s.status === "running").length;
   if (plan.state === "running") {
+    if (runningCount > 1) return `${runningCount}∥ · ${completed}/${total}`;
     const active = Math.min(total, Math.max(1, plan.currentStepIndex + 1));
     return `${active}/${total}`;
   }

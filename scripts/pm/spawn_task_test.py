@@ -215,6 +215,11 @@ class ConfirmationOutputTest(unittest.TestCase):
         with patch.object(sys, "stdin", io.StringIO('[{"title": "A", "prompt": "Do A"}, {"title": "B", "prompt": "Do B"}]')):
             parsed = spawn_task.read_steps_file("-")
         self.assertEqual(len(parsed), 2)
+        with patch.object(sys, "stdin", io.StringIO('[{"id": "1a", "title": "A", "prompt": "Do A", "dependsOn": []}, {"id": "2", "title": "B", "prompt": "Do B", "dependsOn": ["1a"]}]')):
+            parallel = spawn_task.read_steps_file("-")
+        self.assertEqual(parallel[0]["id"], "1a")
+        self.assertEqual(parallel[0]["dependsOn"], [])
+        self.assertEqual(parallel[1]["dependsOn"], ["1a"])
         with patch.object(sys, "stdin", io.StringIO('[{"title": "Only one", "prompt": "Do A"}]')):
             with self.assertRaises(SystemExit):
                 spawn_task.read_steps_file("-")

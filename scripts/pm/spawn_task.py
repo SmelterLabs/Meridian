@@ -90,7 +90,21 @@ def read_steps_file(path):
         prompt = (item.get("prompt") or "").strip() if isinstance(item.get("prompt"), str) else ""
         if not title or not prompt:
             raise SystemExit(f"Step {idx} must have non-empty 'title' and 'prompt' strings.")
-        steps.append({"title": title, "prompt": prompt})
+        step = {"title": title, "prompt": prompt}
+        if "id" in item and item["id"] is not None:
+            if not isinstance(item["id"], str) or not item["id"].strip():
+                raise SystemExit(f"Step {idx} 'id' must be a non-empty string.")
+            step["id"] = item["id"].strip()
+        if "dependsOn" in item and item["dependsOn"] is not None:
+            if not isinstance(item["dependsOn"], list):
+                raise SystemExit(f"Step {idx} 'dependsOn' must be a JSON array of step IDs.")
+            deps = []
+            for dep in item["dependsOn"]:
+                if not isinstance(dep, (str, int)) or not str(dep).strip():
+                    raise SystemExit(f"Step {idx} 'dependsOn' entries must be non-empty step IDs.")
+                deps.append(str(dep).strip())
+            step["dependsOn"] = deps
+        steps.append(step)
     return steps
 
 
