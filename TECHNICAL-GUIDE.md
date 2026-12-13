@@ -119,7 +119,7 @@ For a private remote browser, proxy HTTPS to the loopback Bridge and allow only 
 | Roaming application directory | Chat index and per-session data, uploads, reviews, profiles, account policy, inventories and updater preferences | Treat as private. Keep related files together. A transcript is not a backup of a branch or a provider session. |
 | Task home | Git-linked copies, ignored build products and local files | Inspect `git worktree list`, status and unique commits before cleanup. Never treat a directory name alone as evidence it is disposable. |
 | Local application directory | `%LOCALAPPDATA%/com.smelterlabs.meridian`, including Runtime discovery data and launcher logs | A saved terminal descriptor is not a live shell. Check process and build identity before reconnecting. |
-| Browser origin | Selection, drafts, read markers, panel dimensions, theme, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |
+| Browser origin | Selection, drafts, read markers, panel dimensions, theme, the ding switch, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |
 
 ### Browser behavior
 
@@ -142,6 +142,18 @@ The [manifest](apps/ui/public/manifest.json) uses a relative start, identity and
 [LiveStream](apps/ui/src/transport/liveStream.ts) replaces abandoned attempts, backs off from 0.5 to 10 seconds and responds to foregrounding. The Bridge sends five-second keep-alives; the silence watchdog uses 12 seconds once support is observed. [ChatSession](apps/ui/src/chat/chatClient.ts) has a separate 15-second reconnect grace period. A protocol failure or explicit Bridge refusal needs attention, not an infinite resend. A send in flight is independent of the selected stream: switching tasks must not cancel the POST. On failure [the composer](apps/ui/src/chat/ProjectChat.tsx) restores a draft without overwriting newer text. Check the transcript before retrying an ambiguous send.
 
 [ProjectSidebar](apps/ui/src/chat/ProjectSidebar.tsx) groups filtered summaries, not transcript text. `lastTurnAt` drives recent ordering, not every tool event. Merged and explicitly done are distinct; finished rows prefer `completedAt`. [Step indexing](apps/ui/src/chat/taskSeries.ts) includes hidden siblings. [Attention](apps/ui/src/chat/projectChatAttention.ts) separates unread replies from approvals. [Details](apps/ui/src/chat/DetailsRail.tsx) reads status and richer review evidence independently; do not let a stale compact list response replace the current review. Sections and task-specific list expansion have separate persistence.
+
+**The "Needs you" ding.** A task row that moves from any other state into "Needs you" plays one short, quiet sound, so the user does not have to watch the sidebar. Rules, each with its reason:
+
+- *One definition of "Needs you".* `sidebarState` in [needsYou.ts](apps/ui/src/chat/needsYou.ts) is what the sidebar's sections, the filter pills and the ding all read; the ding never decides for itself what needs the user, so the sound and the list cannot disagree. Project Chat rows are not in that group (they carry attention badges) and do not ding. Search text and the selected pill are ignored: they hide rows without changing a row's state.
+- *Arrivals only.* The tracker (`createNeedsYouDingTracker`) keeps each task's last state. The first sighting of a row sets its baseline, so a page load, a reload or a project whose rows arrive late is silent; staying in "Needs you" and leaving it are silent. The baseline lives in the page, not in storage: a sound for something that happened while the page was closed points at nothing.
+- *One ding per burst.* Arrivals in one poll, or within one second of the last ding, share it. The window compares clock readings and uses no timer, because browsers slow the timers of a background tab, which is exactly where the ding is wanted.
+- *Made, not shipped.* [ding.ts](apps/ui/src/sound/ding.ts) builds the sound with the Web Audio API (two sine tones, about 0.3 s, peak gain 0.07): no audio file, no fetch, no licence to track.
+- *Quiet before the first interaction.* Browsers refuse audio until the user has clicked or typed on the page, and warn in the console about an audio context created earlier. The context is therefore created only inside a user gesture (the first pointer or key press, or the Settings controls). A ding due before that is dropped, not queued: no error, no prompt, no late sound. A context the browser paused later is resumed, and the ding is dropped if that takes more than a second.
+- *One switch.* **Settings → Appearance → Sound** turns it off; the choice is `meridian.needsYouSound` in `localStorage` (on unless `"0"`) and follows a change made in another tab. With the sound off the states are still tracked, so switching it on does not announce old arrivals. There is no volume, sound choice or per-project setting, and no Bridge route.
+- *Where it does not reach.* The tracker runs in the Tasks screen, which owns the task list poll. While the Terminals screen replaces it nothing polls, so nothing dings; coming back sets a fresh baseline.
+
+Verify with the [transition tests](apps/ui/src/chat/needsYou.test.ts) and the [sound tests](apps/ui/src/sound/ding.test.ts); loudness and background-tab playback need a person listening.
 
 ## Build and verification
 

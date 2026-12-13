@@ -11,6 +11,7 @@ import {
   type SettingsSectionId,
 } from "./settingsStore";
 import { getTheme, setTheme, subscribeTheme, THEMES, THEME_LABELS } from "../theme/theme";
+import { getDingEnabled, playDing, setDingEnabled, subscribeDingEnabled } from "../sound/ding";
 import { overflowMenuLayer } from "../mc/overflowMenu";
 import { FleetSection } from "../fleet/FleetPanel";
 import { AppUpdateSection, runningVersionLabel } from "../appUpdate/AppUpdatePanel";
@@ -24,20 +25,60 @@ import "./settings-window.css";
 export function AppearanceSection() {
   const theme = useSyncExternalStore(subscribeTheme, getTheme, getTheme);
   return (
-    <div className="settings-appearance" role="radiogroup" aria-label="Theme">
-      {THEMES.map((choice) => (
+    <>
+      <div className="settings-appearance" role="radiogroup" aria-label="Theme">
+        {THEMES.map((choice) => (
+          <button
+            key={choice}
+            type="button"
+            role="radio"
+            aria-checked={theme === choice}
+            data-theme-choice={choice}
+            className={`settings-theme-choice${theme === choice ? " is-selected" : ""}`}
+            onClick={() => setTheme(choice)}
+          >
+            {THEME_LABELS[choice]}
+          </button>
+        ))}
+      </div>
+      <NeedsYouSoundSetting />
+    </>
+  );
+}
+
+/** The one sound Meridian makes: on or off, and a button to hear it. */
+export function NeedsYouSoundSetting() {
+  const enabled = useSyncExternalStore(subscribeDingEnabled, getDingEnabled, getDingEnabled);
+  return (
+    <div className="settings-sound">
+      <h3 className="settings-sound-heading">Sound</h3>
+      <div className="settings-sound-row">
+        <label className="settings-switch-row settings-sound-toggle">
+          <span className="settings-switch-label">Play a short ding when a task needs you</span>
+          <span className="settings-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={enabled}
+              data-testid="settings-needs-you-sound"
+              onChange={(event) => setDingEnabled(event.currentTarget.checked)}
+            />
+            <span className="settings-switch-track" aria-hidden="true">
+              <span className="settings-switch-thumb" />
+            </span>
+          </span>
+        </label>
         <button
-          key={choice}
           type="button"
-          role="radio"
-          aria-checked={theme === choice}
-          data-theme-choice={choice}
-          className={`settings-theme-choice${theme === choice ? " is-selected" : ""}`}
-          onClick={() => setTheme(choice)}
+          className="settings-theme-choice settings-sound-test"
+          data-testid="settings-needs-you-sound-test"
+          aria-label="Play the ding"
+          title="Play the ding"
+          onClick={() => playDing({ fromGesture: true })}
         >
-          {THEME_LABELS[choice]}
+          Play
         </button>
-      ))}
+      </div>
     </div>
   );
 }

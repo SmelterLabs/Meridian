@@ -1,0 +1,84 @@
+import { isProjectChatSession, isTaskDone, taskStatus, type ChatSessionSummary } from "./chatClient";
+import { isTaskUnread, type TaskReadMap } from "./projectChatAttention";
+
+export type SidebarState = "Working" | "Needs you" | "Draft" | "Idle" | "Merged" | "Done";
+
+/** The group a task's row belongs to in the sidebar, and the state its filter pill counts. This is the one
+ *  definition of "Needs you": the sidebar's sections and pills and the arrival ding all read it. */
+export function sidebarState(row: ChatSessionSummary, unread = false): SidebarState {
+  if (isTaskDone(row)) return "Done";
+  switch (taskStatus(row, { unread }).kind) {
+    case "working": case "reviewing": case "merging": return "Working";
+    case "draft": return "Draft";
+    case "done": return "Merged";
+    case "idle": return "Idle";
+    default: return "Needs you";
+  }
+}
+
+/** The task whose conversation is on screen; `null` while the New task composer covers it. */
+export type ActiveTaskRow = { projectKey: string; sessionId: string } | null;
+
+/** Whether a task's row counts as unread: never the one on screen. */
+export function isSidebarRowUnread(
+  readMap: TaskReadMap, projectKey: string, row: ChatSessionSummary, active: ActiveTaskRow,
+): boolean {
+  return isTaskUnread(readMap, projectKey, row, active?.projectKey === projectKey && active.sessionId === row.id);
+}
+
+/** Every task row of the listed projects, keyed by project and task, with whether it is in "Needs you" now.
+ *  Search text and the selected pill are left out on purpose: they hide rows, they do not change a row's state. */
+export function needsYouStates(
+  projectKeys: readonly string[],
+  sessionsByProject: Record<string, readonly ChatSessionSummary[]>,
+  readMap: TaskReadMap,
+  active: ActiveTaskRow,
+): Map<string, boolean> {
+  const states = new Map<string, boolean>();
+  for (const projectKey of projectKeys) {
+    for (const row of sessionsByProject[projectKey] ?? []) {
+      if (isProjectChatSession(row)) continue;
+      const state = sidebarState(row, isSidebarRowUnread(readMap, projectKey, row, active));
+      states.set(`${projectKey}\u0000${row.id}`, state === "Needs you");
+    }
+  }
+  return states;
+}
+
+/** How long after one ding further arrivals stay silent, so a burst is heard once. */
+export const NEEDS_YOU_DING_SHARE_MS = 1000;
+
+/**
+ * Decides when rows arriving in "Needs you" make a sound. `update` is given every row's current state each
+ * time the task list changes:
+ * - a row seen for the first time only sets its baseline, so loading or reloading the page is silent;
+ * - a row that was in another state and is now in "Needs you" is an arrival; staying and leaving are not;
+ * - arrivals in one update, or within `shareMs` of the last ding, share that ding;
+ * - with the sound off the states are still tracked, so switching it on does not announce old arrivals.
+ * The share window compares clock readings and needs no timer: browsers slow the timers of a background tab.
+ */
+export function createNeedsYouDingTracker({ play, now = Date.now, shareMs = NEEDS_YOU_DING_SHARE_MS }: {
+  play: () => void;
+  now?: () => number;
+  shareMs?: number;
+}): { update: (states: ReadonlyMap<string, boolean>, enabled: boolean) => void } {
+  const seen = new Map<string, boolean>();
+  let lastDingAt = Number.NEGATIVE_INFINITY;
+  return {
+    update(states, enabled) {
+      let arrived = false;
+      for (const [key, needsYou] of states) {
+        if (needsYou && seen.get(key) === false) arrived = true;
+        seen.set(key, needsYou);
+      }
+      for (const key of seen.keys()) {
+        if (!states.has(key)) seen.delete(key);
+      }
+      if (!arrived || !enabled) return;
+      const at = now();
+      if (at - lastDingAt < shareMs) return;
+      lastDingAt = at;
+      play();
+    },
+  };
+}

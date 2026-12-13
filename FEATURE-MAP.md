@@ -74,6 +74,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Search across projects and tasks; filter active, waiting, draft or idle work.
 - Group by project, status, date or none; order independently and reset defaults.
 - Track unread replies, approval requests, activity, review outcome and merge status.
+- [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
 - Keep recent rows stable during turns and show finished work by completion time.
 - Inspect detected subagent activity separately from the parent conversation.
 - Resize and fold panels; remember expansion of long file and commit lists per task.
