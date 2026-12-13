@@ -2555,12 +2555,6 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-row-pin {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  transform: translateY(-50%);
-  width: 22px;
-  height: 22px;
   opacity: 0.45;
   transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
@@ -2575,24 +2569,10 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn);
 }
 
-.project-chat-task[data-has-pin="true"] .project-chat-session {
-  padding-right: 28px;
-}
-
 /* The Quick Prompt button of a project's row: beside the pin, or in its place on a project that has none. */
 .project-chat-row-quick {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  transform: translateY(-50%);
-  width: 22px;
-  height: 22px;
   opacity: 0.45;
   transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
-}
-
-.project-chat-task[data-has-pin="true"] .project-chat-row-quick {
-  right: 28px;
 }
 
 .project-chat-session-row:hover .project-chat-row-quick,
@@ -2603,14 +2583,6 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-row-quick:hover:enabled,
 .project-chat-group-quick:hover:enabled {
   color: var(--accent);
-}
-
-.project-chat-task[data-has-quick="true"] .project-chat-session {
-  padding-right: 28px;
-}
-
-.project-chat-task[data-has-quick="true"][data-has-pin="true"] .project-chat-session {
-  padding-right: 52px;
 }
 
 /* The Quick Prompt composer floats over whatever tab is showing and moves nothing underneath it. */
@@ -2836,25 +2808,96 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--text-dim);
 }
 
-.project-chat-groups .project-chat-session {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  min-height: 44px;
-  box-sizing: border-box;
-  padding: 5px 8px;
+/* The row's right end is laid out, never stacked. A sidebar row is a two-column grid: the text, then the
+   end slot (.project-chat-row-end), which is as wide as the controls in it. The row's button covers both
+   columns, so the whole row is one click target and one highlight, and it borrows the same two columns
+   (subgrid): line one sits in the first, so the title is cut off exactly where the slot begins, and the
+   lines under it run the full width. A new right-end control goes into the slot; nothing there is
+   positioned by hand. */
+.project-chat-task > .project-chat-session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
 }
 
+.project-chat-groups .project-chat-session {
+  grid-area: 1 / 1 / 2 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-content: start;
+  row-gap: 2px;
+  min-height: 44px;
+  box-sizing: border-box;
+  /* No padding on the right: the end slot is that edge, and holds the same 8px when it is empty. */
+  padding: 4px 0 4px 8px;
+}
+
+/* Line one is one line of fixed height that wraps out of sight. The title gives way first, down to a
+   floor; after that the labels behind it drop off the end one at a time (the pull request pill first,
+   whose number line two repeats) instead of squeezing the title to nothing or being cut in half. */
 .project-chat-row-line1 {
+  grid-column: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  gap: 40px 6px;
+  height: 19px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.project-chat-row-line1 > * {
+  max-height: 19px;
+}
+
+.project-chat-row-line1 > .project-chat-pr-pill {
+  order: 1;
+}
+
+.project-chat-draft-dependency,
+.project-chat-row-line2 {
+  grid-column: 1 / -1;
+}
+
+.project-chat-row-end {
+  grid-area: 1 / 2;
+  /* Level with line one: 22px controls around a 19px line that starts 5px down the row. */
+  margin-top: 3px;
+  box-sizing: border-box;
+  min-width: 8px;
+  min-height: 22px;
+  padding: 0 4px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  width: 100%;
+  gap: 2px;
+  /* The slot lies over the row's button; only its controls take the pointer. */
+  pointer-events: none;
+}
+
+.project-chat-row-end > * {
+  flex: none;
+  pointer-events: auto;
+}
+
+.project-chat-row-end .project-chat-icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+/* A project's own row centres its controls on the whole row, so they reach down beside line two:
+   there line two stops at the slot as well, where on a task row it runs underneath it. */
+.project-chat-task-main .project-chat-row-end {
+  align-self: center;
+  margin-top: 0;
+}
+
+.project-chat-task-main .project-chat-row-line2 {
+  grid-column: 1;
 }
 
 .project-chat-draft-dependency {
-  padding: 3px 0 0 20px;
+  padding: 3px 8px 0 20px;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -2872,8 +2915,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   align-items: center;
   gap: 5px;
   min-width: 0;
-  width: 100%;
-  padding-left: 20px;
+  padding: 0 8px 0 20px;
   box-sizing: border-box;
   font-size: 11px;
   line-height: 1.3;
@@ -2925,34 +2967,36 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
-.project-chat-row-actions {
-  position: absolute;
-  top: 5px;
-  right: 4px;
+/* The tick box and the X show only while the row is hovered or holds focus. Until then they take no room
+   in the end slot, so a resting row keeps its full title; when they appear the title gives way to them.
+   They come first in the slot, so the controls that are always on screen never move. */
+.project-chat-row-end > .project-chat-row-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding-left: 4px;
-  border-radius: 6px;
+  width: 0;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.12s ease;
 }
 
-.project-chat-row-actions[data-checked="true"] {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.project-chat-row-actions[data-checked="true"] .project-chat-session-close {
-  opacity: 0;
-}
-
+.project-chat-row-end > .project-chat-row-actions[data-checked="true"],
 .project-chat-session-row:hover .project-chat-row-actions,
 .project-chat-session-row:focus-within .project-chat-row-actions {
+  width: auto;
+  overflow: visible;
   opacity: 1;
   pointer-events: auto;
-  background: var(--panel);
+}
+
+.project-chat-row-actions .project-chat-session-close,
+.project-chat-row-actions .project-chat-session-close:disabled {
+  margin-right: 0;
+}
+
+/* A finished row shows its tick at rest; the X keeps its place beside it, unseen, so the tick does not move. */
+.project-chat-row-actions[data-checked="true"] .project-chat-session-close {
+  opacity: 0;
 }
 
 .project-chat-session-row:hover .project-chat-row-actions .project-chat-session-close,
@@ -2965,13 +3009,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   opacity: 0.35;
 }
 
-.project-chat-task[data-done="true"] .project-chat-row-line1 {
-  padding-right: 42px;
-  box-sizing: border-box;
-}
-
 .project-chat-groups .project-chat-session-title {
-  flex: 1 1 auto;
+  flex: 1 1 32px;
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.3;
@@ -5301,10 +5340,6 @@ a.project-chat-preview-pill:hover {
 .project-chat-plan-badge[data-state="completed"] {
   border-color: var(--ok);
   color: var(--ok);
-}
-
-.project-chat-plan-toggle {
-  flex: 0 0 auto;
 }
 
 .project-chat-plan-chevron,

@@ -413,7 +413,7 @@ export function ProjectSidebar({
   const isClickSuppressed = () => suppressClickRef.current;
 
   const isActionDragTarget = (target: EventTarget | null) =>
-    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-pin, .project-chat-row-quick, .project-chat-row-actions, .project-chat-draft-start"));
+    Boolean((target as HTMLElement | null)?.closest?.(".project-chat-group-actions, .project-chat-row-end, .project-chat-draft-start"));
 
   const pinnedDragSourceProps = (proj: RegisteredProject) => {
     if (!proj.pinned || !canDragPinned) return {};
@@ -788,8 +788,6 @@ export function ProjectSidebar({
                   data-draft={row.draft ? "true" : undefined}
                   data-done={checked ? "true" : undefined}
                   data-landed={row.landed ? "true" : undefined}
-                  data-has-pin={showPinBtn ? "true" : undefined}
-                  data-has-quick={opts?.projectChatRow ? "true" : undefined}
                   data-pinned={showPinBtn && proj.pinned ? "true" : undefined}
                   data-status={status.kind}
                   data-attention={chatAttentionSummary?.kind ?? undefined}
@@ -888,24 +886,6 @@ export function ProjectSidebar({
                         onSelect={(id) => onSelectTask(proj.key, id, proj.folder)}
                       />
                     )}
-                    {plan && (
-                      <button
-                        type="button"
-                        className="project-chat-icon-btn project-chat-plan-toggle"
-                        aria-expanded={planExpanded}
-                        aria-label={planExpanded ? `Hide plan steps for ${row.title}` : `Show plan steps for ${row.title}`}
-                        title={planExpanded ? "Hide plan steps" : "Show plan steps"}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setExpandedPlans((prev) => ({ ...prev, [planKey]: !prev[planKey] }));
-                        }}
-                        onDoubleClick={(event) => event.stopPropagation()}
-                      >
-                        <span className={`project-chat-plan-chevron${planExpanded ? " is-open" : ""}`} aria-hidden="true">
-                          <IconChevron />
-                        </span>
-                      </button>
-                    )}
                     {isDraft && (
                       <button
                         type="button"
@@ -920,48 +900,70 @@ export function ProjectSidebar({
                         {startingDraft ? <span className="project-chat-task-spinner" /> : <IconDraft />}
                       </button>
                     )}
-                    {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
-                    {showPinBtn && (
-                      <button
-                        type="button"
-                        className="project-chat-icon-btn project-chat-row-pin"
-                        aria-pressed={Boolean(proj.pinned)}
-                        aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                        title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                        onClick={() => onToggleProjectPin(proj)}
-                      >
-                        <IconStar filled={Boolean(proj.pinned)} />
-                      </button>
-                    )}
-                    {checkable && (
-                      <div
-                        className="project-chat-row-actions"
-                        data-checked={checked ? "true" : undefined}
-                        data-landed={row.landed ? "true" : undefined}
-                      >
-                        {!row.draft && (
-                          <input
-                            type="checkbox"
-                            className="project-chat-task-check"
-                            checked={checked}
-                            disabled={busy !== null || row.running || row.merging}
-                            aria-label={checked ? `Mark ${row.title} not done` : `Mark ${row.title} done`}
-                            title={checked ? "Mark not done" : "Mark done"}
-                            onChange={() => onToggleTaskDone(proj, row)}
-                          />
-                        )}
+                    {/* The right end of the row: one slot in the row's layout, so its controls never share a spot.
+                        Controls that show only on hover or focus come first; the ones always on screen keep the outer edge. */}
+                    <div className="project-chat-row-end">
+                      {checkable && (
+                        <div
+                          className="project-chat-row-actions"
+                          data-checked={checked ? "true" : undefined}
+                          data-landed={row.landed ? "true" : undefined}
+                        >
+                          {!row.draft && (
+                            <input
+                              type="checkbox"
+                              className="project-chat-task-check"
+                              checked={checked}
+                              disabled={busy !== null || row.running || row.merging}
+                              aria-label={checked ? `Mark ${row.title} not done` : `Mark ${row.title} done`}
+                              title={checked ? "Mark not done" : "Mark done"}
+                              onChange={() => onToggleTaskDone(proj, row)}
+                            />
+                          )}
+                          <button
+                            type="button"
+                            className="project-chat-icon-btn project-chat-session-close"
+                            aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
+                            title={row.draft ? "Delete draft" : "Close task"}
+                            disabled={busy !== null || row.running || row.merging || startingDraft}
+                            onClick={() => onCloseTask(proj, row)}
+                          >
+                            <IconClose />
+                          </button>
+                        </div>
+                      )}
+                      {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
+                      {showPinBtn && (
                         <button
                           type="button"
-                          className="project-chat-icon-btn project-chat-session-close"
-                          aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
-                          title={row.draft ? "Delete draft" : "Close task"}
-                          disabled={busy !== null || row.running || row.merging || startingDraft}
-                          onClick={() => onCloseTask(proj, row)}
+                          className="project-chat-icon-btn project-chat-row-pin"
+                          aria-pressed={Boolean(proj.pinned)}
+                          aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          onClick={() => onToggleProjectPin(proj)}
                         >
-                          <IconClose />
+                          <IconStar filled={Boolean(proj.pinned)} />
                         </button>
-                      </div>
-                    )}
+                      )}
+                      {plan && (
+                        <button
+                          type="button"
+                          className="project-chat-icon-btn project-chat-plan-toggle"
+                          aria-expanded={planExpanded}
+                          aria-label={planExpanded ? `Hide plan steps for ${row.title}` : `Show plan steps for ${row.title}`}
+                          title={planExpanded ? "Hide plan steps" : "Show plan steps"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setExpandedPlans((prev) => ({ ...prev, [planKey]: !prev[planKey] }));
+                          }}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                        >
+                          <span className={`project-chat-plan-chevron${planExpanded ? " is-open" : ""}`} aria-hidden="true">
+                            <IconChevron />
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {plan && planExpanded && (
                     <ol
