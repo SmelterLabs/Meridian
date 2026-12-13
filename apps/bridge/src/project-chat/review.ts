@@ -920,10 +920,11 @@ export async function computeFeatureDiffHash(
   folder: string,
   baseRef: string,
   git: GitRunner = runGit,
+  head = "HEAD",
 ): Promise<string | null> {
   const ref = baseRef.trim();
   if (!ref) return null;
-  const res = await git(["diff", "--no-ext-diff", "--no-color", "--full-index", `${ref}...HEAD`], folder, 60_000).catch(() => null);
+  const res = await git(["diff", "--no-ext-diff", "--no-color", "--full-index", `${ref}...${head}`], folder, 60_000).catch(() => null);
   if (!res || res.code !== 0 || !res.stdout) return null;
   const normalized = normalizeDiffForFingerprint(res.stdout);
   if (!normalized) return null;
@@ -1952,6 +1953,7 @@ interface CachedReviewSummary {
   readonly revision?: number;
   readonly id: string;
   readonly commitSha: string;
+  readonly sameCommitRereview: boolean;
   readonly verifiedHeadSha?: string | undefined;
   readonly diffHash?: string | undefined;
   readonly model: string;
@@ -1980,6 +1982,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
   }
   // A stored suggestion is checked again on every read: a file written by hand or by an older
   // build never puts an invalid or contradictory action on the task list.
+  const prior = runs.slice(1).find((run) => run.status === "completed");
   const stored = latest.status === "completed" ? normalizeReviewerRecommendation(latest.recommendation) : null;
   const recommendation = stored && reviewerRecommendationAllowed(stored.action, {
     verdict: latest.verdict, blockerCount, warningCount,
@@ -1988,7 +1991,8 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     id: latest.id,
     ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
     commitSha: latest.commitSha,
-    ...(latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
+    sameCommitRereview: Boolean(prior && (prior.commitSha === latest.commitSha || (prior.diffHash && prior.diffHash === latest.diffHash))),
+    ...(latest.cleanMergeVerified && latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
     ...(latest.diffHash ? { diffHash: latest.diffHash } : {}),
     model: latest.model,
     status: latest.status,
@@ -2017,7 +2021,7 @@ export class TaskReviewRunner {
   private readonly postingPr = new Set<string>();
   private readonly triedByCommit = new Map<string, Set<string>>();
   private readonly freshnessCache = new Map<string, { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean }>();
-  private readonly freshnessInFlight = new Set<string>();
+  private readonly laneCache = new Map<string, { head: string; lane: TaskReviewLane }>();
   private readonly streams = new Map<string, Set<ServerResponse>>();
   private readonly spawnCli: ChatSpawnFn;
   private disposed = false;
@@ -2325,6 +2329,7 @@ export class TaskReviewRunner {
     this.readFailureCache.delete(key);
     this.readErrorLogged.delete(key);
     this.freshnessCache.delete(key);
+    this.laneCache.delete(key);
     const prefix = `${key}\u0000`;
     for (const triedKey of [...this.triedByCommit.keys()]) {
       if (triedKey.startsWith(prefix)) this.triedByCommit.delete(triedKey);
@@ -2433,47 +2438,75 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || target.verifiedHeadSha === headSha) return;
+    if (!target || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
   }
 
-  private async verifyFreshnessInBackground(
-    projectKey: string,
-    sessionId: string,
-    key: string,
-    headSha: string,
-    latest: { readonly id: string; readonly diffHash?: string | undefined },
-  ): Promise<void> {
-    const token = `${key}\u0000${latest.id}\u0000${headSha}`;
-    if (this.disposed || this.freshnessInFlight.has(token) || !latest.diffHash) return;
-    const task = this.deps.getTask(projectKey, sessionId);
-    if (!task || task.landed) {
-      this.freshnessCache.delete(key);
-      return;
-    }
-    this.freshnessInFlight.add(token);
-    try {
-      const git = this.deps.git ?? runGit;
-      const diffBase = await resolveReviewDiffBase(task, git);
-      const currentDiffHash = diffBase ? await computeFeatureDiffHash(task.folder, diffBase, git) : null;
-      if (this.disposed) return;
-      const matched = Boolean(currentDiffHash && currentDiffHash === latest.diffHash);
-      this.setFreshnessCache(key, {
-        headSha,
-        reviewId: latest.id,
-        stale: !matched,
-        syncedWithBase: matched,
-      });
-      if (matched) this.persistVerifiedHeadSha(key, latest.id, headSha);
-    } catch {
-      // Best-effort background check; snapshot() will recompute if needed.
-    } finally {
-      this.freshnessInFlight.delete(token);
-    }
+  private freshness(key: string, latest: CachedReviewSummary, head: string | null | undefined) {
+    if (!head || latest.commitSha === head) return { stale: false, syncedWithBase: false };
+    if (latest.verifiedHeadSha === head) return { stale: false, syncedWithBase: true };
+    const cached = this.freshnessCache.get(key);
+    return cached?.reviewId === latest.id && cached.headSha === head ? cached : null;
   }
 
-  latestSummary(projectKey: string, sessionId: string, headSha?: string | null): TaskReviewSummary | null {
+  /** A matching patch alone cannot prove that nobody resolved a conflict. Replay the two
+   * parents without touching the index or worktree and compare the actual merge tree too. */
+  private async verifyFreshness(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base?: string | null) {
+    const known = this.freshness(key, latest, head);
+    if (known) return known;
+    const git = this.deps.git ?? runGit;
+    const cleanSync = async () => {
+      if (!latest.diffHash) return false;
+      // Several syncs can land between polls. Only a reconstruction verified for this
+      // review can shorten the walk back to the reviewed commit.
+      let ref = base;
+      let tip = head;
+      while (tip !== latest.commitSha && tip !== latest.verifiedHeadSha) {
+        const info = await git(["show", "-s", "--format=%T %P", tip], task.folder);
+        const [tree, first, second, extra] = info.stdout.trim().split(/ +/);
+        if (info.code || !tree || !first || !second || extra) return false;
+        ref ??= await resolveReviewDiffBase(task, git);
+        if (!ref || (await git(["merge-base", "--is-ancestor", second, ref], task.folder)).code !== 0) return false;
+        const merge = await git(["merge-tree", "--write-tree", first, second], task.folder);
+        if (merge.code !== 0 || merge.stdout.trim() !== tree) return false;
+        if (await computeFeatureDiffHash(task.folder, second, git, tip) !== latest.diffHash) return false;
+        tip = first;
+      }
+      return true;
+    };
+    const matched = await cleanSync().catch(() => false);
+    const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched };
+    if (!this.disposed) {
+      this.setFreshnessCache(key, result);
+      if (matched) this.persistVerifiedHeadSha(key, latest.id, head);
+    }
+    return result;
+  }
+
+  /** The poll waits for the same proof as Details. Never publish a provisional stale verdict. */
+  async prepareSession(project: string, session: string, head: string): Promise<TaskReviewLane | null | undefined> {
+    const key = taskKey(project, session);
+    const latest = this.latestMetadata(project, session);
+    if (!latest && this.readFailureCache.has(key)) return null;
+    if (latest && this.freshness(key, latest, head)) return;
+    const saved = this.laneCache.get(key);
+    if (!latest && saved?.head === head) return saved.lane;
+    const task = this.deps.getTask(project, session);
+    if (!task || task.landed) return;
+    if (latest) {
+      await this.verifyFreshness(key, task, latest, head);
+      return;
+    }
+    const state = await this.readGitState(task);
+    if (state.headSha !== head) return;
+    if (this.laneCache.size >= 256) this.laneCache.delete(this.laneCache.keys().next().value!);
+    this.laneCache.set(key, { head, lane: state.suggestedLane });
+    return state.suggestedLane;
+  }
+
+  private latestMetadata(projectKey: string, sessionId: string): CachedReviewSummary | null {
     const key = taskKey(projectKey, sessionId);
     this.ensureLegacyMigrated();
     let latest: CachedReviewSummary | null = null;
@@ -2501,25 +2534,22 @@ export class TaskReviewRunner {
         }
       }
     }
+    return latest;
+  }
+
+  latestSummary(projectKey: string, sessionId: string, headSha?: string | null): TaskReviewSummary | null {
+    const key = taskKey(projectKey, sessionId);
+    const latest = this.latestMetadata(projectKey, sessionId);
     if (!latest) return null;
-    let stale = Boolean(headSha && latest.commitSha !== headSha);
-    let syncedWithBase = false;
-    if (stale && headSha) {
-      if (latest.verifiedHeadSha === headSha) {
-        stale = false;
-        syncedWithBase = true;
-      } else {
-        const cached = this.freshnessCache.get(key);
-        if (cached && cached.headSha === headSha && cached.reviewId === latest.id) {
-          stale = cached.stale;
-          syncedWithBase = cached.syncedWithBase;
-        } else if (latest.diffHash) {
-          void this.verifyFreshnessInBackground(projectKey, sessionId, key, headSha, latest);
-        }
-      }
-    }
+    const active = this.active.get(key);
+    const { stale, syncedWithBase } = this.freshness(key, latest, headSha) ?? { stale: true, syncedWithBase: false };
+    const history = latest.sentBackAt ? this.historyFor(key) : null;
+    const task = history ? this.deps.getTask(projectKey, sessionId) : null;
     return {
       id: latest.id,
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(latest.sameCommitRereview ? { sameCommitRereview: true } : {}),
+      ...(history && task ? { repliedAfterSendBack: Boolean(replyToHandoff(task, history[0], history).coderReply) } : {}),
       ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
       commitSha: latest.commitSha,
       model: latest.model,
@@ -2594,7 +2624,7 @@ export class TaskReviewRunner {
     if ((reviewId && target.id !== reviewId) || target.status !== "completed" || target.followUpRunning ||
         this.active.get(key)?.run.followUpRunning ||
         (target.verdict !== "changes_requested" && !target.findings.some((f) => f.severity === "blocker" || f.severity === "warning")) ||
-        target.sentBackAt || !head || (head !== target.commitSha && head !== target.verifiedHeadSha)) {
+        target.sentBackAt || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
       throw new ProjectChatError(409, "The review is no longer available for send-back.");
     }
     return target;
@@ -2729,39 +2759,10 @@ export class TaskReviewRunner {
     });
     const history = this.historyFor(key).map((run, _index, runs) => withCoderEvidence(task, run, runs));
     const latest = history[0] ?? null;
-    let stale = false;
-    let syncedWithBase = false;
-    if (task.landed) {
-      this.freshnessCache.delete(key);
-    } else if (latest && gitState.headSha && latest.commitSha !== gitState.headSha) {
-      if (latest.verifiedHeadSha === gitState.headSha) {
-        stale = false;
-        syncedWithBase = true;
-        this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale: false, syncedWithBase: true });
-      } else {
-        const cached = this.freshnessCache.get(key);
-        if (cached && cached.headSha === gitState.headSha && cached.reviewId === latest.id) {
-          stale = cached.stale;
-          syncedWithBase = cached.syncedWithBase;
-        } else if (latest.diffHash) {
-          const git = this.deps.git ?? runGit;
-          const currentDiffHash = gitState.diffBase ? await computeFeatureDiffHash(task.folder, gitState.diffBase, git) : null;
-          if (currentDiffHash && currentDiffHash === latest.diffHash) {
-            stale = false;
-            syncedWithBase = true;
-            this.persistVerifiedHeadSha(key, latest.id, gitState.headSha);
-          } else {
-            stale = true;
-          }
-          this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale, syncedWithBase });
-        } else {
-          stale = true;
-          this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale, syncedWithBase });
-        }
-      }
-    } else if (latest && gitState.headSha) {
-      this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale: false, syncedWithBase: false });
-    }
+    const metadata = summarizeLatestRun(history);
+    const { stale, syncedWithBase } = metadata && gitState.headSha
+      ? await this.verifyFreshness(key, task, metadata, gitState.headSha, gitState.diffBase)
+      : { stale: false, syncedWithBase: false };
     const nextFallbackModel = latest && latest.status === "failed" && !stale && isFallbackEligibleReviewError(latest.error)
       ? this.computeNextFallbackModel(key, latest.commitSha, authorModel, models.map((m) => m.id), latest.model)
       : null;
@@ -3680,7 +3681,7 @@ export class TaskReviewRunner {
     this.summaryCache.clear();
     this.readFailureCache.clear();
     this.freshnessCache.clear();
-    this.freshnessInFlight.clear();
+    this.laneCache.clear();
     await Promise.allSettled(pending);
   }
 }

@@ -230,6 +230,60 @@ Verify with the [section tests](apps/ui/src/settings/ReviewSettings.test.tsx) (p
 
 Verify with the [transition tests](apps/ui/src/chat/needsYou.test.ts) and the [sound tests](apps/ui/src/sound/ding.test.ts); loudness and background-tab playback need a person listening.
 
+### Sidebar status vocabulary
+
+[Task status](apps/ui/src/chat/chatClient.ts) supplies one label and one tone to both lists. The icon, line, step number, plan count and PR number share that tone. The five theme roles are `--ok-text` (green), `--warn-text` (amber), `--err-text` (red), `--indigo` (blue/violet activity, including on themes with a gold primary accent) and `--text-dim` (grey). The compact list uses a dot in place of the main icon. An open PR prefixes a resting review label with **PR #n ·** and uses the PR icon. A completed plan follows the same rules as one task. A Project Chat row adds its tab count for multiple tabs.
+
+| Condition | Row words | Colour | Icon | Matching Details or conversation state |
+| --- | --- | --- | --- | --- |
+| Merge in progress | Merging… / Merging PR #n… | Activity | Merge | Merge in progress |
+| Permission pending, including Project Chat | Needs approval | Amber | Speech bubble | Approval prompt |
+| Turn running, including Project Chat | Working | Activity | Spinner | Live turn |
+| Plan running | Running plan | Activity | Spinner | Running step or wave |
+| Review running | Reviewing… | Activity | Review | Reviewing / Re-reviewing, round number |
+| Draft, including a waiting step or draft plan | Draft, then any dependency note | Grey | Pencil | Draft editor, dependency if present |
+| Merged, including a retained copy | Merged | Grey | Check, optional i | Merged, tooltip explains retained files and retry |
+| Merged, cleanup failed | Merged · cleanup failed | Red | Check and ! | Cleanup error, tooltip gives reason |
+| Merged PR reverted | Reverted | Grey | Check | Revert PR link |
+| Checked off without merging | Done | Grey | Check | Checked off |
+| Open PR conflicts | PR #n · conflict | Red | PR and ! | Conflict with base, resolve conflicts |
+| Unmerged files in task copy | Merge conflict | Red | Speech bubble | Resolve conflicts in chat |
+| Last PR merge refused without conflict | PR #n · merge failed | Red | PR | Refusal and retry control |
+| Plan failed | Plan step failed | Red | Speech bubble | Failed step, retry or skip |
+| Paused plan | Plan paused · resume | Amber | Speech bubble | Resume |
+| Started task with unstarted plan | Start plan | Amber | Speech bubble | Start |
+| Pending, done or skipped plan step | Step number and title | Grey | ○ / ✓ / – | Pending (may be waiting), Done or Skipped |
+| Running plan step | Step number and title | Activity | ● | Running, live output |
+| Failed plan step | Step number and title | Red | ! | Failed, error and retry |
+| Copy or history unavailable, or loose edits | Check task changes | Amber | Speech bubble | Verify current work or commit edits |
+| No review, Standard or Deep | Not reviewed · N commits | Amber | Speech bubble | Run Review, or configure a reviewer |
+| No review, open PR | PR #n · not reviewed | Amber | PR | Run Review |
+| Fast lane, no review or PR | Fast · ready to ship | Green | Speech bubble | Ship & Merge, check current screenshots if present |
+| Fast lane, unreviewed PR | PR #n · Fast · check PR | Amber | PR | Optional review, inspect PR before merging |
+| Approved, no open warnings or blockers | Approved · ready to merge | Green | Speech bubble | Approved, Ship & Merge |
+| Same approval, PR confirmed mergeable for this head | PR #n · approved | Green | PR | Approved, Merge PR |
+| Same approval, PR head or mergeability unconfirmed | PR #n · approved · check PR | Amber | PR | Approved locally, check PR status |
+| Approved, outstanding warnings | Approved · N warnings | Amber | Speech bubble | Approved with N advisory warnings, ship or send warnings |
+| Approved, only nits, medium or high risk, newer base commits or a note about tests not rerun | Same as the applicable approval above | Unchanged | Same | Context only. Risk and test notes stay in review evidence. Base updates stay in merge guidance |
+| Head changed since review | Review out of date · re-review | Amber | Speech bubble | New commits since Round N, Review updates |
+| Blockers or changes requested | Changes requested | Amber | Speech bubble | Issues or review findings, send to task |
+| Unresolved findings at the round cap or deadlock | Changes requested · decide | Amber | Speech bubble | Decision card. Same-work repeats do not advance the cap |
+| Findings sent, waiting for a reply | Sent back to task | Grey | Speech bubble | Sent back, no new commits |
+| Task answered findings without committing | Task replied · re-review | Amber | Speech bubble | Check reply, Review updates |
+| Commits after handoff | Fixes ready · re-review | Amber | Speech bubble | Fixes ready, Review fixes |
+| Comment with warnings | N warnings | Amber | Speech bubble | Reviewed with warnings, send findings |
+| Comment without findings or incomplete verdict | Comment · re-review | Amber | Speech bubble | Comment, Re-review |
+| Review failed | Review failed | Red | Speech bubble | Failed, retry |
+| Review stopped | Review canceled · retry | Amber | Speech bubble | Canceled, re-review |
+| Unread reply without actionable work, including Project Chat | Replied | Amber | Dot | Read reply |
+| Nothing pending, including Project Chat | Idle | Grey | Hollow circle | Resting conversation |
+
+Only unreviewed work without an open PR adds the commit count. A read-only question to a reviewer leaves the underlying verdict and group intact. A sent warning counts as handled only once its message is sent. Drafting it changes nothing. On the same work the verdict remains approved. On changed work the handoff needs review. There is no dismissal or automatic action. [Recommendations](shared/review-recommendation.js) supply the next action, [review status](apps/ui/src/chat/reviewStatus.ts) supplies the review chip and [Needs you](apps/ui/src/chat/needsYou.ts) still owns grouping. A failed, paused or unstarted plan can need attention even with zero commits.
+
+**Freshness.** A turn's file count measures edits attributable to that turn. A merge can introduce older commits or leave the tree unchanged, so zero files does not establish that HEAD stayed put. The Bridge records the final tip independently. [Session reads](apps/bridge/src/project-chat.ts) check live worktree HEAD and edits together for actionable copies, with at most four concurrent reads per project. [The review runner](apps/bridge/src/project-chat/review.ts) uses the newest run for both views. A review of exactly HEAD is current even for an empty feature diff. Otherwise both reads wait for the same check, cached by task, review ID and actual head. Consecutive clean base merges retain approval. The Bridge follows first parents back to the reviewed commit or a merge already verified for this review, checking every intervening merge even when several syncs happened between polls. Each commit must have exactly two parents, with the second in the base lineage. Git must reconstruct each tree without conflicts and the normalized feature diff against each second parent must match the reviewed fingerprint. Missing proof, intervening task commits, manual resolutions and changed patches require review. Legacy diff-only matches are rechecked. This never merges into a branch or starts a review.
+
+The review stream updates an open drawer and its row. List refreshes read the latest saved round even with Details closed. An older round or revision cannot replace newer evidence, and a changed head refreshes Details even with an unchanged commit count. A push or unknown mergeability invalidates green PR status until GitHub reports a matching mergeable head through the existing status read. See [Git regressions](apps/bridge/src/project-chat/review.test.ts), [status cases](apps/ui/src/chat/chatClient.test.ts), [mounted rows](apps/ui/src/chat/ProjectChat.test.tsx) and [review choices](apps/ui/src/chat/TaskReviewPanel.test.tsx).
+
 ## Build and verification
 
 Run from the repository root. `pnpm build` builds the Bridge and UI, **not** Rust. Do not build into the checkout serving an active installation just to test a patch: the next page load can pick up those assets. Use an isolated checkout with its own dependencies. The Bridge compilation is followed by [build stamping](apps/bridge/scripts/stamp-build.mjs). The [UI build](apps/ui/vite.config.ts) stamps version and source identifiers; `MERIDIAN_VERSION` and `MERIDIAN_UI_BUILD_SHA` override its defaults. For Rust, [build.rs](apps/runtime/build.rs) consumes `MERIDIAN_BUILD_SHA`, `MERIDIAN_BUILD_DATE` and `MERIDIAN_BUILD_DIRTY`; absent provenance is not a successful match.

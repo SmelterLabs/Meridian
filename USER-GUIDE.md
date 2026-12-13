@@ -68,6 +68,10 @@ When multi-step work belongs on one shared branch and one final pull request, Pr
 
 Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
 
+Read the icon, status line and chips together. **Green** means ready to finish. **Amber** means you have a decision or next step. **Red** means blocked or failed. **Blue or violet** means work is in progress. **Grey** means resting, waiting or finished.
+
+**Approved · 2 warnings** is amber. In Review, read the warnings and choose **Ship & Merge** (or **Merge PR**) or **Send warnings to task**. Sending puts the warnings in your message draft. They stay open until you send the message. New commits can require another review. A green PR number means the current work is approved and the PR was confirmed mergeable.
+
 When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it.
 
 Under **View options**, group by **Project**, **Status**, **Date** or **None** and order by **Recent**, **Status**, **Project**, **Title** or **Created**. **Reset to defaults** restores the starting view. Recent follows turn starts and finishes, not every line of output. Done and Merged show the latest finishes first. Expand a folded project to see individual rows.
