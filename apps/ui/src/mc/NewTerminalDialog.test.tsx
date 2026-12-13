@@ -15,6 +15,7 @@ import {
   type NewTerminalLaunch,
 } from "./NewTerminalDialog";
 import type { RailProfile } from "./railLabel";
+import { SHELL_LABELS, type Project } from "./projectModel";
 
 const PROJECT = { key: "atlas", name: "Atlas", folder: "C:\\Projects\\Atlas" };
 const TASK_FOLDER = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
@@ -176,11 +177,11 @@ describe("NewTerminalDialog", () => {
   });
   const openButton = () => findOne(container, (node) => node.getAttribute("data-testid") === "mc-new-terminal-open");
 
-  async function mount(loadTasks: () => Promise<ChatSessionSummary[]> = async () => SESSIONS) {
+  async function mount(loadTasks: () => Promise<ChatSessionSummary[]> = async () => SESSIONS, project_settings?: Project["project_settings"]) {
     root = createRoot(container as unknown as Element);
     act(() => root!.render(
       <NewTerminalDialog
-        project={PROJECT}
+        project={{ ...PROJECT, project_settings }}
         profiles={PROFILES}
         accounts={ACCOUNTS}
         catalog={null}
@@ -220,6 +221,24 @@ describe("NewTerminalDialog", () => {
       opts: { effort: "max", profileId: "claude", accountId: "claude_personal", fast: false, terminalKind: "freeform" },
     }]);
     expect(closed).toBe(1);
+  });
+
+  it.each(Object.keys(SHELL_LABELS) as Array<keyof typeof SHELL_LABELS>)("launches Shell as %s without CLI options", async terminalShell => {
+    await mount(undefined, { accounts: { claude: "claude_work" }, terminalShell });
+    expect(field("terminal-account").value).toBe("claude_work");
+    expect(optionLabels("terminal-program")).toContain(terminalShell === "cmd" ? "Shell" : "Shell · " + SHELL_LABELS[terminalShell]);
+    choose("terminal-program", "cmd");
+    click(openButton());
+    expect(opened[0]).toEqual({
+      harness: terminalShell, folder: PROJECT.folder, model: "", opts: { fast: false, terminalKind: "freeform" },
+    });
+  });
+
+  it("never forwards an arbitrary program from the project registry", async () => {
+    await mount(undefined, { terminalShell: "unknown.exe" as "cmd" });
+    choose("terminal-program", "cmd");
+    click(openButton());
+    expect(opened[0].harness).toBe("cmd");
   });
 
   it("opens the picked CLI, model and account in a task's copy and names the task", async () => {

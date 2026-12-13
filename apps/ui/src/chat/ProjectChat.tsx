@@ -27,6 +27,8 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
+import { chatEffort } from "../../../../shared/chat-effort.js";
+import { useComposerModel } from "./modelPicker";
 import {
   getProjectChatTabAttention, markProjectChatTabRead, markTaskRead, projectChatTabKey, pruneTaskReadMap,
   readTaskReadMap, reconcileProjectChatAttention, summarizeProjectChatAttention, syncActiveProjectChatActivity,
@@ -38,7 +40,7 @@ import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
-import { TaskDetailsDrawer } from "./DetailsRail";
+import { TaskDetailsDrawer, type LiveRowChecks } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
 import { PlanProgressTrack } from "./PlanProgressTrack";
@@ -54,7 +56,7 @@ import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
-  closeTaskAsking, draftFiles, draftStartBusyKey, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
@@ -155,6 +157,19 @@ export function ProjectChat({ onClose, mode = "docked" }: { onClose: () => void;
   );
 }
 
+function composerDefaults(
+  main: ChatSessionSummary | undefined, kind: "task" | "chat", models: ProjectChatModel[], model: string, effort?: string,
+) {
+  const preferred = kind === "task" ? main?.defaultTaskModel : main?.defaultProjectChatModel;
+  const level = kind === "task" ? main?.defaultTaskEffort : main?.defaultProjectChatEffort;
+  if (preferred) return { model: preferred, effort: level };
+  // An effort-only setting is validated against the inherited Claude provider.
+  if (level && model.startsWith("claude:")) {
+    return { model, effort: chatEffort(models.find(entry => entry.id === model), level) };
+  }
+  return { model, effort };
+}
+
 function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void }) {
   const [projects, setProjects] = useState<RegisteredProject[] | null>(null);
   const [projectsError, setProjectsError] = useState(false);
@@ -162,6 +177,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [selected, setSelected] = useState<{ projectKey: string; sessionId: string } | null>(() => readSavedTask());
   const [models, setModels] = useState<ProjectChatModel[]>([]);
   const [currentModel, setCurrentModel] = useState("");
+  const [currentEffort, setCurrentEffort] = useState<string>();
   // The New task composer comes back after a reload or a cold start only when something was written in it.
   const [draftProjectKey, setDraftProjectKeyState] = useState<string | null>(
     () => drafts.get(NEW_TASK_DRAFT_KEY) ? readNewTaskProject() : null,
@@ -170,12 +186,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setDraftProjectKeyState(key);
     writeNewTaskProject(key);
   }, []);
-  const [model, setModel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [startingDrafts, setStartingDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const pendingDraftStartsRef = useRef<Map<string, { projectKey: string; row: ChatSessionSummary }>>(new Map());
   const openDraftEditorRef = useRef<{ key: string; handle: OpenDraftStartHandle } | null>(null);
   const refreshSeqRef = useRef(0);
+  const lastLiveReview = useRef<{ projectKey: string; sessionId: string } | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
@@ -187,7 +203,6 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The Quick Prompt composer: which project it targets while it is open, and its own model, busy and error state,
   // so that it never disturbs the tab underneath it.
   const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
-  const [quickModel, setQuickModel] = useState("");
   const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
@@ -285,6 +300,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
 
   const refreshAll = useCallback(async (list: RegisteredProject[], signal?: AbortSignal) => {
     const seq = ++refreshSeqRef.current;
+    const before = lastLiveReview.current;
     const entries = await Promise.all(list.map(async (proj) => {
       try {
         const rows = await listChatSessions(proj.key, signal);
@@ -294,19 +310,31 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       }
     }));
     if (signal?.aborted || seq !== refreshSeqRef.current) return;
+    const pushed = before !== lastLiveReview.current ? lastLiveReview.current : null;
     setSessionsByProject((prev) => {
       const next = { ...prev };
       for (const entry of entries) {
         if (!entry) continue;
         const [projKey, polledRows] = entry;
         const prevRows = prev[projKey] ?? [];
-        let merged = polledRows;
+        // A review stream can finish a round during a slow multi-project list read.
+        // Keep its revision, but let a later HEAD comparison for that revision through.
+        const previous = new Map(prevRows.map((row) => [row.id, row]));
+        let merged = polledRows.map((row) => {
+          const review = previous.get(row.id)?.latestReview;
+          if (!review || row.workUnknown) return row;
+          const changedDuringRead = pushed?.projectKey === projKey && pushed.sessionId === row.id;
+          if ((row.latestReview && olderReview(row.latestReview, review)) ||
+              (changedDuringRead && (!row.latestReview || !olderReview(review, row.latestReview)))) {
+            return { ...row, latestReview: review };
+          }
+          return row;
+        });
         for (const pending of pendingDraftStartsRef.current.values()) {
           if (pending.projectKey !== projKey) continue;
           if (merged.some((r) => r.id === pending.row.id)) continue;
           const existingIdx = prevRows.findIndex((r) => r.id === pending.row.id);
           const retained = existingIdx >= 0 ? prevRows[existingIdx]! : pending.row;
-          if (merged === polledRows) merged = polledRows.slice();
           const insertAt = existingIdx >= 0 && existingIdx <= merged.length
             ? existingIdx
             : merged.reduce((idx, r, i) => isProjectChatSession(r) ? i + 1 : idx, 1);
@@ -457,7 +485,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }
   }, [activeProject, activeSessions, activeSessionId, selectTask]);
 
-  const onModels = useCallback((list: ProjectChatModel[], chosenModel: string) => {
+  const onModels = useCallback((list: ProjectChatModel[], chosenModel: string, effort?: string) => {
+    setCurrentEffort(effort);
     setModels(list);
     setCurrentModel(chosenModel);
   }, []);
@@ -474,7 +503,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     const unsubscribe = session.subscribe(() => {
       const state = session.getState();
       if (!state.models.length) return;
-      onModels(state.models, state.model);
+      onModels(state.models, state.model, state.effort);
       session.close();
     });
     session.connect();
@@ -504,7 +533,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     projectKey: string,
     sessionId: string,
     summary: TaskReviewSummary | null,
+    checks?: LiveRowChecks,
   ) => {
+    lastLiveReview.current = { projectKey, sessionId };
     setSessionsByProject((prev) => {
       const rows = prev[projectKey];
       if (!rows) return prev;
@@ -515,15 +546,24 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return prev;
       }
       if (existing && summary && olderReview(summary, existing)) return prev;
-      if (JSON.stringify(existing) === JSON.stringify(summary)) return prev;
+      const row = rows[idx]!;
+      const updated = { ...row, latestReview: summary };
+      if (checks && checks.pr?.number === row.pr?.number && checks.pr?.state === row.pr?.state) {
+        Object.assign(updated, checks, { workUnknown: false });
+      }
+      if (JSON.stringify(row) === JSON.stringify(updated)) return prev;
       const nextRows = rows.slice();
-      nextRows[idx] = { ...rows[idx]!, latestReview: summary };
+      nextRows[idx] = updated;
       return { ...prev, [projectKey]: nextRows };
     });
   }, []);
 
   const targetProjectKey = draftProjectKey || activeProject?.key || projects?.[0]?.key || "";
-  const chosenModel = model || currentModel;
+  const taskDefaults = composerDefaults(sessionsByProject[targetProjectKey]?.[0], "task", models, currentModel, currentEffort);
+  const taskChoice = useComposerModel("task", models, taskDefaults.model, taskDefaults.effort, targetProjectKey);
+  const quickDefaults = composerDefaults(sessionsByProject[quickProjectKey ?? ""]?.[0], "task", models, currentModel, currentEffort);
+  const quickChoice = useComposerModel("quick", models, quickDefaults.model, quickDefaults.effort, quickProjectKey ?? "");
+  const { model: chosenModel, effort: chosenEffort } = taskChoice;
 
   /** The message a task was just started with: its conversation shows it until the chat itself has loaded. */
   const [firstMessage, setFirstMessage] = useState<{ key: string; text: string; attachments: ProjectChatAttachment[] } | null>(null);
@@ -541,6 +581,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     try {
       // The preview names the branch. Leave the title blank so the first reply can name the task.
       const created = await createChatSession(targetProjectKey, "", chosenModel, {
+        effort: chosenEffort,
         prompt: taskPreview(trimmed, attachments[0]?.name ?? "New task"),
       });
       const proj = projects?.find((p) => p.key === targetProjectKey);
@@ -552,7 +593,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       await sendChatMessage(targetProjectKey, created.id, trimmed, attachments);
       setFirstMessage({ key: `${targetProjectKey}\u0000${created.id}`, text: trimmed, attachments });
       setDraftProjectKey(null);
-      setModel("");
+      taskChoice.select();
       selectTask(targetProjectKey, created.id, proj?.folder);
       if (projects) void refreshAll(projects);
     } catch (failure) {
@@ -569,6 +610,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setError(null);
     try {
       const created = await createChatSession(targetProjectKey, taskPreview(trimmed, "Draft task"), chosenModel, {
+        effort: chosenEffort,
         draft: true,
         prompt: trimmed,
       });
@@ -580,7 +622,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       });
       drafts.delete(NEW_TASK_DRAFT_KEY);
       setDraftProjectKey(null);
-      setModel("");
+      taskChoice.select();
       selectTask(targetProjectKey, created.id, proj?.folder);
       if (projects) void refreshAll(projects);
     } catch (failure) {
@@ -633,14 +675,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   async function submitQuickPrompt(kind: "go" | "draft", promptText: string) {
     const projectKey = quickProjectKey;
     const trimmed = promptText.trim();
-    const chosen = quickModel || currentModel;
+    const { model: chosen, effort } = quickChoice;
     if (!projectKey || !trimmed || !chosen || quickBusy) return;
     setQuickBusy(kind);
     setQuickError(null);
     try {
       const created = kind === "go"
-        ? await createChatSession(projectKey, "", chosen, { prompt: trimmed, start: true, context: true })
-        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { draft: true, prompt: trimmed, context: true });
+        ? await createChatSession(projectKey, "", chosen, { effort, prompt: trimmed, start: true, context: true })
+        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { effort, draft: true, prompt: trimmed, context: true });
       refreshSeqRef.current++;
       setSessionsByProject((prev) => {
         const rows = prev[projectKey];
@@ -651,7 +693,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments: [] });
       clearQuickPrompt(projectKey);
       setQuickProjectKey(null);
-      setQuickModel("");
+      quickChoice.select();
       if (projects) void refreshAll(projects);
     } catch (failure) {
       setQuickError(failure instanceof Error
@@ -705,7 +747,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   async function requestDraftStart(
     proj: RegisteredProject,
     row: ChatSessionSummary,
-    fields?: { title?: string; prompt?: string; model?: string },
+    fields?: { title?: string; prompt?: string; model?: string; effort?: string | undefined },
   ): Promise<{ started: ChatSessionSummary; sentPrompt: string } | null> {
     const key = draftStartBusyKey(proj.key, row.id);
     if (pendingDraftStartsRef.current.has(key)) return null;
@@ -717,7 +759,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
     let succeeded = false;
     try {
-      let effectiveFields: { title?: string; prompt?: string; model?: string };
+      let effectiveFields: { title?: string; prompt?: string; model?: string; effort?: string | undefined };
       let sentPrompt = fields?.prompt ?? row.draftPrompt ?? "";
       const openEditor = openDraftEditorRef.current;
       if (openEditor && openEditor.key === `${proj.key}\u0000${row.id}`) {
@@ -756,6 +798,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
    *  otherwise sends the draft's saved model explicitly so the Bridge rejects unavailable models instead of falling back. */
   async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
     if (!row.draft || busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
+    const question = draftStartConfirmation(row);
+    if (question && !await confirm(question)) return;
     setError(null);
     try {
       const result = await requestDraftStart(proj, row);
@@ -784,7 +828,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setError(null);
     try {
       const title = nextProjectChatTitle(projectChatTabs);
-      const created = await createChatSession(proj.key, title, currentModel, { projectChat: true });
+      const initial = composerDefaults(sessionsByProject[proj.key]?.[0], "chat", models, currentModel, currentEffort);
+      const created = await createChatSession(proj.key, title, initial.model, { projectChat: true, effort: initial.effort });
       setSessionsByProject((prev) => {
         const rows = prev[proj.key];
         if (!rows || rows.some((r) => r.id === created.id)) return prev;
@@ -1140,9 +1185,10 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           model={chosenModel}
           busy={busy === "create"}
           error={error}
-          onChangeProject={(key) => setDraftProjectKey(key)}
-          onSelectModel={setModel}
-          onCancel={() => { drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
+          onChangeProject={openNewTask}
+          effort={chosenEffort}
+          onSelectModel={taskChoice.select}
+          onCancel={() => { taskChoice.select(); drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
           onSubmit={(text, attachments) => void submitDraftTask(text, attachments)}
           onSaveDraft={(text) => void saveNewDraftTask(text)}
         />
@@ -1241,14 +1287,15 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           project={quickProject}
           projects={projects ?? [quickProject]}
           models={models}
-          model={quickModel || currentModel}
+          model={quickChoice.model}
           busy={quickBusy}
           error={quickError}
           onSelectProject={(projectKey) => {
             setQuickError(null);
             setQuickProjectKey(projectKey);
           }}
-          onSelectModel={setQuickModel}
+          effort={quickChoice.effort}
+          onSelectModel={quickChoice.select}
           onGo={(text) => void submitQuickPrompt("go", text)}
           onSaveDraft={(text) => void submitQuickPrompt("draft", text)}
           onClose={closeQuickPrompt}
@@ -1349,6 +1396,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   const [listFailed, setListFailed] = useState(false);
   const [models, setModels] = useState<ProjectChatModel[]>([]);
   const [currentModel, setCurrentModel] = useState("");
+  const [currentEffort, setCurrentEffort] = useState<string>();
   const [listOpen, setListOpen] = useState(() => localStorage.getItem(SESSIONS_OPEN_KEY) !== "0");
   const [chatAttention, setChatAttention] = useState<ProjectChatAttentionMap>(() => new Map());
   const showList = wide || listOpen;
@@ -1426,16 +1474,20 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
       branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
     }];
   }, [isViewingProjectChat, sessions, currentModel]);
-  const onModels = useCallback((list: ProjectChatModel[], model: string) => {
+  const onModels = useCallback((list: ProjectChatModel[], model: string, effort?: string) => {
+    setCurrentEffort(effort);
     setModels(list);
     setCurrentModel(model);
   }, []);
+
+  const taskDefaults = composerDefaults(sessions?.[0], "task", models, currentModel, currentEffort);
 
   async function openNewProjectChatTab() {
     if (tabBusy) return;
     setTabBusy(true);
     try {
-      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), currentModel, { projectChat: true });
+      const initial = composerDefaults(sessions?.[0], "chat", models, currentModel, currentEffort);
+      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), initial.model, { projectChat: true, effort: initial.effort });
       listRequest.current++;
       setSessions((rows) => {
         if (!rows || rows.some(({ id }) => id === created.id)) return rows;
@@ -1504,7 +1556,8 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
           selected={isViewingProjectChat ? MAIN_SESSION : selected}
           projectChatAttention={summarizeProjectChatAttention(chatAttention, project.key, sessions ?? [], activeProjectChatKey)}
           models={models}
-          defaultModel={currentModel}
+          defaultModel={taskDefaults.model}
+          defaultEffort={taskDefaults.effort}
           onSelect={select}
           listFailed={listFailed}
           onCreated={(row) => {
@@ -1642,7 +1695,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   /** The message this task was just started with, shown while its chat loads. */
   firstMessage?: { text: string; attachments?: ProjectChatAttachment[] } | undefined;
   onClose?: (() => void) | undefined;
-  onModels?: (models: ProjectChatModel[], model: string) => void;
+  onModels?: (models: ProjectChatModel[], model: string, effort?: string) => void;
   pinned?: boolean;
   onTogglePin?: (() => void) | undefined;
   onActivity?: (
@@ -2019,8 +2072,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     [state.messages, turnId],
   );
   useEffect(() => {
-    if (state.models.length) onModels?.(state.models, state.model);
-  }, [onModels, state.models, state.model]);
+    if (state.models.length) onModels?.(state.models, state.model, state.effort);
+  }, [onModels, state.models, state.model, state.effort]);
   useEffect(() => {
     onActivity?.(sessionId, state.messages.length, turnId !== null, {
       connected,
@@ -2315,7 +2368,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           onRemoveFile={(index) => { setFiles(files.filter((_, i) => i !== index)); setFileError(null); }}
           onAddFiles={addFiles}
           onOpenImage={setLightbox}
-          onSelectModel={(model) => void session.act({ route: "model", body: { model } })}
+          effort={state.effort}
+          onSelectModel={(model, effort) => { void session.act({ route: "model", body: { model, effort } }); }}
           onSend={() => void send()}
           onCancelTurn={(id) => void session.act({ route: "cancel", body: { turnId: id } })}
         />

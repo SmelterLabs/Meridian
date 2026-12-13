@@ -42,7 +42,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Scaffold a named local repository and starter documents.
 - Optionally create and push a private or public GitHub repository.
-- Inspect host GitHub CLI connection and rescan after sign-in.
 - Search repositories or supply a clone target, parent and destination name.
 - Register a host folder and fill missing project files, including Git initialization when needed.
 - Inspect or link a remote, or create one for an existing folder (API).
@@ -53,6 +52,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to unregister a project and leave all files on disk untouched.
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
 - Serialize project registry changes, back up the prior list and report invalid state.
+- Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
 
 ## Chat and steer work
@@ -61,7 +61,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Discuss a repository in its main folder and hand work off to tasks.
 - Create, select and close additional project chat tabs; start a new conversation.
-- Select a coding tool, model and available effort or context variants.
+- [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
+- See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
@@ -83,20 +84,20 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Save a lightweight draft without a checkout or running process.
 - [Quick Prompt](TECHNICAL-GUIDE.md#architecture): open a floating composer over the current tab from a project row's button or Ctrl+Q, with an inline project dropdown; Enter starts a task with the project context brief, Shift+Enter saves it as a draft, Ctrl+Enter or Alt+Enter breaks the line ([tests](apps/ui/src/chat/QuickTaskPopover.test.tsx)).
 - Give a quick task a bounded brief (guide pointers and the tail of Project Chat, 4 KiB) built by the Bridge ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
-- Edit a draft's title, prompt and model with autosave.
+- Inherit the model and compatible effort in new tasks and Quick Prompt. Edit a draft's title, prompt, model and effort with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
-- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially or in parallel waves (`dependsOn` sub-worktrees auto-merged back into the shared plan branch) from a single collapsible sidebar row and in-session progress track (Start, Pause after step/wave, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).
+- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture) run 2–24 steps sequentially or in parallel waves on one task branch. Start, pause, resume, retry or skip from the [progress track](apps/ui/src/chat/PlanProgressTrack.test.tsx). Preview, review and ship the combined branch. The [session list](apps/bridge/src/project-chat/plan-run.test.ts) recovers saved parallel plans so the [sidebar and Details](apps/ui/src/chat/ProjectChat.test.tsx) agree on reviewable commits.
 - [Plan step inspector](TECHNICAL-GUIDE.md#architecture): click any step in the sidebar's step list or the progress track to open it in the task pane (status, dependencies, commit, error, brief, live or saved output), with the open step highlighted in place of the plan's row; the plan's own sidebar row, **Back to plan** in the step view, or the open step again returns to the plan; inline **Retry** on failed steps only, **Re-run step** for a finished step inside its view ([inspector tests](apps/ui/src/chat/PlanStepInspector.test.tsx), [track tests](apps/ui/src/chat/PlanProgressTrack.test.tsx), [sidebar tests](apps/ui/src/chat/sidebarMenus.test.tsx)).
 - [Plan step logs](TECHNICAL-GUIDE.md#architecture): the Bridge keeps each step's sent prompt, output, tool calls, summary, commit and error, serves them at `GET /project-chat/plan/step`, and streams running steps live (parallel wave steps included) to a stream opened with `planSteps=1` ([Bridge tests](apps/bridge/src/project-chat/plan-step-log.test.ts)).
-- Display prerequisite waits, ambiguous checks and confirmed merges without auto-starting.
+- See draft prerequisites in the sidebar and editor, then [confirm an early start](apps/ui/src/chat/DraftStartButton.test.tsx) or wait for **Ready to start**.
 - Group numbered steps and jump between siblings, including hidden ones.
 - Preserve supplied titles, name untitled tasks and recover verifiable numbered titles.
 - Rename tasks by double-clicking their rows.
 - Enforce a per-project open-task limit separate from finished work and chats.
 - Search across projects and tasks; filter active, waiting, draft or idle work.
 - Group by project, status, date or none; order independently and reset defaults.
-- Track unread replies, approval requests, activity, review outcome and merge status.
+- Read the [sidebar status](TECHNICAL-GUIDE.md#sidebar-status-vocabulary) across tasks, plans, steps, pull requests and Project Chat. Green means ready, amber needs a choice, red signals a failure or conflict, blue or violet means active and grey means resting. Approved work with open warnings stays amber and offers both shipping and sending warnings in Review. Approval survives repeated base updates when every merge is clean and preserves the reviewed changes.
 - [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
 - Keep recent rows stable during turns and show finished work by completion time.
 - Inspect detected subagent activity separately from the parent conversation.
@@ -107,6 +108,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 ## Review and revise
 
 [Review engine](docs/chat.md) · [Review UI](apps/ui/src/chat/TaskReviewPanel.tsx) · [Decision rules](shared/review-recommendation.js)
+
+- Set global instructions in Settings → Review. Repository rules come from `AGENTS.md`. Under Settings → Projects → Review, append project instructions or override the global text.
 
 - Request a review of a committed task diff before or after opening a PR.
 - [Rank reviewers](TECHNICAL-GUIDE.md#browser-behavior) in Settings → Review by dragging tiles (mouse, touch or keyboard); the first available model reviews. Add or remove models, prefer a different provider, and override the model for a run ([section tests](apps/ui/src/settings/ReviewSettings.test.tsx), [placement tests](apps/ui/src/components/reorder.test.ts)).
@@ -121,9 +124,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
-- Compare rounds against the relevant task replies and commits.
+- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved results followed by acknowledgements. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
+- See why a review returned no verdict and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
 - Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
-- Insert actionable findings into the task draft, edit them and send once.
+- Compare rounds against task replies and commits. Edit the findings draft before sending.
 - Track a send-back through working, fixes ready or a reply without new commits.
 - Re-review changed work with Round 2+ locked to verifying prior blockers and direct regressions.
 - Cap automated review at 2 rounds and present a 4-action Decision Card (One more targeted fix, Switch model & fix, Ship anyway, Stop & rethink) instead of looping.
@@ -155,7 +159,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Terminal architecture](docs/terminals.md) · [New terminal](apps/ui/src/mc/NewTerminalDialog.tsx) · [Terminal controls](apps/ui/src/mc/terminal/TerminalChrome.tsx)
 
-- Start a shell or one of six coding tools in a project or live task without another branch.
+- Start a shell or one of six coding tools in a project or live task without another branch. Settings → Projects → Workspace chooses the [Shell program](docs/terminals.md#shell-programs) for New Terminal. Options include Command Prompt, Windows PowerShell, PowerShell 7, Bash and WSL.
 - Select supported models, accounts and remembered Fast preferences at launch.
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
@@ -172,8 +176,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Discover recognized local sign-ins and toggle account routing.
-- Choose primary Claude and Codex accounts manually and handle conflicting saves.
+- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
+- Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
+- Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
+- Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
@@ -188,7 +194,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)
 
-- Inspect service health, provenance, lifecycle, freshness and sanitized support information.
+- Check [System Health](TECHNICAL-GUIDE.md#diagnostics) for service failures and version differences. Expand **Support Details** to inspect builds, probes, freshness and lifecycle or copy a sanitized support bundle.
+- See open terminals, running task previews with their listening ports and the ten most recent errors since the Bridge started.
+- Compare [recorded token usage](TECHNICAL-GUIDE.md#recorded-token-usage) for today, 7 days, 30 days or all time by provider/model and project, including reported input, output and cached reads.
 - Measure task storage by project and warn on low free space with remembered dismissal.
 - Sweep all tasks or one project and inspect reclaimed space and skipped work.
 - Reconcile task folders on startup and periodically, retaining uncertain work.

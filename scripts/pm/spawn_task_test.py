@@ -28,7 +28,7 @@ class SpawnTaskTests(unittest.TestCase):
             if path.startswith("/project-chat/sessions?"):
                 return {
                     "sessions": [
-                        {"id": "", "model": "antigravity:gemini-4-neon-medium"},
+                        {"id": "", "model": "antigravity:gemini-4-neon-medium", "effort": "medium"},
                         {"id": "older", "model": "claude:opus[1m]"},
                     ]
                 }
@@ -51,7 +51,7 @@ class SpawnTaskTests(unittest.TestCase):
         self.assertEqual(calls[1], (
             "POST",
             "/project-chat/session/create",
-            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium"},
+            {"project": "meridian", "title": "Add export", "model": "antigravity:gemini-4-neon-medium", "effort": "medium"},
         ))
         self.assertEqual(calls[2], (
             "POST",
@@ -74,6 +74,20 @@ class SpawnTaskTests(unittest.TestCase):
             spawn_task.default_project_model("meridian", call_fn=fake_call),
             "antigravity:gemini-4-neon-medium",
         )
+
+    def test_project_task_default_precedes_main_chat_model(self):
+        def sessions(method, path):
+            return {"sessions": [{"id": "main", "model": "claude:opus[1m]", "defaultTaskModel": "codex:gpt"}]}
+
+        self.assertEqual(spawn_task.default_project_model("sample", call_fn=sessions), "codex:gpt")
+
+    def test_project_task_effort_stays_with_the_task_model(self):
+        def sessions(*args, **kwargs):
+            return {"sessions": [{"id": "main", "model": "claude:opus", "effort": "low",
+                                  "defaultTaskModel": "codex:gpt", "defaultTaskEffort": "high"}]}
+
+        self.assertEqual(spawn_task.default_project_choice("sample", call_fn=sessions),
+                         {"model": "codex:gpt", "effort": "high"})
 
     def test_spawn_task_honors_explicit_model_override(self):
         calls = []

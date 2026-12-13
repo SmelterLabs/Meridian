@@ -37,7 +37,7 @@ export function verdictLabel(verdict) {
     case "approve": return "Approved";
     case "changes_requested": return "Changes requested";
     case "comment": return "Comment";
-    default: return "Completed";
+    default: return "No verdict";
   }
 }
 
@@ -164,10 +164,11 @@ export function recommendNextAction(state) {
   };
 
   const blockers = Math.max(0, review?.blockerCount ?? 0);
-  const warnings = Math.max(0, review?.warningCount ?? 0);
+  const handled = review?.sentBack && review.verdict === "approve" && blockers === 0 && !review.stale;
+  const warnings = handled ? 0 : Math.max(0, review?.warningCount ?? 0);
   const completed = review?.status === "completed";
   const fresh = Boolean(completed && !review?.stale);
-  const sentBack = Boolean(review?.sentBack);
+  const sentBack = Boolean(review?.sentBack && !handled);
   const hasFindingsToSend = blockers > 0 || review?.verdict === "changes_requested" || (review?.verdict !== "approve" && warnings > 0);
 
   // A finished, current review with findings nobody has sent yet: send them before anything else,
@@ -319,7 +320,7 @@ export function recommendNextAction(state) {
   if (typeof behind === "number" && behind > 0) {
     return rec("ship_merge", `${outcome}. Merging brings in newer work from ${base} first.`);
   }
-  const suggested = review.recommendation ?? null;
+  const suggested = handled ? null : review.recommendation ?? null;
   if (suggested && suggested.action === "ship_merge" && suggested.reason && reviewerRecommendationAllowed("ship_merge", {
     verdict: review.verdict ?? null, blockerCount: blockers, warningCount: warnings,
   })) {

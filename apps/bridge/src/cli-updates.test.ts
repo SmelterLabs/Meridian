@@ -97,7 +97,7 @@ describe("fetchRuntimeSessions", () => {
           { id: "s1", alive: true, harness: "claude" },
           { id: "s2", alive: false, harness: "claude" },
           { id: "s3", alive: true, harness: "codex" },
-          { id: "s4", alive: true, harness: "cmd" }, // freeform/cmd
+          ...["cmd", "powershell", "pwsh", "bash", "wsl"].map(harness => ({ id: harness, alive: true, harness })),
         ]),
         { status: 200, headers: { "content-type": "application/json" } },
       );
@@ -106,7 +106,7 @@ describe("fetchRuntimeSessions", () => {
     expect(counts).not.toBeNull();
     expect(counts!.get("claude")).toBe(1);
     expect(counts!.get("codex")).toBe(1);
-    expect(counts!.get("cmd")).toBe(1);
+    for (const shell of ["cmd", "powershell", "pwsh", "bash", "wsl"]) expect(counts!.get(shell)).toBe(1);
     expect(counts!.get("grok")).toBeUndefined();
   });
 

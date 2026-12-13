@@ -26,6 +26,7 @@ export interface PersistedSessionMeta {
   /** Account id whose credential home `sessionId` belongs to (for account-managed providers). */
   accountId?: AccountId | undefined;
   model: string;
+  effort?: string | undefined;
   sessionId: string;
   /** Number of persisted messages in this session's transcript file. */
   messageCount: number;
@@ -46,6 +47,7 @@ export interface PersistedSessionMeta {
   folder?: string;
   branch?: string;
   base?: string;
+  baseBranch?: string;
   /** What task preparation put in the task's worktree: copied files with the hash they had then
    *  (`seeded`), and linked shared folders (`linked`). */
   seeded?: SeededFile[];
@@ -400,6 +402,7 @@ export class ProjectChatStore {
               const row: PersistedSessionMeta = {
                 provider: parsed.provider,
                 model: obj.model,
+                effort: limitedString(obj.effort, 64) ? obj.effort : undefined,
                 sessionId,
                 messageCount,
                 lastAssistantMessageId,
@@ -407,7 +410,7 @@ export class ProjectChatStore {
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
                 "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
-                "root", "folder", "branch", "base", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
+                "root", "folder", "branch", "base", "baseBranch", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
               ] as const) {
                 const value = obj[field];
                 if (limitedString(value, 4096)) row[field] = value;

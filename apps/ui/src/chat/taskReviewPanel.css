@@ -77,6 +77,16 @@
   min-width: 0;
 }
 
+.task-review-advisory {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-review-advisory ul { margin: 0 0 10px; padding-left: 18px; }
+.task-review-advisory li + li { margin-top: 4px; }
+.task-review-advisory-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.task-review-advisory-actions .project-chat-pill-btn { flex: 1 1 auto; }
+
 .task-review-lifecycle-copy {
   display: flex;
   flex-direction: column;
@@ -796,6 +806,24 @@
   border-top: 1px solid var(--line);
 }
 
+.task-review-findings > .task-review-finding-head {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.task-review-findings .task-review-subheading {
+  margin: 0;
+}
+
+.task-review-findings textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--panel);
+  text-transform: none;
+}
+
 .task-review-nits-details {
   display: flex;
   flex-direction: column;
@@ -933,13 +961,11 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .task-review-finding-title {
+  overflow-wrap: anywhere;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink);

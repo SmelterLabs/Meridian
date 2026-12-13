@@ -145,11 +145,10 @@ impl HarnessAdapter for LiteralAdapter {
     }
 }
 
-/// Harness ids the daemon is allowed to spawn as processes.
-pub const KNOWN_HARNESSES: &[&str] = &[
+/// CLI ids the daemon may spawn. Plain shells have their own fixed executable table.
+const KNOWN_CLI_HARNESSES: &[&str] = &[
     "claude",
     "codex",
-    "cmd",
     "grok",
     "antigravity",
     "copilot",
@@ -225,15 +224,17 @@ pub fn spawn_via_shell_if_shim(bin: String) -> (String, Vec<String>) {
 }
 
 pub fn is_known_harness(id: &str) -> bool {
-    KNOWN_HARNESSES.contains(&id)
+    KNOWN_CLI_HARNESSES.contains(&id) || cmd::shell_for(id).is_some()
 }
 
 /// The registry: map a harness id to its adapter. Unknown -> literal passthrough.
 pub fn adapter_for(id: &str) -> Box<dyn HarnessAdapter> {
+    if let Some(shell) = cmd::shell_for(id) {
+        return Box::new(shell);
+    }
     match id {
         "claude" => Box::new(claude::ClaudeAdapter),
         "codex" => Box::new(codex::CodexAdapter),
-        "cmd" => Box::new(cmd::CmdAdapter),
         "grok" => Box::new(grok::GrokAdapter),
         "antigravity" => Box::new(antigravity::AntigravityAdapter),
         "copilot" => Box::new(copilot::CopilotAdapter),
@@ -259,18 +260,18 @@ mod tests {
         assert!(is_known_harness("muse"));
 
         // unknown name -> literal passthrough exe, no args
-        let (exe, args) = adapter_for("pwsh").resolve_program();
-        assert_eq!(exe, "pwsh");
+        let (exe, args) = adapter_for("unlisted").resolve_program();
+        assert_eq!(exe, "unlisted");
         assert!(args.is_empty());
-        assert_eq!(adapter_for("pwsh").id(), "literal");
+        assert_eq!(adapter_for("unlisted").id(), "literal");
     }
 
     #[test]
     fn is_known_harness_allowlist() {
-        for id in KNOWN_HARNESSES {
+        for id in KNOWN_CLI_HARNESSES {
             assert!(is_known_harness(id), "{id}");
         }
-        assert!(!is_known_harness("pwsh"));
+        assert!(!is_known_harness("unlisted"));
         assert!(!is_known_harness("calc.exe"));
         assert!(!is_known_harness(""));
     }

@@ -1,7 +1,6 @@
 import { useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useModalFocus } from "../components/useModalFocus";
 import { AccountSettingsBody } from "./AccountSettings";
-import { GitHubSection } from "./GitHubSettings";
 import { ReviewSection } from "./ReviewSettings";
 import {
   closeSettings,
@@ -88,7 +87,6 @@ export function NeedsYouSoundSetting() {
 const SECTION_LABELS: Record<SettingsSectionId, string> = {
   projects: "Projects",
   accounts: "Accounts",
-  github: "GitHub",
   review: "Review",
   appearance: "Appearance",
   updates: "Updates",
@@ -98,7 +96,6 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
 const SECTION_ORDER: readonly SettingsSectionId[] = [
   "projects",
   "accounts",
-  "github",
   "review",
   "appearance",
   "updates",
@@ -123,8 +120,6 @@ function SectionIcon({ id }: { id: SettingsSectionId }) {
       return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>;
     case "accounts":
       return <svg {...common}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="10" r="3" /><path d="M6.5 18.5c1-2.3 3-3.5 5.5-3.5s4.5 1.2 5.5 3.5" /></svg>;
-    case "github":
-      return <svg {...common}><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M6 8.5v7M18 8.5c0 4.5-6 3.5-12 6" /></svg>;
     case "review":
       return <svg {...common}><path d="M9 11l3 3 8-8" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
     case "appearance":
@@ -235,7 +230,6 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
           <div className="settings-section">
             {section === "projects" ? projects : null}
             {section === "accounts" ? <AccountSettingsBody /> : null}
-            {section === "github" ? <GitHubSection /> : null}
             {section === "review" ? <ReviewSection /> : null}
             {section === "appearance" ? <AppearanceSection /> : null}
             {section === "updates" ? (

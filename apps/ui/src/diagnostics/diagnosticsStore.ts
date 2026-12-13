@@ -1,4 +1,5 @@
 import { getDiagnostics, type DiagnosticsResponse } from "../transport/diagnostics";
+import { readBuildInfo } from "../buildTag";
 
 /**
  * Diagnostics store (moved out of Titlebar.tsx with the view it feeds).
@@ -14,12 +15,17 @@ export interface DiagnosticsLoader {
 }
 
 const bridgeDiagnosticsLoader: DiagnosticsLoader = {
-  load: (signal) => getDiagnostics({ signal }),
-  loadExport: (signal) =>
-    getDiagnostics({
-      signal,
-      fetchImpl: (input, init) => fetch(`${String(input)}?export=1`, init),
-    }),
+  async load(signal) {
+    const report = await getDiagnostics({ signal });
+    // Only this tab knows which bundle it loaded. Never send its identity back to the Bridge.
+    const local = readBuildInfo();
+    const version = local.version.replace(/^v/, "") || null;
+    const sha = local.sha.replace(/-dirty$/, "") || null;
+    const date = local.date || null;
+    const ui = { version, sha, date, dirty: local.sha.endsWith("-dirty") ? true : null, source: sha && version && date ? "stamped" : "unstamped" } as const;
+    return { ...report, build: { ...report.build, ui } };
+  },
+  loadExport: (signal) => getDiagnostics({ signal, sanitized: true }),
 };
 
 export interface DiagnosticsPanelState {
@@ -69,7 +75,7 @@ export function refreshDiagnostics(): void {
   diagnosticsInFlight?.abort();
   const controller = new AbortController();
   diagnosticsInFlight = controller;
-  setDiagnostics({ loading: true, stale: diagnosticsState.data !== null, copy: { state: "idle", message: null } });
+  setDiagnostics({ loading: true, exported: null, stale: diagnosticsState.data !== null, copy: { state: "idle", message: null } });
   void Promise.allSettled([diagnosticsLoader.load(controller.signal), diagnosticsLoader.loadExport(controller.signal)]).then(
     ([view, exported]) => {
       if (controller.signal.aborted) return;

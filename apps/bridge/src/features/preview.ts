@@ -97,6 +97,10 @@ export function createPreviewFeature(
   return {
     handle,
     runner,
+    runningServers: async () => (await runner.runningServers()).map(({ key, ...server }) => {
+      const [project, session] = key.split("\u0000");
+      return { project: project!, session: session!, ...server };
+    }),
     stop: () => runner.dispose(),
   };
 }

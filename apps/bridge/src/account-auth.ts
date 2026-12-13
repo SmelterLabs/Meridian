@@ -15,6 +15,8 @@ import {
 import {
   type AccountId,
   type AccountProvider,
+  type ProviderPolicy,
+  type PublicAccount,
   type AccountDirectorySelector,
   CLAUDE_DIRECTORY_SELECTOR,
   CODEX_DIRECTORY_SELECTOR,
@@ -38,6 +40,22 @@ export interface AccountBindingRegistry {
   resolve(accountId: AccountId): string | undefined;
   allowlistedRoots(): readonly string[];
   rediscover?(): readonly AccountId[];
+}
+
+/** Fail over before launching a session. Never replay a turn or rewrite the preferred order. */
+export function launchAccountId(
+  policy: ProviderPolicy,
+  accounts: readonly PublicAccount[],
+  registry?: AccountBindingRegistry,
+): AccountId {
+  if (!policy.automaticFallback || !policy.fallbackOrder.length || !registry) return policy.primary;
+  for (const id of [policy.primary, ...policy.fallbackOrder]) {
+    const account = accounts.find((row) => row.id === id && row.provider === policy.provider);
+    if (!account?.identityVerified || account.state !== "ready") continue;
+    if (registry.resolve(id)) return id;
+  }
+  // With no verified alternative, keep the original selection and let the CLI report its status.
+  return policy.primary;
 }
 
 export interface BoundAccountRuntime {
@@ -158,6 +176,13 @@ export function createDiscoveringAccountBindingRegistry(options: {
         pendingProbe.add(binding.accountId);
       } catch (error) {
         if (!(error instanceof AccountBindingError)) throw error;
+      }
+    }
+    // A removed account must stop resolving even when its credential folder remains.
+    for (const id of homes.keys()) {
+      if (!seen.has(id)) {
+        homes.delete(id);
+        pendingProbe.delete(id);
       }
     }
   };

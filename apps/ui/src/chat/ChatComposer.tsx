@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from "react";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
+import { chatEffort } from "../../../../shared/chat-effort.js";
 import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
-  closeChatSession, startDraftSession, updateDraftSession,
+  ChatSession, closeChatSession, startDraftSession, updateDraftSession,
   type ChatSessionSummary,
 } from "./chatClient";
-import { formatProviderModelLabel } from "../mc/modelDisplayName";
+import { useConfirmDialog } from "../components/ConfirmDialog";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconClose, IconFile, IconPaperclip, IconSend, IconStop,
   MAX_BYTES, MAX_FILES, extractPastedImages, formatBytes, readAttachments,
-  drafts, type RegisteredProject, type ShownImage,
+  draftDependencyState, draftStartConfirmation, drafts, type RegisteredProject, type ShownImage,
 } from "./chatShared";
 import { NEW_TASK_DRAFT_KEY } from "./draftStore";
 
@@ -134,15 +135,16 @@ function useComposerHeight(textareaRef: RefObject<HTMLTextAreaElement | null>, d
   }, [textareaRef, draft, density]);
 }
 
-export function DraftTaskComposer({ projects, projectKey, models, model, busy, error, onChangeProject, onSelectModel, onCancel, onSubmit, onSaveDraft }: {
+export function DraftTaskComposer({ projects, projectKey, models, model, effort, busy, error, onChangeProject, onSelectModel, onCancel, onSubmit, onSaveDraft }: {
   projects: RegisteredProject[];
   projectKey: string;
   models: ProjectChatModel[];
   model: string;
+  effort?: string | undefined;
   busy: boolean;
   error: string | null;
   onChangeProject: (key: string) => void;
-  onSelectModel: (model: string) => void;
+  onSelectModel: (model: string, effort?: string) => void;
   onCancel: () => void;
   onSubmit: (text: string, attachments: ProjectChatAttachment[]) => void;
   onSaveDraft?: ((text: string) => void) | undefined;
@@ -337,6 +339,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, busy, e
                   <ChatModelPicker
                     models={models}
                     model={model}
+                    effort={effort}
                     disabled={busy}
                     placement="up"
                     onSelect={onSelectModel}
@@ -378,7 +381,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, busy, e
 }
 
 export type OpenDraftStartResult =
-  | { ok: true; fields: { title: string; prompt: string; model?: string } }
+  | { ok: true; fields: { title: string; prompt: string; model?: string; effort?: string | undefined } }
   | { ok: false; error: string };
 
 export type OpenDraftStartHandle = {
@@ -404,7 +407,7 @@ export function DraftTaskEditor({
   onUpdated: (updated: ChatSessionSummary) => void;
   onStarted: (started: ChatSessionSummary, sentPrompt: string) => void;
   /** Sends the start request. A host that can also start this draft from elsewhere passes its own, so both share one guard. */
-  startRequest?: (fields: { title: string; prompt: string; model?: string }) => Promise<ChatSessionSummary | null>;
+  startRequest?: (fields: { title: string; prompt: string; model?: string; effort?: string | undefined }) => Promise<ChatSessionSummary | null>;
   /** True while the host is starting this draft from outside the editor. */
   startingElsewhere?: boolean;
   /** Registers a handle while open so a sidebar start can await any in-flight save and use current edits. */
@@ -416,13 +419,18 @@ export function DraftTaskEditor({
   const [title, setTitle] = useState(task.title);
   const [prompt, setPrompt] = useState(task.draftPrompt ?? "");
   const [model, setModel] = useState(task.model);
+  const [draftModels, setDraftModels] = useState<ProjectChatModel[]>([]);
+  const effectiveModels = models.length ? models : draftModels;
+  const [savedEffort, setEffort] = useState(task.effort);
+  const selected = effectiveModels.find((entry) => entry.id === model);
+  const effort = selected ? chatEffort(selected, savedEffort) : savedEffort;
   const [saving, setSaving] = useState(false);
   const [starting, setStarting] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const savedRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model });
-  const fieldsRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model });
-  fieldsRef.current = { title, prompt, model };
+  const savedRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model, effort: task.effort });
+  const fieldsRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model, effort: task.effort });
+  fieldsRef.current = { title, prompt, model, effort };
   const inFlightSaveRef = useRef<Promise<{ ok: true } | { ok: false; error: string }> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
@@ -435,15 +443,26 @@ export function DraftTaskEditor({
     };
   }, []);
 
-  const effectiveModels = useMemo<ProjectChatModel[]>(() => {
-    if (models.length > 0) return models;
-    return model ? [{ id: model, label: formatProviderModelLabel(model) }] : [];
-  }, [models, model]);
+  // A cold reload can land directly on a draft. Its passive stream has the full catalogue
+  // without launching a driver or changing the Project Chat selection.
+  useEffect(() => {
+    if (models.length) return;
+    const session = new ChatSession(project.key, () => true, task.id);
+    const unsubscribe = session.subscribe(() => {
+      const state = session.getState();
+      if (!state.models.length) return;
+      setDraftModels(state.models);
+      session.close();
+    });
+    session.connect();
+    return () => { unsubscribe(); session.close(); };
+  }, [models.length, project.key, task.id]);
 
   const flushSave = useCallback(async (
     nextTitle: string,
     nextPrompt: string,
     nextModel: string,
+    nextEffort?: string,
   ): Promise<{ ok: true } | { ok: false; error: string }> => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -451,7 +470,7 @@ export function DraftTaskEditor({
     }
     const prev = savedRef.current;
     const trimmedTitle = nextTitle.trim() || "Draft task";
-    if (trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model) {
+    if (!inFlightSaveRef.current && trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model && nextEffort === prev.effort) {
       return { ok: true };
     }
     setSaving(true);
@@ -459,21 +478,28 @@ export function DraftTaskEditor({
     let promise!: Promise<{ ok: true } | { ok: false; error: string }>;
     promise = (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
       try {
+        if (inFlightSaveRef.current) await inFlightSaveRef.current;
         const updated = await updateDraftSession(project.key, task.id, {
           title: trimmedTitle,
           prompt: nextPrompt,
+          effort: nextEffort,
           ...(nextModel ? { model: nextModel } : {}),
         });
-        savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model };
-        if (mountedRef.current) onUpdated(updated);
+        savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model, effort: updated.effort };
+        if (mountedRef.current) {
+          setError(null);
+          onUpdated(updated);
+        }
         return { ok: true };
       } catch (failure) {
         const message = failure instanceof Error ? failure.message : "Couldn’t save the draft.";
         if (mountedRef.current) setError(message);
         return { ok: false, error: message };
       } finally {
-        if (inFlightSaveRef.current === promise) inFlightSaveRef.current = null;
-        if (mountedRef.current) setSaving(false);
+        if (inFlightSaveRef.current === promise) {
+          inFlightSaveRef.current = null;
+          if (mountedRef.current) setSaving(false);
+        }
       }
     })();
     inFlightSaveRef.current = promise;
@@ -490,6 +516,7 @@ export function DraftTaskEditor({
         fields: {
           title: trimmedTitle,
           prompt: current.prompt,
+          effort: current.effort,
           ...(current.model ? { model: current.model } : {}),
         },
       };
@@ -512,14 +539,18 @@ export function DraftTaskEditor({
   const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      void flushSave(nextTitle, nextPrompt, nextModel);
+      void flushSave(nextTitle, nextPrompt, nextModel, fieldsRef.current.effort);
     }, 450);
   }, [flushSave]);
 
-  const busy = starting || deleting || startingElsewhere;
+  const [picking, setPicking] = useState(false);
+  const busy = starting || deleting || startingElsewhere || picking;
+  const { confirm, dialog } = useConfirmDialog();
 
   async function handleStart() {
     if (busy) return;
+    const question = draftStartConfirmation(task);
+    if (question && !await confirm(question)) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -528,7 +559,7 @@ export function DraftTaskEditor({
     setError(null);
     try {
       const trimmedTitle = title.trim() || task.title || "New task";
-      const fields = { title: trimmedTitle, prompt, ...(model ? { model } : {}) };
+      const fields = { title: trimmedTitle, prompt, effort, ...(model ? { model } : {}) };
       const started = await (startRequest ? startRequest(fields) : startDraftSession(project.key, task.id, fields));
       if (!mountedRef.current) return;
       if (!started) {
@@ -609,11 +640,11 @@ export function DraftTaskEditor({
               disabled={busy}
               onChange={(event) => {
                 const next = event.target.value;
-                fieldsRef.current = { title: next, prompt, model };
+                fieldsRef.current = { title: next, prompt, model, effort };
                 setTitle(next);
                 scheduleSave(next, prompt, model);
               }}
-              onBlur={() => void flushSave(title, prompt, model)}
+              onBlur={() => void flushSave(title, prompt, model, effort)}
             />
           </label>
           <label className="project-chat-draft-field project-chat-draft-field-grow">
@@ -627,11 +658,11 @@ export function DraftTaskEditor({
               disabled={busy}
               onChange={(event) => {
                 const next = event.target.value;
-                fieldsRef.current = { title, prompt: next, model };
+                fieldsRef.current = { title, prompt: next, model, effort };
                 setPrompt(next);
                 scheduleSave(title, next, model);
               }}
-              onBlur={() => void flushSave(title, prompt, model)}
+              onBlur={() => void flushSave(title, prompt, model, effort)}
               onKeyDown={(event) => {
                 if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !busy) {
                   event.preventDefault();
@@ -640,23 +671,34 @@ export function DraftTaskEditor({
               }}
             />
           </label>
+          {task.draftDependency && (
+            <div className="project-chat-draft-banner" data-state={draftDependencyState(task.draftDependency)} role="status">
+              {task.draftDependency}
+            </div>
+          )}
           <div className="project-chat-draft-footer">
             <div className="project-chat-draft-footer-left">
               {model && (
                 <ChatModelPicker
                   models={effectiveModels}
                   model={model}
+                  effort={effort}
                   disabled={busy}
                   placement="up"
-                  onSelect={(nextModel) => {
-                    fieldsRef.current = { title, prompt, model: nextModel };
-                    setModel(nextModel);
-                    void flushSave(title, prompt, nextModel);
+                  onSelect={async (nextModel, nextEffort) => {
+                    setPicking(true);
+                    const result = await flushSave(title, prompt, nextModel, nextEffort);
+                    if (mountedRef.current) setPicking(false);
+                    if (result.ok && mountedRef.current) {
+                      fieldsRef.current = { ...fieldsRef.current, model: nextModel, effort: nextEffort };
+                      setModel(nextModel);
+                      setEffort(nextEffort);
+                    }
                   }}
                 />
               )}
               <span className="project-chat-draft-save-state" aria-live="polite">
-                {saving ? "Saving…" : "Saved"}
+                {saving ? "Saving…" : error ? "Unsaved" : "Saved"}
               </span>
             </div>
             <div className="project-chat-draft-footer-actions">
@@ -678,6 +720,7 @@ export function DraftTaskEditor({
               </button>
             </div>
           </div>
+          {dialog}
         </div>
       </div>
     </div>
@@ -701,6 +744,7 @@ export function ChatComposer({
   turnId,
   models,
   model,
+  effort,
   lightboxOpen,
   fileError,
   textareaRef,
@@ -729,6 +773,7 @@ export function ChatComposer({
   turnId: string | null;
   models: readonly ProjectChatModel[];
   model: string;
+  effort?: string | undefined;
   lightboxOpen: boolean;
   fileError: string | null;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -737,7 +782,7 @@ export function ChatComposer({
   onRemoveFile: (index: number) => void;
   onAddFiles: (incoming: File[]) => void;
   onOpenImage: (image: ShownImage) => void;
-  onSelectModel: (model: string) => void;
+  onSelectModel: (model: string, effort?: string) => void;
   onSend: () => void;
   onCancelTurn: (turnId: string) => void;
 }) {
@@ -806,6 +851,7 @@ export function ChatComposer({
               <ChatModelPicker
                 models={models}
                 model={model}
+                effort={effort}
                 disabled={!idle}
                 placement="up"
                 onSelect={onSelectModel}

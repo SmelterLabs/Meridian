@@ -21,6 +21,11 @@ afterEach(() => {
 });
 
 describe("claudeArgs", () => {
+  it("uses the chosen effort with the same model and resume id, leaving reviews alone", () => {
+    expect(claudeArgs("opus[1m]", "saved", false, "medium").slice(-6))
+      .toEqual(["--model", "opus[1m]", "--effort", "medium", "--resume", "saved"]);
+    expect(claudeArgs("opus", undefined, true)).not.toContain("--effort");
+  });
   it("passes --permission-mode acceptEdits by default and when readOnly is false", () => {
     const defaultArgs = claudeArgs("claude-opus-4-6");
     expect(defaultArgs).toContain("--permission-mode");

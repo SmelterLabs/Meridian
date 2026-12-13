@@ -93,6 +93,22 @@ The cockpit closes a tile only after a successful close ([`terminalClose.ts`](..
 
 **Retention.** Up to 16 exited sessions stay queryable for late attach; older ones are evicted. `list_sessions` lists live sessions only.
 
+## Shell programs
+
+The dialog renders at the document level so a narrow terminal rail cannot clip the program name. The project settings validator and the CLI update check share the picker's shell IDs. This lets the update check count active sessions while a plain shell is open and still refuse an unknown program.
+
+**New Terminal → Shell** uses the project's [terminal shell](../shared/terminal-shells.json), defaulting to Command Prompt. These are fixed IDs. The [Runtime allowlist](../apps/runtime/src/harness/cmd.rs) maps them to executable names without CLI arguments. Runtime resolves the executable from absolute directories on its own PATH before applying request environment changes. An arbitrary command, path or executable name is refused. Missing programs leave an explanation in the tile so the user can install the program or change the preference.
+
+| ID | Program |
+|---|---|
+| `cmd` | Command Prompt (`cmd.exe`) |
+| `powershell` | Windows PowerShell (`powershell.exe`) |
+| `pwsh` | PowerShell 7 (`pwsh.exe`) |
+| `bash` | `bash.exe`, preferring standalone Bash and Git for Windows over Windows' legacy WSL launcher |
+| `wsl` | `wsl.exe`, which needs an installed Linux distribution |
+
+The [dialog tests](../apps/ui/src/mc/NewTerminalDialog.test.tsx) and [Runtime route tests](../apps/runtime/src/pty/tests/spawn.rs) use the same picker catalog. On a Windows host with the shells installed, run `cargo test installed_terminal_shells -- --ignored --test-threads=1 --nocapture` from `apps/runtime` for an interactive PTY check. It reports when WSL has no distribution.
+
 ## Reconnect
 
 | Layer | Behaviour |

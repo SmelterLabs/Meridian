@@ -6,7 +6,9 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { replaceFileAtomicSync } from "../atomic-file.js";
+import { recordTokenUsage } from "../usage/tokens.js";
 import { StringDecoder } from "node:string_decoder";
+import type { ProjectSettings } from "../../../../shared/contracts/project-settings.js";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat.js";
 import type {
   TaskReviewBrowserMode,
@@ -26,6 +28,7 @@ import {
   normalizeReviewerRecommendation,
   reviewSendBackHeader,
   sentReviewHeader,
+  verdictLabel,
   reviewerRecommendationAllowed,
   type ReviewerRecommendation,
 } from "../../../../shared/review-recommendation.js";
@@ -919,10 +922,11 @@ export async function computeFeatureDiffHash(
   folder: string,
   baseRef: string,
   git: GitRunner = runGit,
+  head = "HEAD",
 ): Promise<string | null> {
   const ref = baseRef.trim();
   if (!ref) return null;
-  const res = await git(["diff", "--no-ext-diff", "--no-color", "--full-index", `${ref}...HEAD`], folder, 60_000).catch(() => null);
+  const res = await git(["diff", "--no-ext-diff", "--no-color", "--full-index", `${ref}...${head}`], folder, 60_000).catch(() => null);
   if (!res || res.code !== 0 || !res.stdout) return null;
   const normalized = normalizeDiffForFingerprint(res.stdout);
   if (!normalized) return null;
@@ -930,7 +934,7 @@ export async function computeFeatureDiffHash(
 }
 
 async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Promise<string | null> {
-  let baseBranch = task.pr?.base?.trim() || "";
+  let baseBranch = task.pr?.base?.trim() || task.baseBranch || "";
   if (!baseBranch && task.root) {
     const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], task.root, 15_000).catch(() => null);
     if (originHead && originHead.code === 0) {
@@ -950,7 +954,8 @@ async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Prom
 }
 
 export interface ParsedReviewVerdict {
-  verdict: TaskReviewVerdict;
+  verdict: TaskReviewVerdict | null;
+  resultIssue?: string;
   summary: string;
   findings: TaskReviewFinding[];
   riskLevel?: TaskReviewRiskLevel;
@@ -985,63 +990,128 @@ function normalizeChangeGroup(raw: unknown): TaskReviewChangeGroup | null {
   return group;
 }
 
+function findingDetail(finding: TaskReviewFinding): string {
+  return finding.suggestedFix ? `${finding.detail} Suggested fix: ${finding.suggestedFix}` : finding.detail;
+}
+
 function normalizeFinding(raw: unknown): TaskReviewFinding | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const title = typeof obj.title === "string" ? obj.title.trim() : "";
   const detail = typeof obj.detail === "string" ? obj.detail.trim() : "";
   if (!title && !detail) return null;
-  const severity: TaskReviewFinding["severity"] =
-    typeof obj.severity === "string" && VALID_SEVERITIES.has(obj.severity as TaskReviewFinding["severity"])
-      ? (obj.severity as TaskReviewFinding["severity"])
-      : "warning";
+  const severity = obj.severity as TaskReviewFinding["severity"];
+  if (!VALID_SEVERITIES.has(severity)) return null;
   const finding: TaskReviewFinding = {
     severity,
     title: title || detail.slice(0, 120),
     detail: detail || title,
   };
+  const fix = obj.suggestedFix ?? obj.suggestion ?? obj.fix;
+  if (typeof fix === "string" && fix.trim()) finding.suggestedFix = fix.trim();
   if (typeof obj.file === "string" && obj.file.trim()) finding.file = obj.file.trim();
   if (typeof obj.line === "number" && Number.isInteger(obj.line) && obj.line > 0) finding.line = obj.line;
   return finding;
 }
+
+function introducesExample(line: string): boolean {
+  const label = line.replace(/[*_`#]/g, "").trim()
+    .replace(/^(?:here(?: is|'s)|this is|for)\s+/i, "")
+    .replace(/^(?:an?|the)\s+/i, "");
+  return /^(?:(?:example|sample|template|quote)(?: (?:verdict|review|block))?|(?:prior|previous|quoted) (?:verdict|review)|tool output|user (?:input|message))\s*:?$/i.test(label) ||
+    /^(?:quoting |(?:example|sample|template|quote) (?:of |from |for )|(?:previous|prior) review (?:said|returned)\b)[^:]*:$/i.test(label);
+}
+
+/** Only a top-level terminal block can be the decision. A closed code sample
+ * or quotation earlier in the message has no bearing on the following prose. */
+function reviewBlock(text: string): { json: string } | { issue: string } {
+  const lines = text.trimEnd().split(/\r?\n/);
+  let openFence = "";
+  let quoteDepth = 0;
+  let previous = "";
+  for (const [index, line] of lines.entries()) {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openFence) {
+      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) openFence = "";
+      continue;
+    }
+    if (/^ {0,3}>/.test(line)) {
+      previous = "";
+      continue;
+    }
+    if (fence) {
+      if (!quoteDepth && fence[1] === "```" && /^meridian-review[ \t]*$/i.test(fence[2]!)) {
+        if (introducesExample(previous)) return { issue: "The verdict appears to be a quote or example." };
+        if (!/^ {0,3}```[ \t]*$/.test(lines.at(-1)!)) {
+          return { issue: "The verdict block is unfinished or followed by more text." };
+        }
+        return { json: lines.slice(index + 1, -1).join("\n") };
+      }
+      openFence = fence[1]!;
+      previous = "";
+      continue;
+    }
+    for (const [tag] of line.matchAll(/<\/?blockquote\b[^>]*>/gi)) {
+      quoteDepth = tag.startsWith("</") ? Math.max(0, quoteDepth - 1) : quoteDepth + 1;
+    }
+    if (line.trim()) previous = line;
+  }
+  return { issue: "The verdict appears inside a quote or code sample." };
+}
+
+/** JSON.parse keeps the last duplicate key, which can hide a verdict or blocker.
+ * Scan only syntactically valid JSON, skipping strings (including escaped quotes). */
+function duplicateReviewKeys(json: string): boolean {
+  const objects: Set<string>[] = [];
+  for (const [token] of json.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (token.endsWith(":")) {
+      const keys = objects.at(-1)!;
+      const key = JSON.parse(token.slice(0, -1)) as string;
+      if (keys.has(key)) return true;
+      keys.add(key);
+    }
+  }
+  return false;
+}
+
+const contradictsApproval = /\b(?:do not (?:merge|ship|approve)|not approved|cannot approve|approval (?:withdrawn|revoked)|(?:withdraw|revoke) (?:my )?approval|unable to (?:complete|finish) (?:the )?review)\b/i;
 
 /**
  * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present.
  * Returns `null` when no valid block is found.
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
-  const pattern = /```meridian-review[ \t]*\r?\n([\s\S]*?)```/gi;
-  let lastMatch: RegExpExecArray | null = null;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(assistantText)) !== null) {
-    lastMatch = match;
-  }
-  if (!lastMatch) return null;
+  const block = reviewBlock(assistantText);
+  return "json" in block ? parseReviewJson(block.json) : null;
+}
+
+function parseReviewJson(json: string): ParsedReviewVerdict | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(lastMatch[1]!.trim());
+    parsed = JSON.parse(json);
+    if (duplicateReviewKeys(json)) return null;
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
-  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  const rawVerdict: TaskReviewVerdict =
-    typeof obj.verdict === "string" && VALID_VERDICTS.has(obj.verdict as TaskReviewVerdict)
-      ? (obj.verdict as TaskReviewVerdict)
-      : "comment";
-  const textWithoutBlock = assistantText.replace(lastMatch[0], "").trim();
-  const fallbackSummary = assistantText.trim() || "Review completed.";
-  const summary = typeof obj.summary === "string" && obj.summary.trim()
-    ? obj.summary.trim()
-    : (textWithoutBlock || fallbackSummary);
-  const rawFindings = Array.isArray(obj.findings)
-    ? obj.findings.map(normalizeFinding).filter((item): item is TaskReviewFinding => item !== null)
-    : [];
+  const rawVerdict = obj.verdict as TaskReviewVerdict;
+  if (!VALID_VERDICTS.has(rawVerdict) || !Array.isArray(obj.findings) ||
+      typeof obj.summary !== "string" || !obj.summary.trim()) return null;
+  const summary = obj.summary.trim();
   let nitCount = 0;
+  let uncertainSeverity = false;
   const findings: TaskReviewFinding[] = [];
-  for (const finding of rawFindings) {
+  for (const raw of obj.findings) {
+    const finding = normalizeFinding(raw);
+    if (!finding) {
+      // Keep the other findings. An unclassifiable entry or unreadable blocker
+      // can prevent approval, but cannot erase a request for changes.
+      if (raw?.severity !== "nit" && raw?.severity !== "warning") uncertainSeverity = true;
+      continue;
+    }
     if (finding.severity === "nit") {
       if (nitCount >= MAX_REVIEW_NITS) continue;
       nitCount += 1;
@@ -1050,6 +1120,7 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
   }
   const hasBlocker = findings.some((f) => f.severity === "blocker");
   const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasBlocker ? "changes_requested" : rawVerdict;
+  if (verdict === "approve" && (uncertainSeverity || contradictsApproval.test(summary))) return null;
   const result: ParsedReviewVerdict = { verdict, summary, findings };
   if (typeof obj.riskLevel === "string" && VALID_RISK_LEVELS.has(obj.riskLevel as TaskReviewRiskLevel)) {
     result.riskLevel = obj.riskLevel as TaskReviewRiskLevel;
@@ -1062,6 +1133,11 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
     if (groups.length > 0) result.changeGroups = groups;
   }
   const recommendation = normalizeReviewerRecommendation(obj.recommendation);
+  // The display sanitizer may discard a reason containing a path. A withdrawal
+  // in the original decision still matters even if it cannot be shown as a label.
+  const reason = (obj.recommendation as { reason?: unknown } | null)?.reason;
+  if (verdict === "approve" && (recommendation?.action === "send_findings" ||
+      (typeof reason === "string" && contradictsApproval.test(reason)))) return null;
   if (recommendation && reviewerRecommendationAllowed(recommendation.action, {
     verdict,
     blockerCount: findings.filter((f) => f.severity === "blocker").length,
@@ -1078,19 +1154,78 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
   return result;
 }
 
-/**
- * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block from the
- * reviewer's final assistant output. Falls back gracefully to `verdict: "comment"` with the
- * raw assistant text as `summary` if the block is missing or malformed.
- */
-export function parseReviewVerdictBlock(assistantText: string): ParsedReviewVerdict {
-  const extracted = extractReviewVerdictBlock(assistantText);
-  if (extracted) return extracted;
-  return {
-    verdict: "comment",
-    summary: assistantText.trim() || "Review completed.",
-    findings: [],
-  };
+/** A later assistant message is evidence too. Only routine acknowledgements may
+ * follow the decision. Unknown prose could withdraw it, even after a denied tool. */
+function acknowledgesReview(text: string): boolean {
+  if (text.length > 500) return false;
+  const clauses = text.toLowerCase().replace(/\s+/g, " ").replace(/’/g, "'")
+    .replace(/[`*]/g, "")
+    .replace(/\b(?:structured |code |pr )?(?:meridian-)?review (?:verdict|result|findings|output|block)\b/g, "verdict")
+    .replace(/\bstructured verdict\b/g, "verdict")
+    .replace(/\bin (?:the|my) (?:message|response) above\b/g, "above")
+    .split(/(?:[.!;,—]+| and )/).map(part => part.trim()).filter(Boolean);
+  return clauses.length > 0 && clauses.every(part =>
+    /^(?:ok(?:ay)?|understood|i understand|acknowledged|noted|got it|done|thanks|thank you|stopping here|no further actions?(?: needed| taken)?|no (?:files|changes) (?:were )?(?:made|modified|changed|edited))$/.test(part) ||
+    /^i(?:'ll| will) (?:stop(?: here| now)?|wait|take no further action|leave it there|remain in plan mode)$/.test(part) ||
+    /^i (?:won't|will not) (?:make (?:any )?changes|proceed|exit plan mode|(?:call|use|invoke) exitplanmode(?: again)?|take (?:any )?further action)$/.test(part) ||
+    /^(?:i (?:made no changes|did not (?:change|modify|edit) any files)|(?:exitplanmode|exit plan mode) (?:was )?(?:denied|rejected))$/.test(part) ||
+    /^(?:already )?(?:provided|posted|delivered|submitted) above$/.test(part) ||
+    /^i(?: have|\x27ve)? (?:already )?(?:provided|posted|delivered|submitted) (?:my|the) (?:review|verdict|findings)(?: above)?$/.test(part) ||
+    /^(?:the )?(?:review|verdict|findings)(?: is| was| are| has been| have been)? (?:already )?(?:completed?(?: above)?|done|(?:provided |delivered |posted |submitted |present )?(?:above|in (?:my|the) (?:previous|prior) (?:message|response)))$/.test(part));
+}
+
+function initialReplies(messages: readonly ProjectChatMessage[]): string[] {
+  const replies: string[] = [];
+  for (const message of messages) {
+    if (message?.role === "user") break; // All subsequent turns are discussion.
+    if (message?.role === "assistant" && typeof message.text === "string" && message.text.trim()) {
+      replies.push(message.text);
+    }
+  }
+  return replies;
+}
+
+export function parseReviewVerdictBlock(output: string | readonly string[]): ParsedReviewVerdict {
+  const replies = typeof output === "string" ? [output] : output;
+  const last = replies.at(-1)?.trim() ?? "";
+  const missing = (resultIssue: string): ParsedReviewVerdict => ({
+    verdict: null, resultIssue, findings: [],
+    summary: [...replies].reverse().find(text => !acknowledgesReview(text))?.trim() ?? last,
+  });
+  if (replies.length >= MAX_MESSAGES || replies.some(reply => reply.length >= MAX_MESSAGE_CHARS)) {
+    return missing("The reviewer output reached the message limit. The decision may be cut off.");
+  }
+  if (!last) return missing("The reviewer returned no text.");
+  const candidates = replies.filter(text => /```meridian-review/i.test(text));
+  const candidate = candidates.at(-1);
+  if (!candidate) return missing("The reviewer wrote a reply but left out the verdict block.");
+  const index = replies.lastIndexOf(candidate);
+  const block = reviewBlock(candidate);
+  if ("issue" in block) return missing(block.issue);
+  const parsed = parseReviewJson(block.json);
+  if (!parsed) return missing("The reviewer returned an invalid or incomplete verdict block.");
+  if (parsed.verdict === "approve" && candidates.length > 1) {
+    return missing("The reviewer returned multiple decisions. Approval is unclear.");
+  }
+  const tail = replies.slice(index + 1);
+  if (!tail.every(acknowledgesReview)) {
+    return missing("The reviewer added a message that may change the verdict.");
+  }
+  return parsed;
+}
+
+/** Only repair the old last-text fallback, never a saved decision. Derive this
+ * on read so viewing a task doesn't rewrite or trim its transcript. */
+function recoverReviewResult(run: TaskReviewRun): void {
+  if (run.status !== "completed" || run.verdict !== "comment" || run.findings.length ||
+      run.riskLevel || run.recommendation || run.changeGroups || run.uiChecks || run.uiVerified !== undefined ||
+      run.sentBackAt || run.resultIssue || run.messages.length >= MAX_MESSAGES) return;
+  const replies = initialReplies(run.messages);
+  const last = replies.at(-1)?.trim();
+  if (!last || run.summary !== last || extractReviewVerdictBlock(last)) return;
+  // A retained follow-up without its user boundary cannot establish provenance.
+  if ((run.revision ?? 0) > 2 && !run.messages.some(message => message?.role === "user")) return;
+  Object.assign(run, parseReviewVerdictBlock(replies));
 }
 
 /** The earlier review a re-review round builds on, with what changed since the commit it covered. */
@@ -1268,7 +1403,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     } else {
       prev.findings.slice(0, 40).forEach((f, idx) => {
         const loc = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
-        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${f.detail.slice(0, 600)}`);
+        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${findingDetail(f).slice(0, 600)}`);
       });
     }
     sections.push("", `#### Changes since \`${shortSha}\``, fencedBlock(prev.diffStat, ""));
@@ -1360,7 +1495,8 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
             file: "optional/path/to/file.ts",
             line: 42,
             title: "Short finding title",
-            detail: "The input or steps that trigger it, what happens, what should happen, and a suggested fix.",
+            detail: "The input or steps that trigger it, what happens, and what should happen.",
+            suggestedFix: "How to correct the problem.",
           },
         ],
         recommendation: {
@@ -1593,7 +1729,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
       sections.push("", "Prior findings:");
       opts.run.findings.slice(0, 20).forEach((f, idx) => {
         const loc = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
-        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${f.detail.slice(0, 400)}`);
+        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${findingDetail(f).slice(0, 400)}`);
       });
     }
     const priorDialogue = opts.run.messages
@@ -1629,15 +1765,6 @@ export function isFallbackEligibleReviewError(error: string | null | undefined):
   return FALLBACK_ERROR_PATTERN.test(error);
 }
 
-function verdictHeading(verdict: TaskReviewVerdict | null): string {
-  switch (verdict) {
-    case "approve": return "Approved";
-    case "changes_requested": return "Changes requested";
-    case "comment": return "Comment";
-    default: return "Completed";
-  }
-}
-
 function neutralizeGitHubMentions(text: string): string {
   // Insert a zero-width space after bare `@` mentions outside code spans so model-generated text
   // never pings GitHub accounts (preserving emails like user@example.com and code inside backticks).
@@ -1660,7 +1787,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
     metaParts.push(`**Risk:** ${riskLabel}`);
   }
   const lines: string[] = [
-    `## Automated PR Review — ${verdictHeading(run.verdict)}`,
+    `## Automated PR Review — ${verdictLabel(run.verdict)}`,
     "",
     metaParts.join(" · "),
   ];
@@ -1724,6 +1851,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
           .join("\n");
         lines.push(indented);
       }
+      if (finding.suggestedFix) lines.push(`   Suggested fix: ${neutralizeGitHubMentions(finding.suggestedFix)}`);
     });
   } else if (run.verdict === "approve") {
     lines.push("", "_No issues found._");
@@ -1774,6 +1902,7 @@ export interface TaskReviewInfo {
   readonly folder: string;
   readonly branch: string;
   readonly base?: string | undefined;
+  readonly baseBranch?: string | undefined;
   readonly title: string;
   readonly model: string;
   readonly lastCommitModel?: string | undefined;
@@ -1856,12 +1985,24 @@ function withCoderEvidence(task: TaskReviewInfo, run: TaskReviewRun, history: re
   return { ...rest, ...replyToHandoff(task, previous, history) };
 }
 
+function reviewLane(settings: ProjectSettings | undefined, task: TaskReviewInfo) {
+  return task.reviewLane ?? (settings?.reviewLane === "auto" ? undefined : settings?.reviewLane);
+}
+
+function reviewInstructions(global: string, project: ProjectSettings | undefined) {
+  const instructions = project?.reviewInstructions;
+  if (!instructions) return global;
+  return instructions.mode === "override" ? instructions.text : [global.trim(), instructions.text.trim()].filter(Boolean).join("\n\n");
+}
+
 export interface TaskReviewRunnerDeps {
+  readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly getTask: (projectKey: string, sessionId: string) => TaskReviewInfo | null;
   readonly getAvailableModels: () => Promise<ProjectChatModel[]>;
   readonly resolveAccountEnv: (
     provider: ChatProvider,
     cwd: string,
+    projectKey: string,
   ) => Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }>;
   readonly spawnCli?: ChatSpawnFn | undefined;
   readonly git?: GitRunner | undefined;
@@ -1925,6 +2066,7 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
       screenshots: Array.isArray(run.screenshots) ? run.screenshots : [],
       messages: Array.isArray(run.messages) ? run.messages : [],
     };
+    recoverReviewResult(normalized);
     if (normalized.followUpRunning) {
       recovered = true;
       delete normalized.followUpRunning;
@@ -1951,6 +2093,7 @@ interface CachedReviewSummary {
   readonly revision?: number;
   readonly id: string;
   readonly commitSha: string;
+  readonly sameCommitRereview: boolean;
   readonly verifiedHeadSha?: string | undefined;
   readonly diffHash?: string | undefined;
   readonly model: string;
@@ -1979,6 +2122,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
   }
   // A stored suggestion is checked again on every read: a file written by hand or by an older
   // build never puts an invalid or contradictory action on the task list.
+  const prior = runs.slice(1).find((run) => run.status === "completed");
   const stored = latest.status === "completed" ? normalizeReviewerRecommendation(latest.recommendation) : null;
   const recommendation = stored && reviewerRecommendationAllowed(stored.action, {
     verdict: latest.verdict, blockerCount, warningCount,
@@ -1987,7 +2131,8 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     id: latest.id,
     ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
     commitSha: latest.commitSha,
-    ...(latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
+    sameCommitRereview: Boolean(prior && (prior.commitSha === latest.commitSha || (prior.diffHash && prior.diffHash === latest.diffHash))),
+    ...(latest.cleanMergeVerified && latest.verifiedHeadSha ? { verifiedHeadSha: latest.verifiedHeadSha } : {}),
     ...(latest.diffHash ? { diffHash: latest.diffHash } : {}),
     model: latest.model,
     status: latest.status,
@@ -2016,7 +2161,7 @@ export class TaskReviewRunner {
   private readonly postingPr = new Set<string>();
   private readonly triedByCommit = new Map<string, Set<string>>();
   private readonly freshnessCache = new Map<string, { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean }>();
-  private readonly freshnessInFlight = new Set<string>();
+  private readonly laneCache = new Map<string, { head: string; lane: TaskReviewLane }>();
   private readonly streams = new Map<string, Set<ServerResponse>>();
   private readonly spawnCli: ChatSpawnFn;
   private disposed = false;
@@ -2324,6 +2469,7 @@ export class TaskReviewRunner {
     this.readFailureCache.delete(key);
     this.readErrorLogged.delete(key);
     this.freshnessCache.delete(key);
+    this.laneCache.delete(key);
     const prefix = `${key}\u0000`;
     for (const triedKey of [...this.triedByCommit.keys()]) {
       if (triedKey.startsWith(prefix)) this.triedByCommit.delete(triedKey);
@@ -2432,47 +2578,75 @@ export class TaskReviewRunner {
   private persistVerifiedHeadSha(key: string, reviewId: string, headSha: string): void {
     const existing = this.loadTaskHistory(key);
     const target = existing.find((entry) => entry.id === reviewId);
-    if (!target || target.verifiedHeadSha === headSha) return;
+    if (!target || (target.cleanMergeVerified && target.verifiedHeadSha === headSha)) return;
+    target.cleanMergeVerified = true;
     target.verifiedHeadSha = headSha;
     this.updatePersistedRun(key, target);
   }
 
-  private async verifyFreshnessInBackground(
-    projectKey: string,
-    sessionId: string,
-    key: string,
-    headSha: string,
-    latest: { readonly id: string; readonly diffHash?: string | undefined },
-  ): Promise<void> {
-    const token = `${key}\u0000${latest.id}\u0000${headSha}`;
-    if (this.disposed || this.freshnessInFlight.has(token) || !latest.diffHash) return;
-    const task = this.deps.getTask(projectKey, sessionId);
-    if (!task || task.landed) {
-      this.freshnessCache.delete(key);
-      return;
-    }
-    this.freshnessInFlight.add(token);
-    try {
-      const git = this.deps.git ?? runGit;
-      const diffBase = await resolveReviewDiffBase(task, git);
-      const currentDiffHash = diffBase ? await computeFeatureDiffHash(task.folder, diffBase, git) : null;
-      if (this.disposed) return;
-      const matched = Boolean(currentDiffHash && currentDiffHash === latest.diffHash);
-      this.setFreshnessCache(key, {
-        headSha,
-        reviewId: latest.id,
-        stale: !matched,
-        syncedWithBase: matched,
-      });
-      if (matched) this.persistVerifiedHeadSha(key, latest.id, headSha);
-    } catch {
-      // Best-effort background check; snapshot() will recompute if needed.
-    } finally {
-      this.freshnessInFlight.delete(token);
-    }
+  private freshness(key: string, latest: CachedReviewSummary, head: string | null | undefined) {
+    if (!head || latest.commitSha === head) return { stale: false, syncedWithBase: false };
+    if (latest.verifiedHeadSha === head) return { stale: false, syncedWithBase: true };
+    const cached = this.freshnessCache.get(key);
+    return cached?.reviewId === latest.id && cached.headSha === head ? cached : null;
   }
 
-  latestSummary(projectKey: string, sessionId: string, headSha?: string | null): TaskReviewSummary | null {
+  /** A matching patch alone cannot prove that nobody resolved a conflict. Replay the two
+   * parents without touching the index or worktree and compare the actual merge tree too. */
+  private async verifyFreshness(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base?: string | null) {
+    const known = this.freshness(key, latest, head);
+    if (known) return known;
+    const git = this.deps.git ?? runGit;
+    const cleanSync = async () => {
+      if (!latest.diffHash) return false;
+      // Several syncs can land between polls. Only a reconstruction verified for this
+      // review can shorten the walk back to the reviewed commit.
+      let ref = base;
+      let tip = head;
+      while (tip !== latest.commitSha && tip !== latest.verifiedHeadSha) {
+        const info = await git(["show", "-s", "--format=%T %P", tip], task.folder);
+        const [tree, first, second, extra] = info.stdout.trim().split(/ +/);
+        if (info.code || !tree || !first || !second || extra) return false;
+        ref ??= await resolveReviewDiffBase(task, git);
+        if (!ref || (await git(["merge-base", "--is-ancestor", second, ref], task.folder)).code !== 0) return false;
+        const merge = await git(["merge-tree", "--write-tree", first, second], task.folder);
+        if (merge.code !== 0 || merge.stdout.trim() !== tree) return false;
+        if (await computeFeatureDiffHash(task.folder, second, git, tip) !== latest.diffHash) return false;
+        tip = first;
+      }
+      return true;
+    };
+    const matched = await cleanSync().catch(() => false);
+    const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched };
+    if (!this.disposed) {
+      this.setFreshnessCache(key, result);
+      if (matched) this.persistVerifiedHeadSha(key, latest.id, head);
+    }
+    return result;
+  }
+
+  /** The poll waits for the same proof as Details. Never publish a provisional stale verdict. */
+  async prepareSession(project: string, session: string, head: string): Promise<TaskReviewLane | null | undefined> {
+    const key = taskKey(project, session);
+    const latest = this.latestMetadata(project, session);
+    if (!latest && this.readFailureCache.has(key)) return null;
+    if (latest && this.freshness(key, latest, head)) return;
+    const saved = this.laneCache.get(key);
+    if (!latest && saved?.head === head) return saved.lane;
+    const task = this.deps.getTask(project, session);
+    if (!task || task.landed) return;
+    if (latest) {
+      await this.verifyFreshness(key, task, latest, head);
+      return;
+    }
+    const state = await this.readGitState(task);
+    if (state.headSha !== head) return;
+    if (this.laneCache.size >= 256) this.laneCache.delete(this.laneCache.keys().next().value!);
+    this.laneCache.set(key, { head, lane: state.suggestedLane });
+    return state.suggestedLane;
+  }
+
+  private latestMetadata(projectKey: string, sessionId: string): CachedReviewSummary | null {
     const key = taskKey(projectKey, sessionId);
     this.ensureLegacyMigrated();
     let latest: CachedReviewSummary | null = null;
@@ -2500,25 +2674,22 @@ export class TaskReviewRunner {
         }
       }
     }
+    return latest;
+  }
+
+  latestSummary(projectKey: string, sessionId: string, headSha?: string | null): TaskReviewSummary | null {
+    const key = taskKey(projectKey, sessionId);
+    const latest = this.latestMetadata(projectKey, sessionId);
     if (!latest) return null;
-    let stale = Boolean(headSha && latest.commitSha !== headSha);
-    let syncedWithBase = false;
-    if (stale && headSha) {
-      if (latest.verifiedHeadSha === headSha) {
-        stale = false;
-        syncedWithBase = true;
-      } else {
-        const cached = this.freshnessCache.get(key);
-        if (cached && cached.headSha === headSha && cached.reviewId === latest.id) {
-          stale = cached.stale;
-          syncedWithBase = cached.syncedWithBase;
-        } else if (latest.diffHash) {
-          void this.verifyFreshnessInBackground(projectKey, sessionId, key, headSha, latest);
-        }
-      }
-    }
+    const active = this.active.get(key);
+    const { stale, syncedWithBase } = this.freshness(key, latest, headSha) ?? { stale: true, syncedWithBase: false };
+    const history = latest.sentBackAt ? this.historyFor(key) : null;
+    const task = history ? this.deps.getTask(projectKey, sessionId) : null;
     return {
       id: latest.id,
+      ...(headSha !== undefined ? { headSha } : {}),
+      ...(latest.sameCommitRereview ? { sameCommitRereview: true } : {}),
+      ...(history && task ? { repliedAfterSendBack: Boolean(replyToHandoff(task, history[0], history).coderReply) } : {}),
       ...(latest.revision !== undefined ? { revision: latest.revision } : {}),
       commitSha: latest.commitSha,
       model: latest.model,
@@ -2561,7 +2732,7 @@ export class TaskReviewRunner {
         title: f.title,
         ...(f.file ? { file: f.file } : {}),
         ...(typeof f.line === "number" ? { line: f.line } : {}),
-        detail: f.detail,
+        detail: findingDetail(f),
       }));
     const warningCount = latest.findings.filter((f) => f.severity === "warning").length;
     const nitCount = latest.findings.filter((f) => f.severity === "nit").length;
@@ -2593,7 +2764,7 @@ export class TaskReviewRunner {
     if ((reviewId && target.id !== reviewId) || target.status !== "completed" || target.followUpRunning ||
         this.active.get(key)?.run.followUpRunning ||
         (target.verdict !== "changes_requested" && !target.findings.some((f) => f.severity === "blocker" || f.severity === "warning")) ||
-        target.sentBackAt || !head || (head !== target.commitSha && head !== target.verifiedHeadSha)) {
+        target.sentBackAt || !head || (head !== target.commitSha && (!target.cleanMergeVerified || head !== target.verifiedHeadSha))) {
       throw new ProjectChatError(409, "The review is no longer available for send-back.");
     }
     return target;
@@ -2714,9 +2885,10 @@ export class TaskReviewRunner {
       this.freshnessCache.delete(key);
       throw new ProjectChatError(404, "Unknown task session.");
     }
-    const [gitState, models] = await Promise.all([
+    const [gitState, models, project] = await Promise.all([
       this.readGitState(task),
       this.deps.getAvailableModels(),
+      this.deps.projectSettings?.(projectKey),
     ]);
     const settings = this.settingsStore.load();
     const authorModel = task.lastCommitModel ?? task.model ?? null;
@@ -2728,44 +2900,15 @@ export class TaskReviewRunner {
     });
     const history = this.historyFor(key).map((run, _index, runs) => withCoderEvidence(task, run, runs));
     const latest = history[0] ?? null;
-    let stale = false;
-    let syncedWithBase = false;
-    if (task.landed) {
-      this.freshnessCache.delete(key);
-    } else if (latest && gitState.headSha && latest.commitSha !== gitState.headSha) {
-      if (latest.verifiedHeadSha === gitState.headSha) {
-        stale = false;
-        syncedWithBase = true;
-        this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale: false, syncedWithBase: true });
-      } else {
-        const cached = this.freshnessCache.get(key);
-        if (cached && cached.headSha === gitState.headSha && cached.reviewId === latest.id) {
-          stale = cached.stale;
-          syncedWithBase = cached.syncedWithBase;
-        } else if (latest.diffHash) {
-          const git = this.deps.git ?? runGit;
-          const currentDiffHash = gitState.diffBase ? await computeFeatureDiffHash(task.folder, gitState.diffBase, git) : null;
-          if (currentDiffHash && currentDiffHash === latest.diffHash) {
-            stale = false;
-            syncedWithBase = true;
-            this.persistVerifiedHeadSha(key, latest.id, gitState.headSha);
-          } else {
-            stale = true;
-          }
-          this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale, syncedWithBase });
-        } else {
-          stale = true;
-          this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale, syncedWithBase });
-        }
-      }
-    } else if (latest && gitState.headSha) {
-      this.setFreshnessCache(key, { headSha: gitState.headSha, reviewId: latest.id, stale: false, syncedWithBase: false });
-    }
+    const metadata = summarizeLatestRun(history);
+    const { stale, syncedWithBase } = metadata && gitState.headSha
+      ? await this.verifyFreshness(key, task, metadata, gitState.headSha, gitState.diffBase)
+      : { stale: false, syncedWithBase: false };
     const nextFallbackModel = latest && latest.status === "failed" && !stale && isFallbackEligibleReviewError(latest.error)
       ? this.computeNextFallbackModel(key, latest.commitSha, authorModel, models.map((m) => m.id), latest.model)
       : null;
     const laneOverride = task.reviewLane ?? null;
-    const lane: TaskReviewLane = laneOverride ?? gitState.suggestedLane;
+    const lane: TaskReviewLane = reviewLane(project, task) ?? gitState.suggestedLane;
     return {
       latest,
       history,
@@ -2857,9 +3000,10 @@ export class TaskReviewRunner {
     await this.deps.beforeStart?.(projectKey, sessionId);
     let started = false;
     try {
-      const [gitState, models] = await Promise.all([
+      const [gitState, models, project] = await Promise.all([
         this.readGitState(task),
         this.deps.getAvailableModels(),
+        this.deps.projectSettings?.(projectKey),
       ]);
       if (!gitState.diffBase || !gitState.headSha || gitState.commitCount === 0) {
         throw new ProjectChatError(409, "This task has no commits to review yet.");
@@ -2904,15 +3048,17 @@ export class TaskReviewRunner {
       );
       const shouldVerifyUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
       const uiVerifyMode: TaskReviewBrowserMode = opts.uiVerifyMode ?? settings.uiVerifyMode ?? DEFAULT_UI_VERIFY_MODE;
-      const effectiveLane: TaskReviewLane = opts.lane ?? latestTask.reviewLane ?? gitState.suggestedLane;
+      const requestedLane = opts.lane ?? reviewLane(project, latestTask);
+      const effectiveLane: TaskReviewLane = requestedLane ?? gitState.suggestedLane;
       const effort: TaskReviewEffort = opts.effort !== undefined
         ? (opts.effort === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT)
-        : (opts.lane === "deep" || latestTask.reviewLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
+        : (requestedLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
       // A re-review builds on the newest finished review of an earlier commit, when the same model ran it.
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
       const previousReview = existingHistory.find((entry) => entry.status === "completed");
       const previous =
-        previousReview && previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
+        previousReview?.verdict && previousReview.verdict !== "comment" &&
+        previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
           ? previousReview
           : undefined;
       const run = withCoderEvidence(latestTask, {
@@ -2954,6 +3100,7 @@ export class TaskReviewRunner {
       this.publish(key, { type: "status", reviewId: run.id, status: "running", run });
 
       activeReview.done = this.executeReview(key, activeReview, {
+        projectKey,
         task: latestTask,
         baseRef: diffBase,
         provider: parsedModel.provider,
@@ -2961,7 +3108,7 @@ export class TaskReviewRunner {
         shouldVerifyUi,
         uiVerifyMode,
         effort,
-        instructions: settings.instructions,
+        instructions: reviewInstructions(settings.instructions, project),
         previous,
       });
 
@@ -3190,6 +3337,7 @@ export class TaskReviewRunner {
   private driverCallbacks(key: string, active: ActiveReview, readOnly: boolean): ChatDriverCallbacks {
     const { run } = active;
     return {
+      onUsage: (counts) => recordTokenUsage(this.dataDir, key.split("\u0000")[0]!, run.model, counts, this.deps.log),
       onMessageDelta: (replyKey, chunk, mode) => {
         if (this.active.get(key) !== active) return;
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
@@ -3297,6 +3445,7 @@ export class TaskReviewRunner {
     key: string,
     active: ActiveReview,
     ctx: {
+      projectKey: string;
       task: TaskReviewInfo;
       baseRef: string;
       provider: ChatProvider;
@@ -3319,7 +3468,8 @@ export class TaskReviewRunner {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
       }
-      const { env } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
+      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      run.cliAccountId = accountId ?? null;
       if (active.canceling || this.disposed) {
         finalStatus = "canceled";
         return;
@@ -3396,19 +3546,7 @@ export class TaskReviewRunner {
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
       } else {
-        const finalAssistantText = [...run.messages]
-          .reverse()
-          .find((m) => m.role === "assistant" && m.text.trim())
-          ?.text ?? "";
-        const parsed = parseReviewVerdictBlock(finalAssistantText);
-        run.verdict = parsed.verdict;
-        run.summary = parsed.summary;
-        run.findings = parsed.findings;
-        if (parsed.riskLevel !== undefined) run.riskLevel = parsed.riskLevel;
-        if (parsed.recommendation !== undefined) run.recommendation = parsed.recommendation;
-        if (parsed.changeGroups !== undefined) run.changeGroups = parsed.changeGroups;
-        if (parsed.uiVerified !== undefined) run.uiVerified = parsed.uiVerified;
-        if (parsed.uiChecks !== undefined) run.uiChecks = parsed.uiChecks;
+        Object.assign(run, parseReviewVerdictBlock(initialReplies(run.messages)));
         finalStatus = "completed";
       }
     } catch (error) {
@@ -3526,9 +3664,18 @@ export class TaskReviewRunner {
       await this.closeActiveReviewDrivers(active, bounded);
     };
 
+    let attemptedResume = false;
     const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
-      const { env } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder);
+      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
       if (active.canceling || this.disposed) return "interrupted";
+      // An absent field is a legacy run with unknown ownership. Only an explicit
+      // null records an unbound launch. Fresh sessions get the stored review context.
+      if (run.cliAccountId !== (accountId ?? null)) {
+        resumeId = undefined;
+        run.cliSessionId = null;
+        run.cliAccountId = accountId ?? null;
+      }
+      attemptedResume = Boolean(resumeId);
 
       const driver = await createChatDriver(
         {
@@ -3574,7 +3721,7 @@ export class TaskReviewRunner {
             ? err.message
             : String(err);
         const canRetryFresh = Boolean(
-          initialResumeId &&
+          attemptedResume &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&
@@ -3678,7 +3825,7 @@ export class TaskReviewRunner {
     this.summaryCache.clear();
     this.readFailureCache.clear();
     this.freshnessCache.clear();
-    this.freshnessInFlight.clear();
+    this.laneCache.clear();
     await Promise.allSettled(pending);
   }
 }

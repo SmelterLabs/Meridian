@@ -49,7 +49,6 @@ import { AppearanceSection, NeedsYouSoundSetting, SettingsWindow } from "./Setti
 import { AppearanceControls } from "./AppearanceControls";
 import { getAppearance, restoreAppearance } from "../theme/appearance";
 import { AccountSettingsBody } from "./AccountSettings";
-import { GitHubSection } from "./GitHubSettings";
 import { ReviewSection } from "./ReviewSettings";
 import { FleetSection } from "../fleet/FleetPanel";
 import { DiagnosticsSection } from "../diagnostics/DiagnosticsSection";
@@ -134,9 +133,8 @@ describe("SettingsWindow", () => {
   it("switches sections from the list", () => {
     openSettings("accounts");
     let tree = renderWindow();
-    navButton(tree, "github").props.onClick();
-    tree = renderWindow();
-    expect(findAll(tree, (node) => node.type === GitHubSection)).toHaveLength(1);
+    expect(navButton(tree, "github")).toBeUndefined();
+    expect(findAll(tree, (node) => node.type === AccountSettingsBody)).toHaveLength(1);
     navButton(tree, "review").props.onClick();
     tree = renderWindow();
     expect(findAll(tree, (node) => node.type === ReviewSection)).toHaveLength(1);

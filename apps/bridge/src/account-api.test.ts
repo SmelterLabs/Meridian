@@ -10,7 +10,6 @@ import {
 } from "./account-api.js";
 import {
   RevisionConflictError,
-  PolicyValidationError,
 } from "./account-store.js";
 import type {
   AccountId,
@@ -186,7 +185,7 @@ describe("account-api", () => {
       }
     });
 
-    it("rejects unsupported Claude automatic fallback", () => {
+    it("accepts ordered Claude failover", () => {
       const policy = makeValidPolicyDoc({
         policies: [
           {
@@ -198,8 +197,8 @@ describe("account-api", () => {
           {
             provider: "claude",
             primary: "claude_personal",
-            fallbackOrder: [],
-            automaticFallback: true, // Unsupported!
+            fallbackOrder: ["claude_work", "claude_personal_2"],
+            automaticFallback: true,
           },
         ],
       });
@@ -208,10 +207,7 @@ describe("account-api", () => {
         expectedRevision: 1,
         policy,
       });
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error).toMatch(/automatic fallback/i);
-      }
+      expect(result.ok).toBe(true);
     });
 
     it("rejects provider and account mismatch", () => {
@@ -332,6 +328,8 @@ describe("account-api", () => {
       readonly refreshIdentities?: () => Promise<void>;
     } = {}) {
       const policyDoc = makeValidPolicyDoc();
+      policyDoc.policies[0]!.automaticFallback = false;
+      policyDoc.policies[1]!.primary = "claude_work";
       const accountsList: PublicAccount[] = [
         {
           id: "codex_personal",
@@ -379,6 +377,7 @@ describe("account-api", () => {
         : (options.accountBindings ?? completeBindings());
       const api = new AccountApi({
         accountManager,
+        profilesStore: { withSnapshot: async (use) => use(null) },
         maxBodyBytes: 64 * 1024,
         ...(options.refreshIdentities ? { refreshIdentities: options.refreshIdentities } : {}),
         ...(accountBindings ? { accountBindings } : {}),
@@ -410,7 +409,7 @@ describe("account-api", () => {
     });
 
     describe("PUT /accounts/policy", () => {
-      it("accepts an enabled policy only when every distinct selected account has a binding", async () => {
+      it("accepts a changed policy only when every distinct selected account has a binding", async () => {
         const bindings = completeBindings();
         const { api, accountManager } = createMocks({ accountBindings: bindings });
         const proposed = makeValidPolicyDoc({ revision: 1 });
@@ -453,7 +452,7 @@ describe("account-api", () => {
         expect(getStatus()).toBe(200);
       });
 
-      it("rejects enabled policy with an empty registry and does not save", async () => {
+      it("rejects changed policy with an empty registry and does not save", async () => {
         const bindings: AccountBindingRegistry = {
           resolve: vi.fn(() => undefined),
           allowlistedRoots: vi.fn(() => {
@@ -475,13 +474,13 @@ describe("account-api", () => {
 
         expect(getStatus()).toBe(409);
         expect(getBody()).toEqual({
-          error: "Account bindings are not ready for policy enablement.",
+          error: "Verify the selected accounts before changing routing.",
         });
         expect(accountManager.savePolicy).not.toHaveBeenCalled();
         expect(bindings.allowlistedRoots).not.toHaveBeenCalled();
       });
 
-      it("rejects enabled policy when even one selected account binding is missing", async () => {
+      it("rejects changed policy when even one selected account binding is missing", async () => {
         const bindings: AccountBindingRegistry = {
           resolve: vi.fn((accountId) =>
             accountId === "claude_personal" ? undefined : `bound-${accountId}`,
@@ -505,7 +504,7 @@ describe("account-api", () => {
 
         expect(getStatus()).toBe(409);
         expect(getBody()).toEqual({
-          error: "Account bindings are not ready for policy enablement.",
+          error: "Verify the selected accounts before changing routing.",
         });
         expect(accountManager.savePolicy).not.toHaveBeenCalled();
         expect(bindings.allowlistedRoots).not.toHaveBeenCalled();
@@ -537,7 +536,7 @@ describe("account-api", () => {
         const response = JSON.stringify(getBody());
         expect(getStatus()).toBe(409);
         expect(getBody()).toEqual({
-          error: "Account bindings are not ready for policy enablement.",
+          error: "Verify the selected accounts before changing routing.",
         });
         expect(response).not.toContain(sentinel);
         expect(response).not.toContain("deadbeef");
@@ -549,7 +548,7 @@ describe("account-api", () => {
         ["empty", { resolve: vi.fn(() => undefined), allowlistedRoots: vi.fn(() => []) }],
         ["absent", undefined],
       ] as const)(
-        "allows disabled policy recovery with an %s binding registry",
+        "does not let legacy enabled=false bypass verification with an %s binding registry",
         async (_label, accountBindings) => {
           const { api, accountManager } = createMocks(
             accountBindings
@@ -568,12 +567,8 @@ describe("account-api", () => {
 
           await api.handlePutPolicy(req, res);
 
-          expect(getStatus()).toBe(200);
-          expect(accountManager.savePolicy).toHaveBeenCalledOnce();
-          if (accountBindings) {
-            expect(accountBindings.resolve).not.toHaveBeenCalled();
-            expect(accountBindings.allowlistedRoots).not.toHaveBeenCalled();
-          }
+          expect(getStatus()).toBe(409);
+          expect(accountManager.savePolicy).not.toHaveBeenCalled();
         },
       );
 

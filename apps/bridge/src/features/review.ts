@@ -20,7 +20,8 @@ export function createReviewFeature(
   const runner = new TaskReviewRunner(config.appDataDir, settingsStore, {
     getTask: (projectKey, sessionId) => chat.getTaskForReview(projectKey, sessionId),
     getAvailableModels: () => chat.getAvailableModels(),
-    resolveAccountEnv: (provider, cwd) => chat.resolveProviderEnv(provider, cwd),
+    projectSettings: key => chat.projectSettings(key),
+    resolveAccountEnv: (provider, cwd, key) => chat.resolveProviderEnv(provider, cwd, key),
     spawnCli: options.projectChatSpawn,
     log,
     onIdle,
@@ -33,6 +34,7 @@ export function createReviewFeature(
   );
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
+    (project, session, head) => runner.prepareSession(project, session, head),
   );
   chat.setReviewHandoffContextProvider((projectKey, sessionId) =>
     runner.handoffReviewContext(projectKey, sessionId),

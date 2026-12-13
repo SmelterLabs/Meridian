@@ -12,7 +12,7 @@ On an empty list choose **Project**. Otherwise choose **Add project** under **Pr
 - **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
 - **Open Local Folder**: choose **Choose local folder…** and select a folder on the host computer. Use a clean checkout. **This can change files**: Meridian can initialize Git, add missing project guides and instructions, and commit them. This setup also runs on clones. Check the resulting changes if the repository has its own commit rules.
 
-For GitHub actions open **Settings → GitHub**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
+For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
 
 Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
@@ -28,10 +28,19 @@ Select a project in **All**. Ask about the repository, paste a screenshot or des
 
 Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New** starts over in the current conversation; use another tab instead if you need both. Closing an extra tab removes that conversation after confirmation.
 
+## Choose a model and reasoning effort
+
+The button beside the message box shows the model and effort for the next turn. Open it and click a model name to switch. To change both at once, point to a row and click a level on that row. On touchscreens the levels appear under the name. The **Effort** buttons at the bottom change only the checked model. Each choice closes the picker immediately.
+
+- Type part of a model or provider name to search. Star a model to pin it in this browser. Favorites appear first in search results.
+- Use ↑ and ↓ to move through rows, ← and → to move through effort levels, and Enter to choose. Enter in a nonempty search picks the first result. Escape closes the picker.
+- A compatible choice carries over. Otherwise Meridian requests **Medium** when available. **Default** leaves the level to the provider. The picker explains when there is no adjustment. **900K** and **1M** identify context windows.
+- Project Chat, tasks, drafts and Quick Prompt use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
+
 ## Start or save a task
 
 1. Choose **New task** or the plus beside a project. Check **Project**. Describe what to change, what not to change and how to verify the result.
-2. Select the model. The picker groups choices by provider and model; choose a variant for the available effort or context size. The host needs the corresponding tool and an account that can use it.
+2. Check the inherited model and effort or [choose another](#choose-a-model-and-reasoning-effort). The host needs the corresponding tool and an account that can use it.
 3. Choose **Start task** or press Enter. Meridian makes a separate working copy and branch. The first message can appear before setup finishes. Wait for the task's response or error rather than starting a duplicate.
 4. At the end of a turn Meridian tries to commit changes in that copy. Check **Details** for commits and any files left uncommitted. Work in another task is not automatically included. Two branches can still conflict when merged.
 
@@ -50,11 +59,11 @@ Either way the task is given a short brief: where the project's guides are and t
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief and model without starting a tool or creating a branch. Save text, not files: keep attachments separately. Select the draft to edit **Title**, **Prompt** and model. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the brief, model and effort without starting a tool or creating a branch. Save text, not files: keep attachments separately. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
-Read **Waiting for…**, **Check:** and **Ready to start** before starting. Marking a prerequisite done does not prove it merged. Check ambiguous or manual conditions yourself. These labels guide your decision; they do not schedule the next step or prevent an early manual start.
+The sidebar and draft editor show which steps still need to merge. Marking a step done does not prove it merged. Check ambiguous or manual conditions yourself. The dimmed pencil still works. Choose **Start anyway** to proceed early, or **Cancel** to keep the draft. When Meridian confirms all required merges and no checks remain, both views show **Ready to start**. You still decide when to start.
 
 ### Grouped Plan Runs
 
@@ -69,6 +78,10 @@ When multi-step work belongs on one shared branch and one final pull request, Pr
 ### Find work across projects
 
 Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
+
+Read the icon, status line and chips together. **Green** means ready to finish. **Amber** means you have a decision or next step. **Red** means blocked or failed. **Blue or violet** means work is in progress. **Grey** means resting, waiting or finished.
+
+**Approved · 2 warnings** is amber. In Review, read the warnings and choose **Ship & Merge** (or **Merge PR**) or **Send warnings to task**. Sending puts the warnings in your message draft. They stay open until you send the message. New commits can require another review. A green PR number means the current work is approved and the PR was confirmed mergeable.
 
 When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it.
 
@@ -121,10 +134,11 @@ Once the task has a commit and is idle, open **Review** in Details. You can revi
 
 1. Check **Reviewer model** and **Effort**. **Standard** covers ordinary changes. Use **Deep** for complex, risky or broad edits. A suggestion is not a requirement. For frontend changes, optionally enable **Verify live UI**, and choose **Headless** or **Visible**. A visible browser opens on the host. A requested check is not proof that it ran.
 2. Choose **Run Review**. Watch live activity, or cancel if needed. The reviewer inspects the diff and may run targeted checks. Check its test and UI evidence, including screenshots when available. Run the project's normal verification separately.
-3. Read the verdict, grouped changes, blockers, warnings and any test-integrity warnings. Expand **Minor nits** for small suggestions not counted as actionable findings. Select an earlier round to compare what changed and which task reply belongs to it.
+3. Read the verdict and findings in **Review**. Each finding shows its severity and problem, plus the location and suggested fix when available. Check the grouped changes and any test-integrity warnings. Expand **Minor nits** for small suggestions. Use **Review runs** to inspect an earlier round. **Copy findings** includes the round and commit for reference. Copying leaves the latest decision and the task draft alone.
 4. Use **Ask reviewer** to challenge a finding or clarify the evidence. A follow-up clarifies the review but does not replace the stored verdict. Request a new review for a new verdict. The question and reviewer response also appear in the conversation, distinct from the coding tool's reply.
-5. **Send findings to task** puts actionable feedback in the message box. Review it, add instructions and **send the message** to request fixes. Inserting it alone does not start work. Use the latest applicable round; an old or already sent round is not a fresh handoff.
-6. Check for a new commit or uncommitted fixes before **Re-review**. **No new commits** means you may be checking the same work. If two rounds keep raising the same issue on changed work, make the trade-off explicit. For an eligible provider failure, **Retry with** offers another reviewer if available.
+5. **Send findings to task** puts current blockers and warnings in the message box. An approval with advisory warnings offers **Send warnings to task**. Review it, add instructions and **send the message** to request fixes. Inserting it alone does not start work. Use the latest applicable round; an old or already sent round is not a fresh handoff.
+6. If you see **No verdict**, read the reason and the reviewer’s reply. Choose **Re-review** to try again, even on the same commit. A **Comment** is the reviewer’s own response without approval.
+7. After asking for fixes, check for a new commit or uncommitted changes before **Re-review**. **No new commits** means you may be checking the same work. If two rounds keep raising the same issue on changed work, make the trade-off explicit. For an eligible provider failure, **Retry with** offers another reviewer if available.
 
 Under **Settings → Review**, rank models on the **Reviewer model ladder**: drag a tile by its handle (the six dots) to its new place, with a mouse or a finger. The first tile is tried first, and the first available model reviews. From the keyboard, focus a handle, press **Space** to pick the tile up, **Arrow Up** or **Arrow Down** to move it, **Space** to drop it, or **Escape** to put it back. **Add model** and **Remove** change which models are ranked; with none ranked, Meridian picks from your available models in their default order.
 
@@ -166,7 +180,12 @@ Use the title-bar **↻** to restart a terminal or **✕** to close it. After a 
 
 ## Accounts, models and usage
 
-Open the **Settings** gear. In **Accounts**, enable **Meridian chat account routing** if you want to select among recognized local sign-ins. Choose the primary Codex and Claude accounts manually and use **Save for next Restart/Open**. Automatic account fallback is unavailable. Check the primary account before working in Project Chat or a task: those conversations can still use it even when routing is off. Existing terminals don't switch accounts in place. If a choice is unavailable, check the tool's sign-in on the host and refresh before trying another account.
+Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
+
+- **Multiple logins per provider.** Under Claude or Codex, choose **Add account**, name it, then choose **Sign in**. Use **Verify** to check an existing sign-in. The pencil renames an account. The trash button removes it from Meridian and leaves its files on the host. Choose another primary before removing the current one. If a terminal profile uses the account, change or clear its account selection before trying again.
+- **Automatic failover.** Choose **Make primary** for your preferred login. Choose **Use as fallback** on other verified logins and use the arrows to set their order. If the primary is unavailable, Meridian selects the first available verified fallback for a new launch. **Manual only** keeps an account out of automatic selection. A specific terminal choice overrides this order. Running terminals and turns keep their account.
+- **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
+- **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
@@ -186,7 +205,9 @@ Use **Refresh models** to rediscover models. Check **Defaults** and **Last chang
 - **Low disk space:** open **Settings → Diagnostics → Task disk usage**. The warning uses the smaller of 50 GiB or 10% of the drive as its free-space threshold. Folder totals can count shared files multiple times. **Sweep now** can remove finished copies and rebuildable caches; **Sweep project** in project settings limits the scope. Check the result for skipped or retained copies. The warning may omit the sweep button when little space could be reclaimed. Dismissal is local to the browser, not a repair.
 - **Missing build output:** idle tasks awaiting review can have ignored build caches removed automatically. Rebuild when needed. Don't store irreplaceable files in build directories or task copies.
 - **A project list won't load:** use **Retry**. If it persists, check the host and existing project list before registering the same folders again. See [first-run setup](README.md#start-from-source-on-windows) only for a new installation.
-- **A page looks stale or terminals won't connect:** check **Settings → Diagnostics**, refresh the report and compare build and health information. Use **Copy sanitized export** for support and check it before sharing. A healthy chat does not prove a terminal is connected.
+- **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
+- **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
+- **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
 - **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
 
 ## Phone and tablet

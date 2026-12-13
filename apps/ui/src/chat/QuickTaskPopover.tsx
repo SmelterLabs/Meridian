@@ -54,15 +54,16 @@ export function clearQuickPrompt(projectKey: string) {
 
 /** A compact composer that floats over the current tab: one prompt, one model, one project. It does not
  *  create anything itself; Go and Save as Draft hand the prompt to the workspace, which makes the one create call. */
-export function QuickTaskPopover({ project, projects, models, model, busy, error, onSelectProject, onSelectModel, onGo, onSaveDraft, onClose }: {
+export function QuickTaskPopover({ project, projects, models, model, effort, busy, error, onSelectProject, onSelectModel, onGo, onSaveDraft, onClose }: {
   project: RegisteredProject;
   projects: readonly RegisteredProject[];
   models: ProjectChatModel[];
   model: string;
+  effort?: string | undefined;
   busy: "go" | "draft" | null;
   error: string | null;
   onSelectProject: (projectKey: string) => void;
-  onSelectModel: (model: string) => void;
+  onSelectModel: (model: string, effort?: string) => void;
   onGo: (prompt: string) => void;
   onSaveDraft: (prompt: string) => void;
   onClose: () => void;
@@ -106,7 +107,7 @@ export function QuickTaskPopover({ project, projects, models, model, busy, error
   useEffect(() => {
     const outside = (event: Event) => {
       if (busy !== null) return;
-      if (!root.current?.contains(event.target as Node)) onClose();
+      if (!root.current?.contains(event.target as Node) && !(event.target as Element)?.closest?.(".chat-model-popover")) onClose();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
@@ -179,7 +180,7 @@ export function QuickTaskPopover({ project, projects, models, model, busy, error
           <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
         )}
         {model && (
-          <ChatModelPicker models={models} model={model} disabled={busy !== null} onSelect={onSelectModel} />
+          <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
         )}
         <button
           type="button"

@@ -117,7 +117,6 @@ function parseSource(fileName: string, text: string): ts.SourceFile {
 // to move onto requestBridge with their owners. The bundle probe reads public HTML.
 const FETCH_SITES = {
   "Titlebar.tsx": 1, // The Bridge build identity read.
-  "diagnostics/diagnosticsStore.ts": 1, // The sanitized export read; moved here from the title bar with the store.
   "models/catalogClient.ts": 1,
   "models/codexModelsClient.ts": 1,
   "settings/accountClient.ts": 1,

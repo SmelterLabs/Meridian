@@ -10,6 +10,8 @@ import { isProtectedProject, normPath, orderProjects, type Project } from "../mc
 import { useProjectActions } from "../mc/projectActions";
 import { notifyProjectsChanged } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
+import { ProjectDefaults } from "./ProjectDefaults";
+import type { SettingsLeaveGuard } from "./settingsStore";
 
 /** Matches the Bridge's limit on a saved preview command. */
 const MAX_PREVIEW_COMMAND_LENGTH = 500;
@@ -40,6 +42,10 @@ export function ProjectsSettings({
   projects, activeFolder, loadError, actionError, onRefreshProjects, onDeleteProject,
 }: Props) {
   const [selectedFolder, setSelectedFolder] = useState(activeFolder);
+  const leaveGuard = useRef<SettingsLeaveGuard | null>(null);
+  function afterEdits(proceed: () => void) {
+    if (!leaveGuard.current || leaveGuard.current(proceed)) proceed();
+  }
   const [addMode, setAddMode] = useState<"menu" | "create" | null>(null);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -119,8 +125,11 @@ export function ProjectsSettings({
     ?? ordered[0];
 
   function pick(folder: string) {
-    actions.setPendingDelete(null);
-    setSelectedFolder(folder);
+    if (folder === selected?.folder) return;
+    afterEdits(() => {
+      actions.setPendingDelete(null);
+      setSelectedFolder(folder);
+    });
   }
 
   if (loadError) {
@@ -144,23 +153,25 @@ export function ProjectsSettings({
             <button type="button" className="settings-project-button" onClick={() => setAddMode("create")}>Create new</button>
             <button type="button" className="settings-project-button" onClick={() => {
               setAddMode(null);
-              void actions.openExisting();
+              afterEdits(() => void actions.openExisting());
             }}>Open existing</button>
           </div>
         )}
         {addMode === "create" && (
-          <form className="settings-project-create" onSubmit={async (event) => {
+          <form className="settings-project-create" onSubmit={(event) => {
             event.preventDefault();
             if (creating || !newName.trim()) return;
-            setCreating(true);
-            try {
-              if (await actions.createProject(newName)) {
-                setNewName("");
-                setAddMode(null);
+            afterEdits(async () => {
+              setCreating(true);
+              try {
+                if (await actions.createProject(newName)) {
+                  setNewName("");
+                  setAddMode(null);
+                }
+              } finally {
+                setCreating(false);
               }
-            } finally {
-              setCreating(false);
-            }
+            });
           }}>
             <input aria-label="Project name" placeholder="Project name" value={newName}
               onChange={(event) => setNewName(event.target.value)} />
@@ -256,7 +267,11 @@ export function ProjectsSettings({
                 );
               })()}
             </header>
-            {(() => {
+            {selected.key ? (
+              <ProjectDefaults key={selected.key} projectKey={selected.key} leaveGuard={leaveGuard}
+                hasStoredOverrides={selected.project_settings !== undefined || selected.preview_command !== undefined}
+                onSaved={() => { onRefreshProjects(); notifyProjectsChanged(); }} />
+            ) : (() => {
               const saved = selected.preview_command ?? "";
               const value = previewDraft?.folder === selected.folder ? previewDraft.value : saved;
               const status = previewStatus?.folder === selected.folder ? previewStatus : null;

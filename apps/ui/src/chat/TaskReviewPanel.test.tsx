@@ -8,6 +8,7 @@ import type {
   TaskReviewSnapshot,
   TaskReviewStreamEvent,
 } from "../../../../shared/contracts/review";
+import { sentReviewHeader } from "../../../../shared/review-recommendation.js";
 import * as httpTransport from "../transport/http";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
@@ -25,6 +26,8 @@ import {
   detectNoNewCommits,
   detectReviewDeadlock,
   formatFindingsForTask,
+  formatTargetedFixForTask,
+  summaryFromSnapshot,
   mergeReviewSnapshot,
 } from "./TaskReviewPanel";
 function byTestId(root: TestNode, id: string): TestNode {
@@ -578,7 +581,7 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
     stream.close();
   });
 
-  it("shows green approved dot and pill for approved reviews even with non-blocking findings", async () => {
+  it("gives an advisory approval one amber message and both choices without a competing recommendation", async () => {
     const approvedWithNits = makeRun({
       id: "rev-2",
       verdict: "approve",
@@ -604,17 +607,19 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
         model: "codex:gpt-6.2-sol",
         status: "completed",
         verdict: "approve",
-        findingCount: 2,
+        findingCount: 1,
         stale: false,
         finishedAt: "2026-12-08T10:07:00Z",
       },
     });
 
+    const insert = vi.fn();
     mount(
       <TaskDetailsDrawer
         project={{ key: "meridian", name: "Meridian", folder: "C:/Dev/Meridian" }}
         sessionId="sess-1"
         task={task}
+        onInsertComposerText={insert}
         models={SAMPLE_MODELS}
         signalKey="2::0:0:0:0"
         onClose={() => {}}
@@ -624,14 +629,33 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
 
     const reviewSection = byTestId(container, "right-rail-section-review");
     const indicator = findOne(reviewSection, (n) => (n.getAttribute("class") ?? "").includes("project-chat-section-review-indicator"));
-    expect(indicator.getAttribute("data-state")).toBe("approved");
-    expect(indicator.getAttribute("title")).toBe("Approved · Round 1");
+    expect(indicator.getAttribute("data-state")).toBe("advisory");
+    expect(indicator.getAttribute("title")).toBe("Approved · 1 warning");
     const dot = findOne(indicator, (n) => (n.getAttribute("class") ?? "").includes("project-chat-section-review-dot"));
-    expect(dot.getAttribute("data-state")).toBe("approved");
+    expect(dot.getAttribute("data-state")).toBe("advisory");
 
     const pill = byTestId(container, "pr-review-pill");
-    expect(pill.getAttribute("data-state")).toBe("approved");
-    expect(pill.textContent).toContain("Approved · Round 1");
+    expect(pill.getAttribute("data-state")).toBe("advisory");
+    expect(pill.textContent).toContain("Approved · 1 warning");
+    const banner = byTestId(container, "review-lifecycle-banner");
+    expect(banner.getAttribute("data-tone")).toBe("warn");
+    expect(banner.textContent).toContain("Approved with 1 advisory warning");
+    expect(banner.textContent).toContain("Minor edge case");
+    expect(byTestId(banner, "review-advisory-ship").textContent).toBe("Ship & Merge");
+    expect(byTestIdOptional(container, "next-action-recommendation")).toBeUndefined();
+    const send = byTestId(banner, "review-lifecycle-send-back-btn");
+    expect(send.textContent).toBe("Send warnings to task");
+    click(send);
+    expect(insert).toHaveBeenCalledWith(expect.stringContaining("Minor edge case"), "rev-2");
+    expect(banner.getAttribute("data-stage")).toBe("advisory");
+    const sent = { ...approvedWithNits, revision: 2, sentBackAt: "2026-12-08T10:08:00Z" };
+    await act(async () => {
+      stream.push({ type: "snapshot", snapshot: makeSnapshot({ latest: sent, history: [sent] }) });
+    });
+    await flush();
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-stage")).toBe("approved");
+    expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
+    expect(byTestId(container, "next-action-recommendation").textContent).toContain("Ship & Merge");
     stream.close();
   });
 
@@ -1919,7 +1943,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     const blockerPill = byTestId(container, "review-findings-pill");
     expect(blockerPill.getAttribute("data-tone")).toBe("danger");
     expect(blockerPill.textContent).toBe("1 issue");
-    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("danger");
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("warn");
 
     // 2. Warning-only + nit => AMBER/YELLOW findings pill (warn), NEVER red
     const warningRun = makeRun({
@@ -2825,6 +2849,89 @@ describe("Review deadlock detection & stale send-back protection", () => {
     expect(warning.textContent).toContain("No new commits since Round 2");
     expect(warning.textContent).toContain("aaa1111");
     expect(byTestId(container, "review-run-btn").getAttribute("title")).toContain("No new commits since Round 2");
+    stream.close();
+  });
+
+  it("shows the selected round, copies earlier findings as a reference and only hands off current evidence", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const blocker = { severity: "blocker" as const, file: "cart.ts", line: 18,
+      title: "Shipping on empty carts", detail: "An empty cart qualifies.", suggestedFix: "Check item count first." };
+    const old = makeRun({ round: 1, findings: [blocker], sentBackAt: "2026-01-01" });
+    const middle = makeRun({ round: 2, id: "second", verdict: "approve", summary: "Approved with one note.",
+      findings: [{ severity: "warning", title: "Rounding", detail: "Totals can differ by one cent." }] });
+    const current = makeRun({ round: 3, id: "third", verdict: "approve", summary: "Safe to merge.",
+      findings: [{ ...blocker, severity: "warning", title: "Test coverage", detail: "No empty cart test.", suggestedFix: "Add an empty cart case." }] });
+    const snapshot = makeSnapshot({ latest: current, history: [current, middle, old] });
+    const latestReview = summaryFromSnapshot(snapshot);
+    expect(chatClient.taskReviewState(latestReview).state).toBe("advisory");
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    const insert = vi.fn();
+    const live = vi.fn();
+    mount(<TaskReviewPanel project="test" session="test" task={makeTask({ latestReview })}
+      onLiveChange={live} availableModels={SAMPLE_MODELS} onSendFindings={insert} />);
+    await flush();
+    expect(byTestId(container, "review-findings").textContent).toContain("Add an empty cart case.");
+    const select = byTestId(container, "review-history-select");
+    setSelectValue(select, "second");
+    expect(byTestId(container, "review-verdict-pill").textContent).toBe("Approved");
+    expect(byTestId(container, "review-findings").textContent).toContain("Totals can differ by one cent.");
+    setSelectValue(select, old.id);
+    expect(byTestIdOptional(container, "review-superseded-details")).toBeUndefined();
+    expect(byTestIdOptional(container, "review-lifecycle-send-back-btn")).toBeUndefined();
+    expect(byTestId(container, "review-verdict-pill").textContent).toBe("Changes requested");
+    const findings = byTestId(container, "review-findings").textContent;
+    for (const text of ["blocker", "cart.ts:18", blocker.title, blocker.detail, blocker.suggestedFix]) {
+      expect(findings).toContain(text);
+      expect(formatTargetedFixForTask(old).toLowerCase()).toContain(text.toLowerCase());
+    }
+    click(byTestId(container, "review-copy-findings"));
+    await flush();
+    const copied = writeText.mock.calls[0]![0];
+    expect(copied).toContain("Earlier review · Round 1 · abcdef1");
+    expect(copied).toContain(blocker.suggestedFix);
+    expect(sentReviewHeader(copied)).toBeUndefined();
+    expect(insert).not.toHaveBeenCalled();
+    expect(live.mock.calls.at(-1)?.[0].summary).toMatchObject({ id: "third", verdict: "approve", warningCount: 1 });
+    setSelectValue(select, current.id);
+    click(byTestId(container, "review-lifecycle-send-back-btn"));
+    expect(insert).toHaveBeenCalledWith(expect.stringContaining("[WARNING] (cart.ts:18) Test coverage"), "third");
+    expect(insert.mock.calls[0]![0]).toContain("No empty cart test.");
+    expect(insert.mock.calls[0]![0]).toContain("Suggested fix: Add an empty cart case.");
+    expect(insert.mock.calls[0]![0]).not.toContain(blocker.title);
+    stream.close();
+  });
+
+  it("shows why a verdict is missing in Details and retries the same head only on request", async () => {
+    const run = makeRun({ verdict: null, round: 3, summary: "I couldn't read the last file.",
+      resultIssue: "The reviewer wrote a reply but left out the verdict block.", findings: [] });
+    const snapshot = makeSnapshot({ latest: run, history: [run], lane: "deep" });
+    const task = makeTask({ latestReview: summaryFromSnapshot(snapshot) });
+    expect(chatClient.taskStatus(task).label).toBe("No verdict · re-review");
+    expect(chatClient.taskProgress({ ...task, lane: "fast" }).sentence).not.toContain("ready to ship");
+    vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(makeStatus({ headSha: run.commitSha }));
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+    vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(snapshot);
+    const start = vi.spyOn(reviewTransport, "startTaskReview").mockResolvedValue({ ok: true, reviewId: "retry", model: run.model });
+    const stream = createNdjsonStream();
+    vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+    mount(<TaskDetailsDrawer project={{ key: "meridian", name: "Test", folder: "project" }}
+      sessionId={task.id} task={task} models={SAMPLE_MODELS} signalKey="test" onClose={() => {}} />);
+    await flush();
+    expect(byTestId(container, "pr-review-pill").textContent).toContain("No verdict");
+    expect(container.textContent).not.toMatch(/ready to ship|approved/i);
+    expect(byTestId(container, "review-lifecycle-detail").textContent).toContain(run.resultIssue);
+    expect(byTestId(container, "review-summary").textContent).toBe(run.summary);
+    expect(byTestIdOptional(container, "review-rerun-unchanged-warning")).toBeUndefined();
+    expect(start).not.toHaveBeenCalled();
+    const retry = byTestId(container, "review-stale-rerun-btn");
+    expect(retry.disabled).toBe(false);
+    click(retry);
+    await flush();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ session: task.id, lane: "deep", effort: "deep" }));
     stream.close();
   });
 

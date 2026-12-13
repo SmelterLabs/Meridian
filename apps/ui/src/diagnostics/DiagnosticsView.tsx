@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { buildIdentityMismatch, readSourceShas } from "../buildTag";
 import type {
   DiagnosticsBuildEntry,
   DiagnosticsFreshness,
@@ -20,6 +22,8 @@ export interface DiagnosticsViewProps {
    */
   readonly sanitizedExport: DiagnosticsResponse | null;
   readonly onCopyExport: (exported: DiagnosticsResponse) => void;
+  readonly copyStatus?: ReactNode;
+  readonly children?: ReactNode;
   readonly onRetry?: () => void;
 }
 
@@ -106,7 +110,7 @@ function LifecycleSection({ lifecycle }: { readonly lifecycle: DiagnosticsLifecy
         {lifecycle.lastError === null ? (
           <span className="diagnostics-sub">none recorded</span>
         ) : "state" in lifecycle.lastError ? (
-          <span className="diagnostics-value">unknown — {lifecycle.lastError.reason}</span>
+          <span className="diagnostics-value">unavailable in this report</span>
         ) : (
           <span className="diagnostics-value">
             {lifecycle.lastError.kind} — {lifecycle.lastError.message} ({lifecycle.lastError.at})
@@ -117,142 +121,190 @@ function LifecycleSection({ lifecycle }: { readonly lifecycle: DiagnosticsLifecy
   );
 }
 
-/**
- * Read-only diagnostics dashboard. Renders purely from props: the parent
- * owns fetching, the sanitized export object, and the clipboard. Facts
- * only — nothing here probes, repairs, or restarts.
- */
-export function DiagnosticsView({
-  data,
-  loading,
-  error,
-  stale,
-  sanitizedExport,
-  onCopyExport,
-  onRetry,
-}: DiagnosticsViewProps) {
-  if (loading && !data) {
-    return (
-      <section className="diagnostics" aria-label="Diagnostics">
-        <div className="diagnostics-empty" role="status">
-          Loading diagnostics…
-        </div>
-      </section>
-    );
+function localTime(at: string) {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? at : date.toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+  });
+}
+
+function healthIssues({ build, health, freshness, operations }: DiagnosticsResponse) {
+  const issues: string[] = [];
+  const names = {
+    bridgeHttp: "The Bridge",
+    runtimeHttp: "The Runtime",
+    runtimeWs: "The terminal connection port",
+  };
+  for (const [, key] of HEALTH_ENDPOINTS) {
+    const state = health[key].state;
+    if (state === "unreachable") issues.push(`${names[key]} did not respond.`);
+    if (state === "mismatch") issues.push(`${names[key]} returned an unexpected response.`);
+    if (state === "unknown") issues.push(`${names[key]} could not be checked.`);
   }
-
-  if (error && !data) {
-    return (
-      <section className="diagnostics" aria-label="Diagnostics">
-        <div className="diagnostics-error" role="alert">
-          <p>{error}</p>
-          {onRetry ? (
-            <button type="button" data-testid="diagnostics-retry" onClick={onRetry}>
-              Retry
-            </button>
-          ) : null}
-        </div>
-      </section>
-    );
+  if (health.runtimeHttp.state === "ok" && operations?.terminals === null) {
+    issues.push("The Runtime responded, but its list of open terminals is unavailable.");
   }
+  if (freshness.state === "stale") issues.push("The activity information is out of date.");
 
-  if (!data) {
-    return (
-      <section className="diagnostics" aria-label="Diagnostics">
-        <div className="diagnostics-empty" role="status">
-          Diagnostics unavailable.
-        </div>
-      </section>
-    );
+  const versions = BUILD_SIDES.flatMap(([name, side]) => {
+    const version = build[side].version?.replace(/^v/, "");
+    return version ? [{ name, version }] : [];
+  });
+  const source = operations?.bridgeSource;
+  if (new Set(versions.map(({ version }) => version)).size > 1) {
+    const list = versions.map(({ name, version }) => `${name} v${version}`).join(", ");
+    issues.push(`Versions differ (${list}). Check Settings → Updates.`);
+  } else if (source && buildIdentityMismatch(readSourceShas(), {
+    sha: build.bridge.sha ?? "", date: build.bridge.date ?? "", dirty: build.bridge.dirty, source,
+  })) {
+    issues.push("The UI and Bridge were built from different code. Reload this tab and check Settings → Updates.");
   }
+  return issues;
+}
 
-  const buildMismatch =
-    data.build.ui.sha !== null &&
-    data.build.bridge.sha !== null &&
-    data.build.ui.sha !== data.build.bridge.sha;
-
+function SystemHealth({ data, stale, loading, error, onRetry }: DiagnosticsViewProps) {
+  const issues = data ? healthIssues(data) : [];
+  const healthy = data && !error && !stale && !loading && !issues.length;
   return (
-    <section className="diagnostics" aria-label="Diagnostics">
-      <header className="diagnostics-header">
-        <div>
-          <div className="diagnostics-eyebrow">Diagnostics</div>
-          <h2 className="diagnostics-title">Support snapshot</h2>
-          <p className="diagnostics-generated">generated {data.generatedAt}</p>
+    <section className="diagnostics diagnostics-health" aria-label="System Health">
+      <div className="diagnostics-heading">
+        <h3>System Health</h3>
+        {data && <time className="diagnostics-sub" dateTime={data.generatedAt}>Checked {localTime(data.generatedAt)}</time>}
+        {onRetry && (
+          <button type="button" className="mc-insight-button" disabled={loading} onClick={onRetry}
+            data-testid={error && !data ? "diagnostics-retry" : undefined}>
+            {error && !data ? "Retry" : "Refresh"}
+          </button>
+        )}
+      </div>
+      {healthy && <div className="diagnostics-ok" role="status">All systems healthy</div>}
+      {loading && <div role="status">Loading diagnostics…</div>}
+      {!loading && !data && !error && <div role="status">Diagnostics unavailable.</div>}
+      {!loading && error && <div className="diagnostics-error" role="alert">{error}</div>}
+      {data && stale && <div className="diagnostics-stale" role="status">Showing cached data from {localTime(data.generatedAt)}.</div>}
+      {issues.length > 0 && (
+        <div className="diagnostics-stale" role="alert">
+          {issues.map((issue) => <div key={issue}>{issue}</div>)}
         </div>
-      </header>
+      )}
+    </section>
+  );
+}
 
-      {buildMismatch ? (
-        <p className="diagnostics-mismatch" role="alert">
-          Mismatched build set: UI {shortSha(data.build.ui.sha)} != Bridge{" "}
-          {shortSha(data.build.bridge.sha)}. Flagged for review — nothing restarts or repairs
-          automatically.
-        </p>
-      ) : null}
+function ActivityCards({ operations }: Pick<DiagnosticsResponse, "operations">) {
+  const terminals = operations?.terminals;
+  const previews = operations?.previews;
+  const errors = operations?.recentErrors;
+  return (
+    <div className="diagnostics-grid">
+      <section className="diagnostics diagnostics-section">
+        <h3>Active Processes &amp; Ports</h3>
+        <div>
+          <strong>Open terminals (PTYs)</strong>
+          {!terminals ? <p className="diagnostics-sub">The terminal list is unavailable.</p>
+            : terminals.length === 0 ? <p className="diagnostics-sub">No open terminals.</p>
+            : <ul>{terminals.map(({ id, harness }) => (
+              <li className="diagnostics-row" key={id}>
+                <span className="diagnostics-pill is-ok">{harness}</span>
+                <span className="diagnostics-value">{id}</span>
+              </li>
+            ))}</ul>}
+        </div>
+        <div>
+          <strong>Preview servers</strong>
+          {!previews ? <p className="diagnostics-sub">The preview list is unavailable.</p>
+            : previews.length === 0 ? <p className="diagnostics-sub">No previews running.</p>
+            : <ul>{previews.map(({ project, session, port, pid }) => (
+              <li className="diagnostics-row" key={`${project}:${session}`}>
+                <span className="diagnostics-value">:{port}</span>
+                <span>{project}</span>
+                <span className="diagnostics-sub" title={session}>Task {session.slice(0, 8)}{pid !== null && ` · PID ${pid}`}</span>
+              </li>
+            ))}</ul>}
+        </div>
+      </section>
+      <section className="diagnostics diagnostics-section">
+        <h3>Recent Errors</h3>
+        {!errors ? <p className="diagnostics-sub">Error history is unavailable.</p>
+          : errors.length === 0 ? <p className="diagnostics-sub">No errors recorded since the Bridge started.</p>
+          : <ul>{errors.slice(0, 10).map(({ at, kind, message }, index) => (
+            <li key={`${at}:${index}`} className="diagnostics-row">
+              <span className="diagnostics-pill is-unreachable">{kind}</span>
+              <time className="diagnostics-sub" dateTime={at} title={at}>{localTime(at)}</time>
+              <span className="diagnostics-message">{message}</span>
+            </li>
+          ))}</ul>}
+      </section>
+    </div>
+  );
+}
 
-      {stale ? (
-        <p className="diagnostics-stale" role="status">
-          Showing cached data from {data.generatedAt}.
-        </p>
-      ) : null}
+function missingChecks(data: DiagnosticsResponse) {
+  // Older reports repeat one reason per missing field and also file build differences here.
+  // Describe the actual gaps once, after the browser has supplied its own build stamp.
+  const gaps: string[] = [];
+  for (const [name, key] of BUILD_SIDES) {
+    if (data.build[key].source !== "stamped") gaps.push(`The ${name} build information is incomplete.`);
+  }
+  if (data.freshness.state === "unknown") gaps.push("The last activity refresh time is unavailable.");
+  if (data.lifecycle.replayResyncCount === null) gaps.push("The browser does not report how often it resynced.");
+  for (const [name, key] of HEALTH_ENDPOINTS) {
+    if (data.health[key].state === "unknown") gaps.push(`The ${name} check did not return a result.`);
+  }
+  return gaps;
+}
 
+function SupportDetails({ data, sanitizedExport, onCopyExport, copyStatus }: DiagnosticsViewProps) {
+  if (!data) return null;
+  const gaps = missingChecks(data);
+  return (
+    <details className="diagnostics diagnostics-support">
+      <summary>Support Details</summary>
+      <div className="diagnostics-footer">
+        <button type="button" data-testid="diagnostics-copy-export" disabled={!sanitizedExport}
+          onClick={() => { if (sanitizedExport) onCopyExport(sanitizedExport); }}>
+          Copy support bundle
+        </button>
+        <span className="diagnostics-sub">
+          {sanitizedExport ? "Metadata only. Credentials, user paths and process lists are excluded." : "Sanitized export unavailable."}
+        </span>
+        {copyStatus}
+      </div>
+      <p className="diagnostics-generated">Report generated {data.generatedAt}</p>
       <div className="diagnostics-grid">
         <div className="diagnostics-section">
           <h3>Build</h3>
-          <ul>
-            {BUILD_SIDES.map(([name, side]) => (
-              <BuildRow key={side} name={name} entry={data.build[side]} />
-            ))}
-          </ul>
+          <ul>{BUILD_SIDES.map(([name, side]) => (
+            <BuildRow key={side} name={name} entry={data.build[side]} />
+          ))}</ul>
         </div>
-
         <div className="diagnostics-section">
           <h3>Health</h3>
-          <ul>
-            {HEALTH_ENDPOINTS.map(([name, endpoint]) => (
-              <HealthRow key={endpoint} name={name} entry={data.health[endpoint]} />
-            ))}
-          </ul>
+          <ul>{HEALTH_ENDPOINTS.map(([name, endpoint]) => (
+            <HealthRow key={endpoint} name={name} entry={data.health[endpoint]} />
+          ))}</ul>
         </div>
-
         <FreshnessSection freshness={data.freshness} />
         <LifecycleSection lifecycle={data.lifecycle} />
-
-        <div className="diagnostics-section">
-          <h3>Unsupported</h3>
-          {data.unsupported.length === 0 ? (
-            <p className="diagnostics-sub">None — every source reported.</p>
-          ) : (
-            <ul>
-              {data.unsupported.map((entry) => (
-                <li key={`${entry.source}:${entry.reason}`} className="diagnostics-row">
-                  <span className="diagnostics-label">{entry.source}</span>
-                  <span className="diagnostics-sub">{entry.reason}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
       </div>
+      {gaps.length > 0 && (
+        <div className="diagnostics-section">
+          <h3>Unavailable checks</h3>
+          <ul>{gaps.map((gap) => <li key={gap} className="diagnostics-sub">{gap}</li>)}</ul>
+        </div>
+      )}
+    </details>
+  );
+}
 
-      <footer className="diagnostics-footer">
-        <button
-          type="button"
-          data-testid="diagnostics-copy-export"
-          disabled={sanitizedExport === null}
-          onClick={() => {
-            if (sanitizedExport) onCopyExport(sanitizedExport);
-          }}
-        >
-          Copy sanitized export
-        </button>
-        {sanitizedExport === null ? (
-          <span className="diagnostics-sub">Sanitized export unavailable.</span>
-        ) : (
-          <span className="diagnostics-sub">
-            Metadata only — tokens, credentials, and user paths are redacted.
-          </span>
-        )}
-      </footer>
+/** Keep independent usage panels mounted across report loading, failure and refresh. */
+export function DiagnosticsView(props: DiagnosticsViewProps) {
+  return (
+    <section className="diagnostics-stack" aria-label="Diagnostics">
+      <SystemHealth {...props} />
+      {props.children}
+      {props.data && <ActivityCards operations={props.data.operations} />}
+      <SupportDetails {...props} />
     </section>
   );
 }

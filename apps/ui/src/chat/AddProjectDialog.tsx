@@ -355,7 +355,7 @@ export function AddProjectDialog({
               <p className="project-chat-project-note">
                 {ghStatus && !ghStatus.installed
                   ? "GitHub CLI (gh) is not installed. Install gh and run gh auth login to create remote repositories."
-                  : "GitHub CLI is not connected. Run gh auth login (or check Settings → GitHub) to create remote repositories."}
+                  : "GitHub CLI is not connected. Run gh auth login (or check Settings → Accounts → Integrations) to create remote repositories."}
               </p>
             )}
 

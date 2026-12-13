@@ -21,10 +21,9 @@ export async function loadAccountOptions(): Promise<AccountOptionsTruth> {
       provider: account.provider,
     })),
     policy: {
-      enabled: truth.policy.enabled,
       policies: truth.policy.policies.map((entry) => ({
         provider: entry.provider,
-        primary: entry.primary,
+        primary: truth.launchAccounts?.[entry.provider] ?? entry.primary,
         fallbackOrder: [...entry.fallbackOrder],
         automaticFallback: entry.automaticFallback,
       })),

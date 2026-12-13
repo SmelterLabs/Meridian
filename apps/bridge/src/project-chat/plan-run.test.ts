@@ -1,11 +1,15 @@
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectChat } from "../project-chat.js";
-import { runGit } from "../sessions/worktree.js";
+import { ReviewSettingsStore } from "../review-settings.js";
+import { runGit, type GitRunner } from "../sessions/worktree.js";
+import { TaskReviewRunner } from "./review.js";
 import {
   clonePlanRun,
   createPlanRun,
@@ -73,6 +77,38 @@ describe("ProjectChat grouped plan runs", () => {
   let root: string;
   let repo: string;
   let chat: ProjectChat;
+  let git: GitRunner;
+  let edits: boolean;
+
+  function openChat() {
+    return new ProjectChat(root, {
+      taskHome: join(root, "tasks"),
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      closeRetryDelayMs: 0,
+      git: (...args) => git(...args),
+      spawnCli: ({ provider, cwd }) => {
+        const step = /-p(\d+)-[a-f0-9]+$/.exec(cwd);
+        if (edits && step) writeFileSync(join(cwd, `part-${step[1]}.txt`), `part ${step[1]}\n`);
+        return spawn(process.execPath, [fixture, provider], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+      },
+    });
+  }
+
+  const parallelSteps = ["a", "b", "c"].map((id) => ({ id, title: id, prompt: `Add ${id}`, dependsOn: [] }));
+  const review = { model: "claude:claude-opus-4-6", lane: "standard", verifyUi: false } as const;
+
+  function fakeReviewer() {
+    const runner = new TaskReviewRunner(root, new ReviewSettingsStore(root), {
+      getTask: (p, s) => chat.getTaskForReview(p, s),
+      getAvailableModels: async () => [{ id: review.model, label: "Reviewer" }],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+      spawnCli: ({ cwd }) => spawn(process.execPath, [fixture, "claude", "fake-reviewer"], {
+        cwd, stdio: ["pipe", "pipe", "pipe"],
+      }),
+    });
+    chat.setLatestReviewProvider((p, s, sha) => runner.latestSummary(p, s, sha));
+    return runner;
+  }
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "meridian-plan-"));
@@ -84,13 +120,9 @@ describe("ProjectChat grouped plan runs", () => {
     await runGit(["add", "-A"], repo);
     await runGit(["commit", "-m", "init"], repo);
 
-    chat = new ProjectChat(root, {
-      taskHome: join(root, "tasks"),
-      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
-      closeRetryDelayMs: 0,
-      spawnCli: ({ provider, cwd }) =>
-        spawn(process.execPath, [fixture, provider], { cwd, stdio: ["pipe", "pipe", "pipe"] }),
-    });
+    git = runGit;
+    edits = true;
+    chat = openChat();
   });
 
   afterEach(async () => {
@@ -218,6 +250,145 @@ describe("ProjectChat grouped plan runs", () => {
     ])).toBeNull();
   });
 
+  it.each([true, false])("counts the combined branch after an early zero read (open chat: %s)", async (live) => {
+    const project = { key: "alpha", folder: repo };
+    const task = await chat.createSession(project, { title: "Parallel plan", planSteps: parallelSteps });
+    expect((await chat.listSessions("alpha")).find(s => s.id === task.id)?.commits).toBe(0);
+    chat.startPlan(project, task.id);
+    if (live) {
+      // Opening after dispatch replaces the row the workers captured. Each notice saves it again.
+      const stream = Object.assign(new PassThrough(), { writeHead() {}, flushHeaders() {} });
+      stream.resume();
+      await chat.stream({ key: "alpha", session: task.id, folder: task.folder! }, stream as never);
+    }
+    const done = await waitForPlanState(task.id, "completed");
+    const detail = (await chat.projectStatus(project, task.id)).task!;
+    expect(detail.commits).toHaveLength(6);
+    expect(done.plan?.steps.map(s => s.commitSha)).toContain(detail.headSha);
+    expect(done).toMatchObject({ commits: 6, lastCommitModel: task.model, latestReview: null, pr: null });
+    const saved = new ProjectChatStore(root);
+    expect(saved.load().get(`alpha\0${task.id}`)).toMatchObject({
+      commits: 6, lastCommitSha: detail.headSha, lastCommitModel: task.model,
+    });
+    expect(saved.getMessages(`alpha\0${task.id}`).filter(m => m.text.includes("finished and merged"))).toHaveLength(3);
+  });
+
+  it("keeps an empty parallel plan at zero without treating the base as a task commit", async () => {
+    edits = false;
+    const project = { key: "alpha", folder: repo };
+    const task = await chat.createSession(project, { title: "No changes", planSteps: parallelSteps });
+    chat.startPlan(project, task.id);
+    expect(await waitForPlanState(task.id, "completed")).toMatchObject({ commits: 0, lastCommitModel: null });
+    const key = `alpha\0${task.id}`;
+    const store = new ProjectChatStore(root);
+    const saved = store.load().get(key)!;
+    expect(saved.lastCommitSha).toBeUndefined();
+    await chat.dispose();
+
+    // An older Bridge saved the base even though the count was already zero.
+    saved.lastCommitSha = saved.base!;
+    expect(store.trySaveIndex()).toBe(true);
+    chat = openChat();
+    expect(await waitForPlanState(task.id, "completed")).toMatchObject({ commits: 0, lastCommitModel: null });
+    expect(new ProjectChatStore(root).load().get(key)?.lastCommitSha).toBeUndefined();
+    const runner = fakeReviewer();
+    try {
+      await expect(runner.start("alpha", task.id, review)).rejects.toThrow("no commits to review");
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("repairs a saved completed plan on an ordinary list read, retrying a transient Git failure only until success", async () => {
+    const project = { key: "alpha", folder: repo };
+    const task = await chat.createSession(project, { title: "Saved plan", planSteps: parallelSteps });
+    chat.startPlan(project, task.id);
+    await waitForPlanState(task.id, "completed");
+    await chat.dispose();
+    const key = `alpha\0${task.id}`;
+    const store = new ProjectChatStore(root);
+    const saved = store.load().get(key)!;
+    const head = saved.lastCommitSha;
+    saved.commits = 0;
+    delete saved.lastCommitSha;
+    delete saved.lastCommitModel;
+    expect(store.trySaveIndex()).toBe(true);
+
+    let reads = 0;
+    git = async (args, cwd, timeout) => {
+      if (args[0] === "rev-list" && ++reads === 1) throw new Error("busy");
+      return runGit(args, cwd, timeout);
+    };
+    chat = openChat();
+    const list = async () => (await chat.listSessions("alpha")).find(s => s.id === task.id);
+    expect(await list()).toMatchObject({ commits: 0, plan: { state: "completed" } });
+    expect(await list()).toMatchObject({ commits: 6, lastCommitModel: task.model, latestReview: null });
+    expect(new ProjectChatStore(root).load().get(key)).toMatchObject({
+      commits: 6, lastCommitSha: head, lastCommitModel: task.model, plan: saved.plan,
+    });
+    await list();
+    expect(reads).toBe(2);
+  });
+
+  it("reviews the first wave and marks its approval stale when the next wave advances the combined branch", async () => {
+    const project = { key: "alpha", folder: repo };
+    const task = await chat.createSession(project, {
+      title: "Two waves",
+      planSteps: [...parallelSteps.slice(0, 2), ...["c", "d"].map(id => ({
+        id, title: id, prompt: `Add ${id}`, dependsOn: ["a", "b"],
+      }))],
+    });
+    chat.startPlan(project, task.id);
+    chat.pausePlan(project, task.id);
+    expect((await waitForPlanState(task.id, "paused")).commits).toBe(4);
+    const head = (await runGit(["rev-parse", "HEAD"], task.folder!)).stdout.trim();
+    const runner = fakeReviewer();
+    try {
+      const result = await runner.start("alpha", task.id, review);
+      await vi.waitFor(() => expect(runner.activeRuns).toBe(0), { timeout: 5000 });
+      expect((await waitForPlanState(task.id, "paused")).latestReview).toMatchObject({
+        id: result.reviewId, commitSha: head, verdict: "approve", stale: false,
+      });
+      chat.startPlan(project, task.id);
+      const completed = await waitForPlanState(task.id, "completed");
+      expect(completed.commits).toBe(8);
+      expect(completed.latestReview).toMatchObject({ id: result.reviewId, commitSha: head, stale: true });
+      expect((await runner.snapshot("alpha", task.id)).stale).toBe(true);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it("keeps successful merges when a sibling fails and a pre-wave list read returns late", async () => {
+    const project = { key: "alpha", folder: repo };
+    const task = await chat.createSession(project, {
+      title: "Partial wave", planSteps: [...parallelSteps.slice(0, 2), { ...parallelSteps[2]!, prompt: "[fake:step-exit]" }],
+    });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let waiting = false;
+    git = async (args, cwd, timeout) => {
+      const result = await runGit(args, cwd, timeout);
+      if (!waiting && args[0] === "rev-list" && cwd === task.folder) {
+        waiting = true;
+        await held;
+      }
+      return result;
+    };
+    const pending = chat.listSessions("alpha");
+    try {
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      chat.startPlan(project, task.id);
+      const failed = await waitForPlanState(task.id, "failed");
+      expect(failed.plan?.steps.map(step => step.status)).toEqual(["done", "done", "failed"]);
+      expect(failed.commits).toBe(4);
+    } finally {
+      release();
+    }
+    expect((await pending).find(s => s.id === task.id)?.commits).toBe(4);
+    expect(new ProjectChatStore(root).load().get(`alpha\0${task.id}`)?.commits).toBe(4);
+  });
+
   it("runs independent parallel wave steps concurrently in sub-worktrees, merges them, then runs dependent step", async () => {
     const created = await chat.createSession({ key: "alpha", folder: repo }, {
       title: "Parallel feature",
@@ -233,5 +404,6 @@ describe("ProjectChat grouped plan runs", () => {
     const completed = await waitForPlanState(created.id, "completed");
     expect(completed.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "done"]);
     expect(completed.plan?.currentStepIndex).toBe(3);
+    expect(completed.commits).toBe(4);
   });
 });

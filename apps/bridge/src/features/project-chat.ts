@@ -3,6 +3,7 @@ import type { ProjectChatAttachment } from "../../../../shared/contracts/project
 import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
+import { readProjectSettings } from "../project-settings.js";
 import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
@@ -26,7 +27,9 @@ export function createProjectChatFeature(
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
   servedRepo?: ProjectChatDeps["servedRepo"],
 ) {
+  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
+    projectSettings: key => readProjectSettings(registryPath, key),
     onLanded,
     servedRepo,
     onChatIdle,
@@ -40,7 +43,6 @@ export function createProjectChatFeature(
     log,
     prepare: (projectFolder, taskFolder, harness) => prepareTask({ projectFolder, taskFolder, harness }),
   });
-  const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
     const allowed = allowedMethodsFor(path);
@@ -117,6 +119,9 @@ export function createProjectChatFeature(
         }
       };
 
+      if (body?.effort !== undefined && !limitedString(body.effort, 64)) {
+        throw new ProjectChatError(400, "Invalid reasoning effort.");
+      }
       if (path === "/project-chat/session/create") {
         const title = typeof body?.title === "string" ? body.title.slice(0, 120) : "";
         if (body?.model !== undefined && !limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
@@ -160,6 +165,7 @@ export function createProjectChatFeature(
         const session = await chat.createSession(root, {
           title,
           model: body?.model as string | undefined,
+          effort: body?.effort as string | undefined,
           projectChat,
           draft,
           after,
@@ -203,6 +209,7 @@ export function createProjectChatFeature(
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
+            effort: body.effort as string | undefined,
           });
           sendJson(res, 200, { ok: true, session: updated });
           return true;
@@ -222,6 +229,7 @@ export function createProjectChatFeature(
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
+            effort: body.effort as string | undefined,
           });
           sendJson(res, 200, { ok: true, session: started });
           return true;
@@ -310,7 +318,7 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/model":
           if (!limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
-          await chat.edit(project, body.model);
+          await chat.edit(project, body.model, body.effort as string | undefined);
           break;
         case "/project-chat/new":
           await chat.edit(project);

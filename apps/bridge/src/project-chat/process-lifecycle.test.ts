@@ -118,6 +118,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     return;
   }
 
+  if (method === "session/set_config_option") {
+    writeFrame({ id, result: { configOptions: [{ id: params.configId, currentValue: params.value }] } });
+    return;
+  }
+
   if (method === "session/set_mode" || method === "session/set_model") {
     writeFrame({ id, result: {} });
     return;

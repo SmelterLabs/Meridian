@@ -211,7 +211,7 @@ export function terminateChildProcess(
   return work;
 }
 
-export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean): string[] {
+export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean, effort?: string): string[] {
   const args = [
     "-p",
     "--input-format", "stream-json",
@@ -222,6 +222,7 @@ export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolea
     "--permission-prompt-tool", "stdio",
     "--model", modelId,
   ];
+  if (effort) args.push("--effort", effort);
   if (resumeId) args.push("--resume", resumeId);
   return args;
 }
@@ -232,12 +233,13 @@ export function spawnClaude(
   modelId: string,
   resumeId?: string,
   readOnly?: boolean,
+  effort?: string,
 ): ChildProcessWithoutNullStreams {
   const appData = env.APPDATA || process.env.APPDATA || "";
   const exe = firstExisting([
     appData ? join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe") : null,
   ]) ?? "claude";
-  const args = claudeArgs(modelId, resumeId, readOnly);
+  const args = claudeArgs(modelId, resumeId, readOnly, effort);
   return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 

@@ -585,15 +585,23 @@ export class ProfilesStore {
     return { doc, migrated: normalized.migrated };
   }
 
-  async tryLoad(): Promise<ProfilesDocument | null> {
-    const run = async (): Promise<ProfilesDocument | null> => (await this.readDirect())?.doc ?? null;
+  private serialize<T>(run: () => Promise<T>): Promise<T> {
     const next = this.writer.then(run, run);
     this.writer = next.catch(() => {});
     return next;
   }
 
+  /** Keep profile writes queued through the operation. The callback must not re-enter this store. */
+  withSnapshot<T>(use: (doc: ProfilesDocument | null) => T | Promise<T>): Promise<T> {
+    return this.serialize(async () => use((await this.readDirect())?.doc ?? null));
+  }
+
+  tryLoad(): Promise<ProfilesDocument | null> {
+    return this.withSnapshot((doc) => doc);
+  }
+
   async getDocument(): Promise<ProfilesDocument> {
-    const run = async (): Promise<ProfilesDocument> => {
+    return this.serialize(async () => {
       const loaded = await this.readDirect();
       if (loaded !== null) {
         if (loaded.migrated) {
@@ -616,10 +624,7 @@ export class ProfilesStore {
       );
       this.log("[bridge] seeded profiles.json from model-defaults baseline");
       return doc;
-    };
-    const next = this.writer.then(run, run);
-    this.writer = next.catch(() => {});
-    return next;
+    });
   }
 
   /**
@@ -663,7 +668,7 @@ export class ProfilesStore {
     expectedRevision: number,
     inventory?: FleetInventory | null,
   ): Promise<ProfilesDocument> {
-    const run = async (): Promise<ProfilesDocument> => {
+    return this.serialize(async () => {
       const loaded = await this.readDirect();
       if (loaded?.migrated) {
         await this.writeAtomic(this.filePath, `${JSON.stringify(loaded.doc, null, 2)}\n`);
@@ -703,9 +708,6 @@ export class ProfilesStore {
         `${JSON.stringify(doc, null, 2)}\n`,
       );
       return doc;
-    };
-    const next = this.writer.then(run, run);
-    this.writer = next.catch(() => {});
-    return next;
+    });
   }
 }

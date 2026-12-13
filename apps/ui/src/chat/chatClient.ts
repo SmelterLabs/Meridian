@@ -7,6 +7,7 @@ import type {
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
+import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { describeReviewStatus } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { requestBridge } from "../transport/http";
@@ -45,7 +46,9 @@ const appended = (previous: ProjectChatMessage, next: ProjectChatMessage): Proje
   };
 };
 const model = (value: unknown): value is ProjectChatModel =>
-  object(value) && string(value.id) && string(value.label);
+  object(value) && string(value.id) && string(value.label) &&
+  (value.efforts === undefined || (Array.isArray(value.efforts) && value.efforts.every(string))) &&
+  (value.variantEffort === undefined || string(value.variantEffort));
 const permission = (value: unknown): value is ProjectChatPermission | null =>
   value === null || (object(value) && string(value.id) && string(value.title) &&
     Array.isArray(value.options) && value.options.every((option) =>
@@ -73,12 +76,13 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
     case "snapshot":
       return Array.isArray(value.messages) && value.messages.every(message) &&
         Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
+        (value.effort === undefined || string(value.effort)) &&
         (value.turnId === null || string(value.turnId)) &&
         typeof value.interrupting === "boolean" && permission(value.permission);
     case "message":
       return message(value.message) && (value.mode === "append" || value.mode === "replace");
     case "model":
-      return string(value.model);
+      return string(value.model) && (value.effort === undefined || string(value.effort));
     case "title":
       return string(value.title);
     case "turn":
@@ -185,7 +189,7 @@ type ChatCommand =
 
 const actionError = {
   send: "Couldn’t send the message. Try again.",
-  model: "Couldn’t change the model. Try again.",
+  model: "Couldn’t change the model or reasoning effort. Try again.",
   new: "Couldn’t start a new conversation. Try again.",
   permission: "Couldn’t submit the choice. Try again.",
   cancel: "Couldn’t stop this turn. Try again.",
@@ -198,6 +202,7 @@ const initialState = {
   messages: [] as ProjectChatMessage[],
   models: [] as ProjectChatModel[],
   model: "",
+  effort: undefined as string | undefined,
   title: null as string | null,
   turnId: null as string | null,
   // Identity stays stable while a live suffix grows. Snapshot text starts fully visible.
@@ -374,7 +379,7 @@ export class ChatSession {
         const quiet = state.connection === "reconnecting";
         return {
           connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
-          models: event.models, model: event.model, turnId: event.turnId, streaming: null,
+          models: event.models, model: event.model, effort: event.effort, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
           pending: null,
           // Every step running now is sent again after the snapshot; one that ended meanwhile is read on demand.
@@ -437,7 +442,7 @@ export class ChatSession {
           pendingPermission: event.permission?.id === state.pendingPermission ? state.pendingPermission : null,
         };
       case "model":
-        return { model: event.model, pending: state.pending?.route === "model" ? null : state.pending };
+        return { model: event.model, effort: event.effort, pending: state.pending?.route === "model" ? null : state.pending };
       case "title":
         return { title: event.title };
       case "error":
@@ -476,7 +481,7 @@ export class ChatSession {
       // A message may be sent while a turn runs: the Bridge hands it to that turn.
       if (state.pending || state.interrupting ||
           (route !== "send" && (state.turnId !== null || state.permission))) return false;
-      if (route === "model" && (command.body.model === state.model ||
+      if (route === "model" && ((command.body.model === state.model && (command.body.effort ?? state.effort) === state.effort) ||
           !state.models.some((entry) => entry.id === command.body.model))) return false;
       pending = { route };
       this.update({ pending, error: null, turnNotice: null });
@@ -498,13 +503,14 @@ export class ChatSession {
       if (!object(reply) || reply.ok !== true) throw new Error("Chat action was not accepted");
       // The Bridge has the message. A mid-turn send starts no turn, so no stream event would release it.
       if (route === "send" && this.state.pending === pending) this.update({ pending: null });
-    } catch {
+    } catch (failure) {
       if (route === "send") {
         if (pending && this.state.pending === pending) this.update({ pending: null, error: actionError.send });
         return false;
       }
       if (signal.aborted || !this.isSelected()) return true;
-      const error = actionError[route];
+      const error = route === "model" && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
+        ? failure.message : actionError[route];
       if (route === "cancel" && this.cancelAttempt === cancelAttempt) {
         this.cancelAttempt = undefined;
         this.update({ interrupting: false, error });
@@ -560,6 +566,10 @@ export function isTaskMerged(
 }
 
 /** Keep intentional retention distinct from operational failures, including older Bridge warnings. */
+export function retainedFiles(error: string): boolean {
+  return error.startsWith("Files retained for review.") || error === "its copy holds ignored files that are not in git";
+}
+
 export function cleanupNotice(error: string): string {
   if (error.startsWith("Files retained for review.")) return "Merged. " + error;
   if (error === "its copy holds ignored files that are not in git") return "Merged. Files retained for review. Cleanup retries automatically.";
@@ -595,6 +605,7 @@ const taskReviewSummary = (value: unknown): value is TaskReviewSummary =>
 
 const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   object(value) && string(value.id) && string(value.title) && string(value.model) && string(value.provider) &&
+  (value.effort === undefined || string(value.effort)) &&
   (value.kind === undefined || value.kind === "task" || value.kind === "project-chat") &&
   (value.branch === null || string(value.branch)) && (value.folder === null || string(value.folder)) &&
   typeof value.running === "boolean" && (value.merging === undefined || typeof value.merging === "boolean") &&
@@ -688,13 +699,13 @@ export function taskProgress(
     };
   }
   if (commits <= 0) return { label: "", sentence: "", action: null };
-  const count = commits === 1 ? "1 commit" : `${commits} commits`;
+  const count = commitLabel(commits);
   if (latestReview?.status === "running") {
     return { label: count, sentence: `${count} — review in progress.`, action: "ship" };
   }
   if (latestReview !== undefined || lane !== undefined) {
     const review = taskReviewState(latestReview ?? null);
-    if (review.state === "changes") {
+    if (review.state === "changes" || review.state === "decision") {
       return { label: count, sentence: `${count} — changes requested in review.`, action: "ship" };
     }
     if (review.state === "stale") {
@@ -706,8 +717,8 @@ export function taskProgress(
     if (review.state === "approved") {
       return { label: count, sentence: `${count} approved and ready to ship.`, action: "ship" };
     }
-    if (review.state === "warnings" || review.state === "reviewed") {
-      return { label: count, sentence: `${count} reviewed and ready to ship.`, action: "ship" };
+    if (review.state !== "none") {
+      return { label: count, sentence: `${count} — ${review.label}.`, action: "ship" };
     }
     if (lane === "fast") {
       return { label: count, sentence: `${count} ready to ship (Fast lane).`, action: "ship" };
@@ -719,82 +730,108 @@ export function taskProgress(
   return { label: count, sentence: `${count} ready to ship.`, action: "ship" };
 }
 
-export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle";
+export type TaskStatusKind = "merging" | "working" | "reviewing" | "waiting" | "pr" | "replied" | "draft" | "done" | "idle" | "failed";
+export type TaskReviewState = "none" | "approved" | "advisory" | "changes" | "stale" | "warnings" | "reviewed" | "failed"
+  | "decision" | "reply" | "sent" | "canceled" | "fast" | "check";
+export type RowTone = "ready" | "attention" | "failed" | "active" | "rest";
+export function planStepTone(status: TaskPlanStep["status"]): RowTone {
+  return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
+}
 
-/** Where the review of a task's current commits stands, for a task waiting on the person to ship or merge:
- *  `none` (never reviewed, or the last run was canceled), `approved`, `changes` (changes requested, blockers,
- *  or findings sent back and not yet answered with commits), `stale` (commits newer than the last review),
- *  `warnings` and `reviewed` (a finished review that neither approved nor asked for changes) and `failed`. */
-export type TaskReviewState = "none" | "approved" | "changes" | "stale" | "warnings" | "reviewed" | "failed";
+export type TaskStatus = { kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean };
 
-/** The review state and its words for a task's row. The decision is `describeReviewStatus`, the same one
- *  the Details pane's review chip uses, so a review of older commits is `stale` and never `approved`. */
 export function taskReviewState(
   latestReview: ChatSessionSummary["latestReview"],
+  recommendation: ShownRecommendation | null = recommendForTask({
+    commits: 1, review: latestReview, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
+  }),
 ): { state: TaskReviewState; label: string } {
   const badge = describeReviewStatus(latestReview);
+  const action = recommendation?.action;
+  if (action === "decide") return { state: "decision", label: "Changes requested · decide" };
   switch (badge?.kind) {
     case "approved": return { state: "approved", label: "Approved" };
-    case "stale":
-    case "fixes_ready": return { state: "stale", label: "Review out of date" };
-    case "issues":
-    case "sent_back": return { state: "changes", label: "Changes requested" };
+    case "advisory": return { state: "advisory", label: badge.shortLabel };
+    case "stale": return { state: "stale", label: "Review out of date · re-review" };
+    case "fixes_ready": return { state: "stale", label: "Fixes ready · re-review" };
+    case "issues": return { state: "changes", label: "Changes requested" };
+    case "sent_back": return action === "re_review"
+      ? { state: "reply", label: "Task replied · re-review" }
+      : { state: "sent", label: "Sent back to task" };
     case "failed": return { state: "failed", label: "Review failed" };
+    case "canceled": return { state: "canceled", label: "Review canceled · retry" };
     case "warnings":
       return latestReview?.verdict === "changes_requested"
         ? { state: "changes", label: "Changes requested" }
         : { state: "warnings", label: badge.shortLabel };
-    case "comment":
-      return latestReview?.verdict === "changes_requested"
-        ? { state: "changes", label: "Changes requested" }
-        : { state: "reviewed", label: "Reviewed" };
+    case "comment": return { state: "reviewed", label: `${badge.shortLabel} · re-review` };
     default: return { state: "none", label: "Not reviewed" };
   }
 }
 
-/** The one status a task's row shows as an icon and a word. Merging takes precedence over a regular turn;
- *  pending approval beats a running turn; a turn in flight wins over an automated review and resting states;
- *  an in-flight automated review shows `Reviewing…` over resting states; a saved draft shows `Draft`; a merged
- *  or checked-off task is done; open PRs and unshipped commits stay actionable and say where their review
- *  stands (`review`; a conflicted PR says `conflict` instead); plain idle tasks show `Replied` while unread
- *  and calm to `Idle` once viewed. The project's own chat is idle when no turn is running. */
-export function taskStatus(
-  {
-    id, kind, running, merging, needsAttention, latestReview, commits, landed, pr, done, draft,
-  }: Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> &
-    Partial<Pick<ChatSessionSummary, "done" | "draft" | "kind" | "merging" | "needsAttention" | "latestReview" | "commits">>,
-  opts?: { unread?: boolean },
-): { kind: TaskStatusKind; label: string; review?: TaskReviewState } {
-  if (merging) {
-    const label = pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…";
-    return { kind: "merging", label };
-  }
+/** One semantic colour for every status-bearing element, including PR and step chips. */
+export function taskStatusTone({ kind, review, cleanupFailed }: TaskStatus): RowTone {
+  if (kind === "working" || kind === "reviewing" || kind === "merging") return "active";
+  if (cleanupFailed || kind === "failed" || review === "failed" || (kind === "pr" && !review)) return "failed";
+  if (kind === "done" || kind === "draft" || kind === "idle" || review === "sent") return "rest";
+  if (review === "approved" || review === "fast") return "ready";
+  return "attention";
+}
+
+type StatusRow = Pick<ChatSessionSummary, "id" | "running" | "landed" | "pr"> & Partial<ChatSessionSummary>;
+
+export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskStatus {
+  const { id, kind, running, merging, needsAttention, latestReview, landed, pr, done, draft, plan, cleanupError } = row;
+  const commits = row.commits ?? 0;
+  const open = pr?.state === "open" ? pr : null;
+  if (merging) return { kind: "merging", label: pr && pr.state !== "closed" ? `Merging PR #${pr.number}…` : "Merging…" };
   if (needsAttention) return { kind: "waiting", label: "Needs approval" };
-  if (running) return { kind: "working", label: "Working" };
-  if (latestReview?.status === "running") return { kind: "reviewing", label: "Reviewing…" };
+  if (running || (!draft && plan?.state === "running")) return { kind: "working", label: plan?.state === "running" ? "Running plan" : "Working" };
+  if (isTaskReviewing(row)) return { kind: "reviewing", label: "Reviewing…" };
   if (draft) return { kind: "draft", label: "Draft" };
-  if (isTaskMerged({ landed, pr })) return { kind: "done", label: "Merged" };
-  if (done) return { kind: "done", label: "Done" };
-  if (pr?.state === "open") {
-    if (pr.conflicted) return { kind: "pr", label: `PR #${pr.number} · conflict` };
-    const review = taskReviewState(latestReview);
-    return { kind: "pr", label: `PR #${pr.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+  if (isTaskMerged({ landed, pr })) {
+    if (cleanupError && !retainedFiles(cleanupError)) return { kind: "done", cleanupFailed: true, label: "Merged · cleanup failed" };
+    return { kind: "done", label: pr?.revertedAt ? "Reverted" : "Merged" };
   }
-  if (isProjectChatSession({ id, kind })) return { kind: "idle", label: "Idle" };
-  if ((commits ?? 0) > 0) {
-    const review = taskReviewState(latestReview);
+  if (done) return { kind: "done", label: "Done" };
+  if (isProjectChatSession({ id, kind })) return opts?.unread ? { kind: "replied", label: "Replied" } : { kind: "idle", label: "Idle" };
+  if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict` };
+  if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
+  if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
+  if (plan?.state === "failed" || plan?.steps.some((step) => step.status === "failed")) return { kind: "failed", label: "Plan step failed" };
+  if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
+  if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
+  if (open || commits > 0) {
+    const lane = row.reviewLaneOverride ?? row.suggestedLane;
+    const recommendation = recommendForTask({
+      commits, pr: open, review: latestReview, lane, workUnknown: Boolean(row.workUnknown),
+      hasUncommitted: row.hasUncommitted, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
+    });
+    const action = recommendation?.action;
+    if (action === "check_work" || row.workUnknown) return { kind: "waiting", label: "Check task changes" };
+    const review = taskReviewState(latestReview, recommendation);
+    if (open) {
+      const head = latestReview?.headSha ?? latestReview?.commitSha;
+      if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
+        return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
+      }
+      if (!latestReview && lane === "fast") return { kind: "pr", label: `PR #${open.number} · Fast · check PR`, review: "check" };
+      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+    }
+    if (!latestReview && action === "ship_merge") return { kind: "waiting", label: "Fast · ready to ship", review: "fast" };
     return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state };
   }
   if (opts?.unread) return { kind: "replied", label: "Replied" };
   return { kind: "idle", label: "Idle" };
 }
 
-/** The words on a task's row: its status, with the commit count after it where that adds something. An open
- *  pull request, an approved task and the settled states already say all there is to say. */
-export function taskStatusText(status: ReturnType<typeof taskStatus>, progress: string): string {
-  if (status.kind === "pr" || status.kind === "done" || status.kind === "replied" || status.kind === "idle" || status.kind === "draft") return status.label;
-  if (status.review === "approved") return status.label;
-  return progress ? `${status.label} · ${progress}` : status.label;
+function commitLabel(commits: number) {
+  return commits === 1 ? "1 commit" : `${commits} commits`;
+}
+
+export function taskStatusText(status: TaskStatus, commits: number): string {
+  return status.kind === "waiting" && status.review === "none" && commits > 0
+    ? `${status.label} · ${commitLabel(commits)}` : status.label;
 }
 
 /** A refused task request. `ignored` is the full list of ignored files a close would delete, when the
@@ -855,7 +892,7 @@ export async function createChatSession(
   model: string,
   /** `start` sends `prompt` as the opening turn in the same request; `context` adds the project context brief,
    *  which the Bridge builds, to a started task's opening message or to a draft. */
-  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
+  opts?: { effort?: string | undefined; projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
 ): Promise<ChatSessionSummary> {
   const fallback = opts?.projectChat
     ? "Couldn’t open a new project chat tab."
@@ -866,6 +903,7 @@ export async function createChatSession(
     project,
     title,
     ...(model ? { model } : {}),
+    effort: opts?.effort,
     ...(opts?.projectChat ? { projectChat: true } : {}),
     ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
     ...(opts?.start ? { start: true } : {}),
@@ -879,7 +917,7 @@ export async function createChatSession(
 export async function updateDraftSession(
   project: string,
   session: string,
-  patch: { title?: string; prompt?: string; model?: string },
+  patch: { title?: string; prompt?: string; model?: string; effort?: string | undefined },
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t save the draft.";
   const reply = await postSession("session/draft", {
@@ -887,6 +925,7 @@ export async function updateDraftSession(
     session,
     ...(patch.title !== undefined ? { title: patch.title } : {}),
     ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+    effort: patch.effort,
     ...(patch.model !== undefined ? { model: patch.model } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
@@ -896,7 +935,7 @@ export async function updateDraftSession(
 export async function startDraftSession(
   project: string,
   session: string,
-  opts: { title?: string; prompt?: string; model?: string } = {},
+  opts: { title?: string; prompt?: string; model?: string; effort?: string | undefined } = {},
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t start the task.";
   const reply = await postSession("session/start", {
@@ -904,6 +943,7 @@ export async function startDraftSession(
     session,
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
+    effort: opts.effort,
     ...(opts.model !== undefined ? { model: opts.model } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);

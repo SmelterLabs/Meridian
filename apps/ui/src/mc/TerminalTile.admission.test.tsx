@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setViewerIdForTesting, clearViewerIdForTesting } from "./viewerOwnership";
+import { SHELL_LABELS } from "./projectModel";
 
 const transportHarness = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; args: Record<string, unknown> }>,
@@ -518,14 +519,14 @@ describe("TerminalTile admission and observation-only policy", () => {
     expect(closes.length).toBe(0);
   });
 
-  it("sends explicit terminalKind: freeform in pty_start for ordinary fresh terminals", async () => {
+  it.each(["claude", ...Object.keys(SHELL_LABELS)])("sends %s unchanged in the freeform pty_start request", async program => {
     transportHarness.startImpl = vi.fn().mockResolvedValue("fresh-session-123");
 
     await act(async () => {
       root.render(
         <TerminalTile
           id="fresh-session-123"
-          program="claude"
+          program={program}
           cwd="C:/Projects/Meridian"
           terminalKind="freeform"
         />,
@@ -539,6 +540,7 @@ describe("TerminalTile admission and observation-only policy", () => {
     expect(startCall?.args).toEqual(
       expect.objectContaining({
         id: "fresh-session-123",
+        program,
         terminalKind: "freeform",
       }),
     );
