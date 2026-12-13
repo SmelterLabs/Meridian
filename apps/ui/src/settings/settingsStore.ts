@@ -33,22 +33,43 @@ export function getSettingsState(): SettingsState {
   return settingsState;
 }
 
+/**
+ * A section holding something unsaved can ask to be consulted before the window closes or shows
+ * another section. The guard answers `true` to let the move happen now. To hold it, it answers
+ * `false`, puts its question to the user, and calls `proceed` if they choose to leave.
+ * One guard at a time; the section clears it when nothing is unsaved.
+ */
+export type SettingsLeaveGuard = (proceed: () => void) => boolean;
+
+let leaveGuard: SettingsLeaveGuard | null = null;
+
+export function setSettingsLeaveGuard(guard: SettingsLeaveGuard | null): void {
+  leaveGuard = guard;
+}
+
+function leaveTo(next: SettingsState): void {
+  const leaving = settingsState.open && (!next.open || next.section !== settingsState.section);
+  if (leaving && leaveGuard && !leaveGuard(() => setSettings(next))) return;
+  setSettings(next);
+}
+
 /** Open the window. No argument reopens on the last section shown. */
 export function openSettings(section?: SettingsSectionId): void {
-  setSettings({ open: true, section: section ?? settingsState.section });
+  leaveTo({ open: true, section: section ?? settingsState.section });
 }
 
 export function closeSettings(): void {
-  setSettings({ ...settingsState, open: false });
+  leaveTo({ ...settingsState, open: false });
 }
 
 export function showSettingsSection(section: SettingsSectionId): void {
-  setSettings({ open: true, section });
+  leaveTo({ open: true, section });
 }
 
 /** Test seam: back to the closed, Projects-first state. */
 export const settingsStoreForTests = {
   reset(): void {
+    leaveGuard = null;
     settingsState = CLOSED_SETTINGS;
     for (const listener of settingsListeners) listener();
   },

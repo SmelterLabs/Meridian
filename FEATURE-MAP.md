@@ -105,7 +105,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Review engine](docs/chat.md) · [Review UI](apps/ui/src/chat/TaskReviewPanel.tsx) · [Decision rules](shared/review-recommendation.js)
 
 - Request a review of a committed task diff before or after opening a PR.
-- Rank reviewers, prefer a different provider and override the model for a run.
+- [Rank reviewers](TECHNICAL-GUIDE.md#browser-behavior) in Settings → Review by dragging tiles (mouse, touch or keyboard); the first available model reviews. Add or remove models, prefer a different provider, and override the model for a run ([section tests](apps/ui/src/settings/ReviewSettings.test.tsx), [placement tests](apps/ui/src/components/reorder.test.ts)).
+- Review settings save as they change, confirmed or refused in a bar pinned to the bottom of the section; the custom instructions wait for Save there, and leaving with them unsaved asks first ([section tests](apps/ui/src/settings/ReviewSettings.test.tsx), [store tests](apps/ui/src/settings/settingsStore.test.ts)). Verify: change a switch with the section scrolled to the top and read "Saved" without scrolling.
 - Combine shared review instructions with repository-specific rules.
 - Classify diffs into Fast, Standard or Deep review lanes (with repository rules and one-click per-task override); Fast-lane tasks recommend Ship & Merge directly while keeping Run Review one click away.
 - Choose Standard or Deep effort and see risk or scope suggestions.

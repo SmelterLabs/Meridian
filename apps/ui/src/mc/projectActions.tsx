@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import type { DropPlacement } from "../components/reorder";
 import { getTransport } from "../transport";
 import { runBrowserBrowse, type FolderPick } from "./folderBrowse";
 import { HOME_BASE_FOLDER } from "./homeBase";
@@ -8,7 +9,7 @@ import { notifyProjectsChanged } from "./workspaceStorage";
 const transport = getTransport();
 const NO_PROJECTS: Project[] = [];
 
-export type DropPlacement = "before" | "after";
+export type { DropPlacement };
 
 /**
  * Reorder one pinned project above (`"before"`) or below (`"after"`) another pinned project.

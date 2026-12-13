@@ -82,7 +82,8 @@ describe("main.tsx boot order", () => {
 
   async function finishBoot() {
     const imported = import("./main");
-    await vi.waitFor(() => expect(boot.resolveBootstrap).toBeTypeOf("function"));
+    // Importing the whole app can take over a second when the suite runs beside other work.
+    await vi.waitFor(() => expect(boot.resolveBootstrap).toBeTypeOf("function"), { timeout: 4_000 });
     expect(boot.createRoot).not.toHaveBeenCalled();
     boot.resolveBootstrap?.();
     await imported;

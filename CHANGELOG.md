@@ -6,6 +6,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **Drag to rank reviewer models:** in **Settings → Review** the up and down arrows are gone. Drag a tile by its handle to set its priority, with a mouse or a finger, or pick it up and move it from the keyboard (Space, arrow keys, Space; Escape cancels). The first tile is tried first.
+- **Review settings save as you change them:** the ranking, the provider preference and the live UI settings save at once, and a bar pinned to the bottom of the section says **Saved** or explains a failure and puts the setting back. Only the custom instructions keep a **Save** button, in that same bar, and Meridian asks before you leave with them unsaved.
 - **Visual proof shows the actual change:** screenshots in a task's **Review** section are now taken by the task's own session, one to three focused pictures of what it changed (a dialog, a hover state, a narrow layout), instead of the same fixed set of views from the project's `review:ui` script after every UI commit. They appear once the turn ends, and **Older commit** still marks screenshots the task has since moved past. A task without screenshots no longer shows an empty Visual proof section.
 
 ### Removed
