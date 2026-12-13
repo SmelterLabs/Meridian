@@ -3,13 +3,14 @@
 //
 //   pnpm review:ui
 //
-// The contract a `review:ui` script meets is in TECHNICAL-GUIDE.md ("Visual proof"). In short:
+// Run by hand as a regression sweep, and by a reviewer's live UI check. Meridian does not run it for
+// a task's visual proof: those screenshots are taken by the task's own session. It reads:
 //
 //   MERIDIAN_REVIEW_SCREENSHOT_DIR  folder to write PNG files into (default: .review-ui/ here)
 //   MERIDIAN_REVIEW_URL             address the UI is already served at; without it this script
 //                                   starts the UI's dev server itself and stops it afterwards
 //   MERIDIAN_REVIEW_HEADLESS        "0" shows the browser window; anything else runs headless
-//   MERIDIAN_REVIEW_KILL_TREE       the process-tree killer to use (Meridian passes its own)
+//   MERIDIAN_REVIEW_KILL_TREE       the process-tree killer to use (default: System32 taskkill)
 //   MERIDIAN_REVIEW_BROWSER         path of a Chromium-family browser, when not in a usual place
 //
 // The page never reaches a real Bridge. Every data request the UI makes is answered here from

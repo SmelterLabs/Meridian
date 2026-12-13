@@ -73,8 +73,8 @@ export interface BridgeServerOptions {
   readonly taskSweepOnStart?: boolean;
   /** Preview process hooks; tests inject fakes instead of starting a real dev server. */
   readonly previewDeps?: import("./project-chat/preview.js").PreviewRunnerDeps;
-  /** Test seam for the `review:ui` capture: how the script is started and stopped. */
-  readonly visualProofDeps?: Partial<Omit<import("./project-chat/visual-proof.js").VisualProofDeps, "preview">>;
+  /** Test seam for visual proof: the clock its screenshots are stamped with. */
+  readonly visualProofDeps?: { readonly now?: () => Date };
   /** Optional task-disk monitor override for `/diagnostics/task-disk` (tests). */
   readonly taskDiskMonitor?: import("./task-disk.js").TaskDiskMonitor;
 }
@@ -149,7 +149,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   );
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
   const preview = createPreviewFeature(context, projectChat.chat);
-  const visualProof = createVisualProofFeature(context, projectChat.chat, review, preview);
+  const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
   const taskSweeper = new TaskWorktreeSweeper({
     projectChat: projectChat.chat,
@@ -330,7 +330,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       wsHandler.dispose();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
-      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), visualProof.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }));

@@ -52,7 +52,15 @@ afterEach(async () => {
   // Windows keeps a dying process's folder locked for a moment after the kill returns.
   await until(() => [...cleanupPids].every((pid) => !alive(pid)), 5_000);
   cleanupPids.clear();
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
+  // A supervisor that has just killed its tree is not one of the tracked processes and can hold its
+  // folder a little longer, most often when the whole suite is running. The folder is waited for; one
+  // still held after that is left in the system's temporary folder rather than failing a test whose
+  // own checks passed.
+  for (const dir of tempDirs.splice(0)) {
+    await until(() => {
+      try { rmSync(dir, { recursive: true, force: true }); return true; } catch { return false; }
+    }, 15_000);
+  }
 });
 
 class FakeChild extends EventEmitter {

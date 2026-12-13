@@ -23,6 +23,7 @@ import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
 import { ARCHIVE_TRIM_SUFFIX, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
+import { visualProofDropDir } from "./project-chat/visual-proof.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
 import { UsageRosterService } from "./usage/roster.js";
 
@@ -1340,7 +1341,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
   let sessions = 0;
   let resumes = true;
   let cancelNext = true;
-  const spawnCli: ChatSpawnFn = () => fakeChild((frame, emit) => {
+  const envs: NodeJS.ProcessEnv[] = [];
+  const spawnCli: ChatSpawnFn = (req) => (envs.push(req.env), fakeChild)((frame, emit) => {
     const { id, method } = frame;
     if (method === "initialize") { emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }); return; }
     if (method === "session/new") { emit({ jsonrpc: "2.0", id, result: { sessionId: `cli-session-${++sessions}` } }); return; }
@@ -1376,6 +1378,13 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     expect(prompts[0]).toContain(`The project's own folder is ${alpha}`);
     expect(prompts[0]).toContain(join(alpha, "AGENTS.md"));
     expect(prompts[0]).not.toContain("TECHNICAL-GUIDE.md");
+    // The task is told where screenshots of a UI change go: a folder of its own outside its copy,
+    // which exists and is also in its CLI's environment.
+    const dropDir = visualProofDropDir(data, "alpha", task.id);
+    expect(prompts[0]).toContain(`save them to ${dropDir} (also in MERIDIAN_VISUAL_PROOF_DIR)`);
+    expect(dropDir.startsWith(task.folder!)).toBe(false);
+    expect(existsSync(dropDir)).toBe(true);
+    expect(envs.at(-1)!.MERIDIAN_VISUAL_PROOF_DIR).toBe(dropDir);
     expect(prompts[0]!.endsWith("\n\ndo the thing")).toBe(true);
     await say(chat, inTask, "and another");
     expect(prompts[1]).toBe("and another");
@@ -2558,6 +2567,7 @@ it("runs secondary projectChat tabs in the project root with projectChatBriefing
   expect(spawned.cwd).toBe(alpha);
   expect(seen).toContain('[Meridian] You are Project Chat for the project \\"alpha\\"');
   expect(seen).not.toContain("[Meridian] You are a task session");
+  expect(seen).not.toContain("MERIDIAN_VISUAL_PROOF_DIR");
   expect(seen).not.toContain("Committed ");
   const status = await runGit(["status", "--porcelain"], alpha);
   expect(status.stdout).toContain("uncommitted.txt");

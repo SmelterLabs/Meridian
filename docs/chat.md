@@ -21,7 +21,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
 | [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
 | [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
-| [`features/visual-proof.ts`](../apps/bridge/src/features/visual-proof.ts), [`project-chat/visual-proof.ts`](../apps/bridge/src/project-chat/visual-proof.ts) | HTTP edge for `/project-chat/visual-proof*` and the turn-end trigger; `VisualProofRunner` queues captures, serves the copy through the `PreviewRunner`, runs the project's `review:ui` script and keeps its PNG files. Rules, and the contract a script meets, are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
+| [`features/visual-proof.ts`](../apps/bridge/src/features/visual-proof.ts), [`project-chat/visual-proof.ts`](../apps/bridge/src/project-chat/visual-proof.ts) | HTTP edge for `/project-chat/visual-proof*` and the turn-end take-in; `VisualProofStore` owns each task's drop folder (`MERIDIAN_VISUAL_PROOF_DIR`), checks the PNG files the task's session saved there and keeps them with a manifest. Nothing is run. Rules are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
 | [`project-chat/preview.ts`](../apps/bridge/src/project-chat/preview.ts) | `PreviewRunner`: preview command validation and detection, port selection, readiness, log tail, supervisor process, teardown. Rules and reasons are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
 | [`project-chat/review.ts`](../apps/bridge/src/project-chat/review.ts) | `TaskReviewRunner`: review runs, follow-up questions, prompt building, verdict parsing, integrity checks, per-task review files. |
 | [`review-settings.ts`](../apps/bridge/src/review-settings.ts) | Reviewer ranking, author exclusion, fallback ladder, `review-settings.json`. |
@@ -541,10 +541,10 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 10. Treat newly dirty paths and moved refs as review failures when observed, not proof of who changed them.
 11. Verify the commit or diff hash before reusing an approval; background verification can lag a moving branch.
 12. Review history keeps verdicts and findings over transcripts and screenshots.
-13. A task's preview starts only from `POST /project-chat/preview/start`. A visual-proof capture starts
-    a server of its own through the same runner, under its own key, and stops it when the screenshots
-    are taken; it never starts or stops the preview a person asked for. Every process tree is killed through
-    `killProcessTreeAndWait` (never a bare `taskkill`), and each preview runs under a detached
+13. A task's preview starts only from `POST /project-chat/preview/start`. Visual proof starts no
+    server and no script: it only takes in PNG files the task's session saved to its drop folder.
+    Every process tree is killed through `killProcessTreeAndWait` (never a bare `taskkill`), and
+    each preview runs under a detached
     supervisor so a killed Bridge cannot leave a dev server behind.
 
 ## 13. Tests
@@ -570,7 +570,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Review engine | [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts), [`project-chat/review-recommendation.test.ts`](../apps/bridge/src/project-chat/review-recommendation.test.ts), [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts) |
 | Worktree primitives, pruning | [`sessions/worktree.test.ts`](../apps/bridge/src/sessions/worktree.test.ts), [`sessions/worktree.prune.test.ts`](../apps/bridge/src/sessions/worktree.prune.test.ts) |
 | Sweeper and sweep route | [`sessions/sweep.test.ts`](../apps/bridge/src/sessions/sweep.test.ts) |
-| Visual proof | [`project-chat/visual-proof.test.ts`](../apps/bridge/src/project-chat/visual-proof.test.ts), [`features/visual-proof.test.ts`](../apps/bridge/src/features/visual-proof.test.ts); trigger rule in [`project-chat/review.test.ts`](../apps/bridge/src/project-chat/review.test.ts) |
+| Visual proof | [`project-chat/visual-proof.test.ts`](../apps/bridge/src/project-chat/visual-proof.test.ts), [`features/visual-proof.test.ts`](../apps/bridge/src/features/visual-proof.test.ts); briefing and drop-folder variable in [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | Preview runner and routes | [`project-chat/preview.test.ts`](../apps/bridge/src/project-chat/preview.test.ts), [`features/preview.test.ts`](../apps/bridge/src/features/preview.test.ts); merge teardown in [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | Deploy | [`post-merge-deploy.test.ts`](../apps/bridge/src/post-merge-deploy.test.ts) |
 | Disk | [`task-disk.test.ts`](../apps/bridge/src/task-disk.test.ts) |
