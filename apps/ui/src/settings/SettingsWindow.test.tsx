@@ -46,6 +46,8 @@ vi.mock("../sound/ding", () => ({
 }));
 
 import { AppearanceSection, NeedsYouSoundSetting, SettingsWindow } from "./SettingsWindow";
+import { AppearanceControls } from "./AppearanceControls";
+import { getAppearance, restoreAppearance } from "../theme/appearance";
 import { AccountSettingsBody } from "./AccountSettings";
 import { GitHubSection } from "./GitHubSettings";
 import { ReviewSection } from "./ReviewSettings";
@@ -158,6 +160,24 @@ describe("SettingsWindow", () => {
     ]);
     choices.find((node) => node.props["data-theme-choice"] === "night-circuit").props.onClick();
     expect(setTheme).toHaveBeenCalledExactlyOnceWith("night-circuit");
+  });
+
+  it("offers six named accents, density and a custom family without surface pickers", () => {
+    const section = findAll(AppearanceSection(), (node) => node.type === AppearanceControls)[0];
+    const controls = () => AppearanceControls(section.props);
+    const swatches = findAll(controls(), (node) => node.props.className === "settings-swatch");
+    expect(swatches.map((node) => node.props["aria-label"])).toEqual(["Amber", "Rose", "Violet", "Blue", "Teal", "Green"]);
+    expect(findAll(controls(), (node) => node.props.type === "color")).toHaveLength(0);
+    swatches[2].props.onClick();
+    const sizes = findAll(controls(), (node) => node.props.name === "density");
+    expect(sizes.map((node) => node.props.checked)).toEqual([false, true, false]);
+    sizes[2].props.onChange();
+    findAll(controls(), (node) => node.type === "select")[0].props.onChange({ currentTarget: { value: "Custom" } });
+    expect(getAppearance()).toMatchObject({ accent: "Violet", density: "Comfortable", font: "Custom" });
+    expect(findAll(controls(), (node) => node.props["aria-label"] === "Violet")[0].props["aria-pressed"]).toBe(true);
+    findAll(controls(), (node) => textOf(node) === "Theme default")[0].props.onClick();
+    expect(getAppearance().accent).toBeNull();
+    restoreAppearance(null);
   });
 
   it("offers one switch for the Needs you ding, on by default, with a button to hear it", () => {

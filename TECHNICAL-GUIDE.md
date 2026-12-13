@@ -131,7 +131,7 @@ For a private remote browser, proxy HTTPS to the loopback Bridge and allow only 
 | Roaming application directory | Chat index and per-session data, uploads, reviews, profiles, account policy, inventories and updater preferences | Treat as private. Keep related files together. A transcript is not a backup of a branch or a provider session. |
 | Task home | Git-linked copies, ignored build products and local files | Inspect `git worktree list`, status and unique commits before cleanup. Never treat a directory name alone as evidence it is disposable. |
 | Local application directory | `%LOCALAPPDATA%/com.smelterlabs.meridian`, including Runtime discovery data and launcher logs | A saved terminal descriptor is not a live shell. Check process and build identity before reconnecting. |
-| Browser origin | Selection, drafts, read markers, panel dimensions, theme, the ding switch, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |
+| Browser origin | Selection, drafts, read markers, panel dimensions, theme, density, monospace font, accent, the ding switch, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |
 
 ### Browser behavior
 
@@ -227,6 +227,14 @@ Verify with the [section tests](apps/ui/src/settings/ReviewSettings.test.tsx) (p
 - *Where it does not reach.* The tracker runs in the Tasks screen, which owns the task list poll. While the Terminals screen replaces it nothing polls, so nothing dings; coming back sets a fresh baseline.
 
 Verify with the [transition tests](apps/ui/src/chat/needsYou.test.ts) and the [sound tests](apps/ui/src/sound/ding.test.ts); loudness and background-tab playback need a person listening.
+
+#### Appearance
+
+[Appearance controls](apps/ui/src/settings/AppearanceControls.tsx) save density, font choice, custom family and accent together in `meridian.appearance`. The [theme initializer](apps/ui/src/theme/theme.ts) restores this record alongside the existing `meridian.theme` key before rendering and listens for changes in other tabs. The [preference store](apps/ui/src/theme/appearance.ts) validates each field, keeps live changes when storage is blocked and clears inline font and accent overrides on reset so the active theme supplies its original values.
+
+- Compact, Default and Comfortable set `--density-offset` to −1, 0 and +2 pixels. [Chat](apps/ui/src/chat/projectChat.css) adjusts message text, code, tables, spacing and composition while keeping the touch input at least 16px. Each terminal adds the same offset to its own base size.
+- An explicit family overrides `--font-mono` and xterm with one quoted name followed by the generic monospace fallback. IBM Plex Mono ships with the app. Other named faces depend on local installation. Enter or leaving the custom field applies a valid name, avoiding grid changes on each keystroke. [Terminal mounting](apps/ui/src/mc/terminal/mountTerminalTile.ts) waits for a loading face before applying it. [Layout](apps/ui/src/mc/terminal/terminalLayout.ts) reads the live xterm options and remeasures the same frame because font changes can alter the cell count without a window resize. Read-only viewers keep the owner's grid.
+- Each of six accents has a light and dark shade. The root color scheme selects the shade for `--accent` on every theme change. [Derived tokens](apps/ui/src/theme/tokens.css) carry it into focus rings, active controls and glass fills while leaving surface and status palettes under theme control. [Contrast tests](apps/ui/src/theme/contrast.test.ts) check the 4.5:1 text threshold in all three themes, including selected chrome and text on filled controls.
 
 ## Build and verification
 

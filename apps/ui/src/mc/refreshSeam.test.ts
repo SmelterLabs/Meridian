@@ -119,7 +119,7 @@ vi.mock("@xterm/xterm", () => {
       write(data: unknown) {
         terminalWrites.push(typeof data === "string" ? data : "");
       }
-      constructor() {
+      constructor(public options: Record<string, unknown>) {
         lastMockTerminal = this as any;
       }
     }

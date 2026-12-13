@@ -1,22 +1,17 @@
 import type { Terminal } from "@xterm/xterm";
 import { getCellMetrics } from "../cellMetrics";
 import { computeGrid, lastKnownGrid, type Grid } from "../gridGeometry";
-import { terminalFontSize } from "../homeBase";
 import { createHostChromeCache } from "../hostChromeCache";
 import { clearAlternateFrame, createRepaintNudge, evaluateTileLayout, type LayoutSize } from "../reflowGuard";
 import { createResizeDebouncer } from "../resizeDebouncer";
 import { createTermResizeCoalescer } from "../termResizeCoalescer";
 import { transport } from "./terminalConnection";
 
-export const DEFAULT_FONT_SIZE = 13;
-
 export function createTerminalLayout({
-  id, cwd, terminalRole, host, term, attach, seed, browserViewer, clearSeedParam,
+  id, host, term, attach, seed, browserViewer, clearSeedParam,
   demoteOnConflict, isReadOnly, isDisposed, hasStartLatchFired, fireStartLatch,
 }: {
   id: string;
-  cwd: string;
-  terminalRole?: string;
   host: HTMLDivElement;
   term: Terminal;
   attach: boolean;
@@ -110,7 +105,6 @@ export function createTerminalLayout({
   });
 
   const hostChrome = createHostChromeCache();
-  let lastFontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole);
 
   let lastPushedWidth: number | null = null;
   let lastPushedHeight: number | null = null;
@@ -205,12 +199,8 @@ export function createTerminalLayout({
       usingMeasured = true;
     }
 
-    const fontFamily = "Consolas, 'Cascadia Mono', monospace";
-    const fontSizePx = terminalFontSize(cwd, DEFAULT_FONT_SIZE, terminalRole);
-    if (fontSizePx !== lastFontSizePx) {
-      hostChrome.invalidate();
-      lastFontSizePx = fontSizePx;
-    }
+    const { fontFamily, fontSize: fontSizePx } = term.options;
+    if (!fontFamily || !fontSizePx) return;
 
     // One getComputedStyle(host) via the chrome cache (invalidates on font-size change).
     const hostInsets = hostChrome.get(host, fontSizePx);
@@ -287,14 +277,25 @@ export function createTerminalLayout({
     // would snap back to a stale pre-dock grid (the router ~12×78 bug).
   };
 
-  const flushLayout = () => {
+  const reapplyLayout = () => {
     if (lastPushedWidth !== null && lastPushedHeight !== null) {
       applyLayout(lastPushedWidth, lastPushedHeight);
     }
+  };
+
+  const refitFont = () => {
+    // The frame hasn't moved, but a different number of cells may now fit.
+    lastLaidOut = null;
+    hostChrome.invalidate();
+    reapplyLayout();
+  };
+
+  const flushLayout = () => {
+    reapplyLayout();
     termResize.flush();
     debouncer.flush();
     reconcilePtySize();
   };
 
-  return { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout };
+  return { repaintNudge, initialPaintReady, debouncer, termResize, reconcilePtySize, applyLayout, flushLayout, refitFont };
 }

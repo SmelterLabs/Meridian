@@ -583,7 +583,7 @@
   padding-block: 16px 24px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: calc(6px + 2 * var(--density-offset, 0px));
 }
 
 .project-chat-empty {
@@ -624,6 +624,7 @@
 /* ------------------------------------------------------------------ */
 
 .project-chat-message {
+  font-size: calc(100% + var(--density-offset, 0px));
   line-height: 1.6;
 }
 
@@ -795,7 +796,7 @@
   padding: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 12px;
+  font-size: inherit;
 }
 
 .project-chat-codeblock {
@@ -823,7 +824,7 @@
   padding: 10px 12px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px + var(--density-offset, 0px));
   line-height: 1.5;
 }
 
@@ -856,7 +857,7 @@
 .project-chat-prose table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: calc(12.5px + var(--density-offset, 0px));
 }
 
 .project-chat-prose :is(th, td) {
@@ -1638,7 +1639,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 13.5px;
+  font-size: calc(13.5px + var(--density-offset, 0px));
   line-height: 1.5;
   resize: none;
   outline: none;
@@ -1839,7 +1840,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* Touch screens get finger-sized controls. */
 @media (pointer: coarse) {
   .project-chat { font-size: 15px; }
-  .project-chat-composer-card textarea { font-size: 16px; }
+  .project-chat-composer-card textarea { font-size: max(16px, 16px + var(--density-offset, 0px)); }
   .project-chat-icon-btn,
   .project-chat-send-btn { width: 40px; height: 40px; }
   .project-chat-new-btn,

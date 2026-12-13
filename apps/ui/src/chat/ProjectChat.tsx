@@ -1989,14 +1989,6 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     scrollToTail();
   }, [scrollToTail, state.messages, state.turnId]);
 
-  // Auto-grow composer textarea smoothly up to 200px.
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el || typeof el.scrollHeight !== "number") return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 200)}px`;
-  }, [draft]);
-
   const connected = state.connection === "connected";
   const { permission, turnId } = state;
   // A merged task is finished (even if its local copy still exists on disk with ignored files):

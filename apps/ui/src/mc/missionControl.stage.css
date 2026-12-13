@@ -76,3 +76,4 @@
   border-radius: 6px;
 }
 .mc-tile-dead button:hover { background: var(--accent); color: var(--ink); }
+:root[data-accent] .mc-tile-dead button:hover { color: var(--panel); }
