@@ -52,7 +52,7 @@ Use **Save as draft** to keep the brief and model without starting a tool or cre
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
-Read **Waiting for…**, **Check:** and **Ready to start** before starting. Marking a prerequisite done does not prove it merged. Check ambiguous or manual conditions yourself. These labels guide your decision; they do not schedule the next step or prevent an early manual start.
+The sidebar and draft editor show which steps still need to merge. Marking a step done does not prove it merged. Check ambiguous or manual conditions yourself. The dimmed pencil still works. Choose **Start anyway** to proceed early, or **Cancel** to keep the draft. When Meridian confirms all required merges and no checks remain, both views show **Ready to start**. You still decide when to start.
 
 ### Grouped Plan Runs
 
