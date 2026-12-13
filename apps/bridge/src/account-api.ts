@@ -19,6 +19,7 @@ import {
 import { launchAccountId, type AccountBindingRegistry } from "./account-auth.js";
 import { singleLoginStatuses } from "./single-login.js";
 import type { ACCOUNT_ACTION_PATHS } from "./routes-table.js";
+import type { ProfilesStore } from "./profiles.js";
 
 type ActionPath = typeof ACCOUNT_ACTION_PATHS[number];
 
@@ -178,6 +179,7 @@ function hasAllSelectedAccountBindings(
 
 export interface AccountApiServices {
   readonly accountManager: AccountManager;
+  readonly profilesStore: Pick<ProfilesStore, "withSnapshot">;
   readonly accountBindings?: AccountBindingRegistry;
   readonly maxBodyBytes: number;
   readonly refreshIdentities?: () => Promise<void>;
@@ -269,7 +271,26 @@ export class AccountApi {
       if (!change || typeof body.expectedRevision !== "number" || !manager.changeAccount) {
         throw new PolicyValidationError("Invalid account change. Use a name of 1–64 characters without paths or secrets.");
       }
-      const result = await manager.changeAccount(change, body.expectedRevision);
+      const expectedRevision = body.expectedRevision;
+      const apply = manager.changeAccount.bind(manager, change, expectedRevision);
+      const result = change.action !== "remove" ? await apply() :
+        await this.services.profilesStore.withSnapshot(async (doc) => {
+          // Match the trimmed accountRef used by terminal launch. Keep profile writes
+          // queued through the roster commit so a new reference cannot slip in.
+          const users = doc?.profiles.filter((p) => p.accountRef?.trim() === change.id) ?? [];
+          if (!users.length) return apply();
+          const current = await manager.getPolicy();
+          if (current.revision !== expectedRevision) throw new RevisionConflictError(current, expectedRevision);
+          // Labels are free text. Only return safe profile IDs from the validated document.
+          const ids = users.map((p) => p.id);
+          sendJson(res, 400, {
+            code: "account_in_use",
+            error: "Update the terminal profiles using this account before removing it.",
+            profileIds: ids.some(containsSecretOrPath) ? [] : ids,
+          });
+          return null;
+        });
+      if (!result) return;
       auditSecretFree(result);
       sendJson(res, 200, { ok: true, ...result });
     } catch (error) {

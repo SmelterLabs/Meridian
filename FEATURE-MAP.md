@@ -167,7 +167,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**.
+- Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
 - Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
 - Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
 - Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.

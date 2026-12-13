@@ -40,6 +40,12 @@ export class AccountRevisionConflictError extends AccountClientError {
   }
 }
 
+export class AccountInUseError extends AccountClientError {
+  constructor(readonly profileIds: string[]) {
+    super("Terminal profiles still use this account.", "request_failed", 400);
+  }
+}
+
 export interface AccountClientOptions {
   readonly baseUrl?: string;
   readonly location?: BridgeLocation;
@@ -377,6 +383,13 @@ async function postAction(action: AccountEdit["action"] | IdentityAction, body: 
   const response = await fetchAccountResponse(
     options, requestUrl(options, "/accounts/" + action), requestInit(options, "POST", JSON.stringify(body)),
   );
+  if (action === "remove" && response.status === 400) {
+    const value = await responseJson(response);
+    if (isRecord(value) && value.code === "account_in_use" && Array.isArray(value.profileIds) &&
+        value.profileIds.every((id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id))) {
+      throw new AccountInUseError(value.profileIds);
+    }
+  }
   await checkWrite(response);
   const value = await responseJson(response);
   if (!isRecord(value) || value.ok !== true) throw invalidResponse();

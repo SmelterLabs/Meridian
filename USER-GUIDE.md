@@ -166,7 +166,7 @@ Use the title-bar **↻** to restart a terminal or **✕** to close it. After a 
 
 Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 
-- **Multiple logins per provider.** Under Claude or Codex, choose **Add account**, name it, then choose **Sign in**. Use **Verify** to check an existing sign-in. The pencil renames an account. The trash button removes it from Meridian and leaves its files on the host. Choose another primary before removing the current one.
+- **Multiple logins per provider.** Under Claude or Codex, choose **Add account**, name it, then choose **Sign in**. Use **Verify** to check an existing sign-in. The pencil renames an account. The trash button removes it from Meridian and leaves its files on the host. Choose another primary before removing the current one. If a terminal profile uses the account, change or clear its account selection before trying again.
 - **Automatic failover.** Choose **Make primary** for your preferred login. Choose **Use as fallback** on other verified logins and use the arrows to set their order. If the primary is unavailable, Meridian selects the first available verified fallback for a new launch. **Manual only** keeps an account out of automatic selection. A specific terminal choice overrides this order. Running terminals and turns keep their account.
 - **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
 - **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.

@@ -377,6 +377,7 @@ describe("account-api", () => {
         : (options.accountBindings ?? completeBindings());
       const api = new AccountApi({
         accountManager,
+        profilesStore: { withSnapshot: async (use) => use(null) },
         maxBodyBytes: 64 * 1024,
         ...(options.refreshIdentities ? { refreshIdentities: options.refreshIdentities } : {}),
         ...(accountBindings ? { accountBindings } : {}),

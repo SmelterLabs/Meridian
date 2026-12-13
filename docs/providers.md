@@ -56,7 +56,7 @@ return `{ok, account}`. Use the returned `identityVerified` to determine sign-in
 |---|---|---|
 | `/accounts/add` | `{expectedRevision, provider, label}` | Creates an id with a random suffix. The account starts outside the fallback order. |
 | `/accounts/rename` | `{expectedRevision, id, label}` | Changes only the name. Labels are 1–64 characters without surrounding whitespace, paths or secrets. |
-| `/accounts/remove` | `{expectedRevision, id}` | Removes the binding and any fallback reference. Select another primary first. Credential files remain on the host. |
+| `/accounts/remove` | `{expectedRevision, id}` | Removes the binding and any fallback reference. Select another primary first. A saved terminal profile referencing the account blocks removal with HTTP 400, `code: "account_in_use"` and safe profile IDs in `profileIds`. Credential files remain on the host. |
 | `/accounts/sign-in` | `{id}` | Creates the home if missing, runs `claude auth login` or `codex login` on the host for up to three minutes, then verifies. |
 | `/accounts/verify` | `{id}` | Checks just this account immediately, bypassing cached health. |
 

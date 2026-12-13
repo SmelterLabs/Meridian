@@ -400,6 +400,44 @@ describe("Bridge server", () => {
     expect(runtime.captured).toHaveLength(0);
   });
 
+  it("keeps a referenced account and its fallback position until the last terminal profile releases it", async () => {
+    const policy = await store.getPolicy();
+    policy.policies.find((row) => row.provider === "claude")!.fallbackOrder = ["claude_work"];
+    const before = await store.savePolicy(policy, policy.revision);
+    const remove = (expectedRevision = before.revision) => fetch(base + "/accounts/remove", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ id: "claude_work", expectedRevision }),
+    });
+    const profiles = new ProfilesStore(join(root, "app"), { log: () => {} });
+    const doc = await profiles.tryLoad();
+    const first = doc!.profiles[0]!;
+    const both = await profiles.save([...doc!.profiles, {
+      ...first, id: "second", label: "Private label", accountRef: " claude_work ", rank: 10,
+    }], doc!.revision);
+    expect((await remove(policy.revision)).status).toBe(409);
+    const blocked = await remove();
+    expect(blocked.status).toBe(400);
+    expect(await blocked.json()).toEqual({
+      code: "account_in_use", profileIds: ["claude", "second"], error: expect.stringMatching(/terminal profile/i),
+    });
+    const one = await profiles.save(both.profiles.filter((p) => p.id !== first.id), both.revision);
+    expect((await remove()).status).toBe(400);
+    expect(await store.getPolicy()).toEqual(before);
+    expect(store.registeredAccounts.some((row) => row.id === "claude_work")).toBe(true);
+    await profiles.save(one.profiles.map((p) => ({ ...p, accountRef: null })), one.revision);
+    expect((await remove()).status).toBe(200);
+  });
+
+  it("does not remove an account when the terminal profiles cannot be read", async () => {
+    await writeFile(join(root, "app", "profiles.json"), "{");
+    const res = await fetch(base + "/accounts/remove", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ id: "claude_work", expectedRevision: 1 }),
+    });
+    expect(res.status).toBe(500);
+    expect((await store.getPolicy()).revision).toBe(1);
+  });
+
   it.each(["claude", "codex"] as const)("manages a new %s login, policy and usage through native routes", async (provider) => {
     const change = (path: string, body: unknown) => fetch(base + "/accounts/" + path, {
       method: path === "policy" ? "PUT" : "POST",

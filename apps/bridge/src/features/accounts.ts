@@ -34,6 +34,7 @@ export function createAccounts(
 
   const accountApi = new AccountApi({
     accountManager: options.accountManager,
+    profilesStore: options.profilesStore,
     ...(options.accountBindings ? { accountBindings: options.accountBindings } : {}),
     maxBodyBytes: config.maxBodyBytes,
     async checkIdentity(account, signIn) {

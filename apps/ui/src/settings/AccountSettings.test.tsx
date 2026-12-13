@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AccountClientError,
+  AccountInUseError,
   AccountRevisionConflictError,
   type AccountServiceTruth,
   type SavedAccountPolicy,
@@ -581,6 +582,22 @@ describe("AccountSettings", () => {
     expect(service.edit).toHaveBeenCalledWith({ action: "remove", id }, 9, expect.anything());
     expect(container.textContent).not.toContain("Studio");
     expect(changed).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps a referenced account and shows the blocking terminal profiles in its row", async () => {
+    const service = services();
+    vi.mocked(service.edit).mockRejectedValueOnce(new AccountInUseError(["daily", "alternate"]));
+    const { container, win } = await mount({ services: service });
+    const changed = vi.fn();
+    win.addEventListener("meridian:accounts-changed", changed);
+    const row = byTestId(container, "account-row-claude_work");
+    await click(byAttr(row, "aria-label", "Remove Claude Work"));
+    await dispatch(walk(row, (el) => el.tagName === "FORM")[0]!, "submit");
+    expect(byAttr(row, "role", "alert").textContent).toContain("terminal profiles daily and alternate");
+    expect(row.textContent).not.toContain("Remove account");
+    expect(changed).not.toHaveBeenCalled();
+    await click(button(row, "Close"));
+    expect(byAttr(row, "aria-label", "Remove Claude Work").disabled).toBe(false);
   });
 
   it("saves primary and ordered fallback changes immediately and preserves the other provider", async () => {

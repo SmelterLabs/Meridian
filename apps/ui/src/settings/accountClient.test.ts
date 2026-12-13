@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AccountClientError,
+  AccountInUseError,
   checkAccount,
   editAccount,
   AccountRevisionConflictError,
@@ -361,6 +362,14 @@ describe("dynamic account actions", () => {
     expect(result.policy.policies[0]!.primary).toBe("codex_personal");
     expect(result.launchAccounts?.codex).toBe(id);
     expect(result.singleLoginProviders).toEqual([{ provider: "grok", installed: true, authentication: "configured" }]);
+  });
+
+  it("only exposes validated profile IDs for a refused removal", async () => {
+    const remove = (profileIds: string[]) => editAccount({ action: "remove", id }, 7, {
+      ...auth, fetchImpl: async () => jsonResponse({ code: "account_in_use", error: "private", profileIds }, 400),
+    });
+    await expect(remove(["terminal-1"])).rejects.toMatchObject({ profileIds: ["terminal-1"], status: 400 });
+    await expect(remove(["private/path"])).rejects.not.toBeInstanceOf(AccountInUseError);
   });
 
   it("sends bounded authenticated requests to all five actions", async () => {

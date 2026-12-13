@@ -3,7 +3,7 @@ import { ProviderIcon } from "../chat/ChatModelPicker";
 import { useModalFocus } from "../components/useModalFocus";
 import { GitHubSection } from "./GitHubSettings";
 import {
-  AccountClientError, AccountRevisionConflictError, checkAccount, editAccount,
+  AccountClientError, AccountInUseError, AccountRevisionConflictError, checkAccount, editAccount,
   loadAccountServiceTruth, saveAccountPolicy,
   type AccountEdit, type AccountServiceTruth, type IdentityAction, type SavedAccountPolicy,
 } from "./accountClient";
@@ -103,7 +103,13 @@ function timestamp(value: string) {
   });
 }
 
-type Editor = { action: "add" | "rename" | "remove"; provider: AccountProvider; id?: AccountId; label: string };
+type Editor = {
+  action: "add" | "rename" | "remove";
+  provider: AccountProvider;
+  id?: AccountId;
+  label: string;
+  blockedBy?: string[];
+};
 
 function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save, check }: {
   policy: ProviderPolicy;
@@ -148,6 +154,18 @@ function ProviderLogins({ policy, accounts, busy, editor, setEditor, edit, save,
     if (!editor || editor.provider !== provider || editor.id !== id) return null;
     const label = editor.label.trim();
     const remove = editor.action === "remove";
+    if (editor.blockedBy) {
+      const profiles = editor.blockedBy;
+      return (
+        <div className="login-editor">
+          <span role="alert">
+            Can’t remove <b>{label}</b>. First choose another account for {profiles.length === 1 ? "terminal profile" : "terminal profiles"}
+            {profiles.length ? <b> {profiles.join(profiles.length === 2 ? " and " : ", ")}</b> : " using it"}.
+          </span>
+          <button type="button" autoFocus onClick={() => setEditor(null)}>Close</button>
+        </div>
+      );
+    }
     const invalid = !label || /[\\/:=]|\b(?:sk-|bearer\s|basic\s|CODEX_HOME\b|CLAUDE_CONFIG_DIR\b)/i.test(label);
     return (
       <form className="login-editor" onSubmit={(event) => {
@@ -298,7 +316,9 @@ export function AccountSettingsBody({ services = DEFAULT_SERVICES }: { services?
       window.dispatchEvent(new Event("meridian:accounts-changed"));
     } catch (err) {
       if (controller.signal.aborted) return;
-      if (err instanceof AccountRevisionConflictError) {
+      if (err instanceof AccountInUseError) {
+        setEditor((active) => active && { ...active, blockedBy: err.profileIds });
+      } else if (err instanceof AccountRevisionConflictError) {
         conflict = "Accounts changed elsewhere. Review the latest list and try again.";
         setEditor(null);
       } else {
