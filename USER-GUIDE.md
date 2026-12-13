@@ -58,6 +58,8 @@ Read **Waiting for…**, **Check:** and **Ready to start** before starting. Mark
 
 Use **Filter projects or tasks** with **All**, **Active**, **Needs you**, **Draft** or **Idle**. Active includes work, review and merge in progress. Needs you can mean an approval, unread reply, a change ready for a decision or a PR to inspect. Return to **All** for project conversations and finished work.
 
+When a task moves into **Needs you**, Meridian plays one short, quiet ding, whichever project it is in and even when the Meridian tab is in the background. Several tasks arriving together share one ding. There is no ding for tasks already waiting when you open or reload the page, and none while the **Terminals** screen is showing. Browsers allow sound only after you have clicked or typed on the page, so after opening or reloading Meridian, click anywhere once; until then it stays silent. Each open Meridian tab plays its own ding. Turn it off under **Settings → Appearance → Sound**; **Play** there lets you hear it.
+
 Under **View options**, group by **Project**, **Status**, **Date** or **None** and order by **Recent**, **Status**, **Project**, **Title** or **Created**. **Reset to defaults** restores the starting view. Recent follows turn starts and finishes, not every line of output. Done and Merged show the latest finishes first. Expand a folded project to see individual rows.
 
 ## Send, interrupt and recover
@@ -151,7 +153,7 @@ Use **Refresh models** to rediscover models. Check **Defaults** and **Last chang
 - **Missing build output:** idle tasks awaiting review can have ignored build caches removed automatically. Rebuild when needed. Don't store irreplaceable files in build directories or task copies.
 - **A project list won't load:** use **Retry**. If it persists, check the host and existing project list before registering the same folders again. See [first-run setup](README.md#start-from-source-on-windows) only for a new installation.
 - **A page looks stale or terminals won't connect:** check **Settings → Diagnostics**, refresh the report and compare build and health information. Use **Copy sanitized export** for support and check it before sharing. A healthy chat does not prove a terminal is connected.
-- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. Escape closes Settings.
+- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
 
 ## Phone and tablet
 

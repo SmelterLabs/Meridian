@@ -13,8 +13,9 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
+import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
 import {
-  isTaskUnread, summarizeProjectChatAttention,
+  summarizeProjectChatAttention,
   type ProjectChatAttentionMap, type ProjectChatAttentionSummary, type TaskReadMap,
 } from "./projectChatAttention";
 import {
@@ -211,17 +212,6 @@ function computeDropPlacement(
   const rect = event.currentTarget?.getBoundingClientRect?.();
   if (!rect || typeof event.clientY !== "number" || rect.height <= 0) return fallback;
   return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-}
-
-function sidebarState(row: ChatSessionSummary, unread = false) {
-  if (isTaskDone(row)) return "Done";
-  switch (taskStatus(row, { unread }).kind) {
-    case "working": case "reviewing": case "merging": return "Working";
-    case "draft": return "Draft";
-    case "done": return "Merged";
-    case "idle": return "Idle";
-    default: return "Needs you";
-  }
 }
 
 function TaskStepChip({ current, series, stateOf, onSelect }: {
@@ -578,17 +568,18 @@ export function ProjectSidebar({
       </button>
     );
   };
-  const isRowUnread = (projectKey: string, row: ChatSessionSummary) => {
-    const isActiveRow = draftProjectKey === null && activeProject?.key === projectKey && activeSessionId === row.id;
-    return isTaskUnread(taskReadMap, projectKey, row, isActiveRow);
-  };
+  const activeRow = draftProjectKey === null && activeProject
+    ? { projectKey: activeProject.key, sessionId: activeSessionId }
+    : null;
+  const isRowUnread = (projectKey: string, row: ChatSessionSummary) =>
+    isSidebarRowUnread(taskReadMap, projectKey, row, activeRow);
 
   const seriesIndex = indexTaskSeries(sessionsByProject);
   const groupRows = (rows: ChatSessionSummary[]) => groupTaskSeries(rows, (row) => row, seriesIndex, recentTimestamp);
   const groupItems = (items: TaskWithProject[]) => groupTaskSeries(items, (item) => item.row, seriesIndex, recentTimestamp);
 
   // Count the same rows that populate Status sections, after search but before selecting a pill.
-  const groups: Record<Exclude<ReturnType<typeof sidebarState>, "Done">, TaskWithProject[]> = {
+  const groups: Record<Exclude<SidebarState, "Done">, TaskWithProject[]> = {
     Working: [], "Needs you": [], Draft: [], Idle: [], Merged: [],
   };
   const compareVisible = (a: TaskWithProject, b: TaskWithProject) => compareTasks(a, b, sortBy);

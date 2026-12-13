@@ -33,6 +33,8 @@ import {
   taskReadStamp, writeTaskReadMap,
   type ProjectChatAttentionMap, type TaskReadMap,
 } from "./projectChatAttention";
+import { createNeedsYouDingTracker, needsYouStates } from "./needsYou";
+import { getDingEnabled, playDing } from "../sound/ding";
 import { extractSubagents, type LiveSubagent } from "./subagents";
 import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
@@ -359,6 +361,21 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   useEffect(() => {
     updateTaskReadMap((prev) => pruneTaskReadMap(prev, sessionsByProject));
   }, [sessionsByProject, updateTaskReadMap]);
+  // The ding for a task arriving in "Needs you". It reads the sidebar's own state for every task of every
+  // project, so it sounds for rows that are folded, filtered out or in another project, and in a background tab.
+  const needsYouDingRef = useRef<ReturnType<typeof createNeedsYouDingTracker> | null>(null);
+  const activeProjectKey = activeProject?.key ?? null;
+  useEffect(() => {
+    if (!projects) return;
+    const tracker = needsYouDingRef.current ??= createNeedsYouDingTracker({ play: playDing });
+    const activeRow = draftProjectKey === null && activeProjectKey
+      ? { projectKey: activeProjectKey, sessionId: activeSessionId }
+      : null;
+    tracker.update(
+      needsYouStates(projects.map((proj) => proj.key), sessionsByProject, taskReadMap, activeRow),
+      getDingEnabled(),
+    );
+  }, [projects, sessionsByProject, taskReadMap, draftProjectKey, activeProjectKey, activeSessionId]);
   const activeActivityRef = useRef<{ sessionId: string; messageCount: number; running: boolean }>({
     sessionId: "", messageCount: 0, running: false,
   });
@@ -569,7 +586,6 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }
   }
 
-  const activeProjectKey = activeProject?.key ?? null;
   const openQuickPrompt = useCallback((source: Parameters<typeof quickPromptTarget>[0]) => {
     const target = quickPromptTarget(source, activeProjectKey);
     if (!target) return;

@@ -38,7 +38,14 @@ vi.mock("../theme/theme", async (importOriginal) => ({
   setTheme: vi.fn(),
 }));
 
-import { AppearanceSection, SettingsWindow } from "./SettingsWindow";
+vi.mock("../sound/ding", () => ({
+  getDingEnabled: vi.fn(() => true),
+  setDingEnabled: vi.fn(),
+  subscribeDingEnabled: vi.fn(() => () => undefined),
+  playDing: vi.fn(),
+}));
+
+import { AppearanceSection, NeedsYouSoundSetting, SettingsWindow } from "./SettingsWindow";
 import { AccountSettingsBody } from "./AccountSettings";
 import { GitHubSection } from "./GitHubSettings";
 import { ReviewSection } from "./ReviewSettings";
@@ -51,6 +58,7 @@ import {
   settingsStoreForTests,
 } from "./settingsStore";
 import { setTheme } from "../theme/theme";
+import { getDingEnabled, playDing, setDingEnabled } from "../sound/ding";
 
 function walk(node: ReactNode, visit: (node: any) => void) {
   if (node == null || typeof node !== "object") return;
@@ -150,6 +158,24 @@ describe("SettingsWindow", () => {
     ]);
     choices.find((node) => node.props["data-theme-choice"] === "night-circuit").props.onClick();
     expect(setTheme).toHaveBeenCalledExactlyOnceWith("night-circuit");
+  });
+
+  it("offers one switch for the Needs you ding, on by default, with a button to hear it", () => {
+    expect(findAll(AppearanceSection(), (node) => node.type === NeedsYouSoundSetting)).toHaveLength(1);
+    let tree = NeedsYouSoundSetting();
+    const switches = () => findAll(tree, (node) => node.type === "input" && node.props?.role === "switch");
+    expect(switches()).toHaveLength(1);
+    expect(switches()[0].props.checked).toBe(true);
+    switches()[0].props.onChange({ currentTarget: { checked: false } });
+    expect(setDingEnabled).toHaveBeenCalledExactlyOnceWith(false);
+    vi.mocked(getDingEnabled).mockReturnValue(false);
+    tree = NeedsYouSoundSetting();
+    expect(switches()[0].props.checked).toBe(false);
+    // The button plays it whether the switch is on or off, from the click that unlocks audio.
+    findAll(tree, (node) => node.props?.["data-testid"] === "settings-needs-you-sound-test")[0].props.onClick();
+    expect(playDing).toHaveBeenCalledExactlyOnceWith({ fromGesture: true });
+    expect(findAll(tree, (node) => node.type === "input" && node.props?.type === "range")).toHaveLength(0);
+    expect(findAll(tree, (node) => node.type === "select")).toHaveLength(0);
   });
 
   it("closes through the modal hook (Escape) and the close button", () => {

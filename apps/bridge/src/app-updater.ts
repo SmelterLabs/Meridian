@@ -12,9 +12,10 @@
  * moved by something else (a pull made by hand) holds commits the running app was never built
  * from, and those are still an update that is owed.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { replaceFileAtomicSync } from "./atomic-file.js";
 import type {
   AppUpdateChannel,
   AppUpdateStatus,
@@ -178,10 +179,7 @@ function loadSettings(settingsPath: string | null): UpdaterSettings {
 function saveSettings(settingsPath: string | null, settings: UpdaterSettings): void {
   if (!settingsPath) return;
   try {
-    mkdirSync(dirname(settingsPath), { recursive: true });
-    const tmp = `${settingsPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", "utf8");
-    renameSync(tmp, settingsPath);
+    replaceFileAtomicSync(settingsPath, JSON.stringify(settings, null, 2) + "\n", { ensureDir: true });
   } catch {
     // Non-fatal: keep the in-memory settings.
   }
