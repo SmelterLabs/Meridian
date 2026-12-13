@@ -31,7 +31,7 @@ import {
   IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
   TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
-  TaskStatusIcon, closeTaskAsking, draftStartBusyKey, shortModel, sidebarSessionRows,
+  TaskStatusIcon, closeTaskAsking, draftDependencyState, draftStartBusyKey, shortModel, sidebarSessionRows,
   type RegisteredProject,
 } from "./chatShared";
 
@@ -777,6 +777,8 @@ export function ProjectSidebar({
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
+              const dependencyState = draftDependencyState(row.draftDependency);
+              const startHint = dependencyState === "waiting" ? `${row.draftDependency} — click to start anyway` : undefined;
               const plan = !isMain ? row.plan : undefined;
               const planKey = `${proj.key}:${row.id}`;
               const planExpanded = Boolean(plan && expandedPlans[planKey]);
@@ -870,7 +872,7 @@ export function ProjectSidebar({
                         )}
                       </span>
                       {isDraft && row.draftDependency && (
-                        <span className="project-chat-draft-dependency" title={row.draftDependency}>
+                        <span className="project-chat-draft-dependency" data-state={dependencyState} title={row.draftDependency}>
                           {row.draftDependency}
                         </span>
                       )}
@@ -907,8 +909,9 @@ export function ProjectSidebar({
                       <button
                         type="button"
                         className="project-chat-icon-btn project-chat-draft-start"
-                        aria-label={startingDraft ? `Starting ${row.title}…` : `Start draft ${row.title}`}
-                        title={startingDraft ? "Starting task…" : "Start this draft"}
+                        data-state={dependencyState}
+                        aria-label={startingDraft ? `Starting ${row.title}…` : `Start draft ${row.title}${startHint ? ". " + startHint : ""}`}
+                        title={startingDraft ? "Starting task…" : startHint ?? "Start this draft"}
                         aria-busy={startingDraft ? "true" : undefined}
                         disabled={startingDraft || busy !== null}
                         onClick={(event) => { event.stopPropagation(); onStartDraft(proj, row); }}

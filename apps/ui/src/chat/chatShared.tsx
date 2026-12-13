@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ProjectChatAttachment, ProjectChatMessage } from "../../../../shared/contracts/project-chat";
+import { DRAFT_READY } from "../../../../shared/task-preview.js";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
 import { normPath } from "../mc/projectModel";
@@ -42,6 +43,22 @@ export const drafts = new DraftStore();
 export const draftFiles = new Map<string, File[]>();
 /** Per-draft key while a draft is being started; the sidebar row and the draft editor both read it. */
 export const draftStartBusyKey = (projectKey: string, sessionId: string) => `${projectKey}:${sessionId}:start`;
+
+export function draftDependencyState(dependency?: string) {
+  if (!dependency) return;
+  return dependency === DRAFT_READY ? "ready" : "waiting";
+}
+
+export function draftStartConfirmation(row: ChatSessionSummary): ConfirmOptions | undefined {
+  if (draftDependencyState(row.draftDependency) !== "waiting") return;
+  return {
+    title: `Start “${row.title}” anyway?`,
+    detail: `${row.draftDependency}\n\nStarting now creates a worktree without waiting for these prerequisites.`,
+    confirmLabel: "Start anyway",
+    tone: "danger",
+  };
+}
+
 /** Past this many ignored files, the close is not offered from here: nobody reads a list that long. */
 export const MAX_CONFIRM_IGNORED = 40;
 export const LEGACY_RESTART_NOTICE = "Bridge restarted while this turn was running.";

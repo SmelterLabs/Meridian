@@ -106,6 +106,9 @@ const startingButton = (title = DRAFT_TITLE) => findOptional(container, labelled
 const draftRow = (title = DRAFT_TITLE) => findOne(container, (node) => node.tagName === "LI" && node.textContent.includes(title));
 const rowButton = (title = DRAFT_TITLE) => findOne(draftRow(title), (node) => node.getAttribute("class") === "project-chat-session");
 const editor = () => findOptional(container, labelled("Draft task editor"));
+const editorStart = () => findOne(editor()!, (node) => node.getAttribute("class")?.includes("project-chat-draft-start-btn") ?? false);
+const confirmation = () => findOptional(container.ownerDocument.body, (node) => node.getAttribute("role") === "alertdialog");
+const answer = (text: string) => click(findOne(confirmation()!, (node) => node.tagName === "BUTTON" && node.textContent === text));
 const clickEvent = () => new Event("click", { bubbles: true, cancelable: true });
 const click = (node: TestNode) => act(() => { node.dispatchEvent(clickEvent()); });
 const keyEvent = (type: "keydown" | "keyup", key: string) =>
@@ -146,6 +149,76 @@ async function succeed() {
 }
 
 describe("draft row start button", () => {
+  const waiting = { ...draft, draftDependency: "Waiting for 1/4 and 2/4 to merge" };
+  const pencil = () => findOne(draftRow(), (node) => node.getAttribute("class")?.endsWith("project-chat-draft-start") ?? false);
+  const banner = () => findOne(editor()!, (node) => node.getAttribute("class") === "project-chat-draft-banner");
+  const dependency = () => findOne(draftRow(), (node) => node.getAttribute("class") === "project-chat-draft-dependency");
+
+  it.each(["sidebar", "editor"])("asks before starting from the %s and allows a deliberate override", async (source) => {
+    await mountWorkspace([summary({}), waiting]);
+    if (source === "editor") click(rowButton());
+    const trigger = source === "editor" ? editorStart : pencil;
+    expect(pencil().disabled).toBe(false);
+    expect(pencil().getAttribute("data-state")).toBe("waiting");
+    expect(pencil().getAttribute("title")).toContain(waiting.draftDependency);
+    expect(pencil().getAttribute("aria-label")).toContain(waiting.draftDependency);
+    expect(pencil().getAttribute("title")).toContain("start anyway");
+
+    click(trigger());
+    expect(confirmation()!.textContent).toContain(waiting.draftDependency);
+    expect(startSpy).not.toHaveBeenCalled();
+    answer("Cancel");
+    await flush();
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(trigger().disabled).toBe(false);
+
+    click(trigger());
+    expect(startSpy).not.toHaveBeenCalled();
+    answer("Start anyway");
+    await flush();
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, draft.id, expect.objectContaining({ model: draft.model }));
+    await succeed();
+  });
+
+  it("updates both views on a merge poll without starting or prompting for a ready draft", async () => {
+    vi.useFakeTimers();
+    await mountWorkspace([summary({}), waiting]);
+    click(rowButton());
+    for (const node of [dependency(), banner()]) {
+      expect(node.getAttribute("data-state")).toBe("waiting");
+      expect(node.textContent).toBe(waiting.draftDependency);
+    }
+    sessions = [summary({}), { ...draft, draftDependency: "Ready to start" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_POLL_MS); });
+    await flush();
+    for (const node of [dependency(), banner()]) {
+      expect(node.getAttribute("data-state")).toBe("ready");
+      expect(node.textContent).toBe("Ready to start");
+    }
+    expect(startButton()!.getAttribute("title")).toBe("Start this draft");
+    expect(startSpy).not.toHaveBeenCalled();
+    click(editorStart());
+    expect(confirmation()).toBeUndefined();
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    await succeed();
+  });
+
+  it("keeps manual checks and pending edits intact when a keyboard start is cancelled", async () => {
+    vi.useFakeTimers();
+    const check = "Cannot find 1/4 · Check: Confirm rollout";
+    await mountWorkspace([summary({}), { ...draft, draftDependency: check }]);
+    click(rowButton());
+    const input = findOne(editor()!, labelled("Task prompt"));
+    setTextareaValue(input, "Updated brief");
+    fireReactProp(input, "onKeyDown", { key: "Enter", ctrlKey: true, preventDefault: vi.fn() });
+    expect(confirmation()!.textContent).toContain(check);
+    answer("Cancel");
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledWith(PROJECT.key, draft.id, expect.objectContaining({ prompt: "Updated brief" }));
+  });
+
   it("is a labelled button on the draft row, apart from the row's own button", () => {
     const button = startButton()!;
     expect(button.tagName).toBe("BUTTON");
@@ -386,7 +459,6 @@ describe("draft row start button", () => {
 
     // Leave draft B open, click draft A's pencil, then start draft B from its editor.
     click(rowButton(SECOND_DRAFT_TITLE));
-    const editorStart = () => findOne(editor()!, (node) => node.getAttribute("class")?.includes("project-chat-draft-start-btn") ?? false);
 
     click(startButton(DRAFT_TITLE)!);
     expect(startSpy).toHaveBeenCalledTimes(1);
@@ -420,7 +492,6 @@ describe("draft row start button", () => {
 
   it("shares one guard with the draft editor's Start task, in both directions", async () => {
     click(rowButton());
-    const editorStart = () => findOne(editor()!, (node) => node.getAttribute("class")?.includes("project-chat-draft-start-btn") ?? false);
     expect(editorStart().textContent).toBe("Start task");
 
     // From the row: the open editor shows the start and cannot send a second one.

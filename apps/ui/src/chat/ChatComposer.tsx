@@ -5,13 +5,14 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
+import { useConfirmDialog } from "../components/ConfirmDialog";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconClose, IconFile, IconPaperclip, IconSend, IconStop,
   MAX_BYTES, MAX_FILES, extractPastedImages, formatBytes, readAttachments,
-  drafts, type RegisteredProject, type ShownImage,
+  draftDependencyState, draftStartConfirmation, drafts, type RegisteredProject, type ShownImage,
 } from "./chatShared";
 import { NEW_TASK_DRAFT_KEY } from "./draftStore";
 
@@ -510,9 +511,12 @@ export function DraftTaskEditor({
   }, [flushSave]);
 
   const busy = starting || deleting || startingElsewhere;
+  const { confirm, dialog } = useConfirmDialog();
 
   async function handleStart() {
     if (busy) return;
+    const question = draftStartConfirmation(task);
+    if (question && !await confirm(question)) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -633,6 +637,11 @@ export function DraftTaskEditor({
               }}
             />
           </label>
+          {task.draftDependency && (
+            <div className="project-chat-draft-banner" data-state={draftDependencyState(task.draftDependency)} role="status">
+              {task.draftDependency}
+            </div>
+          )}
           <div className="project-chat-draft-footer">
             <div className="project-chat-draft-footer-left">
               {model && (
@@ -671,6 +680,7 @@ export function DraftTaskEditor({
               </button>
             </div>
           </div>
+          {dialog}
         </div>
       </div>
     </div>
