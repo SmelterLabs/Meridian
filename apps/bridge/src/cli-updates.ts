@@ -183,13 +183,14 @@ export function validateRefreshBody(body: unknown): {
  * Fetches /pty/list_sessions from runtime using bounded fetch and strict validation.
  * Returns null if network error, non-200, malformed shape, or unknown harness found.
  */
-export async function fetchRuntimeSessions(
+export async function fetchLiveRuntimeSessions(
   termhostOrigin: string,
   token: string,
   fetchFn: typeof fetch = fetch,
-): Promise<Map<string, number> | null> {
+  timeoutMs = 5000,
+): Promise<{ id: string; harness: string }[] | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetchFn(`${termhostOrigin}/pty/list_sessions`, {
@@ -206,7 +207,7 @@ export async function fetchRuntimeSessions(
       return null;
     }
 
-    const liveCounts = new Map<string, number>();
+    const live: { id: string; harness: string }[] = [];
 
     for (const item of data) {
       if (typeof item !== "object" || item === null) {
@@ -229,16 +230,28 @@ export async function fetchRuntimeSessions(
       }
 
       if (record.alive) {
-        liveCounts.set(record.harness, (liveCounts.get(record.harness) ?? 0) + 1);
+        live.push({ id: record.id, harness: record.harness });
       }
     }
 
-    return liveCounts;
+    return live;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function fetchRuntimeSessions(
+  termhostOrigin: string,
+  token: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<Map<string, number> | null> {
+  const live = await fetchLiveRuntimeSessions(termhostOrigin, token, fetchFn);
+  if (!live) return null;
+  const counts = new Map<string, number>();
+  for (const { harness } of live) counts.set(harness, (counts.get(harness) ?? 0) + 1);
+  return counts;
 }
 
 export class CliUpdatesManager {

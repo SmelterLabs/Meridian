@@ -85,7 +85,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially or in parallel waves (`dependsOn` sub-worktrees auto-merged back into the shared plan branch) from a single collapsible sidebar row and in-session progress track (Start, Pause after step/wave, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).
 - [Plan step inspector](TECHNICAL-GUIDE.md#architecture): click any step in the sidebar's step list or the progress track to open it in the task pane (status, dependencies, commit, error, brief, live or saved output), with the open step highlighted in place of the plan's row; the plan's own sidebar row, **Back to plan** in the step view, or the open step again returns to the plan; inline **Retry** on failed steps only, **Re-run step** for a finished step inside its view ([inspector tests](apps/ui/src/chat/PlanStepInspector.test.tsx), [track tests](apps/ui/src/chat/PlanProgressTrack.test.tsx), [sidebar tests](apps/ui/src/chat/sidebarMenus.test.tsx)).
 - [Plan step logs](TECHNICAL-GUIDE.md#architecture): the Bridge keeps each step's sent prompt, output, tool calls, summary, commit and error, serves them at `GET /project-chat/plan/step`, and streams running steps live (parallel wave steps included) to a stream opened with `planSteps=1` ([Bridge tests](apps/bridge/src/project-chat/plan-step-log.test.ts)).
-- Display prerequisite waits, ambiguous checks and confirmed merges without auto-starting.
+- See draft prerequisites in the sidebar and editor, then [confirm an early start](apps/ui/src/chat/DraftStartButton.test.tsx) or wait for **Ready to start**.
 - Group numbered steps and jump between siblings, including hidden ones.
 - Preserve supplied titles, name untitled tasks and recover verifiable numbered titles.
 - Rename tasks by double-clicking their rows.
@@ -183,7 +183,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)
 
-- Inspect service health, provenance, lifecycle, freshness and sanitized support information.
+- Check [System Health](TECHNICAL-GUIDE.md#diagnostics) for service failures and version differences. Expand **Support Details** to inspect builds, probes, freshness and lifecycle or copy a sanitized support bundle.
+- See open terminals, running task previews with their listening ports and the ten most recent errors since the Bridge started.
+- Compare [recorded token usage](TECHNICAL-GUIDE.md#recorded-token-usage) for today, 7 days, 30 days or all time by provider/model and project, including reported input, output and cached reads.
 - Measure task storage by project and warn on low free space with remembered dismissal.
 - Sweep all tasks or one project and inspect reclaimed space and skipped work.
 - Reconcile task folders on startup and periodically, retaining uncertain work.

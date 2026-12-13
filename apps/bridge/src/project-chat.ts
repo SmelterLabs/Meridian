@@ -15,6 +15,7 @@ export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
+import { recordTokenUsage } from "./usage/tokens.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
@@ -1744,6 +1745,7 @@ export class ProjectChat {
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, resumeId },
         spawnTracked,
         {
+          onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, conversation.model, counts, this.deps.log),
           onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(state, conversation, req),
@@ -4462,6 +4464,7 @@ export class ProjectChat {
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId },
         spawnTracked,
         {
+          onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
           onMessageDelta: (replyKey, text, mode) => {
             this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(replyKey, text, mode, chosenModel));
           },

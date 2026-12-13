@@ -507,6 +507,32 @@ it("emits a Claude tool row on content_block_start and updates it in place from 
   }
 });
 
+it("records one turn through the authenticated usage route and keeps it after restart", async () => {
+  const url = base.replace("/project-chat", "/diagnostics/token-usage");
+  expect((await fetch(url)).status).toBe(401);
+  expect((await fetch(url, { headers, method: "POST" })).status).toBe(405);
+  for (const query of ["?period=year", "?period=all&period=today", "?project=alpha"]) {
+    expect((await fetch(url + query, { headers })).status).toBe(400);
+  }
+  syntheticSpawn = () => fakeChild((frame, emit) => {
+    if (frame.type !== "user") return;
+    emit({ type: "assistant", message: { id: "m1", usage: { input_tokens: 1000 }, content: [{ type: "text", text: "ok" }] } });
+    emit({ type: "result", usage: { input_tokens: 45, output_tokens: 5, cache_read_input_tokens: 30 } });
+    emit({ type: "result", usage: { input_tokens: 45, output_tokens: 5 } });
+  });
+  const stream = await connect();
+  expect((await post("send", { text: "private prompt", attachments: [] })).status).toBe(200);
+  await stream.until("turn", (e) => e.state === "finished");
+  await stopBridge();
+  await startBridge();
+  const restarted = base.replace("/project-chat", "/diagnostics/token-usage");
+  const report = await (await fetch(restarted + "?period=all", { headers })).json();
+  expect(report.totals).toEqual({ turns: 1, input: 75, cached: 30, output: 5, total: 80 });
+  expect(report.byModel).toMatchObject([{ provider: "claude", model: expect.any(String), total: 80 }]);
+  expect(report.byProject).toMatchObject([{ project: "alpha", total: 80 }]);
+  expect(JSON.stringify(report)).not.toContain("private prompt");
+});
+
 it("streams Codex tool output as clean append chunks without inserted newlines", async () => {
   const spawnCli: ChatSpawnFn = () => fakeChild((frame, emit) => {
     const { id, method } = frame;
@@ -514,6 +540,13 @@ it("streams Codex tool output as clean append chunks without inserted newlines",
     if (method === "thread/start" || method === "thread/resume") { emit({ jsonrpc: "2.0", id, result: { thread: { id: "thread-1" } } }); return; }
     if (method === "turn/start") {
       emit({ jsonrpc: "2.0", id, result: { turn: { id: "turn-1" } } });
+      for (const threadId of ["other", "thread-1", "thread-1"]) {
+        emit({ jsonrpc: "2.0", method: "thread/tokenUsage/updated", params: {
+          threadId, turnId: "turn-1", tokenUsage: {
+            total: { totalTokens: 1040 }, last: { inputTokens: 35, outputTokens: 5, totalTokens: 40, cachedInputTokens: 20 },
+          },
+        } });
+      }
       emit({ jsonrpc: "2.0", method: "item/started", params: { item: { id: "cmd-1", type: "commandExecution", command: "echo hello", status: "inProgress" } } });
       emit({ jsonrpc: "2.0", method: "item/commandExecution/outputDelta", params: { itemId: "cmd-1", delta: "hel" } });
       emit({ jsonrpc: "2.0", method: "item/commandExecution/outputDelta", params: { itemId: "cmd-1", delta: "lo " } });
@@ -534,6 +567,8 @@ it("streams Codex tool output as clean append chunks without inserted newlines",
     const tools = finalSnapshot.messages.filter((m) => m.role === "tool");
     expect(tools).toHaveLength(1);
     expect(tools[0]!.text).toBe("$ echo hello\nhello world");
+    const report = await (await fetch(base.replace("/project-chat", "/diagnostics/token-usage"), { headers })).json();
+    expect(report.byModel).toMatchObject([{ provider: "codex", model: codexModel.slice(6), turns: 1, total: 40, cached: 20 }]);
   } finally {
     await chat.dispose();
   }
@@ -549,7 +584,7 @@ it("splits Antigravity fallback replies around a tool call into separate message
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "before " } } } });
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "Do thing", status: "in_progress" } } });
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after" } } } });
-      emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 12 } } });
     }
   });
   const { chat, project, waitFor, latestSnapshot } = await directChat(spawnCli);
@@ -568,6 +603,8 @@ it("splits Antigravity fallback replies around a tool call into separate message
     ]);
     expect(tail[1]).toMatchObject({ title: "Do thing", status: "running" });
     expect(tail[0]!.id).not.toBe(tail[2]!.id);
+    const report = await (await fetch(base.replace("/project-chat", "/diagnostics/token-usage"), { headers })).json();
+    expect(report.byModel).toMatchObject([{ provider: "antigravity", turns: 1, total: 92, cached: null }]);
   } finally {
     await chat.dispose();
   }

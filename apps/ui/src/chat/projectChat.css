@@ -2745,6 +2745,10 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--accent);
 }
 
+.project-chat-draft-start[data-state="waiting"]:enabled:not(:hover):not(:focus-visible) {
+  opacity: 0.6;
+}
+
 /* Drawn inside the button: the title starts two pixels to its right and an outer ring would run into it. */
 .project-chat .project-chat-draft-start:focus-visible {
   outline-offset: -2px;
@@ -2909,7 +2913,17 @@ a.project-chat-pill-btn { text-decoration: none; }
   white-space: normal;
   font-size: 11.5px;
   line-height: 1.3;
-  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.project-chat-draft-dependency[data-state="waiting"],
+.project-chat-draft-banner[data-state="waiting"] {
+  color: var(--warn-text);
+}
+
+.project-chat-draft-dependency[data-state="ready"],
+.project-chat-draft-banner[data-state="ready"] {
+  color: var(--ok-text);
 }
 
 .project-chat-row-line2 {
@@ -5153,6 +5167,16 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-draft-prompt-input {
   min-height: 200px;
   resize: vertical;
+}
+
+.project-chat-draft-banner {
+  padding: 8px 12px;
+  border-left: 3px solid currentColor;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .project-chat-draft-footer {

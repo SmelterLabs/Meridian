@@ -6,6 +6,7 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { replaceFileAtomicSync } from "../atomic-file.js";
+import { recordTokenUsage } from "../usage/tokens.js";
 import { StringDecoder } from "node:string_decoder";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat.js";
 import type {
@@ -3191,6 +3192,7 @@ export class TaskReviewRunner {
   private driverCallbacks(key: string, active: ActiveReview, readOnly: boolean): ChatDriverCallbacks {
     const { run } = active;
     return {
+      onUsage: (counts) => recordTokenUsage(this.dataDir, key.split("\u0000")[0]!, run.model, counts, this.deps.log),
       onMessageDelta: (replyKey, chunk, mode) => {
         if (this.active.get(key) !== active) return;
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);

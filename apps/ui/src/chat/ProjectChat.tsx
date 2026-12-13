@@ -54,7 +54,7 @@ import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
-  closeTaskAsking, draftFiles, draftStartBusyKey, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
@@ -777,6 +777,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
    *  otherwise sends the draft's saved model explicitly so the Bridge rejects unavailable models instead of falling back. */
   async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
     if (!row.draft || busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
+    const question = draftStartConfirmation(row);
+    if (question && !await confirm(question)) return;
     setError(null);
     try {
       const result = await requestDraftStart(proj, row);

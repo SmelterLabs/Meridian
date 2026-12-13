@@ -289,6 +289,19 @@ export class PreviewRunner {
     return [...this.entries.values()].flatMap((entry) => (!entry.ended && entry.pid ? [entry.pid] : []));
   }
 
+  /** A supervisor can outlive its listener. Recheck the actual port, including any fallback. */
+  async runningServers() {
+    const probe = this.deps.probe ?? probeLoopbackPort;
+    const candidates = [...this.entries].map(async ([key, entry]) => {
+      const port = entry.listeningPort;
+      if (entry.state !== "ready" || entry.stopping || port === null) return null;
+      if (!await probe(port).catch(() => false)) return null;
+      if (entry.ended || entry.stopping || this.entries.get(key) !== entry) return null;
+      return { key, port, pid: entry.pid ?? null };
+    });
+    return (await Promise.all(candidates)).filter((server) => server !== null);
+  }
+
   status(key: string): TaskPreviewStatus {
     const entry = this.entries.get(key);
     if (!entry) return STOPPED;
