@@ -236,6 +236,40 @@ it("uses the live Codex ladder for both context sizes, including new tiers and e
   }
 });
 
+it.each([
+  { levels: ["low", "medium", "high"], expected: "medium" },
+  { levels: ["low", "high"], expected: undefined },
+  { levels: ["low", "medium", "ultra"], expected: "ultra" },
+])("lets the task helper inherit the main chat's effective effort with $levels", async ({ levels, expected }) => {
+  const data = await mkdtemp(join(root, "inherit-effort-"));
+  const id = "gpt-6.2-sol";
+  const model = `codex:${id}`;
+  await writeFile(storePath(data), JSON.stringify({
+    alpha: { provider: "codex", model, effort: "ultra", sessionId: "saved", messages: [] },
+  }));
+  const chat = new ProjectChat(data, {
+    modelFleet: {
+      snapshot: vi.fn().mockResolvedValue({ harnesses: {
+        codex: { source: "live", models: [{ id, label: id, efforts: levels }] },
+      } }),
+      refresh: vi.fn(), setDefault: vi.fn(), validationInventory: vi.fn(),
+    },
+  });
+  try {
+    const project = { key: "alpha", folder: alpha };
+    const [main] = await chat.listSessions(project.key);
+    expect(main!.model).toBe(model);
+    expect(main!.effort).toBe(expected);
+    const draft = await chat.createSession(project, {
+      title: "Follow-up", draft: true, model: main!.model, effort: main!.effort,
+    });
+    expect(draft.effort).toBe(expected);
+    expect(JSON.parse(await readFile(storePath(data), "utf8")).alpha.effort).toBe("ultra");
+  } finally {
+    await chat.dispose();
+  }
+});
+
 it("persists same-model overrides, resumes with them and rejects incompatible choices", async () => {
   const a = await connect();
   const model = a.first.model;

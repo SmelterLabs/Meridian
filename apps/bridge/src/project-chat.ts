@@ -3237,7 +3237,12 @@ export class ProjectChat {
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
     tasks.sort((a, b) => orderedAt(b).localeCompare(orderedAt(a)));
-    return [this.summary(projectKey, store.get(projectKey), MAIN_SESSION, fallback), ...projectChats, ...tasks];
+    const sessions = [this.summary(projectKey, store.get(projectKey), MAIN_SESSION, fallback), ...projectChats, ...tasks];
+    // The task helper forwards the listed pair as an explicit choice. Resolve saved
+    // levels against today's catalogue just as opening the chat would, without a write.
+    const byId = new Map(models.map((model) => [model.id, model]));
+    for (const session of sessions) session.effort = chatEffort(byId.get(session.model), session.effort);
+    return sessions;
   }
 
   /** Read-only snapshot of a project's git/worktree health and (when a task session is named) that task's
