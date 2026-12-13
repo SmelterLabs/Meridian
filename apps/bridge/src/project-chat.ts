@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskPlanStepInput, TaskPlanStepLog,
+  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -27,7 +27,7 @@ import {
 } from "./project-chat/context-brief.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import {
-  clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isPlanAllFinished,
+  clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isParallelPlan, isPlanAllFinished,
   MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, planStepCommitMessage, readyPlanStepIndices,
   runningPlanStepIndices,
 } from "./project-chat/plan-run.js";
@@ -2129,16 +2129,10 @@ export class ProjectChat {
             }
             // What this turn changes on the task's row. It is set on the row only after everything slow is
             // done, on the row the store holds then: saving a transcript makes a new row each time.
-            let commits: number | undefined;
+            const commits = await this.taskCommitCount(task);
+            if (commits !== undefined) this.counted.add(key);
+            else this.counted.delete(key);
             let opened: TaskPullRequest | undefined;
-            // The task's own branch is what a pull request is made of, whatever the copy has checked out.
-            if (task.base) {
-              const ahead = await git(["rev-list", "--count", `${task.base}..refs/heads/${task.branch}`], task.folder);
-              if (ahead.code === 0) {
-                commits = Number(ahead.stdout.trim()) || 0;
-                this.counted.add(key);
-              }
-            }
             const open = task.pr?.state === "open" ? task.pr : undefined;
             /** The turn's commits reached the open pull request: whatever conflicted before is GitHub's to judge again. */
             let pushedOpen = false;
@@ -3139,6 +3133,58 @@ export class ProjectChat {
     return row;
   }
 
+  /** Same range as Git details, whatever the copy has checked out. Unknown is not zero. */
+  private async taskCommitCount({ base, branch, folder }: PersistedProject & TaskPlace): Promise<number | undefined> {
+    if (!base) return;
+    const git = this.deps.git ?? runGit;
+    const ahead = await git(["rev-list", "--count", `${base}..refs/heads/${branch}`], folder).catch(() => null);
+    const value = ahead?.code === 0 ? ahead.stdout.trim() : "";
+    if (/^\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+  }
+
+  /** Older rows can have lost the author too. Only trust an unambiguous matching step log. */
+  private savedPlanAuthor(key: string, plan: TaskPlanRun, head: string): string | undefined {
+    const matches = plan.steps.filter(step => step.commitSha === head);
+    if (matches.length !== 1 || matches[0]!.status !== "done") return;
+    const index = plan.steps.indexOf(matches[0]!);
+    const log = readPersistedPlanStepLog(this.chatStore.readStepLog(key, index));
+    if (log?.stepId !== matches[0]!.id || log.outcome !== "done") return;
+    return log.messages.reverse().find(message => message.role === "assistant" && message.model)?.model;
+  }
+
+  /** A parallel merge can add several commits or none. Bracket the count with the combined
+   *  branch tip so a moving ref cannot pair an old count with a new review head. The caller
+   *  saves changes with the session list or merge notice. Failed reads remain uncached. */
+  private async recountTask(key: string, task: PersistedProject & TaskPlace, source: "list" | "merge"): Promise<boolean> {
+    const { base, branch, folder, plan, lastCommitSha } = task;
+    const parallel = plan && isParallelPlan(plan);
+    const tip = () => taskBranchTip(task, this.deps.git).catch(() => "");
+    const head = parallel ? await tip() : undefined;
+    if (head === "") return false;
+    const commits = await this.taskCommitCount(task);
+    if (commits === undefined || (head && head !== await tip())) return false;
+
+    // Transcript saves replace the row but keep the plan. A later merge, close or turn wins.
+    const now = this.loadStore().get(key);
+    if (!now || now.plan !== plan || now.base !== base || now.branch !== branch || now.folder !== folder ||
+        now.lastCommitSha !== lastCommitSha || this.counted.has(key) || now.closing || this.closing.has(key) ||
+        now.landed || this.projects.get(key)?.turn || this.merging.has(key) ||
+        (parallel && (isTaskMerged(now) || (source === "list" && this.hasParallelPlanWorkers(key))))) return false;
+    this.counted.add(key);
+    let changed = now.commits !== commits;
+    now.commits = commits;
+    if (head && plan) {
+      changed ||= now.lastCommitSha !== head;
+      now.lastCommitSha = head;
+      const author = commits && !now.lastCommitModel && this.savedPlanAuthor(key, plan, head);
+      if (author) {
+        now.lastCommitModel = author;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   async listSessions(projectKey: string): Promise<ChatSessionSummary[]> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     await this.settleInterrupted();
@@ -3160,19 +3206,12 @@ export class ProjectChat {
       if (!this.isTask(key, row, projectKey)) continue;
       // The saved count is taken on trust only once this Bridge has counted the task itself: an earlier run
       // may have been stopped between a commit and the save, and older rows have no count at all.
-      if (!this.counted.has(key) && row.base && !row.landed && !this.projects.get(key)?.turn && !this.merging.has(key)) {
-        const ahead = await (this.deps.git ?? runGit)(["rev-list", "--count", `${row.base}..refs/heads/${row.branch}`], row.folder);
-        const now = store.get(key);
-        if (ahead.code === 0 && now && !this.projects.get(key)?.turn) {
-          this.counted.add(key);
-          const commits = Number(ahead.stdout.trim()) || 0;
-          if (now.commits !== commits) {
-            now.commits = commits;
-            counted = true;
-          }
-        }
+      if (!this.counted.has(key) && row.base && !row.landed && !this.projects.get(key)?.turn && !this.merging.has(key) &&
+          !this.hasParallelPlanWorkers(key) && !this.closing.has(key) && !(row.plan && isTaskMerged(row))) {
+        if (await this.recountTask(key, row, "list")) counted = true;
       }
-      tasks.push(this.summary(key, store.get(key) ?? row, row.session!, fallback));
+      const current = store.get(key);
+      if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
     if (counted) this.trySave();
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
@@ -4473,9 +4512,22 @@ export class ProjectChat {
         return;
       }
 
-      const merged = await this.enqueuePlanMerge(key, () =>
-        mergePlanStepBranch(parentFolder, subBranch, commitMsg, this.deps.git),
-      );
+      const merged = await this.enqueuePlanMerge(key, async () => {
+        const result = await mergePlanStepBranch(parentFolder, subBranch, commitMsg, this.deps.git);
+        if (!result.ok) return result;
+        const current = this.loadStore().get(key);
+        if (!this.isTask(key, current, project.key) || current.plan !== plan || current.closing || isTaskMerged(current)) return;
+        // Keep bookkeeping in merge order, before the next sibling can advance the branch.
+        this.counted.delete(key);
+        if (result.commitSha) step.commitSha = result.commitSha;
+        if (result.changed) {
+          current.lastCommitSha = result.commitSha;
+          current.lastCommitModel = chosenModel;
+        }
+        await this.recountTask(key, current, "merge");
+        return result;
+      });
+      if (!merged) return;
       if (!merged.ok) {
         step.status = "failed";
         step.error = merged.conflict
@@ -4488,14 +4540,6 @@ export class ProjectChat {
 
       step.status = "done";
       delete step.error;
-      if (merged.commitSha) {
-        step.commitSha = merged.commitSha;
-        row.lastCommitSha = merged.commitSha;
-        row.lastCommitModel = chosenModel;
-      }
-      if (merged.changed) {
-        row.commits = (row.commits ?? 0) + 1;
-      }
       const closingReply = planStepClosingReply(this.planStepRecorders.get(key)?.get(stepIndex)?.log.messages ?? []);
       this.appendPlanNotice(key, planStepMergedNotice(stepNum, total, step.title, closingReply));
     } catch (error) {
@@ -4514,10 +4558,11 @@ export class ProjectChat {
       const map = this.parallelPlanWorkers.get(key);
       map?.delete(stepIndex);
       if (map && map.size === 0) this.parallelPlanWorkers.delete(key);
-      row.updatedAt = new Date().toISOString();
+      const current = this.loadStore().get(key);
+      if (current?.plan === plan) current.updatedAt = new Date().toISOString();
       this.trySave();
       this.settlePlanStepLog(key, stepIndex);
-      this.onParallelWaveStepSettled(project, key);
+      if (current?.plan === plan && !isTaskMerged(current)) this.onParallelWaveStepSettled(project, key);
     }
   }
 

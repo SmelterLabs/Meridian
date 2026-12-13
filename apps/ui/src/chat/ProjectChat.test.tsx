@@ -1078,6 +1078,9 @@ async function mountMainWorkspace(opts: {
       return new Response(reviewStream, { headers: { "Content-Type": "application/x-ndjson" } });
     }
     if (url.includes("/project-chat/review") && opts.reviewSnapshot) {
+      if (url.endsWith("/review/start")) {
+        return Response.json({ ok: true, reviewId: "fake-review", model: opts.reviewSnapshot.suggestedModel });
+      }
       return Response.json(opts.reviewSnapshot);
     }
     if (url.includes("/project-chat/stream")) {
@@ -4049,6 +4052,52 @@ it("syncs Review tab running state to the sidebar immediately without overriding
   expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Approved · ready to merge");
   expect(findTaskRow()?.find(byClass("project-chat-task-stand"))?.attributes.get("data-review")).toBe("approved");
   expect(findTaskRow()?.find(byClass("project-chat-task-status"))?.attributes.get("data-review")).toBe("approved");
+});
+
+it("updates the sidebar and Details together when a completed parallel plan's commits are recovered", async () => {
+  const task = {
+    id: "combined", title: "Parallel plan", model: "codex:gpt", provider: "codex", kind: "task",
+    branch: "task/combined", folder: "task-copy", running: false, commits: 0, landed: false,
+    pr: null, createdAt: null, updatedAt: null, latestReview: null, lastCommitModel: null,
+    plan: { state: "completed", currentStepIndex: 3, steps: ["a", "b", "c"].map(id => ({
+      id, title: id, prompt: id, dependsOn: [], status: "done", commitSha: id.repeat(40),
+    })) },
+  };
+  const reviewer = "claude:claude-opus-4-6";
+  const chat = await mountMainWorkspace({
+    tasks: [task],
+    status: {
+      project: { key: "project-a", folder: "project", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: { ...task, headSha: "c".repeat(40), changedFiles: [], uncommitted: [], behindCount: 0,
+        commits: Array.from({ length: 6 }, (_, i) => ({ sha: String(i).repeat(7), subject: `Change ${i}` })) },
+    },
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: task.id }),
+      "meridian.taskDetailsOpen": "1",
+    },
+    reviewSnapshot: { latest: null, history: [], suggestedModel: reviewer, authorModel: task.model,
+      lane: "standard", headSha: "c".repeat(40), uiFilesTouched: false, stale: false },
+  });
+  await chat.emitTask({ ...snapshot, turnId: null });
+  await pickSidebarView(chat, "Grouping", "Status");
+  const run = () => chat.find(n => n.attributes.get("data-testid") === "review-run-btn")!;
+  const starts = () => chat.requests.filter(r => r.url.endsWith("/project-chat/review/start"));
+  expect(run().disabled).toBe(true);
+  expect(run().attributes.get("title")).toBe("No commits to review yet.");
+  expect(starts()).toHaveLength(0);
+
+  chat.setSessions([{ ...task, commits: 6, lastCommitModel: task.model }]);
+  await chat.tickPoll();
+  const section = chat.find(n => n.nodeName === "SECTION" && n.attributes.get("aria-label") === "Needs you");
+  expect(section?.textContent).toContain(task.title);
+  expect(section?.textContent).toContain("Not reviewed · 6 commits");
+  expect(run().textContent).toBe("Run Review");
+  expect(run().disabled).toBe(false);
+  expect(run().attributes.get("data-recommended")).toBe("true");
+  await chat.click(run());
+  expect(starts().map(r => r.body)).toMatchObject([{
+    project: "project-a", session: task.id, model: reviewer, lane: "standard",
+  }]);
 });
 
 it("shows each review outcome on a task's sidebar row, and never shows a stale approval as approved", async () => {
