@@ -14,6 +14,8 @@ import {
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
+import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
+import { selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
   summarizeProjectChatAttention,
   type ProjectChatAttentionMap, type ProjectChatAttentionSummary, type TaskReadMap,
@@ -368,6 +370,7 @@ export function ProjectSidebar({
 }) {
   const [completedOpen, setCompletedOpen] = useState<Record<string, boolean>>({});
   const [expandedPlans, setExpandedPlans] = useState<Record<string, boolean>>({});
+  const openPlanStep = usePlanStepSelection();
   const [moreProjectsOpen, setMoreProjectsOpen] = useState(false);
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(readSidebarFilter);
   const [groupBy, setGroupBy] = useState<SidebarGroupBy>(readSidebarGroupBy);
@@ -971,15 +974,43 @@ export function ProjectSidebar({
                       data-testid={`plan-drawer-${row.id}`}
                       aria-label={`Steps for ${row.title}`}
                     >
-                      {plan.steps.map((step, idx) => (
-                        <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>
-                          <span className="project-chat-plan-drawer-glyph" aria-hidden="true">
-                            {step.status === "done" ? "✓" : step.status === "running" ? "●" : step.status === "failed" ? "!" : step.status === "skipped" ? "–" : "○"}
-                          </span>
-                          <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
-                          <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
-                        </li>
-                      ))}
+                      {plan.steps.map((step, idx) => {
+                        const stepSummary = (
+                          <>
+                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true">{stepStatusGlyph(step.status)}</span>
+                            <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
+                            <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
+                          </>
+                        );
+                        // A draft's steps have not run and its pane has no step view: its rows are plain text.
+                        if (isDraft) {
+                          return (
+                            <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>{stepSummary}</li>
+                          );
+                        }
+                        // Marked only while this task is the one on screen: the highlight says what the pane shows.
+                        const stepOpen = isSelected && openPlanStep?.project === proj.key && openPlanStep.session === row.id && openPlanStep.stepIndex === idx;
+                        return (
+                          <li key={step.id}>
+                            {/* Opens the task and, in its pane, this step's own view. */}
+                            <button
+                              type="button"
+                              className={`project-chat-plan-drawer-step${stepOpen ? " is-selected" : ""}`}
+                              data-status={step.status}
+                              aria-current={stepOpen ? "true" : undefined}
+                              aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${STEP_STATUS_LABELS[step.status]})`}
+                              title={`Open step ${idx + 1}: ${step.title}`}
+                              onClick={() => {
+                                if (isClickSuppressed()) return;
+                                selectPlanStep(proj.key, row.id, idx);
+                                onSelectTask(proj.key, row.id, proj.folder);
+                              }}
+                            >
+                              {stepSummary}
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ol>
                   )}
                 </li>

@@ -40,7 +40,8 @@ export interface ProjectChatMessage {
   images?: ProjectChatAttachment[];
   files?: ProjectChatFileRef[];
 }
-/** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream. */
+/** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
+ *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines. */
 export type ProjectChatEvent =
   | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
   | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
@@ -107,6 +108,52 @@ export interface TaskPlanRun {
   currentStepIndex: number;
   steps: TaskPlanStep[];
 }
+/** How a step's latest attempt ended. `interrupted` leaves the step `pending` (stopped, paused or Bridge restart). */
+export type TaskPlanStepOutcome = "done" | "failed" | "interrupted";
+/** Everything known about one step of a Grouped Plan Run: what it was asked and, once it has run, what its
+ *  latest attempt said and did. Returned by GET /project-chat/plan/step?project=KEY&session=ID&step=N as
+ *  `{ ok: true, step }`, and carried by `ProjectChatPlanStepEvent`. A step that never ran has no `messages`. */
+export interface TaskPlanStepLog {
+  /** 0-based position in `plan.steps`. */
+  stepIndex: number;
+  stepId: string;
+  title: string;
+  /** The step's status in the plan right now. */
+  status: TaskPlanStepStatus;
+  /** The step's own instructions as written in the plan. */
+  prompt: string;
+  /** The full framed text the CLI was sent for the latest attempt (step header, guidance, any project context). */
+  sentPrompt?: string;
+  /** Replies, tool calls and mid-step messages of the latest attempt, oldest first. Bounded: see `truncated`. */
+  messages: ProjectChatMessage[];
+  /** The latest attempt's closing reply, shortened at a word boundary. */
+  summary?: string;
+  commitSha?: string;
+  error?: string;
+  /** True while this attempt is running and its output is still arriving on the stream. */
+  live: boolean;
+  /** How many times the step has been started; 0 when it never ran. */
+  attempt: number;
+  /** True when the latest attempt ran in a parallel wave (its own sub-worktree, merged back afterwards). */
+  parallel?: boolean;
+  outcome?: TaskPlanStepOutcome;
+  startedAt?: string;
+  finishedAt?: string;
+  /** Older rows of a very long attempt were dropped to keep the log bounded. */
+  truncated?: boolean;
+}
+/** Step-scoped events on GET /project-chat/stream, sent only to a stream opened with `planSteps=1` (a client
+ *  that does not ask never sees an event type it does not know). Right after the snapshot such a stream gets
+ *  one `plan-step` per step running at that moment, with the output so far. */
+export type ProjectChatPlanStepEvent =
+  /** A step attempt started, or is running as the stream opens: replaces what the client holds for the step. */
+  | { type: "plan-step"; step: TaskPlanStepLog }
+  /** One row of a running step's output, with the same `append`/`replace` meaning as a transcript `message`. */
+  | { type: "plan-step-message"; stepIndex: number; stepId: string; message: ProjectChatMessage; mode: "append" | "replace" }
+  /** The attempt ended. `messages` is left out: the client already holds them. */
+  | { type: "plan-step-settled"; step: Omit<TaskPlanStepLog, "messages"> };
+/** Every line a `planSteps=1` stream can carry. */
+export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent;
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   id: string;

@@ -75,6 +75,21 @@ if (mode === "claude") {
       }, 80);
       return;
     }
+    // Plan step fixtures match inside the framed step prompt, which is never the whole message.
+    if (text.includes("[fake:step-exit]")) {
+      process.stderr.write("PRIVATE CLAUDE STDERR\n");
+      process.exit(3);
+    }
+    if (text.includes("[fake:step-tools]") || text.includes("[fake:step-slow]")) {
+      writeLine({ type: "assistant", message: { id: "s1", content: [{ type: "text", text: "Looking around." }] } });
+      writeLine({ type: "assistant", message: { id: "s2", content: [{ type: "tool_use", id: "step-bash-1", name: "Bash", input: { command: "echo hi" } }] } });
+      timer = setTimeout(() => {
+        writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "step-bash-1", content: "hi", is_error: false }] } });
+        writeLine({ type: "assistant", message: { id: "s3", content: [{ type: "text", text: "All done   with\nthe step." }] } });
+        emitResult();
+      }, text.includes("[fake:step-slow]") ? 700 : 20);
+      return;
+    }
     if (text === "upload" && Array.isArray(content)) {
       const img = content.find((b) => b.type === "image");
       const fileBlock = content.find((b) => b.type === "text" && b.text.includes("Attached file"));

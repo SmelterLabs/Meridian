@@ -96,6 +96,14 @@ export function createProjectChatFeature(
         sendJson(res, 200, { context, bytes: Buffer.byteLength(context), maxBytes: PROJECT_CONTEXT_MAX_BYTES });
         return true;
       }
+      if (path === "/project-chat/plan/step") {
+        const stepSession = url.searchParams.get("session");
+        const rawStep = url.searchParams.get("step") ?? "";
+        if (!limitedString(stepSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
+        if (!/^\d{1,3}$/.test(rawStep)) throw new ProjectChatError(400, "step must be a 0-based step index.");
+        sendJson(res, 200, { ok: true, step: chat.planStepLog(key, stepSession, Number(rawStep)) });
+        return true;
+      }
       const assertTaskHomeOutsideProjects = () => {
         // A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by
         // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.
@@ -173,7 +181,10 @@ export function createProjectChatFeature(
       const project = { key, folder: await chat.sessionFolder(root, session), session };
 
       if (!body) {
-        await chat.stream(project, res, { recover: url.searchParams.get("recover") === "1" });
+        await chat.stream(project, res, {
+          recover: url.searchParams.get("recover") === "1",
+          planSteps: url.searchParams.get("planSteps") === "1",
+        });
         return true;
       }
 

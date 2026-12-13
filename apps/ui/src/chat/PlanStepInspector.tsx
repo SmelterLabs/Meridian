@@ -1,0 +1,254 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { TaskPlanRun, TaskPlanStep, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
+import { fetchPlanStep, retryPlanStep, type ChatSessionSummary } from "./chatClient";
+import { providerName } from "./ChatModelPicker";
+import { MessageRow, ToolGroupRow, groupTranscript } from "./TranscriptView";
+
+export const STEP_STATUS_LABELS: Record<TaskPlanStep["status"], string> = {
+  pending: "Pending",
+  running: "Running",
+  done: "Done",
+  failed: "Failed",
+  skipped: "Skipped",
+};
+
+export function stepStatusGlyph(status: TaskPlanStep["status"]): string {
+  switch (status) {
+    case "done": return "✓";
+    case "running": return "●";
+    case "failed": return "!";
+    case "skipped": return "–";
+    default: return "○";
+  }
+}
+
+const noop = () => {};
+
+/** One step of a Grouped Plan Run in full, shown in the task pane in place of the plan's transcript: what the
+ *  step was asked, what it depends on, and what its latest attempt said and did. A running step's output
+ *  comes from the task's stream (`liveLog`); anything else is read from the Bridge. */
+export function PlanStepInspector({
+  projectKey,
+  sessionId,
+  plan,
+  stepIndex,
+  liveLog,
+  runningTurn,
+  readOnly = false,
+  isDraft = false,
+  onBack,
+  onPlanUpdated,
+}: {
+  projectKey: string;
+  sessionId: string;
+  plan: TaskPlanRun;
+  stepIndex: number;
+  /** This step as the task's open stream has seen it run, when it has. */
+  liveLog?: TaskPlanStepLog | undefined;
+  runningTurn: boolean;
+  readOnly?: boolean;
+  isDraft?: boolean;
+  onBack: () => void;
+  onPlanUpdated?: ((session: ChatSessionSummary) => void) | undefined;
+}) {
+  const step = plan.steps[stepIndex];
+  const [fetched, setFetched] = useState<{ key: string; log: TaskPlanStepLog } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [briefOpen, setBriefOpen] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement | null>(null);
+
+  const stepKey = `${projectKey}\0${sessionId}\0${stepIndex}`;
+  const status = step?.status;
+  const commitSha = step?.commitSha;
+  // Read again whenever the plan says the step moved on: started, finished, failed, or got a new commit.
+  useEffect(() => {
+    if (!status || isDraft) return;
+    const controller = new AbortController();
+    setLoadError(null);
+    fetchPlanStep(projectKey, sessionId, stepIndex, controller.signal).then(
+      (log) => { if (!controller.signal.aborted) setFetched({ key: stepKey, log }); },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Couldn’t load this step.");
+      },
+    );
+    return () => controller.abort();
+  }, [projectKey, sessionId, stepIndex, stepKey, status, commitSha, isDraft]);
+
+  useEffect(() => { setBriefOpen(null); setActionError(null); }, [stepKey]);
+
+  const read = fetched?.key === stepKey && fetched.log.stepId === step?.id ? fetched.log : undefined;
+  const live = liveLog && liveLog.stepId === step?.id ? liveLog : undefined;
+  // The stream's copy is of the newest attempt it saw; an older one never wins over what was just read.
+  const log = live && (!read || live.attempt >= read.attempt) ? live : read;
+  const messages = log?.messages;
+  const items = useMemo(() => groupTranscript(messages ?? []), [messages]);
+  const isLive = Boolean(log?.live) && status === "running";
+
+  // Follow a running step's output while the reader is at the end of it.
+  const tail = messages?.at(-1);
+  const tailLength = tail?.text.length ?? 0;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !isLive) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
+  }, [isLive, messages?.length, tailLength]);
+
+  if (!step || !status) return null;
+
+  const total = plan.steps.length;
+  const dependencies = (step.dependsOn ?? []).map((id) => {
+    const index = plan.steps.findIndex((other) => other.id === id);
+    const found = plan.steps[index];
+    return found ? { id, label: `${index + 1}. ${found.title}`, status: found.status } : { id, label: id, status: undefined };
+  });
+  const error = status === "failed" ? (step.error ?? log?.error) : undefined;
+  const showBrief = briefOpen ?? items.length === 0;
+  const canAct = !readOnly && !isDraft && (status === "failed" || status === "done");
+  const actionLocked = busy || runningTurn || plan.state === "running";
+
+  async function rerun() {
+    if (actionLocked) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      onPlanUpdated?.(await retryPlanStep(projectKey, sessionId, stepIndex));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Plan action failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const emptyText = isDraft || status === "pending" && !log?.attempt
+    ? "This step has not run yet."
+    : status === "skipped" && !log?.attempt
+      ? "This step was skipped without running."
+      : status === "running"
+        ? "Waiting for the step’s first output…"
+        : read || loadError ? "No output was recorded for this step." : "Loading the step’s output…";
+
+  return (
+    <div
+      className="project-chat-transcript plan-step-inspector"
+      data-testid="plan-step-inspector"
+      data-status={status}
+      role="region"
+      aria-label={`Step ${stepIndex + 1} of ${total}: ${step.title}`}
+      tabIndex={0}
+      ref={scroller}
+    >
+      <div className="project-chat-reading plan-step-inspector-body">
+        <div className="plan-step-inspector-nav">
+          <button type="button" className="plan-track-btn plan-step-back" onClick={onBack}>
+            <span aria-hidden="true">←</span> All steps
+          </button>
+          {canAct && (
+            <button
+              type="button"
+              className={`plan-track-btn${status === "failed" ? " is-primary" : ""}`}
+              disabled={actionLocked}
+              title={status === "done"
+                ? "Run this finished step again on the plan’s branch"
+                : "Run this failed step again on the plan’s branch"}
+              onClick={() => void rerun()}
+            >
+              {status === "failed" ? (busy ? "Retrying…" : "Retry step") : (busy ? "Starting…" : "Re-run step")}
+            </button>
+          )}
+        </div>
+
+        <header className="plan-step-inspector-head">
+          <span className="plan-step-inspector-num">Step {stepIndex + 1}/{total}</span>
+          <h3 className="plan-step-inspector-title">{step.title}</h3>
+          <span className="plan-step-badge" data-status={status}>
+            <span aria-hidden="true">{stepStatusGlyph(status)}</span> {STEP_STATUS_LABELS[status]}
+          </span>
+          {isLive && <span className="plan-step-live" role="status">Live</span>}
+        </header>
+
+        <dl className="plan-step-inspector-meta">
+          <div>
+            <dt>Depends on</dt>
+            <dd>
+              {step.dependsOn === undefined
+                ? (stepIndex === 0 ? "Nothing — first step" : "The steps before it, in order")
+                : dependencies.length === 0
+                  ? "Nothing — can run in parallel"
+                  : dependencies.map((dep) => (
+                    <span key={dep.id} className="plan-step-dep" data-status={dep.status}>
+                      {dep.status && <span aria-hidden="true">{stepStatusGlyph(dep.status)} </span>}{dep.label}
+                    </span>
+                  ))}
+            </dd>
+          </div>
+          {commitSha && (
+            <div>
+              <dt>Commit</dt>
+              <dd><code className="plan-step-sha" title={commitSha}>{commitSha.slice(0, 8)}</code></dd>
+            </div>
+          )}
+          {log && log.attempt > 0 && (
+            <div>
+              <dt>Run</dt>
+              <dd>
+                {log.parallel ? "Parallel wave" : "On the plan’s branch"}
+                {log.attempt > 1 ? ` · attempt ${log.attempt}` : ""}
+                {log.outcome === "interrupted" && status !== "running" ? " · last attempt was interrupted" : ""}
+              </dd>
+            </div>
+          )}
+        </dl>
+
+        {error && (
+          <div className="plan-step-error-box" role="alert">
+            <strong>This step failed</strong>
+            <pre>{error}</pre>
+          </div>
+        )}
+        {actionError && <p className="plan-track-error" role="alert">{actionError}</p>}
+
+        <section className="plan-step-section">
+          <button
+            type="button"
+            className="plan-step-section-toggle"
+            aria-expanded={showBrief}
+            onClick={() => setBriefOpen(!showBrief)}
+          >
+            <span aria-hidden="true">{showBrief ? "▾" : "▸"}</span> Step brief
+          </button>
+          {showBrief && <pre className="plan-step-brief">{step.prompt}</pre>}
+        </section>
+
+        <section className="plan-step-section" aria-label="Step output">
+          <h4 className="plan-step-section-title">Output</h4>
+          {log?.truncated && <p className="plan-step-note">Earlier output of this long step was trimmed.</p>}
+          {loadError && !log && <p className="plan-track-error" role="alert">{loadError}</p>}
+          {items.length === 0 ? (
+            <p className="plan-step-note" role="status">{emptyText}</p>
+          ) : items.map((item) => item.kind === "tools" ? (
+            <ToolGroupRow key={item.id} tools={item.tools} />
+          ) : (
+            <MessageRow
+              key={item.message.id}
+              message={item.message}
+              provider={item.message.role === "assistant" && item.message.model ? providerName(item.message.model) : ""}
+              showProvider={item.showProvider && Boolean(item.message.model)}
+              streaming={null}
+              reducedMotion
+              scrollToTail={noop}
+              openImage={noop}
+            />
+          ))}
+          {isLive && items.length > 0 && (
+            <div className="project-chat-working" role="status">
+              <span className="project-chat-working-dots" aria-hidden="true"><span /><span /><span /></span>
+              <span>Step is running…</span>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

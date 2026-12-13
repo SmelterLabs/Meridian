@@ -111,6 +111,9 @@ const MAX_LEGACY_READ_BYTES = 128 * 1024 * 1024;
 export const MAX_ARCHIVED_TOOL_TEXT = 2 * 1024;
 export const ARCHIVE_TRIM_SUFFIX = "\n… (trimmed on archive)";
 export const TRANSCRIPTS_DIR_NAME = "project-chat-messages";
+export const STEP_LOGS_DIR_NAME = "project-chat-step-logs";
+/** Ceiling for one plan step's log file; the log itself is bounded well below this in characters. */
+export const MAX_STEP_LOG_BYTES = 4 * 1024 * 1024;
 export const RESTART_NOTICE = "Interrupted by Bridge restart. Send a message or click Resume to continue where this left off.";
 
 export function appendRestartNoticeIfMissing(messages: ProjectChatMessage[]): void {
@@ -613,13 +616,51 @@ export class ProjectChatStore {
     return true;
   }
 
-  /** Deletes only the per-session transcript file and cache entry (ignoring ENOENT). */
+  /** Deletes the per-session transcript file, its cache entry and the session's plan step logs (ignoring ENOENT). */
   deleteTranscriptFile(key: string): void {
     this.transcriptCache.delete(key);
     try {
       rmSync(this.transcriptPath(key), { force: true });
     } catch {
       // Best-effort cleanup of the transcript file.
+    }
+    try {
+      rmSync(this.stepLogDir(key), { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of the step logs.
+    }
+  }
+
+  /** Where a Grouped Plan Run keeps one file per step: `project-chat-step-logs/<session>/step-<index>.json`.
+   *  The file is named by position, never by step id: an id may be `..` or differ from another only by case. */
+  stepLogDir(key: string): string {
+    return join(this.dataDir, STEP_LOGS_DIR_NAME, transcriptFileName(key).replace(/\.json$/, ""));
+  }
+
+  stepLogPath(key: string, stepIndex: number): string {
+    return join(this.stepLogDir(key), `step-${stepIndex}.json`);
+  }
+
+  /** The saved log of one plan step as parsed JSON, or undefined when there is none that can be read. */
+  readStepLog(key: string, stepIndex: number): unknown {
+    const filePath = this.stepLogPath(key, stepIndex);
+    try {
+      if (statSync(filePath).size > MAX_STEP_LOG_BYTES) return undefined;
+      return JSON.parse(readFileSync(filePath, "utf8"));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Writes one plan step's log atomically. Returns `false` when it is too large or cannot be written. */
+  trySaveStepLog(key: string, stepIndex: number, log: unknown): boolean {
+    try {
+      const json = JSON.stringify(log);
+      if (Buffer.byteLength(json) > MAX_STEP_LOG_BYTES) return false;
+      atomicWriteFile(this.stepLogPath(key, stepIndex), json);
+      return true;
+    } catch {
+      return false;
     }
   }
 }

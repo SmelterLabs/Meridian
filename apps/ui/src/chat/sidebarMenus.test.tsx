@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isContextMenuDivider, type ContextMenuAction, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, type ChatSessionSummary } from "./chatClient";
 import { TASK_SIDEBAR_GROUP_BY_KEY, type RegisteredProject } from "./chatShared";
+import { clearPlanStepSelection } from "./planStepSelection";
 import { ProjectSidebar } from "./ProjectSidebar";
 import {
   canPreviewFromSidebar, draftMenuItems, projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, taskMenuItems,
@@ -244,7 +245,7 @@ describe("right-click in the sidebar", () => {
     onResizeWidth: vi.fn(), onMarkTasksDone: vi.fn(), onReorderPinnedProject: vi.fn(), onAddProject: vi.fn(),
   };
 
-  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[] } = {}) {
+  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[]; alphaSessions?: ChatSessionSummary[]; activeTask?: string } = {}) {
     const mounted = installTestDom(new Map([[TASK_SIDEBAR_GROUP_BY_KEY, groupBy]]));
     doc = mounted.doc;
     handlers = makeHandlers();
@@ -253,10 +254,10 @@ describe("right-click in the sidebar", () => {
     act(() => root!.render(
       <ProjectSidebar
         projects={list}
-        sessionsByProject={{ alpha: [main, task, draft], beta: [main] }}
-        activeProject={list[1]!}
-        activeSessionId={MAIN_SESSION}
-        isViewingProjectChat
+        sessionsByProject={{ alpha: over.alphaSessions ?? [main, task, draft], beta: [main] }}
+        activeProject={over.activeTask ? list[0]! : list[1]!}
+        activeSessionId={over.activeTask ?? MAIN_SESSION}
+        isViewingProjectChat={!over.activeTask}
         activeProjectChatKey={null}
         draftProjectKey={null}
         busy={over.busy ?? null}
@@ -403,6 +404,64 @@ describe("right-click in the sidebar", () => {
     expect(called(handlers)).toEqual([]);
     fire(menuItem("Open Project Chat"), "click");
     expect(handlers.onSelectTask).toHaveBeenCalledWith("alpha", MAIN_SESSION, "/projects/alpha");
+  });
+
+  it("opens a plan step from the task's step drawer: the task, and that step's view in its pane", () => {
+    const planned = session({
+      id: "plan-1", title: "Grouped feature", branch: "task/grouped", folder: "/tasks/grouped",
+      plan: {
+        state: "failed", currentStepIndex: 1,
+        steps: [
+          { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done" },
+          { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", error: "It broke." },
+        ],
+      },
+    });
+    const showSteps = () => fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Grouped feature")[0]!, "click");
+    mount("project", { alphaSessions: [main, planned], activeTask: "plan-1" });
+    act(() => clearPlanStepSelection());
+    showSteps();
+    const steps = all(byClass("project-chat-plan-drawer-step"));
+    expect(steps.map((n) => n.tagName)).toEqual(["BUTTON", "BUTTON"]);
+    expect(steps.map((n) => n.getAttribute("aria-label"))).toEqual([
+      "Step 1 of 2: Build schema (Done)", "Step 2 of 2: Wire UI (Failed)",
+    ]);
+    expect(steps.some((n) => n.getAttribute("aria-current") === "true")).toBe(false);
+
+    fire(steps[1]!, "click");
+    expect(handlers.onSelectTask).toHaveBeenCalledWith("alpha", "plan-1", "/projects/alpha");
+    const after = all(byClass("project-chat-plan-drawer-step"));
+    expect(after.map((n) => n.getAttribute("aria-current"))).toEqual([null, "true"]);
+    expect((after[1]!.getAttribute("class") ?? "")).toContain("is-selected");
+
+    // With another chat on screen the step is not marked: the highlight says what the pane shows.
+    act(() => root?.unmount());
+    mount("project", { alphaSessions: [main, planned] });
+    showSteps();
+    expect(all(byClass("project-chat-plan-drawer-step")).map((n) => n.getAttribute("aria-current"))).toEqual([null, null]);
+    act(() => clearPlanStepSelection());
+  });
+
+  it("keeps a draft plan's steps as plain text: there is no step view to open before it starts", () => {
+    const draftPlan = session({
+      id: "draft-plan", title: "Planned later", draft: true,
+      plan: {
+        state: "idle", currentStepIndex: 0,
+        steps: [
+          { id: "step-1", title: "Build schema", prompt: "Create contract", status: "pending" },
+          { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "pending" },
+        ],
+      },
+    });
+    mount("project", { alphaSessions: [main, draftPlan] });
+    act(() => clearPlanStepSelection());
+    fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Planned later")[0]!, "click");
+    const steps = all(byClass("project-chat-plan-drawer-step"));
+    expect(steps.map((n) => n.tagName)).toEqual(["LI", "LI"]);
+    expect(steps.map((n) => n.textContent)).toEqual(["○1/2Build schema", "○2/2Wire UI"]);
+    fire(steps[0]!, "click");
+    expect(called(handlers)).toEqual([]);
+    expect(all(byClass("project-chat-plan-drawer-step")).some((n) => n.getAttribute("aria-current") === "true")).toBe(false);
   });
 
   it("leaves Shift+Right-click to the browser on every kind of row", () => {

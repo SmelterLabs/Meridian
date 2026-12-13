@@ -523,6 +523,7 @@ export function TranscriptView({
   scrollToTail,
   openImage,
   onResume,
+  hidden = false,
 }: {
   projectName: string;
   connection: ReturnType<ChatSession["getState"]>["connection"];
@@ -549,6 +550,8 @@ export function TranscriptView({
   scrollToTail: () => void;
   openImage: (image: ShownImage) => void;
   onResume: () => void;
+  /** Kept mounted but out of view (a plan step's inspector is shown instead), so its scroll place survives. */
+  hidden?: boolean;
 }) {
   const connected = connection === "connected";
   return (
@@ -557,6 +560,7 @@ export function TranscriptView({
       ref={transcriptRef}
       role="region"
       aria-label="Conversation"
+      hidden={hidden || undefined}
       tabIndex={0}
       onScroll={onScroll}
       onWheel={onWheel}

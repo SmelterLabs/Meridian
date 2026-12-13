@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
+import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import {
   pausePlanRun,
   planProgressLabel,
@@ -9,6 +9,7 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { IconChevron } from "./chatShared";
+import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
 
 const STATE_LABELS: Record<TaskPlanRun["state"], string> = {
   idle: "Ready",
@@ -18,16 +19,6 @@ const STATE_LABELS: Record<TaskPlanRun["state"], string> = {
   failed: "Stopped",
 };
 
-function stepStatusGlyph(status: TaskPlanStep["status"]): string {
-  switch (status) {
-    case "done": return "✓";
-    case "running": return "●";
-    case "failed": return "!";
-    case "skipped": return "–";
-    default: return "○";
-  }
-}
-
 export function PlanProgressTrack({
   projectKey,
   sessionId,
@@ -36,6 +27,8 @@ export function PlanProgressTrack({
   readOnly = false,
   isDraft = false,
   onPlanUpdated,
+  selectedStepIndex = null,
+  onSelectStep,
 }: {
   projectKey: string;
   sessionId: string;
@@ -44,8 +37,14 @@ export function PlanProgressTrack({
   readOnly?: boolean;
   isDraft?: boolean;
   onPlanUpdated?: (session: ChatSessionSummary) => void;
+  /** The step whose inspector is open in the task pane, if any. */
+  selectedStepIndex?: number | null;
+  /** Opens a step's inspector, or (with null) returns to the plan's transcript. With no handler the rows are plain text. */
+  onSelectStep?: ((stepIndex: number | null) => void) | undefined;
 }) {
-  const [expanded, setExpanded] = useState(plan.state === "failed" || plan.state === "idle" || isDraft);
+  const [userExpanded, setExpanded] = useState(plan.state === "failed" || plan.state === "idle" || isDraft);
+  // While a step's inspector is open the rows stay in view: they are how the person moves between steps.
+  const expanded = userExpanded || selectedStepIndex !== null;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,6 +105,11 @@ export function PlanProgressTrack({
             </span>
           )}
         </button>
+        {selectedStepIndex !== null && onSelectStep && (
+          <button type="button" className="plan-track-btn" onClick={() => onSelectStep(null)}>
+            Back to plan
+          </button>
+        )}
 
         {!readOnly && !isDraft && (
           <div className="plan-track-actions">
@@ -185,12 +189,9 @@ export function PlanProgressTrack({
           {plan.steps.map((step, index) => {
             const isCurrent = plan.state !== "completed" && (step.status === "running" || (!parallelWaveActive && index === plan.currentStepIndex));
             const depsHint = step.dependsOn && step.dependsOn.length > 0 ? `after ${step.dependsOn.join(", ")}` : null;
-            return (
-              <li
-                key={step.id}
-                className={`plan-track-step${isCurrent ? " is-current" : ""}`}
-                data-status={step.status}
-              >
+            const isSelected = selectedStepIndex === index;
+            const summary = (
+              <>
                 <span className="plan-track-step-glyph" aria-hidden="true">
                   {stepStatusGlyph(step.status)}
                 </span>
@@ -204,7 +205,28 @@ export function PlanProgressTrack({
                   </span>
                   {step.error && <span className="plan-track-step-error">{step.error}</span>}
                 </span>
-                {!readOnly && !isDraft && !runningTurn && (step.status === "failed" || step.status === "done") && (
+              </>
+            );
+            return (
+              <li
+                key={step.id}
+                className={`plan-track-step${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
+                data-status={step.status}
+              >
+                {onSelectStep ? (
+                  <button
+                    type="button"
+                    className="plan-track-step-open"
+                    aria-current={isSelected ? "true" : undefined}
+                    aria-label={`Step ${index + 1} of ${plan.steps.length}: ${step.title} (${STEP_STATUS_LABELS[step.status]})`}
+                    title={isSelected ? "Back to the plan" : "Open this step"}
+                    onClick={() => onSelectStep(isSelected ? null : index)}
+                  >
+                    {summary}
+                  </button>
+                ) : <span className="plan-track-step-open">{summary}</span>}
+                {/* Only a failed step offers Retry here: a finished step is run again from its own view. */}
+                {!readOnly && !isDraft && !runningTurn && step.status === "failed" && (
                   <button
                     type="button"
                     className="plan-track-step-retry"
