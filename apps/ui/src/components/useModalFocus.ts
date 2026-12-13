@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { dismissOverflowMenuWithin } from "../mc/overflowMenu";
+import { closeContextMenu, isInsideContextMenu } from "./ContextMenu";
 
 /**
  * Shared modal-focus helper for cockpit dialogs (slice I-MODAL).
@@ -409,7 +410,8 @@ export function useModalFocus<T extends HTMLElement = HTMLDivElement>(
         handledEvents.add(event);
         safePreventDefault(event);
         safeStopPropagation(event);
-        if (!dismissOverflowMenuWithin(dialog)) onCloseRef.current?.();
+        // Escape closes the innermost thing first: an open menu, then the dialog.
+        if (!closeContextMenu() && !dismissOverflowMenuWithin(dialog)) onCloseRef.current?.();
         return;
       }
       if (event.key !== "Tab") return;
@@ -449,6 +451,8 @@ export function useModalFocus<T extends HTMLElement = HTMLDivElement>(
       } catch {
         return;
       }
+      // A right-click menu opened from this dialog is rendered outside its element; focus there has not escaped.
+      if (isInsideContextMenu(target)) return;
       // Focus escaped the top dialog (programmatic move, removed control):
       // pull it back instead of letting Tab roam the inert background.
       safeFocus(getFocusableElements(dialog)[0] ?? dialog);

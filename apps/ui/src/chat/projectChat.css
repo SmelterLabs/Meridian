@@ -2665,6 +2665,20 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-size: 11px;
 }
 
+.quick-task-project-select {
+  height: 24px;
+  min-height: 24px;
+  max-width: 200px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.quick-task-project-select option {
+  background: var(--panel);
+  color: var(--text);
+}
+
 .quick-task-head .chat-model-picker {
   min-width: 0;
   margin-left: auto;
@@ -2674,7 +2688,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 0 0 auto;
 }
 
-.quick-task-head .project-chat-project-badge + .quick-task-close {
+.quick-task-head .quick-task-project + .quick-task-close {
   margin-left: auto;
 }
 
