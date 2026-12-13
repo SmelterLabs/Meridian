@@ -116,14 +116,15 @@ describe("PlanStepInspector", () => {
     expect(chatClient.fetchPlanStep).toHaveBeenCalledTimes(1);
   });
 
-  it("shows a step that has not run with its brief open, and returns to the plan on All steps", async () => {
+  it("shows a step that has not run with its brief open, and returns to the plan on Back to plan", async () => {
     vi.spyOn(chatClient, "fetchPlanStep").mockResolvedValue(log(3, { attempt: 0 }));
     const onBack = vi.fn();
     await render(3, { onBack });
     expect(host.textContent).toContain("This step has not run yet.");
     expect(byClass("plan-step-brief")[0]!.textContent).toBe("Write the notes");
     expect(byClass("plan-step-dep").map((n) => n.textContent)).toEqual(["! 3. Update docs"]);
-    act(() => buttons("← All steps")[0]!.dispatchEvent(new Event("click", { bubbles: true })));
+    expect(buttons("← All steps")).toHaveLength(0);
+    act(() => buttons("← Back to plan")[0]!.dispatchEvent(new Event("click", { bubbles: true })));
     expect(onBack).toHaveBeenCalledOnce();
   });
 

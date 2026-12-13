@@ -105,11 +105,6 @@ export function PlanProgressTrack({
             </span>
           )}
         </button>
-        {selectedStepIndex !== null && onSelectStep && (
-          <button type="button" className="plan-track-btn" onClick={() => onSelectStep(null)}>
-            Back to plan
-          </button>
-        )}
 
         {!readOnly && !isDraft && (
           <div className="plan-track-actions">
