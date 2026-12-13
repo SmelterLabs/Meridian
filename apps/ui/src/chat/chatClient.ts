@@ -2,6 +2,7 @@ import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatFileRef, ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
+  TaskPlanRun, TaskPlanStep, TaskPlanStepInput,
 } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -564,13 +565,43 @@ const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   (value.lastCommitModel === undefined || value.lastCommitModel === null || string(value.lastCommitModel)) &&
   (value.cleanupError === undefined || string(value.cleanupError));
 
-/** Advisory `latestReview` payloads from a newer Bridge may carry statuses or verdicts this tab does not
- *  know yet; normalize unrecognized shapes to `null` rather than rejecting the entire session list. */
+const taskPlanStep = (value: unknown): value is TaskPlanStep =>
+  object(value) && string(value.id) && string(value.title) && string(value.prompt) &&
+  (value.status === "pending" || value.status === "running" || value.status === "done" || value.status === "failed" || value.status === "skipped") &&
+  (value.commitSha === undefined || string(value.commitSha)) &&
+  (value.error === undefined || string(value.error));
+
+const taskPlanRun = (value: unknown): value is TaskPlanRun =>
+  object(value) &&
+  (value.state === "idle" || value.state === "running" || value.state === "paused" || value.state === "completed" || value.state === "failed") &&
+  typeof value.currentStepIndex === "number" && Number.isInteger(value.currentStepIndex) &&
+  Array.isArray(value.steps) && value.steps.every(taskPlanStep);
+
+/** Advisory `latestReview` and `plan` payloads from a newer Bridge may carry shapes this tab does not
+ *  know yet; normalize unrecognized shapes rather than rejecting the entire session list. */
 function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
-  if (row.latestReview === undefined || row.latestReview === null || taskReviewSummary(row.latestReview)) {
-    return row;
+  let next = row;
+  if (next.latestReview !== undefined && next.latestReview !== null && !taskReviewSummary(next.latestReview)) {
+    next = { ...next, latestReview: null };
   }
-  return { ...row, latestReview: null };
+  if (next.plan !== undefined && !taskPlanRun(next.plan)) {
+    const { plan: _dropped, ...rest } = next;
+    next = rest;
+  }
+  return next;
+}
+
+/** Compact step progress label for a Grouped Plan Run (e.g. `2/4`). */
+export function planProgressLabel(plan: TaskPlanRun): string {
+  const total = plan.steps.length;
+  if (!total) return "0/0";
+  if (plan.state === "completed") return `${total}/${total}`;
+  const completed = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  if (plan.state === "running") {
+    const active = Math.min(total, Math.max(1, plan.currentStepIndex + 1));
+    return `${active}/${total}`;
+  }
+  return `${completed}/${total}`;
 }
 
 /** Where a task's work stands: a word or two for its row, a sentence for the Pull Request rail, and what the
@@ -778,7 +809,7 @@ export async function createChatSession(
   model: string,
   /** `start` sends `prompt` as the opening turn in the same request; `context` adds the project context brief,
    *  which the Bridge builds, to a started task's opening message or to a draft. */
-  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean },
+  opts?: { projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
 ): Promise<ChatSessionSummary> {
   const fallback = opts?.projectChat
     ? "Couldn’t open a new project chat tab."
@@ -793,6 +824,7 @@ export async function createChatSession(
     ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
     ...(opts?.start ? { start: true } : {}),
     ...(opts?.context ? { context: true } : {}),
+    ...(opts?.planSteps ? { planSteps: opts.planSteps } : {}),
   }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);
@@ -828,6 +860,38 @@ export async function startDraftSession(
     ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
     ...(opts.model !== undefined ? { model: opts.model } : {}),
   }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function startPlanRun(project: string, session: string): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t start the plan.";
+  const reply = await postSession("plan/start", { project, session }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function pausePlanRun(project: string, session: string): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t pause the plan.";
+  const reply = await postSession("plan/pause", { project, session }, fallback);
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function retryPlanStep(project: string, session: string, stepIndex?: number): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t retry the plan step.";
+  const reply = await postSession(
+    "plan/retry",
+    { project, session, ...(stepIndex !== undefined ? { stepIndex } : {}) },
+    fallback,
+  );
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
+export async function skipPlanStep(project: string, session: string): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t skip the plan step.";
+  const reply = await postSession("plan/skip", { project, session }, fallback);
   if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
   return normalizeSessionSummary(reply.session);
 }

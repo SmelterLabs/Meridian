@@ -6,6 +6,7 @@ import {
 } from "./chatClient";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconClose, IconFile, IconPaperclip, IconSend, IconStop,
@@ -580,6 +581,15 @@ export function DraftTaskEditor({
             Saved as a lightweight placeholder in <strong>{project.name}</strong>. No git worktree, branch, or CLI process is created until you click <strong>Start task</strong>.
           </p>
           {error && <div className="project-chat-status project-chat-status-error" role="alert"><span>{error}</span></div>}
+          {task.plan && (
+            <PlanProgressTrack
+              projectKey={project.key}
+              sessionId={task.id}
+              plan={task.plan}
+              runningTurn={false}
+              isDraft
+            />
+          )}
           <label className="project-chat-draft-field">
             <span className="project-chat-draft-label">Title</span>
             <input
