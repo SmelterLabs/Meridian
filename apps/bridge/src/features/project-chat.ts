@@ -7,6 +7,7 @@ import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } fro
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { PROJECT_CONTEXT_MAX_BYTES } from "../project-chat/context-brief.js";
+import { MAX_PLAN_STEPS, MIN_PLAN_STEPS, parsePlanStepsInput } from "../project-chat/plan-run.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
@@ -54,9 +55,11 @@ export function createProjectChatFeature(
       if (method === "POST") {
         const bodyLimit = path === "/project-chat/send"
           ? SEND_LIMIT
-          : (path === "/project-chat/session/create" || path === "/project-chat/session/draft" || path === "/project-chat/session/start")
-            ? Math.min(config.maxBodyBytes, 65_536)
-            : Math.min(config.maxBodyBytes, 8192);
+          : path === "/project-chat/session/create"
+            ? Math.min(config.maxBodyBytes, 262_144)
+            : (path === "/project-chat/session/draft" || path === "/project-chat/session/start")
+              ? Math.min(config.maxBodyBytes, 65_536)
+              : Math.min(config.maxBodyBytes, 8192);
         const raw = await readBodyBuffer(req, bodyLimit);
         if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
         try { body = fields(JSON.parse(raw.toString("utf8"))); } catch {
@@ -128,6 +131,14 @@ export function createProjectChatFeature(
         const draft = body?.draft === true;
         const after = body?.after;
         const condition = body?.condition;
+        let planSteps;
+        if (body?.planSteps !== undefined) {
+          if (projectChat) throw new ProjectChatError(400, "A project chat tab cannot hold a grouped plan.");
+          planSteps = parsePlanStepsInput(body.planSteps);
+          if (!planSteps) {
+            throw new ProjectChatError(400, `planSteps must contain ${MIN_PLAN_STEPS} to ${MAX_PLAN_STEPS} steps, each with a non-empty title and prompt.`);
+          }
+        }
         if ((after !== undefined && (!draft || !validPrerequisites(after))) ||
             (condition !== undefined && (!draft || !limitedString(condition, 512) || !condition.trim()))) {
           throw new ProjectChatError(400, "Draft dependencies require task session IDs and an optional condition up to 512 characters.");
@@ -148,6 +159,7 @@ export function createProjectChatFeature(
           prompt: body?.prompt as string | undefined,
           context: body?.context === true,
           start: body?.start === true,
+          ...(planSteps ? { planSteps } : {}),
         });
         sendJson(res, 200, { ok: true, session });
         return true;
@@ -292,6 +304,33 @@ export function createProjectChatFeature(
         case "/project-chat/new":
           await chat.edit(project);
           break;
+        case "/project-chat/plan/start": {
+          const updated = chat.startPlan(root, session);
+          sendJson(res, 200, { ok: true, session: updated });
+          return true;
+        }
+        case "/project-chat/plan/pause": {
+          const updated = chat.pausePlan(root, session);
+          sendJson(res, 200, { ok: true, session: updated });
+          return true;
+        }
+        case "/project-chat/plan/retry": {
+          let stepIndex: number | undefined;
+          if (body.stepIndex !== undefined) {
+            if (typeof body.stepIndex !== "number" || !Number.isInteger(body.stepIndex) || body.stepIndex < 0) {
+              throw new ProjectChatError(400, "stepIndex must be a non-negative integer.");
+            }
+            stepIndex = body.stepIndex;
+          }
+          const updated = chat.retryPlanStep(root, session, stepIndex);
+          sendJson(res, 200, { ok: true, session: updated });
+          return true;
+        }
+        case "/project-chat/plan/skip": {
+          const updated = chat.skipPlanStep(root, session);
+          sendJson(res, 200, { ok: true, session: updated });
+          return true;
+        }
         case "/project-chat/pr":
           await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
           break;

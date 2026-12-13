@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatSessionSummary, ProjectChatStatus,
+  ProjectChatSessionSummary, ProjectChatStatus, TaskPlanStepInput,
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -26,6 +26,9 @@ import {
   speakerLabel, withProjectContext,
 } from "./project-chat/context-brief.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
+import {
+  clonePlanRun, createPlanRun, formatPlanStepPrompt, nextPendingStepIndex, planStepCommitMessage,
+} from "./project-chat/plan-run.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import {
@@ -86,6 +89,8 @@ type Turn = {
     replyKey?: string;
     settled: boolean;
   };
+  /** Set when this turn is executing a specific 0-based step of a Grouped Plan Run. */
+  planStepIndex?: number;
 };
 type ToolRow = { message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
 type Conversation = {
@@ -1755,6 +1760,7 @@ export class ProjectChat {
     project: Project, text: string, attachments: ProjectChatAttachment[],
     opts: {
       pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string;
+      planStepIndex?: number;
       handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
     } = {},
   ): void {
@@ -1790,6 +1796,7 @@ export class ProjectChat {
       id: randomUUID(), startedAt: new Date().toISOString(), interrupting: false, driver: null, permission: null, replies: new Map(), steers: new Set(),
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
+      ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
     };
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
@@ -1806,6 +1813,8 @@ export class ProjectChat {
     let before: { task: PersistedProject & TaskPlace; stand: TaskStand; tip: string } | undefined;
     /** The CLI ended the reply before the model was done. */
     let cutShort = false;
+    let commitFailed = false;
+    let commitShaAfter: string | undefined;
     let pendingHandoff = opts.handoff;
     let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
@@ -1977,18 +1986,22 @@ export class ProjectChat {
           if (before) {
             const { task } = before;
             const git = this.deps.git ?? runGit;
-            const currentTitle = this.loadStore().get(key)?.title || task.title || "Task";
+            const currentRowForCommit = this.loadStore().get(key);
+            const currentTitle = currentRowForCommit?.title || task.title || "Task";
+            const commitMessage = turn.planStepIndex !== undefined && currentRowForCommit?.plan
+              ? planStepCommitMessage(currentTitle, currentRowForCommit.plan, turn.planStepIndex)
+              : `${currentTitle} (work in progress)`;
             if (turn.resolvingConflicts) {
               turn.resolveStep = task.pr?.state === "open"
                 ? `Committing & pushing to PR #${task.pr.number}…`
                 : "Committing resolved changes…";
             }
-            const done = await commitTaskWork(task.folder, before.stand, `${currentTitle} (work in progress)`, this.deps.git);
+            const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git);
             const notices: ProjectChatMessage[] = [];
             const say = (text: string, status?: "failed") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
             const committedChanges = !("failed" in done) && done.files > 0;
-            let commitShaAfter: string | undefined;
+            if ("failed" in done) commitFailed = true;
             if (committedChanges) {
               const shaRes = await git(["rev-parse", "HEAD"], task.folder);
               if (shaRes.code === 0 && shaRes.stdout.trim()) commitShaAfter = shaRes.stdout.trim();
@@ -2209,13 +2222,22 @@ export class ProjectChat {
         } finally {
           if (ownedMerge) this.merging.delete(key);
           this.operations.delete(operation);
+          if (turn.planStepIndex !== undefined && !mergedPr && !this.disposed && !this.closing.has(key) && project.session) {
+            this.settlePlanStep(project, key, turn.planStepIndex, {
+              terminal,
+              cutShort,
+              interrupting: turn.interrupting,
+              commitFailed,
+              commitSha: commitShaAfter,
+            });
+          }
           if (!this.disposed && this.activeTurns === 0 && this.deps.onChatIdle) {
             try { this.deps.onChatIdle(); } catch { /* Never break turn teardown. */ }
           }
           // Schedule automatic idle build-cache pruning after a grace period so rapid
           // follow-up turns avoid cold rebuilds and background post-commit autopush hooks
           // finish first; cancelled immediately if a new turn, PR action, or close starts.
-          if (!mergedPr && before && project.session && !this.disposed) {
+          if (!mergedPr && before && project.session && !this.disposed && !state.turn) {
             this.scheduleIdlePrune(project.key, project.session, key);
             try { this.onTaskTurnSettled?.(project.key, project.session); } catch { /* Never break turn teardown. */ }
           }
@@ -2884,6 +2906,7 @@ export class ProjectChat {
         latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
         ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
+        ...(row?.plan ? { plan: clonePlanRun(row.plan) } : {}),
       } : {}),
       createdAt: row?.createdAt ?? null,
       updatedAt: row?.updatedAt ?? null,
@@ -3648,11 +3671,13 @@ export class ProjectChat {
       prompt?: string | undefined;
       context?: boolean | undefined;
       start?: boolean | undefined;
+      planSteps?: TaskPlanStepInput[] | undefined;
     },
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const hasPlan = Boolean(opts.planSteps && opts.planSteps.length > 0);
     const opening = opts.start ? (opts.prompt ?? "").trim().slice(0, 32_768) : "";
-    if (opts.start && (opts.draft || opts.projectChat || !opening)) {
+    if (opts.start && (opts.draft || opts.projectChat || (!opening && !hasPlan))) {
       throw new ProjectChatError(400, "Starting at once needs a task prompt.");
     }
     if (opts.context && (opts.projectChat || !(opts.draft || opts.start))) {
@@ -3719,6 +3744,7 @@ export class ProjectChat {
         draft: true,
         titleProtected: true,
         draftPrompt,
+        ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
         ...(context ? { draftContext: context } : {}),
         ...(opts.after || opts.condition ? { draftWait: {
           ...(opts.after ? { after: opts.after } : {}),
@@ -3756,6 +3782,7 @@ export class ProjectChat {
       provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
       project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle), titleProtected: true,
       createdAt: now, updatedAt: now, lastTurnAt: now,
+      ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
       ...place, creating: true,
     };
     store.set(key, row);
@@ -3782,7 +3809,11 @@ export class ProjectChat {
       throw error;
     }
     // The task exists from here on, whatever becomes of its opening turn.
-    if (opening) this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), []);
+    if (opts.start && row.plan) {
+      this.dispatchPlanStep({ key: project.key, folder: place.folder, session: id }, key, 0, context);
+    } else if (opening) {
+      this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), []);
+    }
     return this.summary(key, row, id, model);
   }
 
@@ -3965,7 +3996,9 @@ export class ProjectChat {
       throw error;
     }
 
-    if (finalPrompt.trim()) {
+    if (row.plan) {
+      this.dispatchPlanStep({ key: project.key, folder: place.folder, session }, key, 0, before.draftContext);
+    } else if (finalPrompt.trim()) {
       this.send({ key: project.key, folder: place.folder, session }, withProjectContext(finalPrompt.trim(), before.draftContext), []);
     }
     return this.summary(key, row, session, model);
@@ -4037,6 +4070,208 @@ export class ProjectChat {
       throw error;
     }
     return lane;
+  }
+
+  private planRow(projectKey: string, session: string): { key: string; row: PersistedProject & TaskPlace } {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!session || session === MAIN_SESSION) throw new ProjectChatError(400, "Only a task can run a grouped plan.");
+    if (this.draftRow(projectKey, session)) {
+      throw new ProjectChatError(409, "Start this draft plan before controlling its steps.");
+    }
+    const key = storeKey(projectKey, session);
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    const row = this.taskRow(projectKey, session);
+    if (row.landed || row.pr?.state === "merged") {
+      throw new ProjectChatError(409, "This plan's pull request is already merged.");
+    }
+    if (!row.plan) throw new ProjectChatError(409, "This task does not have a grouped plan.");
+    return { key, row };
+  }
+
+  private appendPlanNotice(key: string, text: string, status?: "failed"): void {
+    const state = this.projects.get(key);
+    const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
+    if (state?.conversation) {
+      state.conversation.messages.push(notice);
+      if (trimHistory(state.conversation)) publish(state, snapshot(state));
+      else publish(state, { type: "message", message: notice, mode: "replace" });
+      this.persistConversation(key, state.conversation);
+    } else {
+      const messages = this.chatStore.getMessages(key);
+      messages.push(notice);
+      this.chatStore.trySaveMessages(key, messages);
+      this.trySave();
+    }
+  }
+
+  private dispatchPlanStep(project: Project, key: string, stepIndex: number, context?: string): void {
+    const row = this.loadStore().get(key);
+    if (!row?.plan) return;
+    const step = row.plan.steps[stepIndex];
+    if (!step) return;
+    row.plan.state = "running";
+    row.plan.currentStepIndex = stepIndex;
+    step.status = "running";
+    delete step.error;
+    row.updatedAt = new Date().toISOString();
+    this.trySave();
+    const framed = formatPlanStepPrompt(row.plan, stepIndex);
+    const promptText = context ? withProjectContext(framed, context) : framed;
+    this.send(project, promptText, [], { planStepIndex: stepIndex });
+  }
+
+  private settlePlanStep(
+    project: Project,
+    key: string,
+    stepIndex: number,
+    outcome: {
+      terminal: "finished" | "interrupted" | "failed";
+      cutShort: boolean;
+      interrupting: boolean;
+      commitFailed: boolean;
+      commitSha?: string | undefined;
+    },
+  ): void {
+    const row = this.loadStore().get(key);
+    const plan = row?.plan;
+    const step = plan?.steps[stepIndex];
+    if (!row || !plan || !step) return;
+    const total = plan.steps.length;
+    const stepNum = stepIndex + 1;
+    const now = new Date().toISOString();
+
+    if (outcome.terminal === "interrupted" || outcome.interrupting) {
+      step.status = "pending";
+      plan.state = "paused";
+      plan.currentStepIndex = stepIndex;
+      row.updatedAt = now;
+      this.trySave();
+      this.appendPlanNotice(key, `Plan paused on Step ${stepNum}/${total}: ${step.title}. Click Resume to continue or send a message to steer.`);
+      return;
+    }
+
+    if (outcome.terminal !== "finished" || outcome.cutShort || outcome.commitFailed) {
+      step.status = "failed";
+      step.error = outcome.commitFailed
+        ? "Changes could not be committed."
+        : outcome.cutShort
+          ? "The model's reply was cut short."
+          : "The step turn failed.";
+      plan.state = "failed";
+      plan.currentStepIndex = stepIndex;
+      row.updatedAt = now;
+      this.trySave();
+      this.appendPlanNotice(key, `Plan stopped on Step ${stepNum}/${total} (${step.title}): ${step.error}`, "failed");
+      return;
+    }
+
+    step.status = "done";
+    delete step.error;
+    if (outcome.commitSha) step.commitSha = outcome.commitSha;
+    const nextIdx = nextPendingStepIndex(plan, stepIndex + 1);
+    if (nextIdx === -1) {
+      plan.state = "completed";
+      plan.currentStepIndex = total;
+      row.updatedAt = now;
+      this.trySave();
+      this.appendPlanNotice(key, `Plan complete (${total}/${total} steps finished). Ready to preview, review, and ship.`);
+      return;
+    }
+
+    plan.currentStepIndex = nextIdx;
+    row.updatedAt = now;
+    if (plan.state === "paused") {
+      this.trySave();
+      this.appendPlanNotice(key, `Plan paused after Step ${stepNum}/${total}. Click Resume when ready for Step ${nextIdx + 1}/${total}: ${plan.steps[nextIdx]!.title}.`);
+      return;
+    }
+
+    this.trySave();
+    try {
+      this.dispatchPlanStep(project, key, nextIdx);
+    } catch (error) {
+      plan.state = "paused";
+      if (plan.steps[nextIdx]?.status === "running") plan.steps[nextIdx]!.status = "pending";
+      row.updatedAt = new Date().toISOString();
+      this.trySave();
+      this.appendPlanNotice(key, `Could not start Step ${nextIdx + 1}/${total}: ${error instanceof Error ? error.message : String(error)}`, "failed");
+    }
+  }
+
+  /** Starts or resumes a Grouped Plan Run from its next pending (or failed) step. */
+  startPlan(project: { key: string; folder: string }, session: string): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing) throw new ProjectChatError(409, "Wait for the current turn to finish before starting the plan.");
+    if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
+    let targetIdx = plan.currentStepIndex;
+    const current = plan.steps[targetIdx];
+    if (!current || current.status === "done" || current.status === "skipped") {
+      targetIdx = nextPendingStepIndex(plan, 0);
+    }
+    if (targetIdx === -1) {
+      plan.state = "completed";
+      plan.currentStepIndex = plan.steps.length;
+      row.updatedAt = new Date().toISOString();
+      this.trySave();
+      return this.summary(key, row, session, row.model);
+    }
+    this.dispatchPlanStep({ key: project.key, folder: row.folder, session }, key, targetIdx);
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Pauses a Grouped Plan Run. If a step is currently running, it finishes cleanly and pauses before the next step. */
+  pausePlan(project: { key: string; folder: string }, session: string): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
+    if (plan.state !== "paused") {
+      plan.state = "paused";
+      row.updatedAt = new Date().toISOString();
+      this.saveStoreOrThrow();
+    }
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Retries a failed or specified step of a Grouped Plan Run on the same shared branch. */
+  retryPlanStep(project: { key: string; folder: string }, session: string, stepIndex?: number): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing) throw new ProjectChatError(409, "Wait for the current turn to finish before retrying a step.");
+    const targetIdx = stepIndex ?? (plan.currentStepIndex < plan.steps.length ? plan.currentStepIndex : plan.steps.length - 1);
+    if (targetIdx < 0 || targetIdx >= plan.steps.length) {
+      throw new ProjectChatError(400, "Invalid plan step index.");
+    }
+    this.dispatchPlanStep({ key: project.key, folder: row.folder, session }, key, targetIdx);
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Skips the current pending or failed step and advances to the next pending step (staying paused until resumed). */
+  skipPlanStep(project: { key: string; folder: string }, session: string): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing) throw new ProjectChatError(409, "Wait for the current turn to finish before skipping a step.");
+    if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
+    const step = plan.steps[plan.currentStepIndex];
+    if (!step || step.status === "done" || step.status === "skipped") {
+      throw new ProjectChatError(409, "There is no pending or failed step to skip.");
+    }
+    step.status = "skipped";
+    delete step.error;
+    const nextIdx = nextPendingStepIndex(plan, plan.currentStepIndex + 1);
+    if (nextIdx === -1) {
+      plan.state = "completed";
+      plan.currentStepIndex = plan.steps.length;
+    } else {
+      plan.state = "paused";
+      plan.currentStepIndex = nextIdx;
+    }
+    row.updatedAt = new Date().toISOString();
+    this.saveStoreOrThrow();
+    return this.summary(key, row, session, row.model);
   }
 
   /** Closes a task: its folder and its branch are deleted. The order is the safety:
