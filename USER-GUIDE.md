@@ -164,7 +164,7 @@ Use the title-bar **↻** to restart a terminal or **✕** to close it. After a 
 
 ## Accounts, models and usage
 
-Open the **Settings** gear. In **Accounts**, enable **Meridian chat account routing** if you want to select among recognized local sign-ins. Choose the primary Codex and Claude accounts manually and use **Save for next Restart/Open**. Automatic account fallback is unavailable. Check the primary account before working in Project Chat or a task: those conversations can still use it even when routing is off. Existing terminals don't switch accounts in place. If a choice is unavailable, check the tool's sign-in on the host and refresh before trying another account.
+Open **Settings → Accounts** to check the primary Claude and Codex sign-ins. Routing is always on. A primary change applies to the next conversation turn or terminal launch. Existing terminals keep their account until restarted. If a choice is unavailable, check the tool’s sign-in on the host and refresh. Ordering fallbacks does not switch accounts automatically.
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 

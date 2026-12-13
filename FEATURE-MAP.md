@@ -168,8 +168,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
-- Discover recognized local sign-ins and toggle account routing.
-- Choose primary Claude and Codex accounts manually and handle conflicting saves.
+- Add, rename, remove, sign in and verify Claude and Codex accounts through the [Accounts API](docs/providers.md#accounts).
+- Choose a primary and order fallbacks per provider. Conflicting saves require a refresh.
+- Read installation and local credential status for OpenCode, Grok, Antigravity and Muse.
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.

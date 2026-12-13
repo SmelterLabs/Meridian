@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
-import type { AccountPolicyDocument } from "./account-types.js";
+import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-types.js";
 import { loadConfig } from "./config.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
@@ -73,6 +73,8 @@ async function startHarness(opts: {
   );
 
   const accountStore = new AccountStore(appDataDir);
+  mkdirSync(join(appDataDir, "accounts"));
+  writeFileSync(accountStore.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
   const accountManager = new DurableAccountManager(accountStore);
   for (const accountId of ["claude_personal", "claude_work", "codex_personal", "codex_work_1"] as const) {
     await accountManager.updateAccountHealth(accountId, {

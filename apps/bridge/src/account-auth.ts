@@ -160,6 +160,13 @@ export function createDiscoveringAccountBindingRegistry(options: {
         if (!(error instanceof AccountBindingError)) throw error;
       }
     }
+    // A removed account must stop resolving even when its credential folder remains.
+    for (const id of homes.keys()) {
+      if (!seen.has(id)) {
+        homes.delete(id);
+        pendingProbe.delete(id);
+      }
+    }
   };
 
   const rediscover = (): readonly AccountId[] => {

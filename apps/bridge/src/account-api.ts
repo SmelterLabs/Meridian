@@ -5,35 +5,26 @@ import {
   type AccountId,
   type AccountManager,
   type AccountPolicyDocument,
-  type AccountProvider,
-  type ProviderPolicy,
+  type AccountChange,
   type PublicAccount,
-  getProviderForAccountId,
+  isAccountLabel,
   isAccountId,
   isAccountProvider,
 } from "./account-types.js";
 import {
   PolicyValidationError,
   RevisionConflictError,
+  validatePolicyDocument,
 } from "./account-store.js";
 import type { AccountBindingRegistry } from "./account-auth.js";
+import { singleLoginStatuses } from "./single-login.js";
+import type { ACCOUNT_ACTION_PATHS } from "./routes-table.js";
+
+type ActionPath = typeof ACCOUNT_ACTION_PATHS[number];
 
 const TOP_LEVEL_POLICY_SAVE_KEYS = new Set(["expectedRevision", "policy"]);
-const POLICY_DOC_KEYS = new Set([
-  "schemaVersion",
-  "revision",
-  "enabled",
-  "policies",
-]);
-const PROVIDER_POLICY_KEYS = new Set([
-  "provider",
-  "primary",
-  "fallbackOrder",
-  "automaticFallback",
-]);
-
 const ACCOUNT_BINDINGS_NOT_READY =
-  "Account bindings are not ready for policy enablement.";
+  "Verify the selected accounts before changing routing.";
 
 const SECRET_KEY_PATTERNS = [
   /\b(?:token|secret|password|api[_-]?key|auth[_-]?token|credential)\b/i,
@@ -130,219 +121,44 @@ export function validatePolicySavePayload(body: unknown):
     };
   }
 
-  const policyRecord = policy as Record<string, unknown>;
-  if (!hasOnlyKeys(policyRecord, POLICY_DOC_KEYS)) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy document contains unsupported or extra fields.",
-    };
+  if (!validatePolicyDocument(policy)) {
+    const rows = (policy as Record<string, unknown>).policies;
+    const unsupported = Array.isArray(rows) && rows.some((row) =>
+      row?.provider === "claude" && row.automaticFallback === true);
+    const error = unsupported ? "Automatic fallback is not supported for Claude." : "Invalid account policy.";
+    return { ok: false, status: 400, error };
   }
-
-  if (policyRecord.schemaVersion !== 1) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy schemaVersion must be 1.",
-    };
+  if (policy.revision !== expectedRevision) {
+    return { ok: false, status: 400, error: "Policy revision must match expectedRevision." };
   }
+  return { ok: true, expectedRevision, policy: { ...policy, enabled: true } };
+}
 
-  if (
-    typeof policyRecord.revision !== "number" ||
-    !Number.isInteger(policyRecord.revision) ||
-    policyRecord.revision < 1
-  ) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy revision must be an integer >= 1.",
-    };
+function parseChange(path: ActionPath, body: Record<string, unknown>): AccountChange | undefined {
+  const { provider, label, id } = body;
+  const only = (...keys: string[]) => hasOnlyKeys(body, new Set(["expectedRevision", ...keys]));
+  if (path === "/accounts/add" && only("provider", "label") && typeof provider === "string" &&
+      isAccountProvider(provider) && isAccountLabel(label)) return { action: "add", provider, label };
+  if (!isAccountId(id)) return;
+  if (path === "/accounts/remove" && only("id")) return { action: "remove", id };
+  if (path === "/accounts/rename" && only("id", "label") && isAccountLabel(label)) {
+    return { action: "rename", id, label };
   }
-
-  if (policyRecord.revision !== expectedRevision) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy revision must match expectedRevision.",
-    };
-  }
-
-  if (typeof policyRecord.enabled !== "boolean") {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy enabled must be a boolean.",
-    };
-  }
-
-  if (!Array.isArray(policyRecord.policies)) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy policies must be an array.",
-    };
-  }
-
-  if (policyRecord.policies.length !== 2) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policy policies must contain exactly 2 provider policies (codex and claude).",
-    };
-  }
-
-  const seenProviders = new Set<AccountProvider>();
-  for (const item of policyRecord.policies) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Provider policy must be an object.",
-      };
-    }
-    if (!hasOnlyKeys(item, PROVIDER_POLICY_KEYS)) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Provider policy contains unsupported or extra fields.",
-      };
-    }
-
-    const providerPolicy = item as ProviderPolicy;
-    if (!isAccountProvider(providerPolicy.provider)) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Provider must be codex or claude.",
-      };
-    }
-    if (seenProviders.has(providerPolicy.provider)) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Duplicate provider policy.",
-      };
-    }
-    seenProviders.add(providerPolicy.provider);
-
-    if (
-      typeof providerPolicy.primary !== "string" ||
-      !isAccountId(providerPolicy.primary)
-    ) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Invalid primary account ID.",
-      };
-    }
-
-    if (getProviderForAccountId(providerPolicy.primary) !== providerPolicy.provider) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Primary account ID does not belong to its provider.",
-      };
-    }
-
-    if (!Array.isArray(providerPolicy.fallbackOrder)) {
-      return {
-        ok: false,
-        status: 400,
-        error: "fallbackOrder must be an array of account IDs.",
-      };
-    }
-
-    const seenFallbacks = new Set<AccountId>();
-    for (const fb of providerPolicy.fallbackOrder) {
-      if (typeof fb !== "string" || !isAccountId(fb)) {
-        return {
-          ok: false,
-          status: 400,
-          error: "Invalid fallback account ID.",
-        };
-      }
-      if (getProviderForAccountId(fb) !== providerPolicy.provider) {
-        return {
-          ok: false,
-          status: 400,
-          error: "Fallback account ID does not belong to its provider.",
-        };
-      }
-      if (fb === providerPolicy.primary) {
-        return {
-          ok: false,
-          status: 400,
-          error: "fallbackOrder cannot contain the primary account ID.",
-        };
-      }
-      if (seenFallbacks.has(fb)) {
-        return {
-          ok: false,
-          status: 400,
-          error: "Duplicate account ID in fallbackOrder.",
-        };
-      }
-      seenFallbacks.add(fb);
-    }
-
-    if (typeof providerPolicy.automaticFallback !== "boolean") {
-      return {
-        ok: false,
-        status: 400,
-        error: "automaticFallback must be a boolean.",
-      };
-    }
-
-    if (
-      providerPolicy.provider === "claude" &&
-      providerPolicy.automaticFallback === true
-    ) {
-      return {
-        ok: false,
-        status: 400,
-        error: "Automatic fallback is not supported for Claude.",
-      };
-    }
-  }
-
-  if (!seenProviders.has("codex") || !seenProviders.has("claude")) {
-    return {
-      ok: false,
-      status: 400,
-      error: "Policies must include both codex and claude.",
-    };
-  }
-
-  try {
-    auditSecretFree(body);
-  } catch {
-    // Constant category message; never echo the offending value/key.
-    return {
-      ok: false,
-      status: 400,
-      error: "Payload contains unsupported or unsafe content.",
-    };
-  }
-
-  const typedDoc: AccountPolicyDocument = {
-    schemaVersion: 1,
-    revision: expectedRevision,
-    enabled: policyRecord.enabled as boolean,
-    policies: policyRecord.policies as ProviderPolicy[],
-  };
-
-  return { ok: true, expectedRevision, policy: typedDoc };
 }
 
 function hasAllSelectedAccountBindings(
+  previous: AccountPolicyDocument,
   policy: AccountPolicyDocument,
   registry: AccountBindingRegistry | undefined,
   accounts: readonly PublicAccount[],
 ): boolean {
-  if (!registry) return false;
-
   const accountIds = new Set<AccountId>();
   for (const providerPolicy of policy.policies) {
+    const before = previous.policies.find((row) => row.provider === providerPolicy.provider);
+    // A missing CLI for the other provider must not block this provider's settings.
+    if (before && before.primary === providerPolicy.primary &&
+        before.automaticFallback === providerPolicy.automaticFallback &&
+        JSON.stringify(before.fallbackOrder) === JSON.stringify(providerPolicy.fallbackOrder)) continue;
     accountIds.add(providerPolicy.primary);
     if (providerPolicy.automaticFallback) {
       for (const accountId of providerPolicy.fallbackOrder) {
@@ -353,7 +169,7 @@ function hasAllSelectedAccountBindings(
 
   try {
     for (const accountId of accountIds) {
-      const binding = registry.resolve(accountId);
+      const binding = registry?.resolve(accountId);
       if (typeof binding !== "string" || binding.length === 0) return false;
       const account = accounts.find((candidate) => candidate.id === accountId);
       if (!account?.identityVerified) return false;
@@ -369,6 +185,8 @@ export interface AccountApiServices {
   readonly accountBindings?: AccountBindingRegistry;
   readonly maxBodyBytes: number;
   readonly refreshIdentities?: () => Promise<void>;
+  readonly checkIdentity?: (account: PublicAccount, signIn: boolean) => Promise<PublicAccount>;
+  readonly singleLogins?: typeof singleLoginStatuses;
   readonly onPolicySaved?: (previous: AccountPolicyDocument, next: AccountPolicyDocument) => void;
 }
 
@@ -380,20 +198,18 @@ export class AccountApi {
     res: ServerResponse,
   ): Promise<void> {
     await this.services.refreshIdentities?.();
-    const [policy, accounts] = await Promise.all([
+    const [policy, accounts, singleLoginProviders] = await Promise.all([
       this.services.accountManager.getPolicy(),
       this.services.accountManager.getAccounts(),
+      (this.services.singleLogins ?? singleLoginStatuses)(),
     ]);
 
-    const body = { policy, accounts };
+    const body = { policy, accounts, singleLoginProviders };
     auditSecretFree(body);
     sendJson(res, 200, body);
   }
 
-  async handlePutPolicy(
-    req: IncomingMessage,
-    res: ServerResponse,
-  ): Promise<void> {
+  private async readJson(req: IncomingMessage, res: ServerResponse): Promise<unknown> {
     const contentType = req.headers["content-type"] ?? "";
     const mime = contentType.split(";")[0]?.trim().toLowerCase();
     if (mime !== "application/json") {
@@ -407,46 +223,88 @@ export class AccountApi {
       return;
     }
 
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(bodyResult.text);
+      return JSON.parse(bodyResult.text);
     } catch {
       sendJson(res, 400, { error: "Invalid JSON body." });
       return;
     }
+  }
 
+  private handleError(res: ServerResponse, err: unknown): void {
+    if (err instanceof RevisionConflictError) {
+      sendJson(res, 409, { error: err.message, policy: err.currentPolicy });
+    } else if (err instanceof PolicyValidationError) {
+      sendJson(res, 400, { error: err.message });
+    } else {
+      sendJson(res, 500, { error: "Account operation failed." });
+    }
+  }
+
+  async handleAction(req: IncomingMessage, res: ServerResponse, path: ActionPath): Promise<void> {
+    const parsed = await this.readJson(req, res);
+    if (parsed === undefined) return;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      sendJson(res, 400, { error: "Expected an account request." });
+      return;
+    }
+    const body = parsed as Record<string, unknown>;
+    const manager = this.services.accountManager;
+    try {
+      if (path === "/accounts/sign-in" || path === "/accounts/verify") {
+        if (!isAccountId(body.id) || !hasOnlyKeys(body, new Set(["id"]))) {
+          throw new PolicyValidationError("Invalid account request.");
+        }
+        const entry = (await manager.getAccounts()).find((row) => row.id === body.id);
+        if (!entry) throw new PolicyValidationError("Unknown account.");
+        if (!this.services.checkIdentity) {
+          sendJson(res, 503, { error: "Account verification is unavailable." });
+          return;
+        }
+        const account = await this.services.checkIdentity(entry, path === "/accounts/sign-in");
+        auditSecretFree(account);
+        sendJson(res, 200, { ok: true, account });
+        return;
+      }
+      const change = parseChange(path, body);
+      if (!change || typeof body.expectedRevision !== "number" || !manager.changeAccount) {
+        throw new PolicyValidationError("Invalid account change. Use a name of 1–64 characters without paths or secrets.");
+      }
+      const result = await manager.changeAccount(change, body.expectedRevision);
+      auditSecretFree(result);
+      sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      this.handleError(res, error);
+    }
+  }
+
+  async handlePutPolicy(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const parsed = await this.readJson(req, res);
+    if (parsed === undefined) return;
     const validated = validatePolicySavePayload(parsed);
     if (!validated.ok) {
       sendJson(res, validated.status, { error: validated.error });
       return;
     }
 
-    if (
-      validated.policy.enabled &&
-      !hasAllSelectedAccountBindings(
-        validated.policy,
-        this.services.accountBindings,
-        await this.services.accountManager.getAccounts(),
-      )
-    ) {
-      sendJson(res, 409, { error: ACCOUNT_BINDINGS_NOT_READY });
-      return;
-    }
-
     try {
-      const previous = this.services.onPolicySaved
-        ? await this.services.accountManager.getPolicy()
-        : undefined;
+      const previous = await this.services.accountManager.getPolicy();
+      if (previous.revision !== validated.expectedRevision) {
+        throw new RevisionConflictError(previous, validated.expectedRevision);
+      }
+      const accounts = await this.services.accountManager.getAccounts();
+      if (!hasAllSelectedAccountBindings(previous, validated.policy, this.services.accountBindings, accounts)) {
+        sendJson(res, 409, { error: ACCOUNT_BINDINGS_NOT_READY });
+        return;
+      }
       const saved = await this.services.accountManager.savePolicy(
         validated.policy,
         validated.expectedRevision,
       );
-      if (previous) {
-        try {
-          this.services.onPolicySaved?.(previous, saved);
-        } catch {
-          // Best-effort notification; never fail a saved policy response.
-        }
+      try {
+        this.services.onPolicySaved?.(previous, saved);
+      } catch {
+        // Best-effort notification. A saved policy is still authoritative.
       }
 
       sendJson(res, 200, {
@@ -455,18 +313,7 @@ export class AccountApi {
         applies: "next_turn",
       });
     } catch (err) {
-      if (err instanceof RevisionConflictError) {
-        sendJson(res, 409, {
-          error: err.message,
-          policy: err.currentPolicy,
-        });
-        return;
-      }
-      if (err instanceof PolicyValidationError) {
-        sendJson(res, 400, { error: err.message });
-        return;
-      }
-      throw err;
+      this.handleError(res, err);
     }
   }
 }

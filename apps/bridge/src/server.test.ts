@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAccountBindingRegistry } from "./account-auth.js";
+import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
+import { defaultAccountHomeBindings } from "./account-enrollment.js";
+import { DEFAULT_ACCOUNT_POLICY, type AccountId, type AccountPolicyDocument } from "./account-types.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
@@ -91,6 +93,7 @@ describe("Bridge server", () => {
   let bridge: BridgeServer;
   let base: string;
   let claudeHome: string;
+  let store: AccountStore;
 
   beforeEach(async () => {
     const scratch = join(process.env.LOCALAPPDATA ?? tmpdir(), "hermes", "cache", "scratch");
@@ -170,18 +173,29 @@ describe("Bridge server", () => {
 
     runtime = await startFakeRuntime();
     const profilesStore = new ProfilesStore(appDataDir, { log: () => {} });
-    const accountManager = new DurableAccountManager(new AccountStore(appDataDir));
-    const accountBindings = createAccountBindingRegistry(
-      [{ accountId: "claude_work", home: claudeHome }],
-      { allowlistedRoots: [homes] },
-    );
+    store = new AccountStore(appDataDir);
+    await mkdir(join(appDataDir, "accounts"));
+    await writeFile(store.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
+    const accountManager = new DurableAccountManager(store);
+    await accountManager.getPolicy();
+    const accountBindings = createDiscoveringAccountBindingRegistry({
+      discover: () => defaultAccountHomeBindings(
+        { USERPROFILE: homes }, undefined, store.registeredAccounts.map((row) => row.id),
+      ).bindings,
+      allowlistedRoots: [homes],
+    });
     bridge = createBridgeServer({
       config: { host: "127.0.0.1", port: 0, appDataDir, tokenFile: join(appDataDir, "daemon-token"), maxBodyBytes: 64 * 1024 },
       token: TOKEN,
       accountManager,
       accountBindings,
       profilesStore,
-      usageRoster: new UsageRosterService({ bindings: accountBindings, fetch: async () => new Response("{}", { status: 500 }) }),
+      usageRoster: new UsageRosterService({
+        loadAccounts: () => store.registeredAccounts,
+        loadPolicy: () => store.getPolicy(),
+        bindings: accountBindings,
+        fetch: async () => new Response("{}", { status: 500 }),
+      }),
       modelsCatalog: new ModelsCatalog(appDataDir, {
         listOpencodeModels: async () => [],
         fetchJson: async () => ({ data: [] }),
@@ -384,6 +398,109 @@ describe("Bridge server", () => {
     expect(accounts.status).toBe(200);
     expect((await accounts.json()) as { accounts: unknown[] }).toMatchObject({ accounts: expect.any(Array) });
     expect(runtime.captured).toHaveLength(0);
+  });
+
+  it.each(["claude", "codex"] as const)("manages a new %s login, policy and usage through native routes", async (provider) => {
+    const change = (path: string, body: unknown) => fetch(base + "/accounts/" + path, {
+      method: path === "policy" ? "PUT" : "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const usage = async () => (await (await fetch(base + "/usage", { headers: auth })).json() as {
+      accounts: { accountId: string; label: string }[];
+    }).accounts;
+    const initial = await usage();
+    const added = await change("add", { provider, label: "Additional", expectedRevision: 1 });
+    expect(added.status).toBe(200);
+    const { id, policy } = await added.json() as { id: AccountId; policy: AccountPolicyDocument };
+    expect(id).toMatch(new RegExp("^" + provider + "_[a-f0-9]{32}$"));
+    expect(policy.revision).toBe(2);
+    expect((await change("rename", { id, label: "Stale", expectedRevision: 1 })).status).toBe(409);
+    expect((await change("rename", { id, label: "New name", expectedRevision: 2 })).status).toBe(200);
+    expect(await usage()).toContainEqual(expect.objectContaining({ accountId: id, label: "New name" }));
+    const verify = await change("verify", { id });
+    expect(verify.status).toBe(200);
+    expect(await verify.json()).toMatchObject({ account: { id, state: "login_required", identityVerified: false } });
+
+    const next = await store.getPolicy();
+    delete next.enabled;
+    const row = next.policies.find((p) => p.provider === provider)!;
+    const old = row.primary;
+    row.primary = id;
+    row.fallbackOrder = [old];
+    const save = () => change("policy", { expectedRevision: next.revision, policy: next });
+    expect((await save()).status).toBe(409);
+    const home = join(root, "homes", ".meridian-" + id);
+    await mkdir(home);
+    await store.updateAccountHealth(id, { state: "ready", identityVerified: true });
+    expect((await save()).status).toBe(200);
+    expect((await change("remove", { id, expectedRevision: 4 })).status).toBe(400);
+    expect((await change("remove", { id: old, expectedRevision: 4 })).status).toBe(200);
+    const after = await store.getPolicy();
+    expect(after.policies.find((p) => p.provider === provider)).toMatchObject({ primary: id, fallbackOrder: [] });
+    expect(await usage()).toHaveLength(initial.length);
+    expect((await change("sign-in", { id: old })).status).toBe(400);
+    expect(runtime.captured).toHaveLength(0);
+  });
+
+  it.runIf(process.platform === "win32")("signs in through an isolated CLI shim and forces a fresh verification", async () => {
+    const shim = join(root, "test cli.cmd");
+    await writeFile(shim, [
+      "@echo off",
+      'if not "%~1"=="auth" exit /b 1',
+      'if "%~2"=="login" (',
+      '  echo private>"%CLAUDE_CONFIG_DIR%\\marker"',
+      "  exit /b 0",
+      ")",
+      'if not "%~2"=="status" exit /b 1',
+      'if exist "%CLAUDE_CONFIG_DIR%\\marker" (',
+      '  echo {"loggedIn":true,"email":"private"}',
+      ") else (",
+      '  echo {"loggedIn":false}',
+      ")",
+    ].join("\r\n"));
+    const { id } = await store.changeAccount({ action: "add", provider: "claude", label: "New" }, 1);
+    const post = async (action: string) => {
+      const res = await fetch(base + "/accounts/" + action, {
+        method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ id }),
+      });
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(JSON.stringify(data)).not.toContain("private");
+      return data;
+    };
+    const homes = join(root, "homes");
+    vi.stubEnv("USERPROFILE", homes);
+    vi.stubEnv("MERIDIAN_CLAUDE_CLI", shim);
+    try {
+      expect(await post("sign-in")).toMatchObject({ account: { id, identityVerified: true, state: "ready" } });
+      await rm(join(homes, ".meridian-" + id, "marker"));
+      expect(await post("verify")).toMatchObject({ account: { id, identityVerified: false, state: "login_required" } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("restricts edits to the authenticated multi-login roster and rejects path or secret input", async () => {
+    const path = base + "/accounts/add";
+    expect((await fetch(path, { method: "POST" })).status).toBe(401);
+    expect((await fetch(path, { headers: auth })).status).toBe(405);
+    for (const fields of [
+      { provider: "grok" }, { label: "  " }, { label: "sk-synthetic-secret" },
+      { label: "../folder" }, { home: "private" }, { id: "claude_work" },
+    ]) {
+      const res = await fetch(path, {
+        method: "POST", headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision: 1, provider: "claude", label: "Extra", ...fields }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toMatch(/synthetic|private|folder/);
+    }
+    expect((await store.getPolicy()).revision).toBe(1);
+    const snapshot = await (await fetch(base + "/accounts", { headers: auth })).json() as {
+      singleLoginProviders: { provider: string }[];
+    };
+    expect(snapshot.singleLoginProviders.map((row) => row.provider)).toEqual(["opencode", "grok", "antigravity", "muse"]);
   });
 
   it("returns 404 JSON for an unknown API-shaped POST", async () => {
