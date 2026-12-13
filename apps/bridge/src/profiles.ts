@@ -5,7 +5,8 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { replaceFileAtomic } from "./atomic-file.js";
 
 import {
   effortOptionsForModel,
@@ -546,20 +547,9 @@ export class ProfilesStore {
     return this.inventoryGetter ? (this.inventoryGetter() ?? null) : null;
   }
 
-  private async writeAtomic(targetPath: string, content: string): Promise<void> {
-    await this.io.mkdir(dirname(targetPath), { recursive: true });
+  private writeAtomic(targetPath: string, content: string): Promise<void> {
     const tmpPath = `${targetPath}.tmp.${this.now()}.${this.tmpSeq++}`;
-    try {
-      await this.io.writeFile(tmpPath, content, "utf8");
-      await this.io.rename(tmpPath, targetPath);
-    } catch (err) {
-      try {
-        await this.io.unlink(tmpPath);
-      } catch {
-        // tmp may not exist if writeFile failed first
-      }
-      throw err;
-    }
+    return replaceFileAtomic(targetPath, content, { tmpPath, io: this.io, ensureDir: true });
   }
 
   private async readDirect(): Promise<{

@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { replaceFileAtomic } from "./atomic-file.js";
 import { withRegistryLock } from "./registry-lock.js";
 
 export interface ProjectEntry {
@@ -66,9 +67,36 @@ export interface RegistryWriterIo {
   readFile: typeof readFile;
   writeFile: typeof writeFile;
   rename: typeof rename;
+  /** The wait between rename attempts. Tests replace it to skip the backoff. */
+  sleep?: (ms: number) => Promise<unknown>;
 }
 
 const DEFAULT_IO: RegistryWriterIo = { readFile, writeFile, rename };
+
+/** Shown when the registry stayed held by another program for the whole retry budget. */
+export const REGISTRY_FILE_DESCRIPTION = "The project registry file";
+
+// Windows refuses to rename over a file while any handle is open on it, and
+// that includes this process's own reads: a project list load that overlapped
+// a pin's rename made the pin fail. Every read of the registry and every
+// rename over it in this process therefore takes this per-file turn.
+const fileTurns = new Map<string, Promise<unknown>>();
+
+function withRegistryFileTurn<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const key = resolve(path).toLowerCase();
+  const next = (fileTurns.get(key) ?? Promise.resolve()).then(run, run);
+  const tail = next.catch(() => {});
+  fileTurns.set(key, tail);
+  void tail.then(() => {
+    if (fileTurns.get(key) === tail) fileTurns.delete(key);
+  });
+  return next;
+}
+
+/** Read the registry's text without overlapping a replace of it made by this process. */
+export function readRegistryFile(path: string, read: typeof readFile = readFile): Promise<string> {
+  return withRegistryFileTurn(path, () => read(path, "utf8"));
+}
 
 interface RegistryMutation<T> {
   list: ProjectEntry[];
@@ -84,18 +112,19 @@ interface RegistryMutationOptions {
 
 /** Caller holds the registry lock and supplies the original bytes for backup. */
 export async function replaceRegistry(path: string, raw: string | undefined, content: string, io = DEFAULT_IO) {
-  const bakPath = `${path}.bak`;
-  const tmpPath = `${path}.tmp`;
   // Backup the bytes we read before any replace. A failed backup leaves
   // the live file untouched.
-  if (raw !== undefined) await io.writeFile(bakPath, raw, "utf8");
-  try {
-    await io.writeFile(tmpPath, content, "utf8");
-    await io.rename(tmpPath, path);
-  } catch (err) {
-    await unlink(tmpPath).catch(() => {});
-    throw err;
-  }
+  if (raw !== undefined) await io.writeFile(`${path}.bak`, raw, "utf8");
+  // Each rename attempt takes the file turn on its own, so a registry held by
+  // another program delays this process's reads by one attempt, not the whole backoff.
+  await replaceFileAtomic(path, content, {
+    description: REGISTRY_FILE_DESCRIPTION,
+    io: {
+      writeFile: io.writeFile,
+      rename: (from, to) => withRegistryFileTurn(path, () => io.rename(from, to)),
+    },
+    ...(io.sleep ? { sleep: io.sleep } : {}),
+  });
 }
 
 function serializeProjectList(list: ProjectEntry[]): string {
@@ -126,7 +155,7 @@ export class RegistryWriter {
     const run = async (): Promise<T> => {
       let raw: string | undefined;
       try {
-        raw = await this.io.readFile(this.registryPath, "utf8");
+        raw = await readRegistryFile(this.registryPath, this.io.readFile);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !options.initialize) throw error;
       }

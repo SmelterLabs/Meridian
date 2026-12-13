@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { replaceFileAtomic } from "./atomic-file.js";
 
 import {
   effortOptionsForModel,
@@ -177,15 +178,8 @@ async function writeChangesLog(appDataDir: string, report: readonly ModelChangeR
   const existing = await readModelChanges({ appDataDir });
   const next = [...report, ...existing].slice(0, MODEL_CHANGES_CAP);
   const filePath = join(appDataDir, MODEL_CHANGES_FILENAME);
-  await mkdir(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2)}`;
-  try {
-    await writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    await rename(tmpPath, filePath);
-  } catch (err) {
-    try { await unlink(tmpPath); } catch { /* tmp may not exist */ }
-    throw err;
-  }
+  await replaceFileAtomic(filePath, `${JSON.stringify(next, null, 2)}\n`, { tmpPath, ensureDir: true });
 }
 
 export async function readModelChanges(

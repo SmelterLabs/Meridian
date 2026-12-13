@@ -6,9 +6,10 @@
  * `cargo` builds at once.
  */
 import { spawn, type SpawnOptionsWithStdioTuple, type StdioNull, type StdioPipe } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { replaceFileAtomicSync } from "./atomic-file.js";
 import { BUILD_IDENTITY } from "./config.js";
 import type { GitRunner } from "./sessions/worktree.js";
 import { runGit } from "./sessions/worktree.js";
@@ -499,10 +500,11 @@ export class PostMergeDeploy {
   private save(): void {
     if (!this.storePath) return;
     try {
-      mkdirSync(dirname(this.storePath), { recursive: true });
-      const tmp = `${this.storePath}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ pending: { ui: this.pending.ui, runtime: this.pending.runtime }, uiSha: this.uiSha }));
-      renameSync(tmp, this.storePath);
+      replaceFileAtomicSync(
+        this.storePath,
+        JSON.stringify({ pending: { ui: this.pending.ui, runtime: this.pending.runtime }, uiSha: this.uiSha }),
+        { ensureDir: true },
+      );
     } catch (error) {
       this.log(`deploy: could not save counts: ${error instanceof Error ? error.message : String(error)}`);
     }
