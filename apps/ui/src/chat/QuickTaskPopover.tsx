@@ -14,13 +14,12 @@ export type QuickKeyEvent = {
   isComposing?: boolean;
 };
 
-export const QUICK_PROMPT_SHORTCUT_LABEL = "Alt+Q";
+export const QUICK_PROMPT_SHORTCUT_LABEL = "Ctrl+Q";
 
-/** Alt+Q, with no other modifier, opens the Quick Prompt composer for the active project.
- *  Matching the produced key, not the physical one, keeps it off layouts where the chord types a character:
- *  Option+Q on a Mac produces "œ", and AltGr reports Ctrl and Alt together, so neither is taken from the person typing. */
+/** Ctrl+Q, with no other modifier, opens the Quick Prompt composer for the active project.
+ *  Matching Ctrl alone keeps it off Alt-based dictation hotkeys, AltGr (Ctrl+Alt), and macOS Cmd+Q. */
 export function isQuickPromptShortcut(event: QuickKeyEvent): boolean {
-  return Boolean(event.altKey) && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat &&
+  return Boolean(event.ctrlKey) && !event.altKey && !event.metaKey && !event.shiftKey && !event.repeat &&
     event.key.toLowerCase() === "q";
 }
 
@@ -55,12 +54,14 @@ export function clearQuickPrompt(projectKey: string) {
 
 /** A compact composer that floats over the current tab: one prompt, one model, one project. It does not
  *  create anything itself; Go and Save as Draft hand the prompt to the workspace, which makes the one create call. */
-export function QuickTaskPopover({ project, models, model, busy, error, onSelectModel, onGo, onSaveDraft, onClose }: {
+export function QuickTaskPopover({ project, projects, models, model, busy, error, onSelectProject, onSelectModel, onGo, onSaveDraft, onClose }: {
   project: RegisteredProject;
+  projects: readonly RegisteredProject[];
   models: ProjectChatModel[];
   model: string;
   busy: "go" | "draft" | null;
   error: string | null;
+  onSelectProject: (projectKey: string) => void;
   onSelectModel: (model: string) => void;
   onGo: (prompt: string) => void;
   onSaveDraft: (prompt: string) => void;
@@ -72,10 +73,24 @@ export function QuickTaskPopover({ project, models, model, busy, error, onSelect
   const [text, setText] = useState(() => unsent.get(project.key) ?? "");
   const ready = Boolean(text.trim()) && Boolean(model) && busy === null;
 
+  useEffect(() => {
+    setText(unsent.get(project.key) ?? "");
+  }, [project.key]);
+
   function change(next: string) {
     setText(next);
     if (next) unsent.set(project.key, next);
     else unsent.delete(project.key);
+  }
+
+  function switchProject(nextKey: string) {
+    if (!nextKey || nextKey === project.key) return;
+    if (text.trim()) {
+      unsent.delete(project.key);
+      unsent.set(nextKey, text);
+    }
+    onSelectProject(nextKey);
+    box.current?.focus();
   }
 
   // Focus goes to the prompt box on opening and back to where it was on closing.
@@ -147,7 +162,22 @@ export function QuickTaskPopover({ project, models, model, busy, error, onSelect
     >
       <div className="quick-task-head">
         <span className="quick-task-label">Quick prompt</span>
-        <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
+        {projects.length > 1 ? (
+          <select
+            className="project-chat-project-select quick-task-project quick-task-project-select"
+            aria-label="Target project"
+            title={project.folder}
+            value={project.key}
+            disabled={busy !== null}
+            onChange={(event) => switchProject(event.target.value)}
+          >
+            {projects.map((entry) => (
+              <option key={entry.key} value={entry.key}>{entry.name}</option>
+            ))}
+          </select>
+        ) : (
+          <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
+        )}
         {model && (
           <ChatModelPicker models={models} model={model} disabled={busy !== null} onSelect={onSelectModel} />
         )}

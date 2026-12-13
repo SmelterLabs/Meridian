@@ -578,7 +578,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setQuickError(null);
   }, []);
 
-  // Alt+Q opens the Quick Prompt composer for the active project. It is not taken from a terminal, which may
+  // Ctrl+Q opens the Quick Prompt composer for the active project. It is not taken from a terminal, which may
   // give the chord its own meaning, nor from under a dialog; while a quick task is being created it does nothing.
   const quickShortcutBlocked = quickBusy !== null || addProjectOpen;
   useEffect(() => {
@@ -1183,12 +1183,16 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       )}
       {quickProject && (
         <QuickTaskPopover
-          key={quickProject.key}
           project={quickProject}
+          projects={projects ?? [quickProject]}
           models={models}
           model={quickModel || currentModel}
           busy={quickBusy}
           error={quickError}
+          onSelectProject={(projectKey) => {
+            setQuickError(null);
+            setQuickProjectKey(projectKey);
+          }}
           onSelectModel={setQuickModel}
           onGo={(text) => void submitQuickPrompt("go", text)}
           onSaveDraft={(text) => void submitQuickPrompt("draft", text)}
