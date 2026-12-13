@@ -44,6 +44,8 @@ export interface DecisionCardActions {
 export interface TaskRecommendationInput {
   readonly evidence?: ReviewEvidence | undefined;
   readonly lane?: TaskReviewLane | null | undefined;
+  /** The task's current commit has screenshots to look at. */
+  readonly visualProof?: boolean | undefined;
   readonly maxRounds?: number | undefined;
   readonly sendAvailable?: boolean;
   readonly workUnknown?: boolean;
@@ -112,6 +114,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   const recommendation = recommendNextAction({
     commits: input.commits,
     ...(input.lane ? { lane: input.lane } : {}),
+    ...(input.visualProof ? { visualProof: true } : {}),
     ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
     workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
     sendAvailable: input.sendAvailable !== false,

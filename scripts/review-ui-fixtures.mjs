@@ -1,0 +1,317 @@
+// What the cockpit is shown for `pnpm review:ui`: one invented project with a handful of tasks, and
+// the cockpit states worth a screenshot. Nothing here is read from the host.
+//
+// `answerRequest` stands in for the Bridge: it answers the data requests the UI makes. A request it
+// does not know is answered 404 and listed at the end of the run, which is how a new endpoint the
+// UI starts to depend on shows up here.
+
+import { deflateSync } from "node:zlib";
+
+const PROJECT = "orchard";
+const NOW = Date.parse("2026-01-15T15:00:00Z");
+const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
+
+const MODELS = [
+  { id: "claude:claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "codex:gpt-6.1-codex", label: "GPT-6.1 Codex" },
+];
+
+const PROJECTS = [
+  { key: PROJECT, name: "Orchard", folder: "/work/orchard", createdAt: ago(90_000), lastActiveAt: ago(4), pinned: true, order: 0 },
+  { key: "lighthouse", name: "Lighthouse", folder: "/work/lighthouse", createdAt: ago(40_000), lastActiveAt: ago(900), order: 1 },
+];
+
+const TASK_UI = "task-summary";
+const TASK_REVIEWED = "task-cart-api";
+const TASK_MERGED = "task-price-format";
+const TASK_DRAFT = "task-receipt-email";
+
+function session(id, title, extra = {}) {
+  return {
+    id, title, model: MODELS[0].id, provider: "claude", kind: "task",
+    branch: `task/${id.replace(/^task-/, "")}`, folder: `/work/tasks/orchard/${id}`,
+    running: false, commits: 0, pr: null, landed: false, messageCount: 4,
+    createdAt: ago(300), updatedAt: ago(10), lastTurnAt: ago(10),
+    ...extra,
+  };
+}
+
+const REVIEW_RUN = {
+  id: "review-cart-1", revision: 1, round: 1, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
+  summary: "The cart endpoints work for the cases covered, but an empty cart is priced as free shipping eligible.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  changeGroups: [
+    { title: "Cart totals", summary: "Totals are computed on the server and returned with each cart read.", files: ["api/cart/totals.ts"] },
+    { title: "Shipping rule", summary: "Orders over the threshold ship free.", files: ["api/cart/shipping.ts"] },
+  ],
+  findings: [
+    { severity: "blocker", file: "api/cart/shipping.ts", line: 18, title: "An empty cart qualifies for free shipping", detail: "The threshold check runs before the empty-cart guard, so a cart with no items reports free shipping." },
+    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
+};
+
+const REVIEW_SUMMARY = {
+  id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
+  verdict: "changes_requested", findingCount: 2, blockerCount: 1, warningCount: 1, nitCount: 0, round: 1,
+  stale: false, finishedAt: REVIEW_RUN.finishedAt,
+};
+
+const SESSIONS = [
+  { id: "main", title: "Project chat", model: MODELS[0].id, provider: "claude", kind: "project-chat", branch: "main", folder: "/work/orchard", running: false, commits: 0, pr: null, landed: false, messageCount: 4, createdAt: ago(9_000), updatedAt: ago(30), lastTurnAt: ago(30) },
+  session(TASK_UI, "Checkout 2/4: Order summary panel", { commits: 2, lastCommitModel: MODELS[0].id, lastAssistantMessageId: "ui-4", lastTurnAt: ago(6) }),
+  session(TASK_REVIEWED, "Checkout 1/4: Cart API", {
+    commits: 3, lastCommitModel: MODELS[0].id, latestReview: REVIEW_SUMMARY, lastTurnAt: ago(55),
+    pr: { number: 212, url: "https://example.com/orchard/pull/212", state: "open", base: "main" },
+  }),
+  session(TASK_DRAFT, "Checkout 3/4: Receipt email", { draft: true, branch: null, folder: null, draftPrompt: "Send a receipt email when an order is placed.", messageCount: 0, lastTurnAt: ago(200) }),
+  session(TASK_MERGED, "Show prices in the shopper's currency", {
+    commits: 1, landed: true, done: true, branch: null, folder: null, completedAt: ago(1_500), lastTurnAt: ago(1_500),
+    pr: { number: 207, url: "https://example.com/orchard/pull/207", state: "merged", base: "main", mergedAt: ago(1_500) },
+  }),
+];
+
+const TRANSCRIPTS = {
+  main: [
+    { id: "m-1", role: "user", text: "Plan the checkout work. Keep each step small enough to review on its own." },
+    { id: "m-2", role: "assistant", model: MODELS[0].id, text: "Four steps, each its own task:\n\n1. **Cart API**: totals and the shipping rule on the server.\n2. **Order summary panel**: the panel shoppers see before paying.\n3. **Receipt email**: sent when an order is placed.\n4. **Payment errors**: what the shopper is told when a card is declined.\n\nStep 1 is running. Steps 2 and 3 are saved as drafts, each waiting on the one before it." },
+    { id: "m-3", role: "user", text: "Start step 2 once the cart totals are in." },
+    { id: "m-4", role: "assistant", model: MODELS[0].id, text: "Started. Step 2 reads the totals the Cart API returns, so it does not compute prices itself." },
+  ],
+  [TASK_UI]: [
+    { id: "ui-1", role: "user", text: "Add the order summary panel to checkout: line items, shipping, tax and the total, with the total always visible on a phone." },
+    { id: "ui-2", role: "tool", title: "Edit src/checkout/OrderSummary.tsx", text: "+ export function OrderSummary({ cart }: { cart: Cart }) {\n+   return (\n+     <aside className=\"order-summary\" aria-label=\"Order summary\">", status: "completed" },
+    { id: "ui-3", role: "tool", title: "pnpm test src/checkout", text: "Test Files  3 passed (3)\n     Tests  14 passed (14)", status: "completed" },
+    { id: "ui-4", role: "assistant", model: MODELS[0].id, text: "The order summary panel is in.\n\n- **Line items** come from the cart read, with quantity and line total.\n- **Shipping and tax** are separate rows; shipping reads \"Free\" over the threshold.\n- **The total** sticks to the bottom of the screen on a phone.\n\nTests pass. The screenshots in Review show the panel wide and narrow." },
+    { id: "ui-5", role: "notice", text: "Committed 4 files." },
+  ],
+  [TASK_REVIEWED]: [
+    { id: "c-1", role: "user", text: "Build the cart API: totals on the server and free shipping over the threshold." },
+    { id: "c-2", role: "assistant", model: MODELS[0].id, text: "The cart endpoints return totals with each read, and orders over the threshold ship free. Tests cover a single item, several items and the threshold itself." },
+    { id: "c-3", role: "notice", text: "Committed 6 files. Pull request #212 is open: https://example.com/orchard/pull/212" },
+  ],
+  [TASK_MERGED]: [
+    { id: "p-1", role: "user", text: "Show prices in the shopper's currency." },
+    { id: "p-2", role: "assistant", model: MODELS[0].id, text: "Prices now follow the shopper's locale. Merged in pull request #207." },
+  ],
+};
+
+const UI_HEAD = "9d2f4a6c8e0b1d3f5a7c9e1b3d5f7a9c1e3b5d7f";
+
+function taskStatus(id) {
+  const row = SESSIONS.find((entry) => entry.id === id);
+  const project = { key: PROJECT, folder: "/work/orchard", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] };
+  if (!row || row.kind === "project-chat" || row.draft) return { project, task: null };
+  const ui = id === TASK_UI;
+  return {
+    project,
+    task: {
+      id, title: row.title, branch: row.branch, folder: row.folder, landed: row.landed, pr: row.pr,
+      headSha: row.landed ? null : ui ? UI_HEAD : REVIEW_RUN.commitSha,
+      commits: ui
+        ? [{ sha: UI_HEAD, subject: "Keep the total visible on narrow screens" }, { sha: "71c3e5a", subject: "Add the order summary panel" }]
+        : row.landed ? [] : [{ sha: REVIEW_RUN.commitSha, subject: "Free shipping over the threshold" }, { sha: "2ac4e6f", subject: "Cart totals on the server" }, { sha: "0b1d3f5", subject: "Cart read and write endpoints" }],
+      changedFiles: ui
+        ? [{ status: "A", path: "src/checkout/OrderSummary.tsx" }, { status: "A", path: "src/checkout/orderSummary.css" }, { status: "M", path: "src/checkout/Checkout.tsx" }, { status: "A", path: "src/checkout/OrderSummary.test.tsx" }]
+        : row.landed ? [] : [{ status: "A", path: "api/cart/totals.ts" }, { status: "A", path: "api/cart/shipping.ts" }, { status: "M", path: "api/routes.ts" }],
+      uncommitted: [], behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
+    },
+  };
+}
+
+function reviewSnapshot(id) {
+  const reviewed = id === TASK_REVIEWED;
+  const ui = id === TASK_UI;
+  return {
+    latest: reviewed ? REVIEW_RUN : null,
+    history: reviewed ? [REVIEW_RUN] : [],
+    suggestedModel: MODELS[1].id,
+    authorModel: MODELS[0].id,
+    headSha: ui ? UI_HEAD : reviewed ? REVIEW_RUN.commitSha : null,
+    uiFilesTouched: ui,
+    stale: false,
+    suggestedEffort: "standard",
+    suggestedEffortReason: null,
+    suggestedLane: ui ? "fast" : "standard",
+    suggestedLaneReason: ui ? "A small UI change that touches no core plumbing." : null,
+    laneOverride: null,
+    lane: ui ? "fast" : "standard",
+  };
+}
+
+/** The screenshots the fixture task shows as its own visual proof: flat mock-ups, drawn here. */
+const PROOF_SHOTS = [
+  { name: "01-order-summary-wide.png", caption: "Order summary wide", wide: true },
+  { name: "02-order-summary-narrow.png", caption: "Order summary narrow", wide: false },
+];
+
+function visualProof(id) {
+  if (id !== TASK_UI) {
+    return { ok: true, eligible: false, skipReason: id === TASK_REVIEWED ? "no-ui-files" : "no-commits", capturing: false, capture: null };
+  }
+  return {
+    ok: true, eligible: true, skipReason: null, capturing: false,
+    capture: {
+      commitSha: UI_HEAD, capturedAt: ago(5), ok: true, stale: false, detail: null, log: "",
+      shots: PROOF_SHOTS.map(({ name, caption }) => ({ name, caption, bytes: 24_000 })),
+    },
+  };
+}
+
+function crc32(buffer) {
+  let crc = ~0;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+function pngChunk(type, data) {
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const out = Buffer.alloc(body.length + 8);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crc32(body), body.length + 4);
+  return out;
+}
+
+/** A small PNG of a page with a summary card, so the proof strip has real images to lay out. */
+function mockShot(wide) {
+  const width = wide ? 480 : 220;
+  const height = 300;
+  const rects = wide
+    ? [[0, 0, 480, 34, [31, 41, 55]], [24, 58, 250, 16, [203, 213, 225]], [24, 88, 250, 120, [226, 232, 240]], [300, 58, 156, 190, [255, 255, 255]], [314, 74, 100, 10, [148, 163, 184]], [314, 96, 128, 8, [203, 213, 225]], [314, 114, 128, 8, [203, 213, 225]], [314, 132, 128, 8, [203, 213, 225]], [314, 204, 128, 28, [37, 99, 235]]]
+    : [[0, 0, 220, 34, [31, 41, 55]], [16, 54, 188, 14, [203, 213, 225]], [16, 80, 188, 90, [226, 232, 240]], [16, 184, 188, 8, [203, 213, 225]], [16, 200, 140, 8, [203, 213, 225]], [0, 250, 220, 50, [255, 255, 255]], [16, 262, 188, 26, [37, 99, 235]]];
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * (width * 3 + 1);
+    for (let x = 0; x < width; x += 1) {
+      let color = [241, 245, 249];
+      for (const [rx, ry, rw, rh, fill] of rects) if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) color = fill;
+      raw.set(color, row + 1 + x * 3);
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event)).join("\n") + "\n", contentType: "application/x-ndjson" });
+
+/** The Bridge's answer to one request, or null when the fixtures have none. */
+export function answerRequest(method, url) {
+  const path = url.pathname.replace(/^\/chat(?=\/)/, "");
+  const query = url.searchParams;
+  const id = query.get("session") ?? "main";
+  const known = query.get("project") === PROJECT;
+
+  if (method === "POST") {
+    // Nothing is changed by a capture run: every write is accepted and forgotten.
+    return { body: { ok: true } };
+  }
+  switch (path) {
+    case "/token-bootstrap": return { body: { token: "review-ui" } };
+    case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
+    case "/projects": return { body: PROJECTS };
+    case "/pty/list_sessions": return { body: [] };
+    case "/fleet/manifest": return { body: [] };
+    case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
+    case "/review/settings": return { body: { rankedModels: [MODELS[1].id, MODELS[0].id], excludeAuthorProvider: true, verifyUiByDefault: false, uiVerifyMode: "visible", instructions: "" } };
+    case "/project-chat/sessions": return { body: { ok: true, sessions: known ? SESSIONS : [] } };
+    case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
+    case "/project-chat/review": return { body: reviewSnapshot(known ? id : "") };
+    case "/project-chat/review/stream": return ndjson([{ type: "snapshot", snapshot: reviewSnapshot(known ? id : "") }]);
+    case "/project-chat/preview/status": return { body: { ok: true, state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" } };
+    case "/project-chat/visual-proof": return { body: visualProof(known ? id : "") };
+    case "/project-chat/visual-proof/image": {
+      const shot = PROOF_SHOTS.find((entry) => entry.name === query.get("name"));
+      return shot ? { body: mockShot(shot.wide), contentType: "image/png" } : null;
+    }
+    case "/project-chat/stream": return ndjson([{
+      type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
+      model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+    }]);
+    default: return null;
+  }
+}
+
+/** Saved choices the cockpit starts from: the fixture task selected with its Details open. */
+export const FIXTURE_STORAGE = {
+  "meridian.daemon.token": "review-ui",
+  "meridian.theme": "celestial",
+  "meridian.selectedTask": JSON.stringify({ projectKey: PROJECT, sessionId: TASK_UI }),
+  "meridian.taskDetailsOpen": "1",
+  "meridian.projectChat.detailsWidth": "480",
+};
+
+/** Selects a task row by its title, the way a person would. */
+async function openTask(page, title) {
+  await page.waitFor(".project-chat-session");
+  const clicked = await page.evaluate(`(() => {
+    const row = [...document.querySelectorAll(".project-chat-session")]
+      .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+  if (!clicked) throw new Error(`No task row reads "${title}".`);
+}
+
+/**
+ * The cockpit states captured, in order. `prepare` drives the page to the state and returns once
+ * what the screenshot is for is on screen.
+ */
+export const SHOTS = [
+  {
+    file: "01-task-with-visual-proof.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.waitFor("[data-testid='visual-proof-shot-0'] img");
+    },
+  },
+  {
+    file: "02-task-review-findings.png",
+    async prepare(page) {
+      await openTask(page, "Checkout: Cart API");
+      await page.waitFor("[data-testid='review-lifecycle-banner']");
+    },
+  },
+  {
+    file: "03-project-chat.png",
+    async prepare(page) {
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-transcript");
+    },
+  },
+  {
+    file: "04-settings.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+    },
+  },
+  {
+    file: "05-task-narrow.png",
+    width: 420,
+    height: 860,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+    },
+  },
+  {
+    file: "06-task-night-circuit.png",
+    storage: { "meridian.theme": "night-circuit" },
+    async prepare(page) {
+      await page.waitFor("[data-testid='visual-proof-shot-0'] img");
+    },
+  },
+];

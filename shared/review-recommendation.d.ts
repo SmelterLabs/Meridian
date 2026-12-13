@@ -65,6 +65,8 @@ export interface RecommendationState {
   commits: number;
   /** Effective review lane (`"fast"`, `"standard"`, or `"deep"`). */
   lane?: "fast" | "standard" | "deep";
+  /** The task's current commit has screenshots from the project's `review:ui` script. */
+  visualProof?: boolean;
   /** Optional override for the maximum automated review rounds before escalating (defaults to 2). */
   maxRounds?: number;
   sendAvailable?: boolean;

@@ -87,6 +87,9 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Combine shared review instructions with repository-specific rules.
 - Classify diffs into Fast, Standard or Deep review lanes (with repository rules and one-click per-task override); Fast-lane tasks recommend Ship & Merge directly while keeping Run Review one click away.
 - Choose Standard or Deep effort and see risk or scope suggestions.
+- [See screenshots of a task's UI work](TECHNICAL-GUIDE.md#architecture) at the top of Review without setting anything up: when the project has a `review:ui` script and the task touches UI files, a capture runs by itself after the turn that committed the work; open a screenshot full size, see when it is of an older commit, read why a capture failed, or capture again. Verify: [trigger](apps/bridge/src/project-chat/review.test.ts), [runner](apps/bridge/src/project-chat/visual-proof.test.ts), [routes](apps/bridge/src/features/visual-proof.test.ts), [strip](apps/ui/src/chat/VisualProof.test.tsx).
+- On a Fast-lane UI task, read the screenshots in place of review prose: the recommendation points at them before Ship & Merge.
+- Capture Meridian's own cockpit states with `pnpm review:ui` ([script](scripts/review-ui.mjs), [fixtures](scripts/review-ui-fixtures.mjs)); look at the PNG files it writes.
 - Request a headless or visible UI check for frontend work; inspect verification evidence.
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.

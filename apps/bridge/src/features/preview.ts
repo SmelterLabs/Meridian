@@ -21,7 +21,11 @@ export function createPreviewFeature(
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const previewKey = (projectKey: string, sessionId: string) => `${projectKey}\u0000${sessionId}`;
 
+  /** Whatever else runs in a task's copy and must be gone before the copy is checked or removed. */
+  const stopHooks: ((projectKey: string, sessionId: string) => Promise<void>)[] = [];
+
   chat.setTaskPreviewStopper(async (projectKey, sessionId, reason) => {
+    await Promise.allSettled(stopHooks.map((hook) => hook(projectKey, sessionId)));
     await runner.stop(previewKey(projectKey, sessionId), reason);
   });
 
@@ -94,5 +98,12 @@ export function createPreviewFeature(
     return true;
   };
 
-  return { handle, runner, stop: () => runner.dispose() };
+  return {
+    handle,
+    runner,
+    previewKey,
+    /** Runs when a task is closed or merged, before its preview is stopped. */
+    onTaskStop: (hook: (projectKey: string, sessionId: string) => Promise<void>) => { stopHooks.push(hook); },
+    stop: () => runner.dispose(),
+  };
 }

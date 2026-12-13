@@ -7,6 +7,7 @@ import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
 import * as previewTransport from "../transport/preview";
 import * as reviewTransport from "../transport/review";
+import * as visualProofTransport from "../transport/visualProof";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
@@ -117,6 +118,8 @@ let root: Root | null = null;
 beforeEach(() => {
   // The rail's preview control reads its own status; keep it off the stubbed review stream.
   vi.spyOn(previewTransport, "fetchTaskPreview").mockResolvedValue({ state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" });
+  // Likewise the task's screenshots: none, unless a test says otherwise.
+  vi.spyOn(visualProofTransport, "fetchVisualProof").mockResolvedValue({ eligible: false, skipReason: "no-script", capturing: false, capture: null });
   ({ container } = installTestDom(new Map()));
 });
 
@@ -726,6 +729,31 @@ describe("recommended next action in the task rail", () => {
     expect(laneSpy).toHaveBeenCalledWith({ project: "proj", session: "sess-1", lane: "deep" });
     expect(byTestId(container, "task-lane-badge").textContent).toBe("Deep lane");
     expect(lines().map((node) => node.textContent).join("")).toContain("Recommended: Run Review.");
+  });
+
+  it("on the Fast lane, screenshots of the current commit lead Review and the recommendation points at them", async () => {
+    vi.mocked(visualProofTransport.fetchVisualProof).mockResolvedValue({
+      eligible: true, skipReason: null, capturing: false,
+      capture: {
+        commitSha: HEAD, capturedAt: "2026-12-08T10:09:00Z", ok: true, stale: false, detail: null, log: "",
+        shots: [{ name: "01-order-summary.png", caption: "Order summary", bytes: 10 }],
+      },
+    });
+    vi.spyOn(visualProofTransport, "fetchVisualProofImage").mockResolvedValue(new Blob(["png"]));
+    const snapshot = makeSnapshot(null, { lane: "fast", suggestedLane: "fast", suggestedLaneReason: "Styles or copy only", laneOverride: null });
+    await mountRail({ task: makeTask({ commits: 1 }), status: makeStatus({ headSha: HEAD, behindCount: 0 }), snapshot });
+
+    expect(lines().map((node) => node.textContent).join("")).toContain(
+      "Recommended: Ship & Merge. Fast lane: check the screenshots in Review, then ship (review optional).",
+    );
+    // The screenshots are the first thing in the Review panel, above every review control.
+    const panel = byTestId(container, "task-review-panel");
+    expect(panel.childNodes[0]?.getAttribute("data-testid")).toBe("visual-proof");
+    expect(byTestId(container, "visual-proof").getAttribute("data-state")).toBe("current");
+    expect(byTestId(container, "visual-proof-fast-note").textContent).toContain("stand in for a review");
+    expect(byTestId(container, "visual-proof-shot-0").textContent).toBe("Order summary");
+    // Run Review stays one click away.
+    expect(byTestId(container, "review-run-btn").disabled).toBe(false);
   });
 
   it("confirms and triggers Undo ship on a merged PR, then shows the revert PR link once reverted", async () => {

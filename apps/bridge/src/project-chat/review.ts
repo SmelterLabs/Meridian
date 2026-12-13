@@ -1399,6 +1399,18 @@ export function detectUiHarnessCommand(folder: string): string | undefined {
 }
 
 /**
+ * Whether a task's screenshots are captured without anyone asking: the project ships a `review:ui`
+ * script and the task's changes touch UI files. Both are needed. No setting takes part, so a
+ * project gets visual proof by adding the script and nothing else.
+ */
+export function shouldAutoCaptureUi(input: {
+  readonly harnessCommand: string | undefined;
+  readonly uiFilesTouched: boolean;
+}): boolean {
+  return Boolean(input.harnessCommand) && input.uiFilesTouched;
+}
+
+/**
  * Reads optional per-repository review rules from `<folder>/.meridian/review-rules.md`,
  * bounded safely to `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB) of UTF-8. Missing, empty,
  * non-file, or unreadable paths return `undefined` without failing the review.
@@ -2691,6 +2703,29 @@ export class TaskReviewRunner {
       suggestedEffortReason,
       suggestedLane,
       suggestedLaneReason,
+    };
+  }
+
+  /**
+   * What decides a task's visual proof: where its copy is, the commit it is on, whether its changes
+   * touch UI files and the command for the project's `review:ui` script. Null when there is no such task.
+   */
+  async visualProofInputs(projectKey: string, sessionId: string): Promise<{
+    folder: string;
+    headSha: string | null;
+    commitCount: number;
+    uiFilesTouched: boolean;
+    harnessCommand: string | undefined;
+  } | null> {
+    const task = this.deps.getTask(projectKey, sessionId);
+    if (!task) return null;
+    const gitState = await this.readGitState(task);
+    return {
+      folder: task.folder,
+      headSha: gitState.headSha,
+      commitCount: gitState.commitCount,
+      uiFilesTouched: gitState.uiFilesTouched,
+      harnessCommand: task.landed ? undefined : detectUiHarnessCommand(task.folder),
     };
   }
 

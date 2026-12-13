@@ -103,6 +103,19 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
       expect(normalizeReviewerRecommendation(bad)).toBeNull();
     }
 
+    // On the Fast lane, screenshots of the current commit change what the person is told to look at.
+    expect(recommendNextAction({ commits: 1, lane: "fast", behindCount: 0 })?.reason)
+      .toBe("Fast lane: ready to ship and the branch is up to date with main.");
+    expect(recommendNextAction({ commits: 1, lane: "fast", behindCount: 0, visualProof: true })).toEqual({
+      action: "ship_merge",
+      reason: "Fast lane: check the screenshots in Review, then ship (review optional).",
+      source: "rule",
+    });
+    expect(recommendNextAction({ commits: 1, lane: "fast", behindCount: 2, visualProof: true })?.reason)
+      .toBe("Fast lane: check the screenshots in Review, then ship. Merging brings in newer work from main first.");
+    // Screenshots never stand in for a review off the Fast lane.
+    expect(recommendNextAction({ commits: 1, lane: "standard", visualProof: true })?.action).toBe("run_review");
+
     // With nothing from the reviewer the deterministic rule answers.
     expect(recommendNextAction({ commits: 1, behindCount: 0, review: review() })).toEqual({
       action: "ship_merge",

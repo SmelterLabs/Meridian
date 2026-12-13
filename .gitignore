@@ -25,3 +25,6 @@ output/
 /docs/reviews/
 /docs/changelog.md
 /docs/history/
+
+# Screenshots written by `pnpm review:ui` when run by hand
+.review-ui/

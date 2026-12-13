@@ -22,6 +22,7 @@ import {
 } from "./RightRailSections";
 import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
+import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
 import {
   TaskReviewPanel,
@@ -325,6 +326,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const conflictingFiles = taskStatusData?.conflictingFiles ?? [];
   const prBase = pr?.base || status?.project.branch || "main";
   const effectiveLane = currentLive?.lane ?? null;
+  // Screenshots are read here, once, so the recommendation and the Review section agree on them.
+  const visualProof = useTaskVisualProof(project.key, sessionId, {
+    // A draft has no copy yet, so there is nothing to capture or to have captured.
+    enabled: Boolean(isWorktreeTask && task && !task.draft),
+    refreshKey: `${taskStatusData?.headSha ?? ""}|${task?.running ? 1 : 0}|${task?.lastTurnAt ?? ""}|${tick}`,
+  });
   const progress = task
     ? taskProgress({
       commits: task.commits,
@@ -340,6 +347,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     ? recommendForTask({
       commits: task.commits,
       lane: currentLive.lane,
+      visualProof: hasCurrentVisualProof(visualProof.status),
       taskRunning: task.running,
       merging: Boolean(task.merging) || currentActing !== null,
       merged: isMerged,
@@ -996,6 +1004,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           hasUncommitted={hasUncommitted}
           recommendation={recommendation}
           showRecommendation={showRecommendationInReview}
+          visualProof={visualProof}
           availableModels={models}
           onSendFindings={onInsertComposerText}
           onLiveChange={handleLiveChange}

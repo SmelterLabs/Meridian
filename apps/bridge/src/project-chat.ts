@@ -707,6 +707,8 @@ export class ProjectChat {
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
+  private onTaskClosedProofCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
+  private onTaskTurnSettled: ((projectKey: string, sessionId: string) => void) | undefined;
   private stopTaskPreviewHandler:
     ((projectKey: string, sessionId: string, reason: "task-close" | "merge") => Promise<void>) | undefined;
 
@@ -785,6 +787,25 @@ export class ProjectChat {
     cleanup: ((projectKey: string, sessionId: string) => void) | undefined,
   ): void {
     this.onTaskClosedCleanup = cleanup;
+  }
+
+  /** Registers what deletes a closed task's kept screenshots. */
+  setTaskClosedProofCleanup(
+    cleanup: ((projectKey: string, sessionId: string) => void) | undefined,
+  ): void {
+    this.onTaskClosedProofCleanup = cleanup;
+  }
+
+  /** Registers what runs once a task's turn is over and its work is committed. */
+  setTaskTurnSettledHandler(
+    handler: ((projectKey: string, sessionId: string) => void) | undefined,
+  ): void {
+    this.onTaskTurnSettled = handler;
+  }
+
+  private taskClosedCleanup(projectKey: string, sessionId: string): void {
+    this.onTaskClosedCleanup?.(projectKey, sessionId);
+    try { this.onTaskClosedProofCleanup?.(projectKey, sessionId); } catch { /* Never break a close. */ }
   }
 
   /** Registers what stops a task's live preview when the task is closed or its pull request merges. */
@@ -2210,6 +2231,7 @@ export class ProjectChat {
           // finish first; cancelled immediately if a new turn, PR action, or close starts.
           if (!mergedPr && before && project.session && !this.disposed) {
             this.scheduleIdlePrune(project.key, project.session, key);
+            try { this.onTaskTurnSettled?.(project.key, project.session); } catch { /* Never break turn teardown. */ }
           }
           if (!mergedPr && !this.disposed && state.conversation && !state.turn && !state.editing && !this.closing.has(key)) {
             state.conversation.lastUsedAt = ++this.useSeq;
@@ -4067,7 +4089,7 @@ export class ProjectChat {
       if (!this.chatStore.deleteSession(key)) {
         throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
       }
-      this.onTaskClosedCleanup?.(project.key, session);
+      this.taskClosedCleanup(project.key, session);
       const shown = this.projects.get(key);
       this.cancelIdleDriverTimer(key);
       this.evictedTranscripts.delete(key);
@@ -4246,7 +4268,7 @@ export class ProjectChat {
         } else if (!this.chatStore.deleteSession(key)) {
           this.deps.log?.(`[project-chat] closed ${place.branch}; the task list could not be saved, so its row is still marked closing on disk and is dropped at the next read`);
         } else {
-          this.onTaskClosedCleanup?.(project.key, session);
+          this.taskClosedCleanup(project.key, session);
         }
       }
       if (live && !opts.landing) {

@@ -50,6 +50,7 @@ import {
   ToolGroupRow,
   groupTranscript,
 } from "./TranscriptView";
+import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import "./taskReviewPanel.css";
 
 /* ------------------------------------------------------------------ */
@@ -938,6 +939,8 @@ export interface TaskReviewPanelProps {
   readonly recommendation?: ShownRecommendation | null | undefined;
   /** Whether to render the recommendation line inside this panel (defaults to true). */
   readonly showRecommendation?: boolean | undefined;
+  /** The task's screenshots, read by the drawer. Shown first, above every review control. */
+  readonly visualProof?: TaskVisualProof | null | undefined;
   /** Optional Decision Card action handlers when rendered standalone or with drawer actions. */
   readonly decisionActions?: DecisionCardActions | undefined;
   readonly availableModels?: readonly ProjectChatModel[];
@@ -952,6 +955,7 @@ export function TaskReviewPanel({
   hasUncommitted = false,
   recommendation,
   showRecommendation = true,
+  visualProof,
   decisionActions,
   availableModels = [],
   onSendFindings,
@@ -1506,6 +1510,7 @@ export function TaskReviewPanel({
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
+      <VisualProofStrip proof={visualProof} lane={effectiveLane} readOnly={isMerged} onOpenImage={openImage} />
       {showRecommendation && (
         <RecommendationLine
           recommendation={recommendation}
