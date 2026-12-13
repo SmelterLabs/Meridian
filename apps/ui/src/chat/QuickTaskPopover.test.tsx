@@ -12,23 +12,23 @@ import { TestNode, findAll, findOne, findOptional, installTestDom } from "./test
    draft through the one create call without moving the view. */
 
 describe("quick prompt shortcut", () => {
-  it("is Alt+Q and nothing else", () => {
-    expect(isQuickPromptShortcut({ key: "q", altKey: true })).toBe(true);
-    expect(isQuickPromptShortcut({ key: "Q", altKey: true })).toBe(true);
-    // Plain typing, and the chords a browser, a terminal or an input method may own.
+  it("is Ctrl+Q and nothing else", () => {
+    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true })).toBe(true);
+    expect(isQuickPromptShortcut({ key: "Q", ctrlKey: true })).toBe(true);
+    // Plain typing, and the chords a browser, a terminal, dictation or an input method may own.
     expect(isQuickPromptShortcut({ key: "q" })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", altKey: true, shiftKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", altKey: true, metaKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "w", altKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", altKey: true, repeat: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", altKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, metaKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "w", ctrlKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, repeat: true })).toBe(false);
   });
 
-  it("leaves alone a chord that types a character", () => {
-    // AltGr reports Ctrl and Alt together; Option+Q on a Mac produces a letter of its own.
+  it("leaves alone AltGr and macOS Command chords", () => {
+    // AltGr reports Ctrl and Alt together; Cmd+Q on a Mac quits the browser.
     expect(isQuickPromptShortcut({ key: "@", altKey: true, ctrlKey: true })).toBe(false);
     expect(isQuickPromptShortcut({ key: "q", altKey: true, ctrlKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "œ", altKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", metaKey: true })).toBe(false);
   });
 });
 
@@ -170,7 +170,7 @@ function press(key: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; 
   return prevented;
 }
 
-function shortcut(target: TestNode = container, init: Record<string, unknown> = { key: "q", altKey: true }) {
+function shortcut(target: TestNode = container, init: Record<string, unknown> = { key: "q", ctrlKey: true }) {
   const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), init);
   act(() => { target.dispatchEvent(event); });
   return event;
@@ -185,10 +185,25 @@ describe("quick prompt in the workspace", () => {
     click(quickButton("Project B"));
     expect(composer("Project B")).toBeDefined();
     expect(composer("Project A")).toBeUndefined();
-    expect(findOne(composer("Project B")!, (node) => (node.getAttribute("class") ?? "").includes("quick-task-project")).textContent).toBe("Project B");
+    const picker = findOne(composer("Project B")!, (node) => (node.getAttribute("class") ?? "").includes("quick-task-project"));
+    expect(reactProps(picker).value).toBe(PROJECT_B.key);
     expect(document.activeElement).toBe(promptBox());
     // The task that was open is still the one on screen.
     expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("lets the user switch target project in the dropdown while keeping typed text", async () => {
+    shortcut();
+    expect(composer("Project A")).toBeDefined();
+    type("Switch me to B");
+    const picker = findOne(composer("Project A")!, labelled("Target project"));
+    picker.value = PROJECT_B.key;
+    act(() => reactProps(picker).onChange({ target: picker, currentTarget: picker }));
+    await flush(2);
+    expect(composer("Project B")).toBeDefined();
+    expect(reactProps(promptBox()).value).toBe("Switch me to B");
+    press("Enter");
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "Switch me to B", start: true, context: true });
   });
 
   it("opens for the active project from the shortcut, and takes the key", () => {

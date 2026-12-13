@@ -37,14 +37,14 @@ Double-click a task row to rename it. A supplied title is kept; a task started w
 
 ### Quick Prompt: hand off a task without leaving the tab
 
-When you spot something while reading another task, use Quick Prompt instead of **New task**. Select the lightning button on a project's row in the sidebar, or press **Alt+Q** for the project you are in. A small composer opens over the current tab; nothing underneath moves. Selecting a project's name still does what it always did.
+When you spot something while reading another task, use Quick Prompt instead of **New task**. Select the lightning button on a project's row in the sidebar, or press **Ctrl+Q** for the project you are in. A small composer opens over the current tab; nothing underneath moves. Selecting a project's name still does what it always did.
 
-- Check the project badge and the model, then describe the change.
+- Check or change the target project in the header dropdown and pick the model, then describe the change.
 - **Go** (Enter) creates the task in its own working copy and starts it at once. Its row appears in the sidebar as working; select the row when you want to open it.
 - **Save as Draft** (Shift+Enter) parks the prompt under Drafts. No working copy is made and no tool starts until you start the draft.
 - Press **Ctrl+Enter** or **Alt+Enter** for a new line. Press **Escape**, or select anywhere else, to close; what you typed is still there when you reopen the composer for that project, until the page is reloaded.
 
-Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. Quick Prompt takes text only; use **New task** to attach files. Alt+Q works in the Tasks view. If your keyboard types a character with that chord (Option+Q on a Mac), use the button.
+Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. Quick Prompt takes text only; use **New task** to attach files. Ctrl+Q works in the Tasks view (outside terminals).
 
 ### Drafts and dependent steps
 
