@@ -764,7 +764,7 @@ export function taskReviewState(
       return latestReview?.verdict === "changes_requested"
         ? { state: "changes", label: "Changes requested" }
         : { state: "warnings", label: badge.shortLabel };
-    case "comment": return { state: "reviewed", label: "Comment · re-review" };
+    case "comment": return { state: "reviewed", label: `${badge.shortLabel} · re-review` };
     default: return { state: "none", label: "Not reviewed" };
   }
 }

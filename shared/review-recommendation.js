@@ -37,7 +37,7 @@ export function verdictLabel(verdict) {
     case "approve": return "Approved";
     case "changes_requested": return "Changes requested";
     case "comment": return "Comment";
-    default: return "Completed";
+    default: return "No verdict";
   }
 }
 

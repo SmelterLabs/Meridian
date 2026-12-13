@@ -85,5 +85,6 @@ export function describeReviewStatus(
     const label = `${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
     return { kind: "warnings", pillLabel: `Reviewed · ${label}`, shortLabel: label };
   }
+  if (!summary.verdict) return { kind: "comment", pillLabel: "No verdict · re-review", shortLabel: "No verdict" };
   return { kind: "comment", pillLabel: "Reviewed · Comment", shortLabel: "Comment" };
 }

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeReviewerRecommendation,
   recommendNextAction,
@@ -17,6 +17,7 @@ import {
   buildReviewPrompt,
   extractReviewVerdictBlock,
   parseReviewVerdictBlock,
+  REVIEWS_DIR_NAME, reviewFileName,
   TaskReviewRunner,
   type TaskReviewInfo,
 } from "./review.js";
@@ -176,9 +177,9 @@ describe("a reviewer's own recommendation, validated on the Bridge", () => {
     }));
     expect(sendWithNothing.recommendation).toBeUndefined();
 
-    // A missing or malformed verdict block falls back to `comment`, which recommends Re-review, never Ship & Merge.
+    // A missing or malformed verdict block has no verdict, which recommends Re-review, never Ship & Merge.
     const malformed = parseReviewVerdictBlock("Could not finish reviewing because the command timed out.");
-    expect(malformed.verdict).toBe("comment");
+    expect(malformed.verdict).toBeNull();
     expect(malformed.recommendation).toBeUndefined();
     expect(recommendNextAction({
       commits: 1,
@@ -319,10 +320,22 @@ import { createInterface } from "node:readline";
 const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
+  if (msg.type === "control_response") {
+    if (msg.response.response.behavior !== "deny") process.exit(1);
+    writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "exit", is_error: true, content: "Denied by user." }] } });
+    writeLine({ type: "assistant", message: { id: "ack", content: [{ type: "text", text: process.env.ACK }] } });
+    writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
+    return;
+  }
   if (msg.type !== "user") return;
   writeLine({ type: "system", subtype: "init", session_id: "rev-sess", cwd: process.cwd() });
-  const text = ["Reviewed the diff.", "", "\`\`\`meridian-review", process.env.FAKE_REVIEW_RESULT, "\`\`\`"].join("\\n");
+  const text = [process.env.REVIEW_PROSE, "", "\`\`\`meridian-review", process.env.FAKE_REVIEW_RESULT, "\`\`\`"].join("\\n");
   writeLine({ type: "assistant", message: { id: "rev-msg-1", content: [{ type: "text", text }] } });
+  if (process.env.ACK) {
+    writeLine({ type: "assistant", message: { id: "exit", content: [{ type: "tool_use", id: "exit", name: "ExitPlanMode", input: {} }] } });
+    writeLine({ type: "control_request", request_id: "exit", request: { subtype: "can_use_tool", tool_name: "ExitPlanMode", input: {} } });
+    return;
+  }
   writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
 });
 `, "utf8");
@@ -330,7 +343,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 }
 
 describe("a reviewer's recommendation is saved with its review round", () => {
-  async function runReview(result: Record<string, unknown>) {
+  function setup() {
     const dataDir = makeTempDir("meridian-review-recommend-");
     const taskDir = makeTempDir("meridian-task-copy-");
     const scriptPath = createFakeReviewCli(dataDir);
@@ -359,9 +372,10 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       landed: false,
       running: false,
     };
+    const env = { ...process.env, ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
     const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [scriptPath], {
       cwd: taskDir,
-      env: { ...process.env, FAKE_REVIEW_RESULT: JSON.stringify(result) },
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     const deps = {
@@ -371,7 +385,15 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       spawnCli,
       git,
     };
-    const runner = new TaskReviewRunner(dataDir, settingsStore, deps);
+    mkdirSync(join(dataDir, REVIEWS_DIR_NAME), { recursive: true });
+    const create = () => new TaskReviewRunner(dataDir, settingsStore, deps);
+    return { create, head, env, path: join(dataDir, REVIEWS_DIR_NAME, reviewFileName("proj-1\0sess-1")) };
+  }
+
+  async function runReview(result: Record<string, unknown>) {
+    const { create, head, env } = setup();
+    env.FAKE_REVIEW_RESULT = JSON.stringify(result);
+    const runner = create();
     await runner.start("proj-1", "sess-1");
     for (let i = 0; i < 100; i++) {
       const snap = await runner.snapshot("proj-1", "sess-1");
@@ -383,12 +405,164 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     await runner.dispose();
 
     // A new Bridge reading the same folder.
-    const restarted = new TaskReviewRunner(dataDir, settingsStore, deps);
+    const restarted = create();
     const reloaded = await restarted.snapshot("proj-1", "sess-1");
     const reloadedSummary = restarted.latestSummary("proj-1", "sess-1", head);
     await restarted.dispose();
     return { first, firstSummary, reloaded, reloadedSummary };
   }
+
+  it("keeps three deep reviews of one head independent after denied ExitPlanMode and recovers legacy acknowledgements on list read", async () => {
+    const { create, head, env, path } = setup();
+    const runner = create();
+    const results = [
+      { verdict: "changes_requested", summary: "Empty input crashes.", riskLevel: "high",
+        findings: [{ ...blocker, file: "input.ts", line: 12, suggestedFix: "Reject empty input." }, warning, { ...warning, title: "No coverage" }],
+        recommendation: { action: "send_findings", reason: "Fix the crash." } },
+      { verdict: "approve", summary: "Guard works.", findings: [warning], uiVerified: false, uiChecks: ["Skipped"] },
+      { verdict: "approve", summary: "Safe to merge.", findings: [{ ...warning, title: "No coverage" }],
+        changeGroups: [{ title: "Input", summary: "Checks bounds." }], riskLevel: "low",
+        recommendation: { action: "ship_merge", reason: "Only advisory warnings remain." } },
+    ];
+    const acks = [
+      "Understood. I'll stop here.",
+      "Review complete. The verdict is above.",
+      "Acknowledged. The review is complete and the structured verdict is in the message above. I made no changes.",
+    ];
+    for (const [index, result] of results.entries()) {
+      env.FAKE_REVIEW_RESULT = JSON.stringify(result);
+      env.REVIEW_PROSE = index === 0
+        ? "Example:\n```ts\nread([]);\n```\n> Expected an error."
+        : "The changes requested in Round 1 are fixed.";
+      env.ACK = acks[index]!;
+      await runner.start("proj-1", "sess-1", { lane: "deep", effort: "deep", verifyUi: false });
+      await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 4000 });
+      const { latest } = await runner.snapshot("proj-1", "sess-1");
+      expect(latest?.messages.map(m => m.role)).toEqual(["assistant", "tool", "assistant"]);
+      expect(latest?.messages[1]).toMatchObject({ title: "ExitPlanMode", status: "failed" });
+      expect(latest).toMatchObject({ ...result, round: index + 1, commitSha: head, effort: "deep" });
+      expect(runner.latestSummary("proj-1", "sess-1", head)).toMatchObject({
+        verdict: result.verdict, findingCount: result.findings.length, blockerCount: index ? 0 : 1, stale: false,
+      });
+    }
+    const { history } = await runner.snapshot("proj-1", "sess-1");
+    await runner.dispose();
+    const legacy = history.map(run => ({
+      ...run, verdict: "comment", findings: [], summary: run.messages.at(-1)!.text,
+      riskLevel: undefined, changeGroups: undefined, uiVerified: undefined, uiChecks: undefined, recommendation: undefined,
+    }));
+    legacy[2]!.messages.push({ id: "q", role: "user", text: "Why?" },
+      { id: "a", role: "assistant", text: reply(results[2]!) });
+    writeFileSync(path, JSON.stringify(legacy));
+    const restarted = create();
+    expect(restarted.latestSummary("proj-1", "sess-1", head)).toMatchObject({
+      verdict: "approve", round: 3, warningCount: 1, recommendation: results[2]!.recommendation, stale: false,
+    });
+    const snapshot = await restarted.snapshot("proj-1", "sess-1");
+    expect(snapshot.latest).toEqual(snapshot.history[0]);
+    snapshot.history.forEach((run, i) => {
+      expect(run).toMatchObject({ ...results[2 - i], id: history[i]!.id, round: 3 - i, commitSha: head });
+      expect(run.messages).toEqual(legacy[i]!.messages);
+    });
+    expect(snapshot.history).toHaveLength(3);
+    expect(restarted.handoffReviewContext("proj-1", "sess-1")).toMatchObject({ round: 3, verdict: "approve", blockers: [] });
+    expect(restarted.latestSummary("proj-1", "sess-1", "new-head")?.stale).toBe(true);
+    await expect(restarted.markSentBack("proj-1", "sess-1", history[2]!.id)).rejects.toThrow();
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(JSON.parse(JSON.stringify(legacy)));
+    await restarted.dispose();
+  });
+
+  it("does not reinterpret later decisions, follow-ups, tool or user text on restart", async () => {
+    const { create, path, head } = setup();
+    const runner = create();
+    const valid = reply({ verdict: "approve", summary: "Clean.", findings: [] });
+    const ack = { id: "ack", role: "assistant", text: "Understood." };
+    const assistant = { id: "a", role: "assistant", text: valid };
+    const original = { id: "run", round: 1, model: "claude:test", commitSha: head, status: "completed",
+      verdict: "comment", summary: ack.text, findings: [], messages: [assistant, ack], screenshots: [] };
+    const runs = [
+      { ...original, messages: [{ ...assistant, role: "tool" }, ack, { ...assistant, role: "user" }, assistant, ack] },
+      { ...original, id: "decided", verdict: "changes_requested", findings: [blocker] },
+      { ...original, id: "comment", summary: "Unable to inspect the diff." },
+      { ...original, id: "failed", status: "failed" },
+      { ...original, id: "canceled", status: "canceled" },
+    ];
+    writeFileSync(path, JSON.stringify(runs));
+    const { history } = await runner.snapshot("proj-1", "sess-1");
+    expect(history[0]).toMatchObject({ verdict: null, resultIssue: expect.stringContaining("left out") });
+    expect(history.slice(1)).toMatchObject(runs.slice(1));
+    await runner.dispose();
+  });
+
+  it.each([
+    "Example:\n```ts\nthrow new Error();\n```",
+    "```template\n{{name}}\n```",
+    "~~~diff\n- guard();\n~~~~",
+    "> This is a quoted excerpt.",
+    "<blockquote>Evidence from the report</blockquote>",
+    "Previous review:\nThe defect remains.",
+    "User input: an empty array.",
+    "Example: the parser drops the last sample.",
+    "The data comes from a template.",
+    "I checked the example and here is my verdict:",
+    "````markdown\n```meridian-review\n{}\n```\n````",
+  ])("retains the blocker after ordinary review evidence (%s)", (prose) => {
+    const result = { verdict: "changes_requested", summary: "Crash.", findings: [blocker] };
+    const text = reply(result).replace("Reviewed the diff.", prose);
+    expect(extractReviewVerdictBlock(text)).toMatchObject(result);
+    expect(parseReviewVerdictBlock([text, "Understood."])).toMatchObject(result);
+  });
+
+  it("uses only the verdict's own introduction and decision text on a re-review", () => {
+    const summary = "The changes requested in Round 1 are fixed.";
+    const approval = { verdict: "approve", summary, findings: [],
+      recommendation: { action: "ship_merge", reason: "Approve, not changes_requested." } };
+    const text = reply(approval).replace("Reviewed the diff.", summary);
+    expect(extractReviewVerdictBlock(text)).toMatchObject(approval);
+    for (const previous of ["Here is an example:", "I checked the template.", "Previous review:", "Changes requested in Round 1.", "Round 1 said do not merge."]) {
+      expect(parseReviewVerdictBlock([previous, text, "Done."])).toMatchObject(approval);
+    }
+  });
+
+  it("keeps valid blockers alongside weak findings without silently clearing a possible blocker", () => {
+    const nit = { severity: "nit", title: "Spelling" };
+    const unknown = { ...warning, severity: "minor" };
+    const result = { verdict: "changes_requested", summary: "Crash.", findings: [blocker, nit, unknown] };
+    const expected = { ...result, findings: [blocker, { ...nit, detail: nit.title }] };
+    expect(parseReviewVerdictBlock([reply(result), "OK."])).toMatchObject(expected);
+    expect(parseReviewVerdictBlock(reply({ ...result, verdict: "approve" }))).toMatchObject(expected);
+    expect(parseReviewVerdictBlock(reply({ verdict: "approve", summary: "Clean.", findings: [unknown] })).verdict).toBeNull();
+  });
+
+  it("rejects ambiguous approvals and respects a later explicit comment or blocker", () => {
+    const approval = { verdict: "approve", summary: "Clean.", findings: [] };
+    const valid = reply(approval);
+    const broken = "```meridian-review\n{bad json\n```";
+    const changes = reply({ verdict: "changes_requested", summary: "Crash.", findings: [blocker] });
+    const comment = reply({ verdict: "comment", summary: "No access.", findings: [] });
+    for (const messages of [
+      [valid, "Actually, do not merge."], [valid, "Understood. I withdraw approval."],
+      [changes, valid], [broken, valid], [valid, broken], [valid, valid], [valid + "\nActually, changes requested."],
+      [valid + "\n" + broken],
+      ...["Here is an example:", "Previous review:", "User input:", "**Template:**", "Quote:",
+        "````markdown\n```", "~~~md\n```", "<blockquote>"].map(prefix => [valid.replace("Reviewed the diff.", prefix)]),
+      [reply({ ...approval, recommendation: { action: "ship_merge", reason: "Approval withdrawn." } })],
+      [reply({ ...approval, recommendation: { action: "ship_merge", reason: "Do not merge. See input.ts." } })],
+      [valid.replaceAll("\n", "\n> ")], ["````markdown\n" + valid + "\n````"],
+      [valid.replace('"verdict":', '"verdict":"comment","verdict":')],
+      [reply({ ...approval, findings: [warning] }).replace('"severity":', '"severity":"blocker","severity":')],
+      [reply({ ...approval, findings: [null] })], [reply({ ...approval, findings: [{ severity: "blocker" }] })],
+      [reply({ ...approval, findings: [{ ...warning, severity: "BLOCKER" }] })],
+      [reply({ ...approval, summary: "Do not merge." })], [reply({ verdict: "approve" })], [],
+    ]) {
+      const parsed = parseReviewVerdictBlock(messages);
+      expect(parsed, JSON.stringify(messages)).toMatchObject({ verdict: null, resultIssue: expect.any(String) });
+      expect(parsed.recommendation).toBeUndefined();
+    }
+    expect(parseReviewVerdictBlock([valid, "Understood. I won’t call ExitPlanMode again. I've already provided the review above."])).toMatchObject(approval);
+    expect(parseReviewVerdictBlock([valid, comment, "Done."])).toMatchObject({ verdict: "comment", summary: "No access." });
+    expect(parseReviewVerdictBlock([valid, changes, "OK."])).toMatchObject({ verdict: "changes_requested", findings: [blocker] });
+  });
 
   it("survives a reload and a Bridge restart, on the round and on the task list's summary", async () => {
     const recommendation = { action: "ship_merge", reason: "Everything asked for is done and tested." };

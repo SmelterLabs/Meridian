@@ -655,20 +655,22 @@ describe("parseReviewVerdictBlock", () => {
     });
   });
 
-  it("falls back to verdict=comment when the block is omitted", () => {
+  it("reports no verdict when the block is omitted", () => {
     const parsed = parseReviewVerdictBlock("Looks good overall, no issues found.");
     expect(parsed).toEqual({
-      verdict: "comment",
+      verdict: null,
+      resultIssue: expect.stringContaining("left out"),
       summary: "Looks good overall, no issues found.",
       findings: [],
     });
   });
 
-  it("falls back to verdict=comment when the fenced JSON is malformed", () => {
+  it("reports no verdict when the fenced JSON is malformed", () => {
     const raw = "Notes:\n```meridian-review\n{broken json\n```";
     const parsed = parseReviewVerdictBlock(raw);
     expect(parsed).toEqual({
-      verdict: "comment",
+      verdict: null,
+      resultIssue: expect.stringContaining("invalid"),
       summary: raw,
       findings: [],
     });

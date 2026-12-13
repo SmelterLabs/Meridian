@@ -28,6 +28,7 @@ import {
   normalizeReviewerRecommendation,
   reviewSendBackHeader,
   sentReviewHeader,
+  verdictLabel,
   reviewerRecommendationAllowed,
   type ReviewerRecommendation,
 } from "../../../../shared/review-recommendation.js";
@@ -953,7 +954,8 @@ async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Prom
 }
 
 export interface ParsedReviewVerdict {
-  verdict: TaskReviewVerdict;
+  verdict: TaskReviewVerdict | null;
+  resultIssue?: string;
   summary: string;
   findings: TaskReviewFinding[];
   riskLevel?: TaskReviewRiskLevel;
@@ -988,63 +990,128 @@ function normalizeChangeGroup(raw: unknown): TaskReviewChangeGroup | null {
   return group;
 }
 
+function findingDetail(finding: TaskReviewFinding): string {
+  return finding.suggestedFix ? `${finding.detail} Suggested fix: ${finding.suggestedFix}` : finding.detail;
+}
+
 function normalizeFinding(raw: unknown): TaskReviewFinding | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const title = typeof obj.title === "string" ? obj.title.trim() : "";
   const detail = typeof obj.detail === "string" ? obj.detail.trim() : "";
   if (!title && !detail) return null;
-  const severity: TaskReviewFinding["severity"] =
-    typeof obj.severity === "string" && VALID_SEVERITIES.has(obj.severity as TaskReviewFinding["severity"])
-      ? (obj.severity as TaskReviewFinding["severity"])
-      : "warning";
+  const severity = obj.severity as TaskReviewFinding["severity"];
+  if (!VALID_SEVERITIES.has(severity)) return null;
   const finding: TaskReviewFinding = {
     severity,
     title: title || detail.slice(0, 120),
     detail: detail || title,
   };
+  const fix = obj.suggestedFix ?? obj.suggestion ?? obj.fix;
+  if (typeof fix === "string" && fix.trim()) finding.suggestedFix = fix.trim();
   if (typeof obj.file === "string" && obj.file.trim()) finding.file = obj.file.trim();
   if (typeof obj.line === "number" && Number.isInteger(obj.line) && obj.line > 0) finding.line = obj.line;
   return finding;
 }
+
+function introducesExample(line: string): boolean {
+  const label = line.replace(/[*_`#]/g, "").trim()
+    .replace(/^(?:here(?: is|'s)|this is|for)\s+/i, "")
+    .replace(/^(?:an?|the)\s+/i, "");
+  return /^(?:(?:example|sample|template|quote)(?: (?:verdict|review|block))?|(?:prior|previous|quoted) (?:verdict|review)|tool output|user (?:input|message))\s*:?$/i.test(label) ||
+    /^(?:quoting |(?:example|sample|template|quote) (?:of |from |for )|(?:previous|prior) review (?:said|returned)\b)[^:]*:$/i.test(label);
+}
+
+/** Only a top-level terminal block can be the decision. A closed code sample
+ * or quotation earlier in the message has no bearing on the following prose. */
+function reviewBlock(text: string): { json: string } | { issue: string } {
+  const lines = text.trimEnd().split(/\r?\n/);
+  let openFence = "";
+  let quoteDepth = 0;
+  let previous = "";
+  for (const [index, line] of lines.entries()) {
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openFence) {
+      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) openFence = "";
+      continue;
+    }
+    if (/^ {0,3}>/.test(line)) {
+      previous = "";
+      continue;
+    }
+    if (fence) {
+      if (!quoteDepth && fence[1] === "```" && /^meridian-review[ \t]*$/i.test(fence[2]!)) {
+        if (introducesExample(previous)) return { issue: "The verdict appears to be a quote or example." };
+        if (!/^ {0,3}```[ \t]*$/.test(lines.at(-1)!)) {
+          return { issue: "The verdict block is unfinished or followed by more text." };
+        }
+        return { json: lines.slice(index + 1, -1).join("\n") };
+      }
+      openFence = fence[1]!;
+      previous = "";
+      continue;
+    }
+    for (const [tag] of line.matchAll(/<\/?blockquote\b[^>]*>/gi)) {
+      quoteDepth = tag.startsWith("</") ? Math.max(0, quoteDepth - 1) : quoteDepth + 1;
+    }
+    if (line.trim()) previous = line;
+  }
+  return { issue: "The verdict appears inside a quote or code sample." };
+}
+
+/** JSON.parse keeps the last duplicate key, which can hide a verdict or blocker.
+ * Scan only syntactically valid JSON, skipping strings (including escaped quotes). */
+function duplicateReviewKeys(json: string): boolean {
+  const objects: Set<string>[] = [];
+  for (const [token] of json.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (token.endsWith(":")) {
+      const keys = objects.at(-1)!;
+      const key = JSON.parse(token.slice(0, -1)) as string;
+      if (keys.has(key)) return true;
+      keys.add(key);
+    }
+  }
+  return false;
+}
+
+const contradictsApproval = /\b(?:do not (?:merge|ship|approve)|not approved|cannot approve|approval (?:withdrawn|revoked)|(?:withdraw|revoke) (?:my )?approval|unable to (?:complete|finish) (?:the )?review)\b/i;
 
 /**
  * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present.
  * Returns `null` when no valid block is found.
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
-  const pattern = /```meridian-review[ \t]*\r?\n([\s\S]*?)```/gi;
-  let lastMatch: RegExpExecArray | null = null;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(assistantText)) !== null) {
-    lastMatch = match;
-  }
-  if (!lastMatch) return null;
+  const block = reviewBlock(assistantText);
+  return "json" in block ? parseReviewJson(block.json) : null;
+}
+
+function parseReviewJson(json: string): ParsedReviewVerdict | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(lastMatch[1]!.trim());
+    parsed = JSON.parse(json);
+    if (duplicateReviewKeys(json)) return null;
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
-  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  const rawVerdict: TaskReviewVerdict =
-    typeof obj.verdict === "string" && VALID_VERDICTS.has(obj.verdict as TaskReviewVerdict)
-      ? (obj.verdict as TaskReviewVerdict)
-      : "comment";
-  const textWithoutBlock = assistantText.replace(lastMatch[0], "").trim();
-  const fallbackSummary = assistantText.trim() || "Review completed.";
-  const summary = typeof obj.summary === "string" && obj.summary.trim()
-    ? obj.summary.trim()
-    : (textWithoutBlock || fallbackSummary);
-  const rawFindings = Array.isArray(obj.findings)
-    ? obj.findings.map(normalizeFinding).filter((item): item is TaskReviewFinding => item !== null)
-    : [];
+  const rawVerdict = obj.verdict as TaskReviewVerdict;
+  if (!VALID_VERDICTS.has(rawVerdict) || !Array.isArray(obj.findings) ||
+      typeof obj.summary !== "string" || !obj.summary.trim()) return null;
+  const summary = obj.summary.trim();
   let nitCount = 0;
+  let uncertainSeverity = false;
   const findings: TaskReviewFinding[] = [];
-  for (const finding of rawFindings) {
+  for (const raw of obj.findings) {
+    const finding = normalizeFinding(raw);
+    if (!finding) {
+      // Keep the other findings. An unclassifiable entry or unreadable blocker
+      // can prevent approval, but cannot erase a request for changes.
+      if (raw?.severity !== "nit" && raw?.severity !== "warning") uncertainSeverity = true;
+      continue;
+    }
     if (finding.severity === "nit") {
       if (nitCount >= MAX_REVIEW_NITS) continue;
       nitCount += 1;
@@ -1053,6 +1120,7 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
   }
   const hasBlocker = findings.some((f) => f.severity === "blocker");
   const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasBlocker ? "changes_requested" : rawVerdict;
+  if (verdict === "approve" && (uncertainSeverity || contradictsApproval.test(summary))) return null;
   const result: ParsedReviewVerdict = { verdict, summary, findings };
   if (typeof obj.riskLevel === "string" && VALID_RISK_LEVELS.has(obj.riskLevel as TaskReviewRiskLevel)) {
     result.riskLevel = obj.riskLevel as TaskReviewRiskLevel;
@@ -1065,6 +1133,11 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
     if (groups.length > 0) result.changeGroups = groups;
   }
   const recommendation = normalizeReviewerRecommendation(obj.recommendation);
+  // The display sanitizer may discard a reason containing a path. A withdrawal
+  // in the original decision still matters even if it cannot be shown as a label.
+  const reason = (obj.recommendation as { reason?: unknown } | null)?.reason;
+  if (verdict === "approve" && (recommendation?.action === "send_findings" ||
+      (typeof reason === "string" && contradictsApproval.test(reason)))) return null;
   if (recommendation && reviewerRecommendationAllowed(recommendation.action, {
     verdict,
     blockerCount: findings.filter((f) => f.severity === "blocker").length,
@@ -1081,19 +1154,78 @@ export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVe
   return result;
 }
 
-/**
- * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block from the
- * reviewer's final assistant output. Falls back gracefully to `verdict: "comment"` with the
- * raw assistant text as `summary` if the block is missing or malformed.
- */
-export function parseReviewVerdictBlock(assistantText: string): ParsedReviewVerdict {
-  const extracted = extractReviewVerdictBlock(assistantText);
-  if (extracted) return extracted;
-  return {
-    verdict: "comment",
-    summary: assistantText.trim() || "Review completed.",
-    findings: [],
-  };
+/** A later assistant message is evidence too. Only routine acknowledgements may
+ * follow the decision. Unknown prose could withdraw it, even after a denied tool. */
+function acknowledgesReview(text: string): boolean {
+  if (text.length > 500) return false;
+  const clauses = text.toLowerCase().replace(/\s+/g, " ").replace(/’/g, "'")
+    .replace(/[`*]/g, "")
+    .replace(/\b(?:structured |code |pr )?(?:meridian-)?review (?:verdict|result|findings|output|block)\b/g, "verdict")
+    .replace(/\bstructured verdict\b/g, "verdict")
+    .replace(/\bin (?:the|my) (?:message|response) above\b/g, "above")
+    .split(/(?:[.!;,—]+| and )/).map(part => part.trim()).filter(Boolean);
+  return clauses.length > 0 && clauses.every(part =>
+    /^(?:ok(?:ay)?|understood|i understand|acknowledged|noted|got it|done|thanks|thank you|stopping here|no further actions?(?: needed| taken)?|no (?:files|changes) (?:were )?(?:made|modified|changed|edited))$/.test(part) ||
+    /^i(?:'ll| will) (?:stop(?: here| now)?|wait|take no further action|leave it there|remain in plan mode)$/.test(part) ||
+    /^i (?:won't|will not) (?:make (?:any )?changes|proceed|exit plan mode|(?:call|use|invoke) exitplanmode(?: again)?|take (?:any )?further action)$/.test(part) ||
+    /^(?:i (?:made no changes|did not (?:change|modify|edit) any files)|(?:exitplanmode|exit plan mode) (?:was )?(?:denied|rejected))$/.test(part) ||
+    /^(?:already )?(?:provided|posted|delivered|submitted) above$/.test(part) ||
+    /^i(?: have|\x27ve)? (?:already )?(?:provided|posted|delivered|submitted) (?:my|the) (?:review|verdict|findings)(?: above)?$/.test(part) ||
+    /^(?:the )?(?:review|verdict|findings)(?: is| was| are| has been| have been)? (?:already )?(?:completed?(?: above)?|done|(?:provided |delivered |posted |submitted |present )?(?:above|in (?:my|the) (?:previous|prior) (?:message|response)))$/.test(part));
+}
+
+function initialReplies(messages: readonly ProjectChatMessage[]): string[] {
+  const replies: string[] = [];
+  for (const message of messages) {
+    if (message?.role === "user") break; // All subsequent turns are discussion.
+    if (message?.role === "assistant" && typeof message.text === "string" && message.text.trim()) {
+      replies.push(message.text);
+    }
+  }
+  return replies;
+}
+
+export function parseReviewVerdictBlock(output: string | readonly string[]): ParsedReviewVerdict {
+  const replies = typeof output === "string" ? [output] : output;
+  const last = replies.at(-1)?.trim() ?? "";
+  const missing = (resultIssue: string): ParsedReviewVerdict => ({
+    verdict: null, resultIssue, findings: [],
+    summary: [...replies].reverse().find(text => !acknowledgesReview(text))?.trim() ?? last,
+  });
+  if (replies.length >= MAX_MESSAGES || replies.some(reply => reply.length >= MAX_MESSAGE_CHARS)) {
+    return missing("The reviewer output reached the message limit. The decision may be cut off.");
+  }
+  if (!last) return missing("The reviewer returned no text.");
+  const candidates = replies.filter(text => /```meridian-review/i.test(text));
+  const candidate = candidates.at(-1);
+  if (!candidate) return missing("The reviewer wrote a reply but left out the verdict block.");
+  const index = replies.lastIndexOf(candidate);
+  const block = reviewBlock(candidate);
+  if ("issue" in block) return missing(block.issue);
+  const parsed = parseReviewJson(block.json);
+  if (!parsed) return missing("The reviewer returned an invalid or incomplete verdict block.");
+  if (parsed.verdict === "approve" && candidates.length > 1) {
+    return missing("The reviewer returned multiple decisions. Approval is unclear.");
+  }
+  const tail = replies.slice(index + 1);
+  if (!tail.every(acknowledgesReview)) {
+    return missing("The reviewer added a message that may change the verdict.");
+  }
+  return parsed;
+}
+
+/** Only repair the old last-text fallback, never a saved decision. Derive this
+ * on read so viewing a task doesn't rewrite or trim its transcript. */
+function recoverReviewResult(run: TaskReviewRun): void {
+  if (run.status !== "completed" || run.verdict !== "comment" || run.findings.length ||
+      run.riskLevel || run.recommendation || run.changeGroups || run.uiChecks || run.uiVerified !== undefined ||
+      run.sentBackAt || run.resultIssue || run.messages.length >= MAX_MESSAGES) return;
+  const replies = initialReplies(run.messages);
+  const last = replies.at(-1)?.trim();
+  if (!last || run.summary !== last || extractReviewVerdictBlock(last)) return;
+  // A retained follow-up without its user boundary cannot establish provenance.
+  if ((run.revision ?? 0) > 2 && !run.messages.some(message => message?.role === "user")) return;
+  Object.assign(run, parseReviewVerdictBlock(replies));
 }
 
 /** The earlier review a re-review round builds on, with what changed since the commit it covered. */
@@ -1271,7 +1403,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     } else {
       prev.findings.slice(0, 40).forEach((f, idx) => {
         const loc = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
-        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${f.detail.slice(0, 600)}`);
+        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${findingDetail(f).slice(0, 600)}`);
       });
     }
     sections.push("", `#### Changes since \`${shortSha}\``, fencedBlock(prev.diffStat, ""));
@@ -1363,7 +1495,8 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
             file: "optional/path/to/file.ts",
             line: 42,
             title: "Short finding title",
-            detail: "The input or steps that trigger it, what happens, what should happen, and a suggested fix.",
+            detail: "The input or steps that trigger it, what happens, and what should happen.",
+            suggestedFix: "How to correct the problem.",
           },
         ],
         recommendation: {
@@ -1596,7 +1729,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
       sections.push("", "Prior findings:");
       opts.run.findings.slice(0, 20).forEach((f, idx) => {
         const loc = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
-        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${f.detail.slice(0, 400)}`);
+        sections.push(`${idx + 1}. [${f.severity}]${loc} ${f.title}: ${findingDetail(f).slice(0, 400)}`);
       });
     }
     const priorDialogue = opts.run.messages
@@ -1632,15 +1765,6 @@ export function isFallbackEligibleReviewError(error: string | null | undefined):
   return FALLBACK_ERROR_PATTERN.test(error);
 }
 
-function verdictHeading(verdict: TaskReviewVerdict | null): string {
-  switch (verdict) {
-    case "approve": return "Approved";
-    case "changes_requested": return "Changes requested";
-    case "comment": return "Comment";
-    default: return "Completed";
-  }
-}
-
 function neutralizeGitHubMentions(text: string): string {
   // Insert a zero-width space after bare `@` mentions outside code spans so model-generated text
   // never pings GitHub accounts (preserving emails like user@example.com and code inside backticks).
@@ -1663,7 +1787,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
     metaParts.push(`**Risk:** ${riskLabel}`);
   }
   const lines: string[] = [
-    `## Automated PR Review — ${verdictHeading(run.verdict)}`,
+    `## Automated PR Review — ${verdictLabel(run.verdict)}`,
     "",
     metaParts.join(" · "),
   ];
@@ -1727,6 +1851,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
           .join("\n");
         lines.push(indented);
       }
+      if (finding.suggestedFix) lines.push(`   Suggested fix: ${neutralizeGitHubMentions(finding.suggestedFix)}`);
     });
   } else if (run.verdict === "approve") {
     lines.push("", "_No issues found._");
@@ -1941,6 +2066,7 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
       screenshots: Array.isArray(run.screenshots) ? run.screenshots : [],
       messages: Array.isArray(run.messages) ? run.messages : [],
     };
+    recoverReviewResult(normalized);
     if (normalized.followUpRunning) {
       recovered = true;
       delete normalized.followUpRunning;
@@ -2606,7 +2732,7 @@ export class TaskReviewRunner {
         title: f.title,
         ...(f.file ? { file: f.file } : {}),
         ...(typeof f.line === "number" ? { line: f.line } : {}),
-        detail: f.detail,
+        detail: findingDetail(f),
       }));
     const warningCount = latest.findings.filter((f) => f.severity === "warning").length;
     const nitCount = latest.findings.filter((f) => f.severity === "nit").length;
@@ -2931,7 +3057,8 @@ export class TaskReviewRunner {
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
       const previousReview = existingHistory.find((entry) => entry.status === "completed");
       const previous =
-        previousReview && previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
+        previousReview?.verdict && previousReview.verdict !== "comment" &&
+        previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
           ? previousReview
           : undefined;
       const run = withCoderEvidence(latestTask, {
@@ -3419,19 +3546,7 @@ export class TaskReviewRunner {
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
       } else {
-        const finalAssistantText = [...run.messages]
-          .reverse()
-          .find((m) => m.role === "assistant" && m.text.trim())
-          ?.text ?? "";
-        const parsed = parseReviewVerdictBlock(finalAssistantText);
-        run.verdict = parsed.verdict;
-        run.summary = parsed.summary;
-        run.findings = parsed.findings;
-        if (parsed.riskLevel !== undefined) run.riskLevel = parsed.riskLevel;
-        if (parsed.recommendation !== undefined) run.recommendation = parsed.recommendation;
-        if (parsed.changeGroups !== undefined) run.changeGroups = parsed.changeGroups;
-        if (parsed.uiVerified !== undefined) run.uiVerified = parsed.uiVerified;
-        if (parsed.uiChecks !== undefined) run.uiChecks = parsed.uiChecks;
+        Object.assign(run, parseReviewVerdictBlock(initialReplies(run.messages)));
         finalStatus = "completed";
       }
     } catch (error) {
