@@ -27,6 +27,7 @@ vi.mock("react", async (original) => ({
 vi.mock("../transport", () => ({ getTransport: () => ({ call: hooks.call }) }));
 
 import { ProjectsSettings } from "./ProjectsSettings";
+import { ProjectDefaults } from "./ProjectDefaults";
 
 const atlas = { name: "Atlas", folder: "C:\\dev\\Atlas", order: 0, createdAt: "", lastActiveAt: "" } satisfies Project;
 const bolt = { name: "Bolt", folder: "C:\\dev\\Bolt", order: 1, createdAt: "", lastActiveAt: "" } satisfies Project;
@@ -65,6 +66,17 @@ beforeEach(() => {
   hooks.states = [];
   hooks.refs = [];
   hooks.call.mockClear();
+});
+
+it("opens an isolated settings panel for the selected project on desktop and mobile", () => {
+  const { render, props } = fixture();
+  props.projects = props.projects.map(row => ({ ...row, key: row.name.toLowerCase() }));
+  const panel = () => all(render().tree, node => node.type === ProjectDefaults)[0];
+  expect(panel().props.projectKey).toBe("atlas");
+  render().picks[1].props.onClick();
+  expect(panel().key).toBe("bolt");
+  all(render().tree, node => node.props.id === "settings-project-picker")[0].props.onChange({ currentTarget: { value: atlas.folder } });
+  expect(panel().key).toBe("atlas");
 });
 
 it("lists projects in rail order and shows the picked project's page", () => {

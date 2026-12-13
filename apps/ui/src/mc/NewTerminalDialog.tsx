@@ -15,6 +15,7 @@ import {
 } from "./fastMode";
 import { useModelCatalog } from "./harnesses";
 import { harnessLaunchSpec } from "./launchDefaults";
+import { SHELL_LABELS, type Project } from "./projectModel";
 import { overflowMenuLayer } from "./overflowMenu";
 import type { RailProfile } from "./railLabel";
 import type { TerminalPlace } from "./terminalPlaces";
@@ -57,7 +58,7 @@ export type NewTerminalLaunch = {
   place?: TerminalPlace;
 };
 
-type ProjectLite = { name: string; folder: string; key?: string };
+type ProjectLite = Pick<Project, "name" | "folder" | "key" | "project_settings">;
 
 /**
  * The folders the dialog offers: the project folder first, then every open
@@ -254,11 +255,15 @@ export function NewTerminalDialog({
   const modelOptions = terminalModelOptions(harness, profiles, catalog);
   const model = modelPicks[harness] || defaultTerminalModel(harness, profiles, modelOptions);
   const harnessAccounts = accountsForHarness(accounts, harness);
-  const accountId = resolveAccountId(accounts, harness, accountPicks[harness] || null);
+  const preferredAccount = project.project_settings?.accounts?.[harness];
+  const accountId = resolveAccountId(accounts, harness, accountPicks[harness] || (typeof preferredAccount === "string" ? preferredAccount : null));
+  const preferred = project.project_settings?.terminalShell;
+  const shell = typeof preferred === "string" && Object.prototype.hasOwnProperty.call(SHELL_LABELS, preferred) ? preferred : "cmd";
   const fastHarness = isFastCapableHarness(harness) ? harness : null;
 
   const open = () => {
-    onOpen(newTerminalLaunch({ place, harness, model, accountId, fast }, { profiles, accounts }));
+    const launch = newTerminalLaunch({ place, harness, model, accountId, fast }, { profiles, accounts });
+    onOpen(harness === "cmd" ? { ...launch, harness: shell } : launch);
     onClose();
   };
 
@@ -294,7 +299,7 @@ export function NewTerminalDialog({
           <select name="terminal-program" value={harness} onChange={(event) => setHarness(event.target.value)}>
             {TERMINAL_PROGRAMS.map((program) => (
               <option key={program.id} value={program.id}>
-                {program.label}
+                {program.id === "cmd" && shell !== "cmd" ? "Shell · " + SHELL_LABELS[shell] : program.label}
               </option>
             ))}
           </select>

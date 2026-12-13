@@ -1,0 +1,7 @@
+{
+  "cmd": "Command Prompt",
+  "powershell": "Windows PowerShell",
+  "pwsh": "PowerShell 7",
+  "bash": "Bash",
+  "wsl": "WSL"
+}

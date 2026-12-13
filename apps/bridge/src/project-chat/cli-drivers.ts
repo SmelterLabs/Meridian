@@ -12,7 +12,7 @@ import {
 
 /** Every Meridian CLI can chat (the maintainer, 2026-12-05): Claude over stream-json, Codex over app-server,
  *  and the other four over the Agent Client Protocol (`agy acp`, `grok agent stdio`, `opencode acp`, `muse acp`). */
-export type ChatProvider = "claude" | "codex" | "antigravity" | "grok" | "opencode" | "muse";
+export type ChatProvider = import("../../../../shared/contracts/project-settings.js").ProjectCli;
 export const CHAT_PROVIDERS: readonly ChatProvider[] = ["claude", "codex", "antigravity", "grok", "opencode", "muse"];
 export type AcpProvider = Exclude<ChatProvider, "claude" | "codex">;
 
@@ -536,6 +536,7 @@ export class CodexDriver implements ChatDriver {
   ): Promise<CodexDriver> {
     const child = spawnCli({
       provider: "codex",
+      ...(effort ? { effort } : {}),
       cwd,
       env,
       modelId,

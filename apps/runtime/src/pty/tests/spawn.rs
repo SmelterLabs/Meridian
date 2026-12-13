@@ -66,8 +66,104 @@ fn resolve_cmd_and_claude_and_literal() {
         "claude must resolve to the npm-global native exe, got {claude}"
     );
 
-    let (lit, _) = crate::harness::adapter_for("pwsh").resolve_program();
-    assert_eq!(lit, "pwsh", "unknown names pass through as a literal exe");
+    let (lit, _) = crate::harness::adapter_for("unlisted").resolve_program();
+    assert_eq!(lit, "unlisted", "unknown names pass through as a literal exe");
+}
+
+// This is the same catalog the settings picker and the New Terminal tests use.
+fn terminal_shells() -> serde_json::Map<String, serde_json::Value> {
+    serde_json::from_str(include_str!("../../../../../shared/terminal-shells.json")).unwrap()
+}
+
+fn start_shell(sup: &PtySupervisor, program: &str, cwd: &std::path::Path) -> (u16, String) {
+    let body = serde_json::json!({
+        "id": "shell-test", "program": program, "cwd": cwd, "terminal_kind": "freeform",
+        "viewer": "terminal-viewer", "viewer_version": 1,
+        "model": "", "effort": "", "permission_mode": "", "resume": "", "fast": false,
+        "rows": 24, "cols": 80, "kickoff": ""
+    });
+    let (status, result, _) = crate::fleet_bus::route(
+        &tiny_http::Method::Post, "/pty/start", &body.to_string(), sup,
+    );
+    (status, result)
+}
+
+#[test]
+fn terminal_shells_reach_the_spawn_boundary_without_cli_arguments() {
+    let sup = PtySupervisor::default();
+    let _fault = PtyFactoryFaultGuard::arm(PTY_FAULT_SPAWN);
+    for id in terminal_shells().keys() {
+        let adapter = crate::harness::adapter_for(id);
+        assert_eq!(adapter.id(), id);
+        let (exe, args) = spawn_command(adapter.as_ref(), id, "tile", &LaunchArgs {
+            model: "ignored", effort: "high", resume: "latest", permission_mode: "default", fast: true,
+        });
+        assert_eq!(exe, format!("{id}.exe"));
+        assert!(args.is_empty());
+        let (status, result) = start_shell(&sup, id, &std::env::temp_dir());
+        assert_eq!(status, 500);
+        let expected = match crate::harness::cmd::shell_for(id).unwrap().installed_program() {
+            Ok(_) => format!("spawn {exe}: injected factory fault"),
+            Err(error) => error,
+        };
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&result).unwrap()["error"], expected);
+    }
+    for invalid in ["arbitrary", "pwsh.exe", "pwsh -File", "../bash", "CMD", ""] {
+        let (status, result) = start_shell(&sup, invalid, &std::env::temp_dir());
+        assert_ne!(status, 200);
+        assert!(result.contains("unknown harness"), "{result}");
+    }
+}
+
+#[test]
+#[ignore = "starts installed interactive shells on the host"]
+fn installed_terminal_shells_start_and_close_through_runtime() {
+    with_temp_data_dir(|dir| {
+        std::fs::create_dir_all(&dir).unwrap();
+        // No attached viewer. Let Runtime answer ConPTY's startup queries.
+        let sup = PtySupervisor::with_event_sink(Arc::new(CaptureSink::default()));
+        let mut failed = Vec::new();
+        for id in terminal_shells().keys() {
+            let (status, result) = start_shell(&sup, id, &dir);
+            eprintln!("shell {id}: {status} {result}");
+            if status != 200 {
+                failed.push(id.clone());
+                continue;
+            }
+            if id == "wsl" {
+                let wsl = crate::harness::cmd::shell_for(id).unwrap().installed_program().unwrap();
+                let inventory = std::process::Command::new(wsl).args(["--list", "--quiet"]).output().unwrap();
+                if inventory.status.success() && inventory.stdout.is_empty() {
+                    eprintln!("WSL launcher ran, no installed distribution for the interactive probe");
+                    let _ = sup.close_session("shell-test");
+                    continue;
+                }
+            }
+            // The marker is absent from the input so an echoed keystroke cannot pass.
+            let probe = match id.as_str() {
+                "cmd" => "echo MERIDIAN^_READY\r",
+                "powershell" | "pwsh" => "echo ('MERIDIAN' + '_READY')\r",
+                _ => "echo MERIDIAN''_READY\r",
+            };
+            std::thread::sleep(Duration::from_millis(900));
+            let started = Instant::now();
+            let _ = sup.send_text("shell-test", probe);
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let bytes = sup.get_buffer_bytes("shell-test").unwrap_or_default();
+                if String::from_utf8_lossy(&bytes).contains("MERIDIAN_READY") {
+                    eprintln!("{id} returned the interactive marker");
+                    break;
+                }
+                if started.elapsed() >= Duration::from_secs(12) {
+                    failed.push(id.clone());
+                    break;
+                }
+            }
+            let _ = sup.close_session("shell-test");
+        }
+        assert!(failed.is_empty(), "no interactive reply from {failed:?}");
+    });
 }
 
 /// Stage-2 headless backend proof: the real `claude.exe` spawns inside a
@@ -299,7 +395,7 @@ fn model_args_only_for_claude_and_codex_with_nonempty_model() {
         vec!["--model".to_string(), "gpt-6.2-sol".to_string()]
     );
     assert!(crate::harness::adapter_for("cmd").model_args("opus").is_empty()); // cmd has no model
-    assert!(crate::harness::adapter_for("pwsh").model_args("x").is_empty()); // literal exe -> no flag
+    assert!(crate::harness::adapter_for("unlisted").model_args("x").is_empty()); // literal exe -> no flag
 }
 
 #[test]
@@ -330,7 +426,7 @@ fn effort_args_only_for_claude_with_nonempty_effort() {
     assert!(crate::harness::adapter_for("grok").effort_args("").is_empty()); // no effort -> no flag
     assert!(crate::harness::adapter_for("antigravity").effort_args("medium").is_empty()); // agy encodes effort in model
     assert!(crate::harness::adapter_for("cmd").effort_args("medium").is_empty()); // cmd has no effort
-    assert!(crate::harness::adapter_for("pwsh").effort_args("medium").is_empty()); // literal exe -> no flag
+    assert!(crate::harness::adapter_for("unlisted").effort_args("medium").is_empty()); // literal exe -> no flag
 }
 
 #[test]
@@ -347,7 +443,7 @@ fn permission_args_only_for_claude_with_nonempty_mode() {
     assert!(crate::harness::adapter_for("grok").permission_args("bypassPermissions").is_empty()); // grok base args already auto-approve
     assert!(crate::harness::adapter_for("antigravity").permission_args("bypassPermissions").is_empty()); // agy base args already skip prompts
     assert!(crate::harness::adapter_for("cmd").permission_args("bypassPermissions").is_empty()); // cmd has no permission mode
-    assert!(crate::harness::adapter_for("pwsh").permission_args("bypassPermissions").is_empty()); // literal exe -> no flag
+    assert!(crate::harness::adapter_for("unlisted").permission_args("bypassPermissions").is_empty()); // literal exe -> no flag
 }
 
 #[test]
@@ -392,7 +488,7 @@ fn resume_args_only_for_claude_with_nonempty_resume() {
     assert!(crate::harness::adapter_for("claude").resume_args("").is_empty()); // no resume -> no flag
     assert!(crate::harness::adapter_for("codex").resume_args("latest").is_empty()); // codex has no resume
     assert!(crate::harness::adapter_for("cmd").resume_args("latest").is_empty()); // cmd has no resume
-    assert!(crate::harness::adapter_for("pwsh").resume_args("latest").is_empty()); // literal exe -> no flag
+    assert!(crate::harness::adapter_for("unlisted").resume_args("latest").is_empty()); // literal exe -> no flag
 }
 
 #[test]

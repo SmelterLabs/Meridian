@@ -219,7 +219,10 @@ impl PtySupervisor {
         let master = Arc::new(Mutex::new(pair.master));
         let writer = Arc::new(Mutex::new(writer));
 
-        let mut cmd = CommandBuilder::new(&exe);
+        let mut cmd = match crate::harness::cmd::shell_for(&program) {
+            Some(shell) => CommandBuilder::new(shell.installed_program()?),
+            None => CommandBuilder::new(&exe),
+        };
         for a in &args {
             cmd.arg(a);
         }

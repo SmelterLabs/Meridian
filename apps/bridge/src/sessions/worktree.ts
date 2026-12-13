@@ -110,12 +110,21 @@ export async function reserveSessionNames(
   }
 }
 
-/** Makes the task's worktree and branch from the commit the project's folder is on, so the task has
- *  everything committed there, pushed or not. Returns that commit. */
-export async function createSessionWorktree({ root, folder, branch }: TaskPlace, git: GitRunner = runGit): Promise<string> {
-  const head = await git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root);
-  const base = head.stdout.trim();
-  if (head.code !== 0 || !base) throw new Error("This project has no commit to start a task from.");
+/** Pin the starting commit. A named base never silently falls back to an unrelated HEAD. */
+export async function createSessionWorktree(
+  { root, folder, branch }: TaskPlace, git: GitRunner = runGit, baseBranch?: string,
+): Promise<string> {
+  // A remote-tracking ref is a cache and can be older than unpublished local commits.
+  const refs = baseBranch ? [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`] : ["HEAD"];
+  let base = "";
+  for (const ref of refs) {
+    const head = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], root);
+    if (head.code === 0 && head.stdout.trim()) {
+      base = head.stdout.trim();
+      break;
+    }
+  }
+  if (!base) throw new Error(baseBranch ? `Cannot find base branch ${baseBranch}.` : "This project has no commit to start a task from.");
   mkdirSync(dirname(folder), { recursive: true });
   const added = await git(["worktree", "add", "-b", branch, folder, base], root, 180_000);
   // Git can register the worktree and then fail (a post-checkout hook, for one): the caller undoes it.
@@ -594,7 +603,7 @@ export async function openPullRequest(
   const baseArgs = opts?.base ? ["--base", opts.base] : [];
   const made = await gh(["pr", "create", ...repo, ...baseArgs, "--head", place.branch, "--title", title, "--body", body], place.folder, 120_000);
   const link = /https:\/\/\S+\/pull\/(\d+)/.exec(made.stdout);
-  if (made.code === 0 && link) return { number: Number(link[1]), url: link[0], state: "open" };
+  if (made.code === 0 && link) return { number: Number(link[1]), url: link[0], state: "open", ...(opts?.base ? { base: opts.base } : {}) };
   const seen = await gh(["pr", "view", place.branch, ...repo, "--json", "number,url,state", "--jq", '"\\(.state) \\(.number) \\(.url)"'], place.folder);
   const open = /^OPEN (\d+) (https:\/\/\S+)/.exec(seen.stdout.trim());
   if (seen.code === 0 && open) return { number: Number(open[1]), url: open[2]!, state: "open" };

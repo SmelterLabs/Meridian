@@ -103,6 +103,8 @@ export interface TaskReviewRun {
   incrementalFrom?: string | null;
   /** CLI session/thread id captured during the review for follow-up continuation. */
   cliSessionId?: string | null;
+  /** Only resume the review thread under the account that opened it. */
+  cliAccountId?: string | null;
   /** Next eligible model from the ranked ladder when a review fails due to quota/startup refusal. */
   nextFallbackModel?: string | null;
   /** ISO timestamp when this review was posted as a GitHub PR comment. */

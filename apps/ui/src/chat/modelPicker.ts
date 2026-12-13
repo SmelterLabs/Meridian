@@ -73,20 +73,24 @@ export function pickerPosition(rect: DOMRect, up: boolean, width: number, height
 
 /** An unsent composer inherits until it has a choice of its own. Keep the pair together
  * across reloads in this tab, separate from the conversation and other composers. */
-export function useComposerModel(key: string, models: readonly ProjectChatModel[], model: string, effort?: string) {
+export function useComposerModel(key: string, models: readonly ProjectChatModel[], model: string, effort?: string, project?: string) {
   const storageKey = "meridian.composerModel." + key;
   const [saved, setSaved] = useState(() => {
     try {
       const value = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
       if (typeof value?.model === "string") {
-        return { model: String(value.model), effort: typeof value.effort === "string" ? String(value.effort) : undefined };
+        return {
+          project: typeof value.project === "string" ? String(value.project) : undefined,
+          model: String(value.model),
+          effort: typeof value.effort === "string" ? String(value.effort) : undefined,
+        };
       }
     } catch { /* Storage may be disabled. */ }
     return undefined;
   });
-  const selected = saved && models.find((entry) => entry.id === saved.model);
+  const selected = saved && saved.project === project ? models.find((entry) => entry.id === saved.model) : undefined;
   function select(next = "", level?: string) {
-    const choice = next ? { model: next, effort: level } : undefined;
+    const choice = next ? { project, model: next, effort: level } : undefined;
     setSaved(choice);
     try {
       if (choice) sessionStorage.setItem(storageKey, JSON.stringify(choice));

@@ -75,6 +75,20 @@ class SpawnTaskTests(unittest.TestCase):
             "antigravity:gemini-4-neon-medium",
         )
 
+    def test_project_task_default_precedes_main_chat_model(self):
+        def sessions(method, path):
+            return {"sessions": [{"id": "main", "model": "claude:opus[1m]", "defaultTaskModel": "codex:gpt"}]}
+
+        self.assertEqual(spawn_task.default_project_model("sample", call_fn=sessions), "codex:gpt")
+
+    def test_project_task_effort_stays_with_the_task_model(self):
+        def sessions(*args, **kwargs):
+            return {"sessions": [{"id": "main", "model": "claude:opus", "effort": "low",
+                                  "defaultTaskModel": "codex:gpt", "defaultTaskEffort": "high"}]}
+
+        self.assertEqual(spawn_task.default_project_choice("sample", call_fn=sessions),
+                         {"model": "codex:gpt", "effort": "high"})
+
     def test_spawn_task_honors_explicit_model_override(self):
         calls = []
 

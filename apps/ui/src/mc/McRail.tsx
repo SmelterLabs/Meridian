@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { getTransport } from "../transport";
 import { getProfiles } from "../transport/profiles";
 import { loadAccountOptions } from "../transport/accounts";
@@ -317,14 +318,16 @@ export function McRail({
       {actionRow}
       {appsGroup}
 
-      {newTerminalOpen && onNewTerminal && activeProject ? (
+      {/* Glass themes make the rail a containing block. Center the dialog in the viewport. */}
+      {newTerminalOpen && onNewTerminal && activeProject && typeof document !== "undefined" ? createPortal(
         <NewTerminalDialog
           project={activeProject}
           profiles={rosterProfiles}
           accounts={fetchedAccounts}
           onOpen={onNewTerminal}
           onClose={() => setNewTerminalOpen(false)}
-        />
+        />,
+        document.body,
       ) : null}
     </div>
   );

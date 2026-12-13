@@ -211,6 +211,11 @@ async function fire(node: TestNode, handler: string, event: Record<string, unkno
 const pointer = (clientY: number) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientY });
 
 describe("ReviewSection", () => {
+  it("explains the global scope, repository rules and project precedence", async () => {
+    const { container } = await mountReviewSection({ initial: settings() });
+    expect(container.textContent).toMatch(/apply globally.*AGENTS\.md.*append.*override/);
+  });
+
   it("has no arrow buttons and no Save button while nothing is unsaved", async () => {
     const { container } = await mountReviewSection({ initial: settings() });
     expect(byTestId(container, "review-move-up-1")).toBeUndefined();

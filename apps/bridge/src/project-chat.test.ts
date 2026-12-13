@@ -12,6 +12,7 @@ import type { TaskReviewSnapshot } from "../../../shared/contracts/review.js";
 import { reviewSendBackHeader } from "../../../shared/review-recommendation.js";
 import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import type { AccountId } from "./account-types.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
@@ -41,6 +42,8 @@ let alpha: string;
 let beta: string;
 let claudeHome: string;
 let codexHome: string;
+let alternateClaude: AccountId;
+let unboundCodex: AccountId;
 let bridge: BridgeServer;
 let base: string;
 let spawns: Array<{ effort?: string | undefined; provider: string; modelId: string; resumeId?: string | undefined; cwd: string }>;
@@ -53,6 +56,7 @@ async function startBridge(taskHome = join(root, "task-home")) {
   const accountManager = new DurableAccountManager(new AccountStore(root));
   const accountBindings = createAccountBindingRegistry([
     { accountId: "claude_personal", home: claudeHome },
+    { accountId: alternateClaude, home: join(root, "alternate-home") },
     { accountId: "codex_personal", home: codexHome },
   ], { allowlistedRoots: [root] });
   bridge = createBridgeServer({
@@ -93,7 +97,12 @@ beforeEach(async () => {
   beta = join(root, "project-b");
   claudeHome = join(root, "claude-home");
   codexHome = join(root, "codex-home");
-  await Promise.all([alpha, beta, claudeHome, codexHome].map((d) => mkdir(d, { recursive: true })));
+  await Promise.all([alpha, beta, claudeHome, codexHome, join(root, "alternate-home")].map((d) => mkdir(d, { recursive: true })));
+  // A fresh roster contains only the primary accounts. Bind just the extra Claude login.
+  const store = new AccountStore(root);
+  const alternate = await store.changeAccount({ action: "add", provider: "claude", label: "Alternate" }, (await store.getPolicy()).revision);
+  alternateClaude = alternate.id;
+  unboundCodex = (await store.changeAccount({ action: "add", provider: "codex", label: "Unbound" }, alternate.policy.revision)).id;
   syntheticSpawn = undefined;
   spawns = [];
   await startBridge();
@@ -782,6 +791,211 @@ async function gitRepo(folder: string): Promise<void> {
 function sessionStream(session: string, project = "alpha") {
   return fetch(`${base}/stream?project=${project}&session=${session}`, { headers });
 }
+
+describe("project settings", () => {
+  function settings(patch?: unknown, project = "alpha") {
+    return fetch(new URL("/projects/settings?project=" + project, base), {
+      headers, ...(patch === undefined ? {} : { method: "PATCH", body: JSON.stringify(patch) }),
+    });
+  }
+
+  it("merges concurrent changes under the registry lock, preserves siblings and resets individual fields", async () => {
+    expect(await (await settings()).json()).toEqual({});
+    const first = { task: { cli: "codex", effort: "high" }, accounts: { claude: alternateClaude }, reviewLane: "deep" };
+    const second = { gateCommand: "pnpm test", previewCommand: "pnpm dev", terminalShell: "pwsh" };
+    const changes = await Promise.all([settings(first), settings(second)]);
+    expect(changes.map(r => r.status)).toEqual([200, 200]);
+    expect(await (await settings()).json()).toEqual({ ...first, ...second });
+    expect(await (await settings(undefined, "beta")).json()).toEqual({});
+    const rows = JSON.parse(await readFile(join(root, "registry.json"), "utf8"));
+    expect(rows[0]).toMatchObject({ preview_command: "pnpm dev", folder: alpha });
+    expect(rows[1]).toEqual({ key: "beta", folder: beta });
+    expect(await (await settings({ accounts: { claude: null }, task: { effort: null }, reviewLane: null })).json())
+      .toEqual({ task: { cli: "codex" }, ...second });
+    expect(await (await settings({ gateCommand: null, previewCommand: null, terminalShell: null, task: null })).json()).toEqual({});
+    expect(JSON.parse(await readFile(join(root, "registry.json"), "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
+  });
+
+  it("requires authorization and rejects invalid patches without applying any part", async () => {
+    const url = new URL("/projects/settings?project=alpha", base);
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { headers, method: "POST" })).status).toBe(405);
+    expect((await settings({ reviewLane: "auto" }, "missing")).status).toBe(400);
+    const before = await readFile(join(root, "registry.json"), "utf8");
+    for (const invalid of [
+      { reviewLane: "slow" }, { reviewInstructions: { mode: "append", text: "x".repeat(16001) } },
+      { task: { cli: "claude", model: "codex:gpt-6.2-sol" } }, { task: { model: "claude:unknown" } },
+      { projectChat: { cli: "unknown" } }, { task: { effort: "extreme" } }, { task: { unknown: null } },
+      { accounts: { claude: "codex_personal" } }, { accounts: { codex: "missing" } },
+      { baseBranch: "-b" }, { baseBranch: "bad..name" }, { baseBranch: "main:feature" },
+      { previewCommand: "start\nnext" }, { terminalShell: "anything" }, { extra: 1 },
+    ]) {
+      expect((await settings({ ...invalid, gateCommand: "test" })).status, JSON.stringify(invalid).slice(0, 100)).toBe(400);
+    }
+    expect(await readFile(join(root, "registry.json"), "utf8")).toBe(before);
+  });
+
+  it("keeps chat and Reset available when stored settings are not an object", async () => {
+    const path = join(root, "registry.json");
+    const rows = JSON.parse(await readFile(path, "utf8"));
+    rows[0].project_settings = "damaged";
+    await writeFile(path, JSON.stringify(rows));
+    expect(await (await settings()).json()).toEqual({});
+    expect((await connect()).first.model).toBe("claude:claude-opus-5-5");
+    expect(await (await settings({ task: null, accounts: null, reviewLane: null })).json()).toEqual({});
+    expect(JSON.parse(await readFile(path, "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
+  });
+
+  it("uses independent defaults for new chats and tasks and respects explicit and saved choices", async () => {
+    await gitRepo(alpha);
+    await runGit(["branch", "release/test"], alpha);
+    const original = (await runGit(["rev-parse", "HEAD"], alpha)).stdout.trim();
+    await runGit(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "advance"], alpha);
+    const initial = { task: { cli: "codex", effort: "high" }, projectChat: { model: "claude:claude-haiku-5-5" },
+      baseBranch: "release/test" };
+    expect((await settings(initial)).status).toBe(200);
+    expect((await connect()).first.model).toBe(initial.projectChat.model);
+    const create = async (body: Record<string, unknown>) => {
+      const response = await post("session/create", { title: "Test", ...body });
+      expect(response.status).toBe(200);
+      return (await response.json() as { session: { model: string; folder: string; id: string } }).session;
+    };
+    expect((await create({ projectChat: true })).model).toBe(initial.projectChat.model);
+    const draft = await create({ draft: true });
+    expect(draft.model).toBe("codex:gpt-6.2-sol");
+    const main = async () => (await (await fetch(base + "/sessions?project=alpha", { headers })).json()).sessions[0];
+    expect(await main()).toMatchObject({
+      model: initial.projectChat.model, defaultTaskModel: draft.model, defaultTaskEffort: "high", defaultProjectChatModel: initial.projectChat.model,
+    });
+    expect(draft).toMatchObject({ effort: "high" });
+    expect(await create({ draft: true, model: draft.model, effort: "low" })).toMatchObject({ effort: "low" });
+    const task = await create({ model: "grok:grok-4.7" });
+    expect(task.model).toBe("grok:grok-4.7");
+    expect((await runGit(["rev-parse", "HEAD"], task.folder)).stdout.trim()).toBe(original);
+    await settings({ task: null, projectChat: null, baseBranch: null });
+    expect(await main()).not.toHaveProperty("defaultTaskModel");
+    expect((await create({ draft: true })).model).toBe("claude:claude-opus-5-5");
+    expect((await connect()).first.model).toBe(initial.projectChat.model);
+    const started = await post("session/start", { session: draft.id });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ session: { model: draft.model } });
+  });
+
+  it("passes task defaults to the Codex turn and includes verification in the opening briefing", async () => {
+    await gitRepo(alpha);
+    await settings({ task: { cli: "codex", effort: "high" }, gateCommand: "pnpm check" });
+    let turn: unknown;
+    syntheticSpawn = () => fakeChild(({ method, params, id }, emit) => {
+      if (method === "initialize") emit({ id, result: {} });
+      if (method === "thread/start") emit({ id, result: { thread: { id: "thread" } } });
+      if (method === "turn/start") {
+        turn = params;
+        emit({ id, result: { turn: { id: "turn" } } });
+        emit({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+      }
+    });
+    const { session } = await (await post("session/create", { title: "Verify" })).json();
+    const stream = await connect("alpha&session=" + session.id);
+    await post("send", { session: session.id, text: "Check this", attachments: [] });
+    await stream.until("turn", ({ state }) => state === "finished");
+    expect(turn).toMatchObject({ model: "gpt-6.2-sol", effort: "high" });
+    expect(JSON.stringify(turn)).toContain("pnpm check");
+    expect((await post("session/close", { session: session.id })).status).toBe(200);
+  }, 15000);
+
+  it("rebinds an idle chat on project account changes without resuming across homes", async () => {
+    const launches: Parameters<ChatSpawnFn>[0][] = [];
+    syntheticSpawn = req => {
+      launches.push(req);
+      return fakeChild(({ type }, emit) => {
+        if (type !== "user") return;
+        emit({ type: "system", subtype: "init", session_id: "thread-" + launches.length, cwd: req.cwd });
+        emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "thread-" + launches.length });
+      });
+    };
+    await settings({ projectChat: { effort: "low" } });
+    const stream = await connect();
+    for (const [account, home] of [[null, claudeHome], [alternateClaude, join(root, "alternate-home")], [null, claudeHome]] as const) {
+      expect((await settings({ accounts: { claude: account } })).status).toBe(200);
+      await post("send", { text: "env", attachments: [] });
+      await stream.until("turn", ({ state }) => state === "finished");
+      expect(launches.at(-1)?.resumeId).toBeUndefined();
+      expect(launches.at(-1)?.effort).toBe("low");
+      expect(launches.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(home);
+      const index = JSON.parse(await readFile(join(root, "project-chat.json"), "utf8"));
+      expect(index.alpha.accountId).toBe(account ?? "claude_personal");
+    }
+    expect(launches).toHaveLength(3);
+  });
+
+  it("refuses a selected account with no home instead of launching the global primary", async () => {
+    expect((await settings({ accounts: { codex: unboundCodex }, projectChat: { cli: "codex" } })).status).toBe(200);
+    const response = await fetch(base + "/stream?project=alpha", { headers });
+    expect(response.status).toBe(409);
+    expect(spawns).toHaveLength(0);
+    await settings({ accounts: { codex: null } });
+    expect((await connect()).first.model).toBe("codex:gpt-6.2-sol");
+  });
+
+  it("resolves review lane, instructions and reviewer account at run time", async () => {
+    await gitRepo(alpha);
+    new ReviewSettingsStore(root).save({
+      instructions: "Global rule", rankedModels: [], excludeAuthorProvider: false, verifyUiByDefault: false,
+    });
+    const prompts: string[] = [];
+    const homes: (string | undefined)[] = [];
+    const resumes: (string | undefined)[] = [];
+    syntheticSpawn = req => fakeChild(({ type, message }, emit) => {
+      if (type !== "user") return;
+      prompts.push(JSON.stringify(message));
+      homes.push(req.env.CLAUDE_CONFIG_DIR);
+      resumes.push(req.resumeId);
+      const text = "Review\n\x60\x60\x60meridian-review\n" +
+        JSON.stringify({ verdict: "approve", summary: "Ready", findings: [] }) + "\n\x60\x60\x60";
+      emit({ type: "system", subtype: "init", session_id: "reviewer", cwd: req.cwd });
+      emit({ type: "assistant", message: { id: "result", content: [{ type: "text", text }] } });
+      emit({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "reviewer" });
+    });
+    const created = await post("session/create", { title: "Test", model: "grok:grok-4.7" });
+    const { session: { id: session, folder } } = await created.json();
+    await writeFile(join(folder, "README.md"), "change");
+    await runGit(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "change"], folder);
+    const snapshot = async (): Promise<TaskReviewSnapshot> =>
+      (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
+    const review = async () => {
+      const response = await post("review/start", { session, model: "claude:claude-opus-5-5" });
+      expect(response.status).toBe(200);
+      await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
+      return (await snapshot()).latest!;
+    };
+    expect((await settings({ reviewLane: "deep", reviewInstructions: { mode: "append", text: "Local rule" },
+      accounts: { claude: alternateClaude } })).status).toBe(200);
+    expect(await snapshot()).toMatchObject({ lane: "deep", laneOverride: null });
+    expect(await review()).toMatchObject({ lane: "deep", effort: "deep" });
+    expect(prompts[0]).toContain("Global rule\\n\\nLocal rule");
+    expect(homes[0]).toBe(join(root, "alternate-home"));
+    await settings({ reviewInstructions: { mode: "override", text: "Only rule" }, accounts: null });
+    await post("review/lane", { session, lane: "standard" });
+    expect((await review()).lane).toBe("standard");
+    expect(prompts[1]).toContain("Only rule");
+    expect(prompts[1]).not.toContain("Global rule");
+    expect(homes[1]).toBe(claudeHome);
+    await post("review/lane", { session, lane: null });
+    expect((await snapshot()).lane).toBe("deep");
+    await settings({ reviewLane: "auto", reviewInstructions: null });
+    const auto = await snapshot();
+    expect(auto.lane).toBe(auto.suggestedLane);
+    await review();
+    expect(prompts[2]).toContain("Global rule");
+    expect(prompts[2]).not.toContain("Only rule");
+    await settings({ accounts: { claude: alternateClaude } });
+    const reviewId = (await snapshot()).latest!.id;
+    expect((await post("review/reply", { session, reviewId, text: "Explain the verdict." })).status).toBe(200);
+    await vi.waitFor(async () => expect((await snapshot()).latest?.followUpRunning).toBeFalsy(), { timeout: 10000 });
+    expect(homes[3]).toBe(join(root, "alternate-home"));
+    expect(resumes[3]).toBeUndefined();
+  }, 45000);
+});
 
 it("acknowledges the actual findings prompt and carries only its finished answer into the next review", async () => {
   await gitRepo(alpha);
@@ -1645,7 +1859,7 @@ describe("Project Chat's standing instructions", () => {
   it("keeps the spawn command, the --model and --draft notes and the concise reply", () => {
     expect(briefing).toMatch(/^\[Meridian\] You are Project Chat for the project "alpha" \(\/projects\/alpha\)\./);
     expect(briefing).toMatch(/python ".*spawn_task\.py" --project "alpha" --title "<short title>" --prompt "<self-contained brief>"/);
-    expect(briefing).toContain("omitting --model uses Project Chat's current model automatically");
+    expect(briefing).toContain("omitting --model uses the project's task default, then Project Chat's current model");
     expect(briefing).toContain("Add --draft to save a task as a draft in the sidebar without creating a worktree or starting it yet.");
     expect(briefing).toContain("reply concisely with the created task title, model, and branch");
     expect(briefing.endsWith("\n\n")).toBe(true);
