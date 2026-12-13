@@ -181,6 +181,44 @@ class ConfirmationOutputTest(unittest.TestCase):
         )
         self.assertIn('Created draft task "Review → Merge" (session draft-abcd1234', text)
 
+    def test_spawn_grouped_plan_sends_plan_steps_and_starts_without_separate_send(self):
+        calls = []
+
+        def fake_call(method, path, body=None, timeout=15):
+            calls.append((method, path, body))
+            if path == "/project-chat/session/create":
+                return {
+                    "ok": True,
+                    "session": {
+                        "id": "plan-1234",
+                        "title": body["title"],
+                        "model": body["model"],
+                        "branch": "task/grouped-plan-1234",
+                    },
+                }
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        steps = [
+            {"title": "Step 1", "prompt": "Build schema"},
+            {"title": "Step 2", "prompt": "Build UI"},
+        ]
+        created = spawn_task.spawn_task(
+            "meridian", "Grouped plan", model="claude:sonnet", plan_steps=steps, call_fn=fake_call,
+        )
+        self.assertEqual(created["id"], "plan-1234")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], "/project-chat/session/create")
+        self.assertEqual(calls[0][2]["planSteps"], steps)
+        self.assertTrue(calls[0][2]["start"])
+
+    def test_read_steps_file_validates_shape_and_bounds(self):
+        with patch.object(sys, "stdin", io.StringIO('[{"title": "A", "prompt": "Do A"}, {"title": "B", "prompt": "Do B"}]')):
+            parsed = spawn_task.read_steps_file("-")
+        self.assertEqual(len(parsed), 2)
+        with patch.object(sys, "stdin", io.StringIO('[{"title": "Only one", "prompt": "Do A"}]')):
+            with self.assertRaises(SystemExit):
+                spawn_task.read_steps_file("-")
+
 
 if __name__ == "__main__":
     unittest.main()

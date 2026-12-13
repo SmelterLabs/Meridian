@@ -77,6 +77,12 @@ Model changes operate on profiles alone. A fresh profile store uses the baseline
 - **Why Ctrl+Q.** The shortcut has to be free in Windows Chrome and Edge, avoid Alt-based dictation hotkeys, and work even while focus is inside a chat composer. `isQuickPromptShortcut` matches `Ctrl+Q` with no other modifier: AltGr (Ctrl+Alt) and macOS Cmd+Q are left untouched. The listener exists only while the Tasks view is mounted, skips an event that comes from inside a terminal (`.xterm`), where Ctrl+Q is XON flow control, and does nothing under a modal dialog.
 - **Shared with the model handoff.** `conversationHandoff` and the brief use the same message filter, one-line excerpt and newest-first budget walk, all in `context-brief.ts`; the handoff counts characters against its own 16 000 limit, the brief counts bytes.
 
+**Grouped Plan Runs.** Multi-step work that belongs on one feature branch and one pull request runs as a task session carrying an ordered `plan` (`TaskPlanRun`, 2–24 steps) in [plan-run.ts](apps/bridge/src/project-chat/plan-run.ts) and [ProjectChat](apps/bridge/src/project-chat.ts).
+
+- **One branch, one worktree, one PR.** Steps execute sequentially on the same CLI session and worktree, with per-step commits (`<Title> — Step N/M: <Step title>`). When all steps finish, Preview, Visual Proof, Review, and Ship & Merge run once for the whole branch.
+- **Explicit human control and fail-closed restarts.** A person starts or resumes the plan (`POST /project-chat/plan/start`, `pause`, `retry`, `skip`) or starts a draft plan (`POST /project-chat/session/start`). Pausing lets the active step finish cleanly and stops before the next step; failures stop immediately so the user can steer, retry, or skip. Any `running` plan persisted across a Bridge restart is recovered to `paused` so nothing auto-resumes behind the user's back.
+- **Compact sidebar and progress track.** [ProjectSidebar](apps/ui/src/chat/ProjectSidebar.tsx) shows a Grouped Plan Run as one row with a step pill (`2/4`) and an inline collapsible step drawer; [PlanProgressTrack](apps/ui/src/chat/PlanProgressTrack.tsx) sits above the conversation transcript with Start, Pause after step, Resume, Retry step, and Skip step controls. Project Chat spawns grouped plans with `spawn_task.py --steps-file <json-path>`.
+
 ### Follow a workflow
 
 - [Chat, tasks and review](docs/chat.md): drivers and permissions, store migration, draft prerequisites, worktrees, review evidence, merge and recovery.

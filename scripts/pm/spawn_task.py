@@ -7,6 +7,7 @@ When --model is omitted, uses the project's current Project Chat model from GET 
 When --draft is passed, saves a lightweight draft task in the sidebar without creating a worktree or starting a CLI.
 """
 import argparse
+import json
 import os
 import sys
 from urllib.parse import quote
@@ -69,25 +70,54 @@ def read_prompt(args):
     return text
 
 
-def spawn_task(project_key, title, prompt, model=None, draft=False, call_fn=call, *, after=None, condition=None):
+def read_steps_file(path):
+    if path == "-":
+        raw_text = sys.stdin.read()
+    else:
+        with open(path, encoding="utf-8") as fh:
+            raw_text = fh.read()
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Invalid JSON in --steps-file: {exc}")
+    if not isinstance(data, list) or len(data) < 2 or len(data) > 24:
+        raise SystemExit("--steps-file must be a JSON array of 2 to 24 steps.")
+    steps = []
+    for idx, item in enumerate(data, start=1):
+        if not isinstance(item, dict):
+            raise SystemExit(f"Step {idx} must be a JSON object with 'title' and 'prompt'.")
+        title = (item.get("title") or "").strip() if isinstance(item.get("title"), str) else ""
+        prompt = (item.get("prompt") or "").strip() if isinstance(item.get("prompt"), str) else ""
+        if not title or not prompt:
+            raise SystemExit(f"Step {idx} must have non-empty 'title' and 'prompt' strings.")
+        steps.append({"title": title, "prompt": prompt})
+    return steps
+
+
+def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=call, *, after=None, condition=None, plan_steps=None):
     if (after or condition) and not draft:
         raise SystemExit("--after and --condition require --draft.")
     chosen_model = model or default_project_model(project_key, call_fn=call_fn)
     body = {"project": project_key, "title": title}
     if chosen_model:
         body["model"] = chosen_model
+    if plan_steps:
+        body["planSteps"] = plan_steps
     if draft:
         body["draft"] = True
-        body["prompt"] = prompt
+        if prompt:
+            body["prompt"] = prompt
         if after:
             body["after"] = after
         if condition:
             body["condition"] = condition
+    elif plan_steps:
+        body["start"] = True
     created = call_fn("POST", "/project-chat/session/create", body, timeout=120)
     session = created.get("session") if isinstance(created, dict) else None
     if not isinstance(session, dict) or not session.get("id"):
         raise SystemExit("Bridge did not return a created task session.")
-    if draft:
+    if draft or plan_steps:
         return session
     call_fn(
         "POST",
@@ -110,6 +140,7 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--prompt", help="Opening task brief (or '-' to read from stdin)")
     group.add_argument("--prompt-file", help="Path to a UTF-8 file containing the opening task brief")
+    group.add_argument("--steps-file", help="Path to a UTF-8 JSON file of 2–24 {title, prompt} steps for a Grouped Plan Run (or '-' for stdin)")
     parser.add_argument("--model", default="", help="Optional provider:model override (default: Project Chat's current model)")
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
@@ -120,11 +151,23 @@ def main(argv=None):
     title = args.title.strip()
     if not title:
         raise SystemExit("A non-empty --title is required.")
-    prompt = read_prompt(args)
+    plan_steps = read_steps_file(args.steps_file) if args.steps_file else None
+    prompt = "" if plan_steps else read_prompt(args)
     project_key = resolve_project_key(args.project.strip())
     session = spawn_task(project_key, title, prompt, model=args.model.strip() or None, draft=args.draft,
-                         after=args.after, condition=" and ".join(args.condition or []) or None)
-    if args.draft:
+                         after=args.after, condition=" and ".join(args.condition or []) or None,
+                         plan_steps=plan_steps)
+    if plan_steps and args.draft:
+        print(
+            f'Created draft grouped plan "{session.get("title", title)}" '
+            f'({len(plan_steps)} steps, session {session["id"]}, model {session.get("model", "")})'
+        )
+    elif plan_steps:
+        print(
+            f'Created grouped plan "{session.get("title", title)}" '
+            f'({len(plan_steps)} steps, session {session["id"]}, model {session.get("model", "")}, branch {session.get("branch", "")})'
+        )
+    elif args.draft:
         print(
             f'Created draft task "{session.get("title", title)}" '
             f'(session {session["id"]}, model {session.get("model", "")})'
