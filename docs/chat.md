@@ -249,7 +249,10 @@ Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at
 the sweeper). Stops the task's preview (reason `merge`), then writes `pr.state = merged` with `mergedAt` and `mergeCommitSha` (falling back to the fast-forwarded
 HEAD SHA when available), then `closeSession(..., { landing: true })`
 (§8.3). After Git releases the copy and branch, cleanup attempts remote branch deletion. Landing
-also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves. `markLanded` makes
+also tries a clean base-branch fast-forward and calls `onLanded` when the project HEAD moves
+(`pullProjectFolder`, shared with Undo ship). The one exception is the checkout this Bridge is served from:
+it is left on the running commit and the updater is asked to check, so the merge arrives as
+"Update available" (see [Updates](../TECHNICAL-GUIDE.md#updates-and-service-boundaries)). `markLanded` makes
 the row read-only, drops seed/link records and compacts tool output. A blocked Git cleanup keeps
 the merge visible with a pending cleanup notice. A landed row can still point to residual files after
 Git released the worktree. Never infer a failed merge from an existing directory. The sweeper retries
@@ -261,7 +264,7 @@ Reverts a merged task's pull request without pushing to a locked `main` branch. 
 lock (`withProjectMergeLock`): resolves `mergeCommitSha` (querying GitHub if missing on a legacy row), creates a
 managed `revert/...` worktree from `origin/<base>`, and runs `git revert --no-edit [-m 1] <mergeCommitSha>`.
 On a clean revert, opens and squash-merges the revert PR, cleans up the temporary worktree and branch,
-fast-forwards the local project folder (notifying `onLanded`), and persists `revertedAt`, `revertPrNumber`, and
+fast-forwards the local project folder (notifying `onLanded`; the served checkout is left for the updater, as in §7.3), and persists `revertedAt`, `revertPrNumber`, and
 `revertPrUrl` on the original task's PR record. If `git revert` hits conflicts against newer commits, the live
 `revert/...` worktree (with its active conflict state) is registered as a normal task so the user can resolve
 conflicts and ship the revert branch.
@@ -505,7 +508,8 @@ neutralised) is written to a temp file and posted with `gh pr comment --body-fil
 ## 11. Builds after a landing (`PostMergeDeploy`)
 
 `onLanded` acts only for Meridian's own repository that this Bridge was built from, and only when
-`HEAD` moved. It classifies `git diff --name-only before..after`: `apps/ui/` or `shared/` → UI build,
+`HEAD` moved. For that checkout it is the updater that calls it, after the person confirms an update:
+a task landing never moves the served checkout (§7.3). It classifies `git diff --name-only before..after`: `apps/ui/` or `shared/` → UI build,
 `apps/bridge/` or `shared/` → Bridge build, `apps/runtime/` → Runtime counted only. Builds run one at a
 time through one promise queue. A successful Bridge build auto-restarts the Bridge once the queue is
 empty and `chatTurns` is 0; a manual restart while turns run is queued; `restart-bridge` answers 409

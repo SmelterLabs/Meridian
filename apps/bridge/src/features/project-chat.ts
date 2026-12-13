@@ -23,9 +23,11 @@ export function createProjectChatFeature(
   onLanded?: ProjectChatDeps["onLanded"],
   onChatIdle?: ProjectChatDeps["onChatIdle"],
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
+  servedRepo?: ProjectChatDeps["servedRepo"],
 ) {
   const chat = new ProjectChat(config.appDataDir, {
     onLanded,
+    servedRepo,
     onChatIdle,
     onTaskDiskChanged,
     accountManager: options.accountManager,

@@ -27,6 +27,11 @@ export interface AppUpdatePosition {
   readonly mainSha: string | null;
   readonly commitsBehindMain: number;
   readonly commitsAheadOfMain: number;
+  /**
+   * Commits the checkout already holds that the running build was not made from (0 normally).
+   * When above 0, every position here is measured from the running build, not from the checkout.
+   */
+  readonly commitsAwaitingRebuild: number;
 }
 
 export interface AppUpdateStatus extends AppUpdatePosition {

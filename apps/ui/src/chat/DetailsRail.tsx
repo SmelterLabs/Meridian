@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
   CHANGED_FILES_EXPANDED_KEY,
@@ -280,6 +281,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   // The status read asks GitHub about the open PR, so its view of conflicts is the newer one.
   const pr = statusCurrent ? (taskStatusData?.pr ?? task?.pr ?? null) : (task?.pr ?? taskStatusData?.pr ?? null);
   const isMerged = isTaskMerged(task) || Boolean(taskStatusData?.landed) || pr?.state === "merged";
+  // A merge seen here may be a change to Meridian itself: ask the updater now, so "Update available"
+  // shows with the merge and not at the next poll. A task opened already merged asks nothing.
+  const mergeSeen = useRef<{ sessionKey: string; merged: boolean } | null>(null);
+  useEffect(() => {
+    const before = mergeSeen.current;
+    mergeSeen.current = { sessionKey, merged: isMerged };
+    if (before?.sessionKey === sessionKey && !before.merged && isMerged) void appUpdateController.check(true);
+  }, [sessionKey, isMerged]);
   const hasUncommitted = Boolean(taskStatusData && taskStatusData.uncommitted.length > 0);
   const effectiveReviewSummary = task?.latestReview && (!round || olderReview(round, task.latestReview))
     ? task.latestReview : round ?? null;
@@ -516,6 +525,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     });
     try {
       const result = await revertChatPullRequest(targetProjectKey, targetSessionId);
+      // An undone change to Meridian itself is offered by the updater, like the merge was.
+      void appUpdateController.check(true);
       setRevertNoticeBySession((prev) => ({ ...prev, [targetKey]: result.message }));
       onRevertCompleted?.(result);
     } catch (failure) {

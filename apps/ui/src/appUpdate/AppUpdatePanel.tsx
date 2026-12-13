@@ -63,6 +63,19 @@ export function formatTargetLabel(status: AppUpdateStatus): string {
   return "main";
 }
 
+/** The first line of "What happens next": what is fetched, if anything, before the rebuild. */
+export function describeUpdateStep(status: AppUpdateStatus): string {
+  const waiting = status.commitsAwaitingRebuild;
+  if (status.channel === "stable") {
+    return `Pulls release ${status.targetRef ?? "the latest release"}, rebuilds what changed and relaunches it`;
+  }
+  if (waiting > 0 && waiting >= status.commitsBehindMain) {
+    return `Rebuilds ${plural(waiting, "commit")} this installation already holds but is not running, and relaunches it`;
+  }
+  const held = waiting > 0 ? ` (${waiting} already in this installation)` : "";
+  return `Pulls ${plural(status.commitsBehindMain, "commit")} from main${held}, rebuilds what changed and relaunches it`;
+}
+
 /** The indicator's tooltip: how far behind main (Main) or which newer release (Stable). */
 export function updateIndicatorTooltip(status: AppUpdateStatus): string {
   return status.channel === "main"
@@ -205,11 +218,7 @@ export function AppUpdateDialog({
       <div className="app-update-section-block">
         <div className="app-update-block-title">What happens next</div>
         <ul className="app-update-list" data-testid="app-update-next">
-          <li>
-            {status.channel === "stable"
-              ? `Pulls release ${status.targetRef ?? "the latest release"}, rebuilds what changed and relaunches it`
-              : `Pulls ${plural(status.commitsBehindMain, "commit")} from main, rebuilds what changed and relaunches it`}
-          </li>
+          <li>{describeUpdateStep(status)}</li>
         </ul>
       </div>
 

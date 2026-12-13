@@ -9,6 +9,7 @@ import {
   describeActiveWork,
   describeMainPosition,
   describeStablePosition,
+  describeUpdateStep,
   formatTargetLabel,
   runningVersionLabel,
   switchBackLabel,
@@ -30,6 +31,7 @@ function makeStatus(overrides: Partial<AppUpdateStatus> = {}): AppUpdateStatus {
     mainSha: "6f07f06a",
     commitsBehindMain: 0,
     commitsAheadOfMain: 0,
+    commitsAwaitingRebuild: 0,
     targetVersion: "0.2.0",
     targetRef: "v0.2.0",
     targetSha: "6f07f06a",
@@ -214,6 +216,15 @@ describe("pre-update dialog", () => {
     expect(shown).not.toContain("Bridge: rebuilds");
     expect(shown).toContain("No chats, tasks or reviews are running.");
     expect(formatTargetLabel(BEHIND_MAIN)).toBe("main · abcdef12 (4 commits)");
+  });
+
+  it("Main: says when the installation already holds commits the running build was not made from", () => {
+    // All four are already in the checkout: nothing is pulled, they are only rebuilt.
+    expect(describeUpdateStep({ ...BEHIND_MAIN, commitsAwaitingRebuild: 4 }))
+      .toBe("Rebuilds 4 commits this installation already holds but is not running, and relaunches it");
+    // One of the four is in the checkout, three are still to pull.
+    expect(describeUpdateStep({ ...BEHIND_MAIN, commitsAwaitingRebuild: 1 }))
+      .toBe("Pulls 4 commits from main (1 already in this installation), rebuilds what changed and relaunches it");
   });
 
   it("cannot be confirmed once the refresh finds the update gone", async () => {

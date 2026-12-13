@@ -298,6 +298,162 @@ describe("AppUpdater position", { timeout: 60_000 }, () => {
   });
 });
 
+describe("AppUpdater against the running build", { timeout: 60_000 }, () => {
+  /**
+   * The app runs a build of `built`, two commits past v0.2.0. Main then gains a UI change, a
+   * dependency change and a Bridge change; `mainTip` is the last of them.
+   */
+  function builtThenMainMoved() {
+    const { root, origin } = makeOrigin();
+    commits(origin, 2);
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    commit(origin, "apps/ui/src/a.ts");
+    commit(origin, "pnpm-lock.yaml");
+    const mainTip = commit(origin, "apps/bridge/src/b.ts");
+    return { root, origin, app, built, mainTip };
+  }
+
+  it("a checkout pulled by hand past the running build is still an update, with nothing left to pull", async () => {
+    const { root, app, built, mainTip } = builtThenMainMoved();
+    git(app, "pull", "-q", "--ff-only");
+    expect(git(app, "rev-parse", "HEAD")).toBe(mainTip);
+    const run = vi.fn(async () => ({ code: 0, output: "" }));
+    const onLanded = vi.fn();
+    // The stamp is the short sha the build records.
+    const updater = updaterFor(root, app, { runningBuildSha: built.slice(0, 12), run, onLanded });
+    await updater.setChannel("main");
+
+    const status = await updater.check();
+    expect(status).toMatchObject({
+      updateAvailable: true, targetRef: "origin/main", targetSha: mainTip.slice(0, 8),
+      currentSha: built.slice(0, 8), commitsBehindMain: 3, commitsAheadOfMain: 0, commitsAwaitingRebuild: 3,
+      commitsAheadOfStable: 2, willRestart: { ui: true, bridge: true, runtime: false },
+    });
+    expect(status.releaseNotes?.split("\n")).toHaveLength(3);
+    expect(label(status)).toBe(`Meridian v0.2.0+2 · ${built.slice(0, 8)}`);
+
+    const applied = await updater.apply();
+    expect(applied).toMatchObject({ beforeSha: built, afterSha: mainTip, layers: ["bridge", "ui"] });
+    expect(git(app, "rev-parse", "HEAD")).toBe(mainTip);
+    expect(onLanded).toHaveBeenCalledTimes(1);
+    expect(onLanded).toHaveBeenCalledWith({ folder: app, beforeSha: built, afterSha: mainTip });
+    // The dependencies the hand-made pull brought in were never installed.
+    expect(run).toHaveBeenCalledWith("pnpm", ["install", "--frozen-lockfile"], app);
+    expect(applied.status).toMatchObject({ updateAvailable: false, commitsBehindMain: 0, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
+    await expect(updater.apply()).rejects.toMatchObject({ code: "up_to_date" });
+  });
+
+  it("a checkout part of the way to main: the update pulls the rest and rebuilds from the running build", async () => {
+    const { root, app, built, mainTip } = builtThenMainMoved();
+    git(app, "fetch", "-q", "origin");
+    git(app, "merge", "-q", "--ff-only", `${mainTip}~2`);
+    const onLanded = vi.fn();
+    const updater = updaterFor(root, app, { runningBuildSha: built, run: async () => ({ code: 0, output: "" }), onLanded });
+    await updater.setChannel("main");
+
+    expect(await updater.check()).toMatchObject({ updateAvailable: true, commitsBehindMain: 3, commitsAwaitingRebuild: 1 });
+    const applied = await updater.apply();
+    expect(applied).toMatchObject({ beforeSha: built, afterSha: mainTip, layers: ["bridge", "ui"] });
+    expect(onLanded).toHaveBeenCalledWith({ folder: app, beforeSha: built, afterSha: mainTip });
+  });
+
+  it("Stable: a release checked out by hand is still owed its rebuild", async () => {
+    const { root, origin } = makeOrigin();
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    const released = commit(origin, "apps/bridge/src/b.ts");
+    git(origin, "tag", "v0.2.1");
+    git(app, "fetch", "-q", "--tags", "origin");
+    git(app, "checkout", "-q", "--detach", "refs/tags/v0.2.1");
+    const onLanded = vi.fn();
+    const updater = updaterFor(root, app, { runningBuildSha: built, onLanded });
+
+    const status = await updater.check();
+    expect(status).toMatchObject({
+      channel: "stable", updateAvailable: true, targetRef: "v0.2.1", currentTag: "v0.2.0", behindLatestStable: true,
+      commitsAwaitingRebuild: 1, willRestart: { ui: false, bridge: true, runtime: false },
+    });
+    const applied = await updater.apply();
+    expect(applied).toMatchObject({ beforeSha: built, afterSha: released, layers: ["bridge"] });
+    expect(onLanded).toHaveBeenCalledWith({ folder: app, beforeSha: built, afterSha: released });
+    expect(applied.status).toMatchObject({ updateAvailable: false, currentTag: "v0.2.1", commitsAwaitingRebuild: 0 });
+  });
+
+  it("an unknown build, or one this checkout does not hold, is compared as HEAD alone", async () => {
+    const { root, app, mainTip } = builtThenMainMoved();
+    git(app, "pull", "-q", "--ff-only");
+    for (const runningBuildSha of [null, "unstamped", "", "0123456789ab"]) {
+      const onLanded = vi.fn();
+      const updater = updaterFor(root, app, { runningBuildSha, onLanded });
+      await updater.setChannel("main");
+      expect(await updater.check()).toMatchObject({
+        updateAvailable: false, currentSha: mainTip.slice(0, 8), commitsBehindMain: 0, commitsAwaitingRebuild: 0,
+      });
+      await expect(updater.apply()).rejects.toMatchObject({ code: "up_to_date" });
+      expect(onLanded).not.toHaveBeenCalled();
+    }
+  });
+
+  it("a build newer than the checkout, or on another line of history, is compared as HEAD alone", async () => {
+    const { root, origin, app, mainTip } = builtThenMainMoved();
+    // Newer: the build was made from main's tip, the checkout is still behind it.
+    git(app, "fetch", "-q", "origin");
+    const newer = updaterFor(root, app, { runningBuildSha: mainTip });
+    await newer.setChannel("main");
+    expect(await newer.check()).toMatchObject({ updateAvailable: true, commitsBehindMain: 3, commitsAwaitingRebuild: 0 });
+
+    // Another line: a commit that is in the checkout's store but not under HEAD.
+    git(app, "checkout", "-q", "-b", "side");
+    const side = commit(app);
+    git(app, "checkout", "-q", "main");
+    const diverged = updaterFor(root, app, { runningBuildSha: side });
+    expect(await diverged.check()).toMatchObject({ commitsBehindMain: 3, commitsAwaitingRebuild: 0, currentSha: git(app, "rev-parse", "--short=8", "HEAD") });
+    expect(git(origin, "rev-parse", "main")).toBe(mainTip);
+  });
+
+  it("an update that rebuilds no Bridge is not offered again, in this process or the next", async () => {
+    const { root, origin } = makeOrigin();
+    const app = install(root, origin);
+    const built = git(app, "rev-parse", "HEAD");
+    const mainTip = commit(origin, "apps/ui/src/a.ts");
+    const onLanded = vi.fn();
+    const updater = updaterFor(root, app, { runningBuildSha: built, onLanded });
+    await updater.setChannel("main");
+    const applied = await updater.apply();
+    expect(applied).toMatchObject({ beforeSha: built, afterSha: mainTip, layers: ["ui"] });
+    // The Bridge was not rebuilt, so its stamp still names the old commit.
+    expect(applied.status).toMatchObject({ updateAvailable: false, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
+
+    const restarted = updaterFor(root, app, { runningBuildSha: built, onLanded });
+    expect(restarted.getStatus().channel).toBe("main");
+    expect(await restarted.check()).toMatchObject({ updateAvailable: false, commitsAwaitingRebuild: 0, currentSha: mainTip.slice(0, 8) });
+    await expect(restarted.apply()).rejects.toMatchObject({ code: "up_to_date" });
+    expect(onLanded).toHaveBeenCalledTimes(1);
+
+    // A later pull made by hand is measured from where that update left the app, not from the old stamp.
+    const later = commit(origin, "apps/ui/src/a.ts");
+    git(app, "pull", "-q", "--ff-only");
+    expect(await restarted.check()).toMatchObject({ updateAvailable: true, commitsBehindMain: 1, commitsAwaitingRebuild: 1 });
+    expect(await restarted.apply()).toMatchObject({ beforeSha: mainTip, afterSha: later });
+  });
+
+  it("knows its own checkout however the folder is written", () => {
+    const { root, origin } = makeOrigin();
+    const app = install(root, origin);
+    const updater = updaterFor(root, app);
+    expect(updater.isServedRepo(app)).toBe(true);
+    expect(updater.isServedRepo(`${app}/`)).toBe(true);
+    expect(updater.isServedRepo(join(app, "apps", "..", "."))).toBe(true);
+    expect(updater.isServedRepo(origin)).toBe(false);
+    expect(updater.isServedRepo(join(app, "apps"))).toBe(false);
+    if (process.platform === "win32") {
+      expect(updater.isServedRepo(app.replace(/\\/g, "/").toUpperCase())).toBe(true);
+      expect(updater.isServedRepo(app.toLowerCase())).toBe(true);
+    }
+  });
+});
+
 describe("AppUpdater switch back", { timeout: 60_000 }, () => {
   it("returns to the latest release only through the explicit action, and only to that release", async () => {
     const { root, origin } = makeOrigin("v0.1.0");

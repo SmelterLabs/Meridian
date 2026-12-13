@@ -6,7 +6,7 @@
  * `cargo` builds at once.
  */
 import { spawn, type SpawnOptionsWithStdioTuple, type StdioNull, type StdioPipe } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUILD_IDENTITY } from "./config.js";
@@ -159,9 +159,18 @@ export function isBridgeBuildStale(running: BridgeBuildStamp | null, disk: Bridg
   return false;
 }
 
-function sameFolder(a: string, b: string): boolean {
-  const norm = (p: string) => resolve(p).replace(/[\\/]+$/, "");
-  return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+/**
+ * True when two paths name the same folder. Paths are made absolute and, where the folder exists,
+ * resolved through links and short names; on Windows the separators and letter case are ignored.
+ */
+export function sameFolder(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    let full = resolve(p);
+    try { full = realpathSync.native(full); } catch { /* Not on disk: compare the path as written. */ }
+    full = full.replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? full.toLowerCase() : full;
+  };
+  return norm(a) === norm(b);
 }
 
 function tail(text: string): string {

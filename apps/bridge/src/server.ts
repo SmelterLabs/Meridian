@@ -141,6 +141,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     deploy.onLanded,
     deploy.onChatIdle,
     () => diagnostics.invalidateTaskDisk(),
+    // Meridian's own checkout is never pulled by a landing: the merge is offered by the updater.
+    {
+      is: (folder) => appUpdate.updater.isServedRepo(folder),
+      onMerged: () => { void appUpdate.updater.check().catch(() => undefined); },
+    },
   );
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
   const preview = createPreviewFeature(context, projectChat.chat);

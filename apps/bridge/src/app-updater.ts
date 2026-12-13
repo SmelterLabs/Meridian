@@ -3,9 +3,14 @@
  * either the `stable` channel (tagged GitHub Releases, default) or the `main`
  * channel (latest commits on `origin/main`).
  *
- * Separate from CLI/model updates (`cli-updates.ts`). After moving the checkout
- * forward, changed layers (UI, Bridge, Runtime) are handed to `PostMergeDeploy`
- * so builds and restarts follow the same safe queue as landed PRs.
+ * Separate from CLI/model updates (`cli-updates.ts`). This is the only thing that moves
+ * Meridian's own served checkout: a merged pull request is offered here, never pulled behind
+ * the user. After a move, changed layers (UI, Bridge, Runtime) are handed to `PostMergeDeploy`,
+ * which queues the builds and restarts.
+ *
+ * The position is measured from the running build, not only from `HEAD`: a checkout that was
+ * moved by something else (a pull made by hand) holds commits the running app was never built
+ * from, and those are still an update that is owed.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -16,9 +21,11 @@ import type {
   AppUpdateSwitchBack,
 } from "../../../shared/contracts/app-update.js";
 import { formatRunningVersion } from "../../../shared/app-version.js";
+import { BUILD_IDENTITY } from "./config.js";
 import {
   classifyChangedPaths,
   runCommand,
+  sameFolder,
   type CommandRunner,
   type DeployLayer,
   type LandedEvent,
@@ -58,6 +65,11 @@ export type ReleaseFetcher = (ownerRepo: string) => Promise<AppUpdateReleaseInfo
 export interface AppUpdaterDeps {
   readonly settingsPath?: string | null;
   readonly servedRepo?: string | null;
+  /**
+   * The commit the running Bridge was built from. Default: this build's stamp. Null, "unstamped"
+   * or a commit this checkout does not hold means unknown, and the position is then `HEAD` alone.
+   */
+  readonly runningBuildSha?: string | null;
   readonly git?: GitRunner;
   readonly run?: CommandRunner;
   readonly fetchLatestRelease?: ReleaseFetcher;
@@ -142,25 +154,36 @@ async function defaultReleaseFetcher(ownerRepo: string): Promise<AppUpdateReleas
   }
 }
 
-function loadChannel(settingsPath: string | null): AppUpdateChannel {
-  if (!settingsPath || !existsSync(settingsPath)) return "stable";
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
+
+interface UpdaterSettings {
+  readonly channel: AppUpdateChannel;
+  /** The commit the last update or switch back left the checkout on; null before the first. */
+  readonly appliedSha: string | null;
+}
+
+function loadSettings(settingsPath: string | null): UpdaterSettings {
+  if (!settingsPath || !existsSync(settingsPath)) return { channel: "stable", appliedSha: null };
   try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as { channel?: unknown };
-    return parsed.channel === "main" ? "main" : "stable";
+    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as { channel?: unknown; appliedSha?: unknown };
+    return {
+      channel: parsed.channel === "main" ? "main" : "stable",
+      appliedSha: typeof parsed.appliedSha === "string" && COMMIT_SHA.test(parsed.appliedSha) ? parsed.appliedSha : null,
+    };
   } catch {
-    return "stable";
+    return { channel: "stable", appliedSha: null };
   }
 }
 
-function saveChannel(settingsPath: string | null, channel: AppUpdateChannel): void {
+function saveSettings(settingsPath: string | null, settings: UpdaterSettings): void {
   if (!settingsPath) return;
   try {
     mkdirSync(dirname(settingsPath), { recursive: true });
     const tmp = `${settingsPath}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ channel }, null, 2) + "\n", "utf8");
+    writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", "utf8");
     renameSync(tmp, settingsPath);
   } catch {
-    // Non-fatal: keep in-memory channel.
+    // Non-fatal: keep the in-memory settings.
   }
 }
 
@@ -173,8 +196,13 @@ export class AppUpdater {
   private readonly onLanded: ((event: LandedEvent) => void) | undefined;
   private readonly log: (message: string) => void;
   private readonly now: () => Date;
+  private readonly runningBuildSha: string | null;
 
   private channel: AppUpdateChannel;
+  /** Where the last move made here left the checkout: the build queue was told of everything up to it. */
+  private appliedSha: string | null;
+  /** Set by each check: the commit the running app stands on when `HEAD` has moved past it, else null. */
+  private runningBase: string | null = null;
   private cached: AppUpdateStatus;
   private checkInFlight: Promise<AppUpdateStatus> | null = null;
   private updating = false;
@@ -189,7 +217,12 @@ export class AppUpdater {
     this.log = deps.log ?? (() => undefined);
     this.now = deps.now ?? (() => new Date());
 
-    this.channel = loadChannel(this.settingsPath);
+    const stamped = deps.runningBuildSha === undefined ? BUILD_IDENTITY.buildSha : deps.runningBuildSha;
+    this.runningBuildSha = stamped && COMMIT_SHA.test(stamped) ? stamped : null;
+
+    const settings = loadSettings(this.settingsPath);
+    this.channel = settings.channel;
+    this.appliedSha = settings.appliedSha;
     this.cached = {
       channel: this.channel,
       currentVersion: readPackageVersion(this.repoDir),
@@ -202,6 +235,7 @@ export class AppUpdater {
       mainSha: null,
       commitsBehindMain: 0,
       commitsAheadOfMain: 0,
+      commitsAwaitingRebuild: 0,
       targetVersion: null,
       targetRef: null,
       targetSha: null,
@@ -217,6 +251,11 @@ export class AppUpdater {
       dirtyWorkingTree: false,
       willRestart: { ui: false, bridge: false, runtime: false },
     };
+  }
+
+  /** True when `folder` is the checkout this Bridge is served from: the one only an update may move. */
+  isServedRepo(folder: string): boolean {
+    return sameFolder(this.repoDir, folder);
   }
 
   getStatus(): AppUpdateStatus {
@@ -238,7 +277,7 @@ export class AppUpdater {
     }
     if (channel !== this.channel) {
       this.channel = channel;
-      saveChannel(this.settingsPath, channel);
+      saveSettings(this.settingsPath, { channel, appliedSha: this.appliedSha });
       // What the old channel offered says nothing about the new one: until the check for the new
       // channel lands, the status keeps the position and offers no update.
       this.cached = {
@@ -297,8 +336,45 @@ export class AppUpdater {
     return res.code === 0 ? true : res.code === 1 ? false : null;
   }
 
-  private async restartLayers(targetRef: string): Promise<AppUpdateStatus["willRestart"]> {
-    const diffRes = await this.git(["diff", "--name-only", `HEAD..${targetRef}`], this.repoDir);
+  /** The full sha of a commit this checkout holds, or null. */
+  private async resolveCommit(sha: string | null): Promise<string | null> {
+    return sha ? this.gitText(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]) : null;
+  }
+
+  /**
+   * The commit the running app stands on, when `HEAD` has moved past it; null when `HEAD` is that
+   * commit, or when nothing better than `HEAD` is known.
+   *
+   * It is the nearest to `HEAD` of two commits: the one the running Bridge was built from, and the
+   * one the last update made here moved to. The second matters because an update that changes no
+   * Bridge code rebuilds nothing the stamp records, so the stamp alone would offer that update for
+   * ever. Deliberately `HEAD` (null) when the build is unstamped or its commit is not in this
+   * checkout (a development run, a shallow or replaced clone): a commit that cannot be placed says
+   * nothing. A commit `HEAD` does not descend from (the build is newer, after a switch back) is
+   * left out for the same reason.
+   */
+  private async findRunningBase(): Promise<string | null> {
+    const build = await this.resolveCommit(this.runningBuildSha);
+    if (!build) return null;
+    const head = await this.gitText(["rev-parse", "HEAD"]);
+    if (!head) return null;
+    let base: string | null = null;
+    let distance = Number.POSITIVE_INFINITY;
+    for (const candidate of [build, await this.resolveCommit(this.appliedSha)]) {
+      if (!candidate) continue;
+      if (candidate === head) return null;
+      if ((await this.isAncestor(candidate, "HEAD")) !== true) continue;
+      const behind = await this.countCommits(`${candidate}..HEAD`);
+      if (behind > 0 && behind < distance) {
+        base = candidate;
+        distance = behind;
+      }
+    }
+    return base;
+  }
+
+  private async restartLayers(from: string, targetRef: string): Promise<AppUpdateStatus["willRestart"]> {
+    const diffRes = await this.git(["diff", "--name-only", `${from}..${targetRef}`], this.repoDir);
     if (diffRes.code !== 0) return { ui: false, bridge: false, runtime: false };
     const layers = classifyChangedPaths(diffRes.stdout.split(/\r?\n/).filter(Boolean));
     return { ui: layers.has("ui"), bridge: layers.has("bridge"), runtime: layers.has("runtime") };
@@ -323,10 +399,14 @@ export class AppUpdater {
    * One check answers for both channels: it fetches the release tags and `origin/main` together
    * and works out where the running commit stands against each, whichever channel is selected.
    *
+   * "The running commit" is `HEAD`, except when the checkout was moved past the running build
+   * (`findRunningBase`): then every position below is measured from that build, so the commits
+   * the checkout already holds are still counted as behind.
+   *
    * Rule: an update never moves the running app backwards. `updateAvailable` is true only when
-   * the selected channel holds something strictly newer than HEAD. On Stable that means the
-   * latest release is not already part of HEAD and its version is greater than the last release
-   * HEAD is built on; on Main it means `origin/main` has commits HEAD lacks and HEAD has none
+   * the selected channel holds something strictly newer than the running commit. On Stable that
+   * means the latest release is not already part of it and its version is greater than the last
+   * release it is built on; on Main it means `origin/main` has commits it lacks and it has none
    * that `origin/main` lacks. A build ahead of the latest release has no update, only the
    * separately confirmed `switchBack`.
    */
@@ -335,7 +415,10 @@ export class AppUpdater {
     const currentVersion = readPackageVersion(this.repoDir);
     let lastError: string | null = null;
 
-    const currentSha = (await this.gitText(["rev-parse", "--short=8", "HEAD"])) ?? "";
+    const runningBase = await this.findRunningBase();
+    const at = runningBase ?? "HEAD";
+    const commitsAwaitingRebuild = runningBase ? await this.countCommits(`${runningBase}..HEAD`) : 0;
+    const currentSha = (await this.gitText(["rev-parse", "--short=8", at])) ?? "";
     const statusRes = await this.git(["status", "--porcelain"], this.repoDir);
     const dirtyWorkingTree = statusRes.code === 0 && statusRes.stdout.trim().length > 0;
     const remoteUrl = await this.gitText(["remote", "get-url", "origin"]);
@@ -350,32 +433,32 @@ export class AppUpdater {
     }
 
     // Position against Stable.
-    const currentTag = await this.gitText(["describe", "--tags", "--exact-match", "--match", "v*"]);
-    const lastStableTag = await this.gitText(["describe", "--tags", "--abbrev=0", "--match", "v*"]);
-    const commitsAheadOfStable = lastStableTag ? await this.countCommits(`refs/tags/${lastStableTag}..HEAD`) : 0;
+    const currentTag = await this.gitText(["describe", "--tags", "--exact-match", "--match", "v*", at]);
+    const lastStableTag = await this.gitText(["describe", "--tags", "--abbrev=0", "--match", "v*", at]);
+    const commitsAheadOfStable = lastStableTag ? await this.countCommits(`refs/tags/${lastStableTag}..${at}`) : 0;
 
     const release = await this.latestRelease(ownerRepo);
     const latestStableTag = release?.tag ?? null;
     const latestRef = release ? `refs/tags/${release.tag}` : null;
     const latestSha = latestRef ? await this.gitText(["rev-parse", "--short=8", `${latestRef}^{commit}`]) : null;
     // Only a release whose tag is in this checkout can be compared, or applied.
-    const latestInHead = latestRef && latestSha ? await this.isAncestor(latestRef, "HEAD") : null;
+    const latestInHead = latestRef && latestSha ? await this.isAncestor(latestRef, at) : null;
     let behindLatestStable = false;
     let switchBack: AppUpdateSwitchBack | null = null;
     if (release && latestRef && latestInHead === false) {
       behindLatestStable = lastStableTag
         ? compareSemver(release.version, lastStableTag) > 0
-        // No release under HEAD at all: the release is newer only if HEAD leads straight to it.
-        : (await this.isAncestor("HEAD", latestRef)) === true;
+        // No release under the running commit at all: the release is newer only if it leads straight to it.
+        : (await this.isAncestor(at, latestRef)) === true;
     } else if (release && latestRef && latestInHead === true) {
-      const commitsRemoved = await this.countCommits(`${latestRef}..HEAD`);
+      const commitsRemoved = await this.countCommits(`${latestRef}..${at}`);
       if (commitsRemoved > 0) switchBack = { tag: release.tag, commitsRemoved };
     }
 
     // Position against Main.
     const mainSha = await this.gitText(["rev-parse", "--short=8", `${MAIN_REF}^{commit}`]);
-    const commitsBehindMain = mainSha ? await this.countCommits(`HEAD..${MAIN_REF}`) : 0;
-    const commitsAheadOfMain = mainSha ? await this.countCommits(`${MAIN_REF}..HEAD`) : 0;
+    const commitsBehindMain = mainSha ? await this.countCommits(`${at}..${MAIN_REF}`) : 0;
+    const commitsAheadOfMain = mainSha ? await this.countCommits(`${MAIN_REF}..${at}`) : 0;
 
     let targetVersion: string | null = null;
     let targetRef: string | null = null;
@@ -395,8 +478,8 @@ export class AppUpdater {
         releaseNotes = release.notes;
         updateAvailable = behindLatestStable;
         if (updateAvailable) {
-          commitsLostByUpdate = await this.countCommits(`${latestRef}..HEAD`);
-          willRestart = await this.restartLayers(latestRef);
+          commitsLostByUpdate = await this.countCommits(`${latestRef}..${at}`);
+          willRestart = await this.restartLayers(at, latestRef);
         }
       }
     } else if (mainSha) {
@@ -407,8 +490,8 @@ export class AppUpdater {
         releaseUrl = `https://github.com/${ownerRepo}/compare/${currentSha}...${mainSha}`;
       }
       if (updateAvailable) {
-        releaseNotes = await this.gitText(["log", "--oneline", "-n", "12", `HEAD..${MAIN_REF}`]);
-        willRestart = await this.restartLayers(MAIN_REF);
+        releaseNotes = await this.gitText(["log", "--oneline", "-n", "12", `${at}..${MAIN_REF}`]);
+        willRestart = await this.restartLayers(at, MAIN_REF);
       }
     }
 
@@ -424,6 +507,7 @@ export class AppUpdater {
       mainSha,
       commitsBehindMain,
       commitsAheadOfMain,
+      commitsAwaitingRebuild,
       targetVersion,
       targetRef,
       targetSha,
@@ -441,6 +525,7 @@ export class AppUpdater {
     };
     // Kept only if it is for the channel still selected; `check()` runs it again otherwise.
     if (channel === this.channel) this.cached = next;
+    this.runningBase = runningBase;
     return { ...next, checking: this.checkInFlight !== null };
   }
 
@@ -470,6 +555,7 @@ export class AppUpdater {
       // below reads the channel this check was made for, never the setting.
       const checked = await this.performCheck();
       const channel = checked.channel;
+      const runningBase = this.runningBase;
       if (checked.dirtyWorkingTree) {
         throw new AppUpdateError(
           "Local repository has uncommitted changes. Commit or stash them before updating.",
@@ -507,10 +593,15 @@ export class AppUpdater {
 
       const moveToTag = switchBackTag ?? (channel === "stable" ? checked.targetRef : null);
       const destination = moveToTag ? `refs/tags/${moveToTag}` : MAIN_REF;
+      // True when the checkout already holds the destination and the running build does not:
+      // there is nothing to pull, but the rebuild and restart are still owed.
+      let rebuildOnly = false;
       if (switchBackTag === null) {
         // Asked again of git itself, immediately before anything moves: a destination already
         // inside HEAD is a move backwards, and one git cannot place is not applied at all.
-        if ((await this.isAncestor(destination, "HEAD")) !== false) {
+        const inHead = await this.isAncestor(destination, "HEAD");
+        rebuildOnly = inHead === true && runningBase !== null && (await this.isAncestor(destination, runningBase)) === false;
+        if (inHead !== false && !rebuildOnly) {
           throw new AppUpdateError(
             "This update would move the running app backwards, so it was not applied.",
             409,
@@ -519,13 +610,17 @@ export class AppUpdater {
         }
       }
 
-      const beforeRes = await this.git(["rev-parse", "HEAD"], this.repoDir);
-      if (beforeRes.code !== 0) {
+      const headRes = await this.git(["rev-parse", "HEAD"], this.repoDir);
+      if (headRes.code !== 0) {
         throw new AppUpdateError("Could not determine current commit.", 500, "git_error");
       }
-      const beforeSha = beforeRes.stdout.trim();
+      // What changed is measured from the running build: commits the checkout already held were
+      // never built, so they are rebuilt (and their dependencies installed) with the rest.
+      const beforeSha = runningBase ?? headRes.stdout.trim();
 
-      if (moveToTag) {
+      if (rebuildOnly) {
+        this.log("app-update: the checkout already holds the update; rebuilding what the running build lacks");
+      } else if (moveToTag) {
         const co = await this.git(["checkout", "--detach", destination], this.repoDir);
         if (co.code !== 0) {
           throw new AppUpdateError(
@@ -589,6 +684,9 @@ export class AppUpdater {
       if (beforeSha !== afterSha && this.onLanded) {
         this.onLanded({ folder: this.repoDir, beforeSha, afterSha });
       }
+      // Everything up to here has been handed to the build queue, so it is no longer owed.
+      this.appliedSha = afterSha;
+      saveSettings(this.settingsPath, { channel: this.channel, appliedSha: afterSha });
 
       // The move is over by the time this answer is read.
       const status = { ...(await this.performCheck()), updating: false };

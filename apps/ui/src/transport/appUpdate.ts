@@ -40,6 +40,7 @@ export function normalizeAppUpdateStatus(raw: AppUpdateStatus): AppUpdateStatus 
     mainSha: text(loose.mainSha),
     commitsBehindMain: count(loose.commitsBehindMain),
     commitsAheadOfMain: count(loose.commitsAheadOfMain),
+    commitsAwaitingRebuild: count(loose.commitsAwaitingRebuild),
     commitsLostByUpdate: count(loose.commitsLostByUpdate),
     switchBack: backTag && count(back?.commitsRemoved) > 0 ? { tag: backTag, commitsRemoved: count(back?.commitsRemoved) } : null,
     activeWork,
