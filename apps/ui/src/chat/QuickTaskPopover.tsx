@@ -1,0 +1,215 @@
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import { ChatModelPicker } from "./ChatModelPicker";
+import { IconClose, type RegisteredProject } from "./chatShared";
+
+/** The keys of a keyboard event that the Quick Prompt rules read. */
+export type QuickKeyEvent = {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+};
+
+export const QUICK_PROMPT_SHORTCUT_LABEL = "Alt+Q";
+
+/** Alt+Q, with no other modifier, opens the Quick Prompt composer for the active project.
+ *  Matching the produced key, not the physical one, keeps it off layouts where the chord types a character:
+ *  Option+Q on a Mac produces "œ", and AltGr reports Ctrl and Alt together, so neither is taken from the person typing. */
+export function isQuickPromptShortcut(event: QuickKeyEvent): boolean {
+  return Boolean(event.altKey) && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat &&
+    event.key.toLowerCase() === "q";
+}
+
+export type QuickComposerAction = "go" | "draft" | "newline" | "close";
+
+/** What a key pressed in the composer's prompt box does. Enter and Shift+Enter are both actions, so a line
+ *  break is Ctrl+Enter or Alt+Enter. A key that confirms an input method's composition is left to it. */
+export function quickComposerKeyAction(event: QuickKeyEvent): QuickComposerAction | null {
+  if (event.isComposing) return null;
+  if (event.key === "Escape") return "close";
+  if (event.key !== "Enter") return null;
+  if (event.ctrlKey || event.altKey || event.metaKey) return "newline";
+  return event.shiftKey ? "draft" : "go";
+}
+
+/** Which project a Quick Prompt composer targets: the row whose button was clicked, or, opened by the
+ *  shortcut, the active project. */
+export function quickPromptTarget(
+  source: { kind: "row"; projectKey: string } | { kind: "shortcut" },
+  activeProjectKey: string | null,
+): string | null {
+  return source.kind === "row" ? source.projectKey : activeProjectKey;
+}
+
+/** What was typed for each project and not yet sent, kept for the life of the page so that Escape, or a click
+ *  elsewhere, never costs the person their words. Cleared when the task or draft is created. */
+const unsent = new Map<string, string>();
+
+export function clearQuickPrompt(projectKey: string) {
+  unsent.delete(projectKey);
+}
+
+/** A compact composer that floats over the current tab: one prompt, one model, one project. It does not
+ *  create anything itself; Go and Save as Draft hand the prompt to the workspace, which makes the one create call. */
+export function QuickTaskPopover({ project, models, model, busy, error, onSelectModel, onGo, onSaveDraft, onClose }: {
+  project: RegisteredProject;
+  models: ProjectChatModel[];
+  model: string;
+  busy: "go" | "draft" | null;
+  error: string | null;
+  onSelectModel: (model: string) => void;
+  onGo: (prompt: string) => void;
+  onSaveDraft: (prompt: string) => void;
+  onClose: () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number | null>(null);
+  const [text, setText] = useState(() => unsent.get(project.key) ?? "");
+  const ready = Boolean(text.trim()) && Boolean(model) && busy === null;
+
+  function change(next: string) {
+    setText(next);
+    if (next) unsent.set(project.key, next);
+    else unsent.delete(project.key);
+  }
+
+  // Focus goes to the prompt box on opening and back to where it was on closing.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.focus();
+    return () => {
+      if (before && before !== document.body && typeof before.focus === "function") before.focus();
+    };
+  }, []);
+
+  // A click anywhere else puts the composer away; what was typed is kept.
+  useEffect(() => {
+    const outside = (event: Event) => {
+      if (busy !== null) return;
+      if (!root.current?.contains(event.target as Node)) onClose();
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [busy, onClose]);
+
+  // After a line break is inserted by hand, the caret goes after it.
+  useEffect(() => {
+    if (caret.current === null) return;
+    const at = caret.current;
+    caret.current = null;
+    box.current?.setSelectionRange(at, at);
+  }, [text]);
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    const action = quickComposerKeyAction({
+      key: event.key,
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      isComposing: event.nativeEvent.isComposing,
+    });
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === "close") {
+      if (busy === null) onClose();
+    } else if (action === "newline") {
+      const el = event.currentTarget;
+      const start = el.selectionStart ?? text.length;
+      const end = el.selectionEnd ?? start;
+      caret.current = start + 1;
+      change(`${text.slice(0, start)}\n${text.slice(end)}`);
+    } else if (ready) {
+      if (action === "go") onGo(text);
+      else onSaveDraft(text);
+    }
+  }
+
+  return (
+    <div
+      className="quick-task-popover"
+      role="dialog"
+      aria-label={`Quick prompt for ${project.name}`}
+      ref={root}
+      onKeyDown={(event) => {
+        // Escape from a button in the composer; the model list closes itself first when it is open.
+        if (event.key !== "Escape" || event.defaultPrevented || busy !== null) return;
+        if (root.current?.querySelector?.(".chat-model-popover")) return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <div className="quick-task-head">
+        <span className="quick-task-label">Quick prompt</span>
+        <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
+        {model && (
+          <ChatModelPicker models={models} model={model} disabled={busy !== null} onSelect={onSelectModel} />
+        )}
+        <button
+          type="button"
+          className="project-chat-icon-btn quick-task-close"
+          aria-label="Close quick prompt"
+          title="Close (Esc)"
+          disabled={busy !== null}
+          onClick={onClose}
+        >
+          <IconClose />
+        </button>
+      </div>
+      <textarea
+        ref={box}
+        className="quick-task-input"
+        aria-label={`Task for ${project.name}`}
+        placeholder={`What should a task in ${project.name} do?`}
+        rows={4}
+        maxLength={32768}
+        value={text}
+        readOnly={busy !== null}
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {error && <p className="project-chat-sessions-error quick-task-error" role="alert">{error}</p>}
+      <div className="quick-task-foot">
+        <p className="quick-task-hint">
+          Ctrl+Enter or Alt+Enter for a new line · Esc to close
+        </p>
+        <div className="quick-task-actions">
+          <button
+            type="button"
+            className="project-chat-pill-btn"
+            title="Save as a draft with this project’s context brief: no worktree and no CLI until you start it"
+            disabled={!ready}
+            onClick={() => onSaveDraft(text)}
+          >
+            <span>{busy === "draft" ? "Saving…" : "Save as Draft"}</span>
+            <kbd>Shift+Enter</kbd>
+          </button>
+          <button
+            type="button"
+            className="project-chat-new-btn"
+            title="Create the task with this project’s context brief and start it now"
+            disabled={!ready}
+            onClick={() => onGo(text)}
+          >
+            <span>{busy === "go" ? "Starting…" : "Go"}</span>
+            <kbd>Enter</kbd>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function IconQuickPrompt() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.75 1.25 2.5 6.75h3L5.25 10.75 9.5 5.25h-3z" />
+    </svg>
+  );
+}

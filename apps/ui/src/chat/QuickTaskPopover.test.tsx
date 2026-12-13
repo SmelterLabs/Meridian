@@ -1,0 +1,346 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import * as httpTransport from "../transport/http";
+import * as chatClient from "./chatClient";
+import { SELECTED_TASK_KEY, TASK_SIDEBAR_GROUP_BY_KEY } from "./chatShared";
+import { ProjectChat } from "./ProjectChat";
+import { clearQuickPrompt, isQuickPromptShortcut, quickComposerKeyAction, quickPromptTarget } from "./QuickTaskPopover";
+import { TestNode, findAll, findOne, findOptional, installTestDom } from "./testDom";
+
+/* The Quick Prompt composer: which keys do what, which project it targets, and that it creates a task or a
+   draft through the one create call without moving the view. */
+
+describe("quick prompt shortcut", () => {
+  it("is Alt+Q and nothing else", () => {
+    expect(isQuickPromptShortcut({ key: "q", altKey: true })).toBe(true);
+    expect(isQuickPromptShortcut({ key: "Q", altKey: true })).toBe(true);
+    // Plain typing, and the chords a browser, a terminal or an input method may own.
+    expect(isQuickPromptShortcut({ key: "q" })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", altKey: true, shiftKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", altKey: true, metaKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "w", altKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", altKey: true, repeat: true })).toBe(false);
+  });
+
+  it("leaves alone a chord that types a character", () => {
+    // AltGr reports Ctrl and Alt together; Option+Q on a Mac produces a letter of its own.
+    expect(isQuickPromptShortcut({ key: "@", altKey: true, ctrlKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "q", altKey: true, ctrlKey: true })).toBe(false);
+    expect(isQuickPromptShortcut({ key: "œ", altKey: true })).toBe(false);
+  });
+});
+
+describe("quick prompt composer keys", () => {
+  it("Enter is Go and Shift+Enter is Save as Draft", () => {
+    expect(quickComposerKeyAction({ key: "Enter" })).toBe("go");
+    expect(quickComposerKeyAction({ key: "Enter", shiftKey: true })).toBe("draft");
+  });
+
+  it("Ctrl+Enter, Alt+Enter and Command+Enter break the line", () => {
+    expect(quickComposerKeyAction({ key: "Enter", ctrlKey: true })).toBe("newline");
+    expect(quickComposerKeyAction({ key: "Enter", altKey: true })).toBe("newline");
+    expect(quickComposerKeyAction({ key: "Enter", metaKey: true })).toBe("newline");
+    expect(quickComposerKeyAction({ key: "Enter", ctrlKey: true, shiftKey: true })).toBe("newline");
+  });
+
+  it("Escape closes, and other keys are typing", () => {
+    expect(quickComposerKeyAction({ key: "Escape" })).toBe("close");
+    expect(quickComposerKeyAction({ key: "a" })).toBeNull();
+    expect(quickComposerKeyAction({ key: "Tab" })).toBeNull();
+  });
+
+  it("leaves a key that confirms an input method's composition to it", () => {
+    expect(quickComposerKeyAction({ key: "Enter", isComposing: true })).toBeNull();
+    expect(quickComposerKeyAction({ key: "Escape", isComposing: true })).toBeNull();
+  });
+});
+
+describe("quick prompt target", () => {
+  it("is the row's project from a row button and the active project from the shortcut", () => {
+    expect(quickPromptTarget({ kind: "row", projectKey: "project-b" }, "project-a")).toBe("project-b");
+    expect(quickPromptTarget({ kind: "shortcut" }, "project-a")).toBe("project-a");
+    expect(quickPromptTarget({ kind: "shortcut" }, null)).toBeNull();
+  });
+});
+
+const PROJECT_A = { key: "project-a", name: "Project A", folder: "C:/Projects/A" };
+const PROJECT_B = { key: "project-b", name: "Project B", folder: "C:/Projects/B" };
+const MODEL = "codex:gpt";
+
+function summary(overrides: Partial<chatClient.ChatSessionSummary>): chatClient.ChatSessionSummary {
+  return {
+    id: "main", title: "Project chat", model: MODEL, provider: "codex", kind: "project-chat",
+    branch: null, folder: null, running: false, commits: 0, pr: null, landed: false,
+    createdAt: "2026-01-05T10:00:00Z", updatedAt: "2026-01-05T10:00:00Z",
+    ...overrides,
+  };
+}
+
+const openTask = summary({ id: "task-open", title: "Existing work", kind: "task", branch: "task/existing-work", folder: "C:/Tasks/a/existing-work" });
+const quickTask = summary({
+  id: "task-quick", title: "Tighten the header", kind: "task", branch: "task/tighten-the-header",
+  folder: "C:/Tasks/b/tighten-the-header", running: true,
+});
+const quickDraft = summary({ id: "draft-quick", title: "Tighten the header", kind: "task", draft: true, draftPrompt: "Tighten the header" });
+
+let container: TestNode;
+let root: Root | null = null;
+const storageMap = new Map<string, string>();
+let sessions: Record<string, chatClient.ChatSessionSummary[]>;
+let createSpy: MockInstance<typeof chatClient.createChatSession>;
+let settleCreate: { resolve: (row: chatClient.ChatSessionSummary) => void; reject: (failure: Error) => void }[];
+
+async function flush(ticks = 6) {
+  for (let i = 0; i < ticks; i++) await act(async () => { await Promise.resolve(); });
+}
+
+async function mount(groupBy?: string) {
+  storageMap.clear();
+  if (groupBy) storageMap.set(TASK_SIDEBAR_GROUP_BY_KEY, groupBy);
+  // The page opens on a task in Project A: the composer must work from inside a task's tab.
+  storageMap.set(SELECTED_TASK_KEY, JSON.stringify({ projectKey: PROJECT_A.key, sessionId: openTask.id }));
+  ({ container } = installTestDom(storageMap));
+  sessions = { [PROJECT_A.key]: [summary({}), openTask], [PROJECT_B.key]: [summary({})] };
+  settleCreate = [];
+  vi.spyOn(chatClient, "listChatSessions").mockImplementation(async (project) => [...(sessions[project] ?? [])]);
+  createSpy = vi.spyOn(chatClient, "createChatSession").mockImplementation(
+    () => new Promise((resolve, reject) => { settleCreate.push({ resolve, reject }); }),
+  );
+  vi.spyOn(httpTransport, "requestBridge").mockImplementation(async (url) => (
+    String(url).endsWith("/projects")
+      ? Response.json([PROJECT_A, PROJECT_B])
+      // Each conversation stream says which models exist and then stays silent.
+      : new Response(new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify({
+            type: "snapshot", messages: [], models: [{ id: MODEL, label: "Codex · GPT" }], model: MODEL,
+            turnId: null, interrupting: false, permission: null,
+          })}\n`)),
+        }))
+  ));
+  root = createRoot(container as unknown as Element);
+  act(() => root!.render(<ProjectChat mode="main" onClose={() => {}} />));
+  await flush(12);
+}
+
+afterEach(async () => {
+  if (root) {
+    act(() => root?.unmount());
+    root = null;
+  }
+  await flush(2);
+  clearQuickPrompt(PROJECT_A.key);
+  clearQuickPrompt(PROJECT_B.key);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const labelled = (label: string) => (node: TestNode) => node.getAttribute("aria-label") === label;
+const quickButton = (name: string) => findOne(container, labelled(`Quick prompt for ${name}`));
+const composer = (name: string) => findOptional(container, (node) =>
+  node.getAttribute("role") === "dialog" && node.getAttribute("aria-label") === `Quick prompt for ${name}`);
+const anyComposer = () => findOptional(container, (node) => node.getAttribute("class") === "quick-task-popover");
+const promptBox = () => findOne(container, (node) => node.getAttribute("class") === "quick-task-input");
+const selectedRows = () => findAll(container, (node) => node.getAttribute("aria-current") === "true").map((node) => node.textContent);
+const click = (node: TestNode) => act(() => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
+
+type ReactProps = { value?: string } & Record<"onChange" | "onKeyDown", (event: Record<string, unknown>) => void>;
+function reactProps(node: TestNode): ReactProps {
+  const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"))!;
+  return (node as unknown as Record<string, ReactProps>)[key]!;
+}
+
+function type(text: string) {
+  const box = promptBox();
+  box.value = text;
+  box.selectionStart = box.selectionEnd = text.length;
+  act(() => reactProps(box).onChange({ target: box, currentTarget: box }));
+}
+
+/** Presses a key in the prompt box; answers whether the composer kept the key from the browser. */
+function press(key: string, modifiers: { shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean } = {}): boolean {
+  const box = promptBox();
+  let prevented = false;
+  act(() => reactProps(box).onKeyDown({
+    key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...modifiers,
+    nativeEvent: { isComposing: false }, target: box, currentTarget: box,
+    preventDefault: () => { prevented = true; }, stopPropagation: () => {},
+  }));
+  return prevented;
+}
+
+function shortcut(target: TestNode = container, init: Record<string, unknown> = { key: "q", altKey: true }) {
+  const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), init);
+  act(() => { target.dispatchEvent(event); });
+  return event;
+}
+
+describe("quick prompt in the workspace", () => {
+  // Grouped by status, each project is a row under Project Chats.
+  beforeEach(() => mount("status"));
+
+  it("opens for the row's project from the row button, without leaving the open task", () => {
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+    click(quickButton("Project B"));
+    expect(composer("Project B")).toBeDefined();
+    expect(composer("Project A")).toBeUndefined();
+    expect(findOne(composer("Project B")!, (node) => (node.getAttribute("class") ?? "").includes("quick-task-project")).textContent).toBe("Project B");
+    expect(document.activeElement).toBe(promptBox());
+    // The task that was open is still the one on screen.
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("opens for the active project from the shortcut, and takes the key", () => {
+    const event = shortcut();
+    expect(event.defaultPrevented).toBe(true);
+    expect(composer("Project A")).toBeDefined();
+    expect(composer("Project B")).toBeUndefined();
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("does not open on plain typing, nor take the chord from a terminal", () => {
+    expect(shortcut(container, { key: "q" }).defaultPrevented).toBe(false);
+    expect(anyComposer()).toBeUndefined();
+
+    const terminal = document.createElement("div") as unknown as TestNode & { closest: (selector: string) => unknown };
+    terminal.closest = (selector) => selector === ".xterm" ? terminal : null;
+    container.appendChild(terminal);
+    expect(shortcut(terminal).defaultPrevented).toBe(false);
+    expect(anyComposer()).toBeUndefined();
+    container.removeChild(terminal);
+  });
+
+  it("shows both actions as labelled buttons with their keys, and says how to break a line", () => {
+    click(quickButton("Project B"));
+    const dialog = composer("Project B")!;
+    const buttons = findAll(dialog, (node) => node.tagName === "BUTTON").map((node) => node.textContent);
+    expect(buttons).toContain("GoEnter");
+    expect(buttons).toContain("Save as DraftShift+Enter");
+    expect(findOne(dialog, (node) => node.getAttribute("class") === "quick-task-hint").textContent)
+      .toContain("Ctrl+Enter or Alt+Enter for a new line · Esc to close");
+  });
+
+  it("Enter creates and starts the task with the project brief, adds its row and stays on the open tab", async () => {
+    click(quickButton("Project B"));
+    type("  Tighten the header  ");
+    expect(press("Enter")).toBe(true);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "Tighten the header", start: true, context: true });
+    // One request per press: a second Enter while it is being created sends nothing.
+    press("Enter");
+    expect(createSpy).toHaveBeenCalledTimes(1);
+
+    sessions[PROJECT_B.key] = [summary({}), quickTask];
+    await act(async () => { settleCreate[0]!.resolve(quickTask); });
+    await flush();
+    expect(anyComposer()).toBeUndefined();
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+
+    const row = findOne(container, (node) => node.tagName === "LI" && node.textContent.includes("Tighten the header"));
+    expect(row.getAttribute("data-status")).toBe("working");
+    // Clicking the new row opens its tab.
+    click(findOne(row, (node) => node.getAttribute("class") === "project-chat-session"));
+    await flush();
+    expect(selectedRows()).toEqual([expect.stringContaining("Tighten the header")]);
+  });
+
+  it("Shift+Enter parks a draft with the project brief and starts nothing", async () => {
+    shortcut();
+    type("Tighten the header");
+    expect(press("Enter", { shiftKey: true })).toBe(true);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "Tighten the header", MODEL, { draft: true, prompt: "Tighten the header", context: true });
+
+    sessions[PROJECT_A.key] = [summary({}), quickDraft, openTask];
+    await act(async () => { settleCreate[0]!.resolve(quickDraft); });
+    await flush();
+    expect(anyComposer()).toBeUndefined();
+    const row = findOne(container, (node) => node.tagName === "LI" && node.textContent.includes("Tighten the header"));
+    expect(row.getAttribute("data-draft")).toBe("true");
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("Ctrl+Enter and Alt+Enter break the line and create nothing", () => {
+    click(quickButton("Project B"));
+    type("First line");
+    expect(press("Enter", { ctrlKey: true })).toBe(true);
+    expect(promptBox().value).toBe("First line\n");
+    type("First line\nSecond");
+    expect(press("Enter", { altKey: true })).toBe(true);
+    expect(promptBox().value).toBe("First line\nSecond\n");
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(composer("Project B")).toBeDefined();
+  });
+
+  it("does nothing on Enter with an empty prompt", () => {
+    click(quickButton("Project B"));
+    type("   ");
+    press("Enter");
+    press("Enter", { shiftKey: true });
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(composer("Project B")).toBeDefined();
+  });
+
+  it("Escape closes without creating anything, and what was typed is there on reopening", () => {
+    click(quickButton("Project B"));
+    type("Half a thought");
+    expect(press("Escape")).toBe(true);
+    expect(anyComposer()).toBeUndefined();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    click(quickButton("Project B"));
+    expect(reactProps(promptBox()).value).toBe("Half a thought");
+    // Another project's composer starts empty.
+    press("Escape");
+    click(quickButton("Project A"));
+    expect(reactProps(promptBox()).value).toBe("");
+  });
+
+  it("keeps the composer and the prompt when the create call fails", async () => {
+    click(quickButton("Project B"));
+    type("Tighten the header");
+    press("Enter");
+    await act(async () => { settleCreate[0]!.reject(new Error("Task copies could not be created.")); });
+    await flush();
+    const dialog = composer("Project B")!;
+    expect(findOne(dialog, (node) => node.getAttribute("role") === "alert").textContent).toBe("Task copies could not be created.");
+    expect(reactProps(promptBox()).value).toBe("Tighten the header");
+  });
+
+  it("leaves a click on the project's name doing what it did: it selects the project and opens no composer", async () => {
+    const quick = quickButton("Project B");
+    const row = findOne(container, (node) => node.tagName === "LI" && node.contains(quick));
+    const name = findOne(row, (node) => node.getAttribute("class") === "project-chat-session");
+    // The button sits beside the name's button, not inside it.
+    expect(name.contains(quick)).toBe(false);
+    click(name);
+    await flush();
+    expect(anyComposer()).toBeUndefined();
+    expect(selectedRows()).toEqual([expect.stringContaining("Project B")]);
+  });
+});
+
+describe("quick prompt with tasks grouped by project", () => {
+  beforeEach(() => mount());
+
+  it("has a button on every project's heading, apart from the name, which still folds the project", () => {
+    for (const project of [PROJECT_A, PROJECT_B]) {
+      const section = findOne(container, (node) => node.tagName === "SECTION" && node.getAttribute("aria-label") === project.name);
+      const name = findOne(section, (node) => node.getAttribute("class") === "project-chat-group-toggle");
+      expect(name.contains(findOne(section, labelled(`Quick prompt for ${project.name}`)))).toBe(false);
+    }
+    const section = findOne(container, (node) => node.tagName === "SECTION" && node.getAttribute("aria-label") === "Project B");
+    const name = findOne(section, (node) => node.getAttribute("class") === "project-chat-group-toggle");
+    expect(name.getAttribute("aria-expanded")).toBe("true");
+    click(name);
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    expect(anyComposer()).toBeUndefined();
+
+    click(quickButton("Project B"));
+    expect(composer("Project B")).toBeDefined();
+    // Opening the composer neither unfolds nor selects the project.
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+});

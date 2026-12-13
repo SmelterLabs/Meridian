@@ -36,6 +36,7 @@ import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
+import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
@@ -175,6 +176,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return stored >= 210 && stored <= 460 ? stored : 272;
   });
   const [addProjectOpen, setAddProjectOpen] = useState(false);
+  // The Quick Prompt composer: which project it targets while it is open, and its own model, busy and error state,
+  // so that it never disturbs the tab underneath it.
+  const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
+  const [quickModel, setQuickModel] = useState("");
+  const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
+  const [quickError, setQuickError] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
   const [chatAttention, setChatAttention] = useState<ProjectChatAttentionMap>(() => new Map());
   const [taskReadMap, setTaskReadMap] = useState<TaskReadMap>(() => readTaskReadMap());
@@ -434,10 +441,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The model list arrives on a conversation's stream. A New task composer restored on a cold start is on screen
   // before any conversation has opened, so it reads that project's chat just long enough to learn the models;
   // without them it could neither start nor save what was written.
-  const needsModels = draftProjectKey !== null && models.length === 0;
+  // The same holds for a Quick Prompt composer opened before any conversation has.
+  const modelsProjectKey = draftProjectKey ?? quickProjectKey;
+  const needsModels = modelsProjectKey !== null && models.length === 0;
   useEffect(() => {
-    if (!needsModels || !draftProjectKey) return;
-    const session = new ChatSession(draftProjectKey, () => true);
+    if (!needsModels || !modelsProjectKey) return;
+    const session = new ChatSession(modelsProjectKey, () => true);
     const unsubscribe = session.subscribe(() => {
       const state = session.getState();
       if (!state.models.length) return;
@@ -446,7 +455,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
     session.connect();
     return () => { unsubscribe(); session.close(); };
-  }, [needsModels, draftProjectKey, onModels]);
+  }, [needsModels, modelsProjectKey, onModels]);
 
   const onTitle = useCallback((nextTitle: string) => {
     if (!activeProject || activeSessionId === MAIN_SESSION) return;
@@ -554,6 +563,69 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       setError(failure instanceof Error ? failure.message : "Couldn’t save the draft task.");
     } finally {
       setBusy(null);
+    }
+  }
+
+  const activeProjectKey = activeProject?.key ?? null;
+  const openQuickPrompt = useCallback((source: Parameters<typeof quickPromptTarget>[0]) => {
+    const target = quickPromptTarget(source, activeProjectKey);
+    if (!target) return;
+    setQuickError(null);
+    setQuickProjectKey(target);
+  }, [activeProjectKey]);
+  const closeQuickPrompt = useCallback(() => {
+    setQuickProjectKey(null);
+    setQuickError(null);
+  }, []);
+
+  // Alt+Q opens the Quick Prompt composer for the active project. It is not taken from a terminal, which may
+  // give the chord its own meaning, nor from under a dialog; while a quick task is being created it does nothing.
+  const quickShortcutBlocked = quickBusy !== null || addProjectOpen;
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || !isQuickPromptShortcut(event) || quickShortcutBlocked) return;
+      const target = event.target as { closest?: (selector: string) => unknown } | null;
+      if (target?.closest?.(".xterm")) return;
+      if ((document as { querySelector?: (selector: string) => unknown }).querySelector?.('[aria-modal="true"]')) return;
+      event.preventDefault();
+      openQuickPrompt({ kind: "shortcut" });
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [openQuickPrompt, quickShortcutBlocked]);
+
+  /** Go and Save as Draft from the Quick Prompt composer. Both are the one create call: `start` makes the Bridge
+   *  send the prompt as the opening turn, `draft` parks it, and `context` has the Bridge add its project context
+   *  brief. The new row is added to the sidebar and the view stays where it is. */
+  async function submitQuickPrompt(kind: "go" | "draft", promptText: string) {
+    const projectKey = quickProjectKey;
+    const trimmed = promptText.trim();
+    const chosen = quickModel || currentModel;
+    if (!projectKey || !trimmed || !chosen || quickBusy) return;
+    setQuickBusy(kind);
+    setQuickError(null);
+    try {
+      const created = kind === "go"
+        ? await createChatSession(projectKey, "", chosen, { prompt: trimmed, start: true, context: true })
+        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { draft: true, prompt: trimmed, context: true });
+      refreshSeqRef.current++;
+      setSessionsByProject((prev) => {
+        const rows = prev[projectKey];
+        if (!rows || rows.some((row) => row.id === created.id)) return prev;
+        const insertAt = rows.reduce((idx, row, i) => isProjectChatSession(row) ? i + 1 : idx, 1);
+        return { ...prev, [projectKey]: [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)] };
+      });
+      if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments: [] });
+      clearQuickPrompt(projectKey);
+      setQuickProjectKey(null);
+      setQuickModel("");
+      if (projects) void refreshAll(projects);
+    } catch (failure) {
+      setQuickError(failure instanceof Error
+        ? failure.message
+        : kind === "go" ? "Couldn’t start the task." : "Couldn’t save the draft task.");
+    } finally {
+      setQuickBusy(null);
     }
   }
 
@@ -946,6 +1018,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     />
   ) : null;
 
+  const quickProject = quickProjectKey ? projects?.find((p) => p.key === quickProjectKey) ?? null : null;
+
   if (projects === null) {
     return (
       <div className="project-chat-empty">
@@ -991,6 +1065,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onResizeWidth={setSidebarWidth}
         onSelectTask={selectTask}
         onOpenNewTask={openNewTask}
+        onOpenQuickPrompt={(projectKey) => openQuickPrompt({ kind: "row", projectKey })}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
         onToggleTaskDone={(proj, row) => void toggleTaskDone(proj, row)}
         onMarkTasksDone={(items) => void markTasksDone(items)}
@@ -1104,6 +1179,20 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}
           onClose={toggleDetails}
+        />
+      )}
+      {quickProject && (
+        <QuickTaskPopover
+          key={quickProject.key}
+          project={quickProject}
+          models={models}
+          model={quickModel || currentModel}
+          busy={quickBusy}
+          error={quickError}
+          onSelectModel={setQuickModel}
+          onGo={(text) => void submitQuickPrompt("go", text)}
+          onSaveDraft={(text) => void submitQuickPrompt("draft", text)}
+          onClose={closeQuickPrompt}
         />
       )}
       {confirmDialog}

@@ -61,6 +61,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Create a task with its own branch and Git working copy.
 - [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
 - Save a lightweight draft without a checkout or running process.
+- [Quick Prompt](TECHNICAL-GUIDE.md#architecture): open a floating composer over the current tab from a project row's button or Alt+Q; Enter starts a task with the project context brief, Shift+Enter saves it as a draft, Ctrl+Enter or Alt+Enter breaks the line ([tests](apps/ui/src/chat/QuickTaskPopover.test.tsx)).
+- Give a quick task a bounded brief (guide pointers and the tail of Project Chat, 4 KiB) built by the Bridge ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
 - Edit a draft's title, prompt and model with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
