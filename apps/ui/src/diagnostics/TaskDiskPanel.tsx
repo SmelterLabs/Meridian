@@ -224,8 +224,7 @@ export function TaskDiskPanel({ refreshNonce = 0, clientOptions }: TaskDiskPanel
     <section className="diagnostics diagnostics-task-disk" aria-label="Task disk usage" data-testid="task-disk-panel">
       <header className="diagnostics-task-disk-header">
         <div>
-          <div className="diagnostics-eyebrow">Storage</div>
-          <h3 className="diagnostics-task-disk-title">Task worktree disk usage</h3>
+          <h3 className="diagnostics-task-disk-title">Task Disk Usage</h3>
           {data ? (
             <p className="diagnostics-generated">
               {data.projectsMeasuredAt !== null ? (

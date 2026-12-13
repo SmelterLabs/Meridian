@@ -11,7 +11,6 @@ export type AccountPolicyRow = {
 
 /** The Accounts settings' policy, cached where the accounts list lives. */
 export type AccountPolicyLite = {
-  readonly enabled: boolean;
   readonly policies: readonly AccountPolicyRow[];
 };
 
@@ -58,7 +57,6 @@ function sameRosterSnapshot(left: LaunchRosterSnapshot, right: LaunchRosterSnaps
   return (
     sameShallowRecords(left.profiles, right.profiles) &&
     sameShallowRecords(left.accounts ?? [], right.accounts ?? []) &&
-    (leftPolicy?.enabled === rightPolicy?.enabled) &&
     sameShallowRecords(leftPolicy?.policies ?? [], rightPolicy?.policies ?? [])
   );
 }
@@ -93,12 +91,11 @@ export function resetLaunchRosterForTesting(): void {
 }
 
 /**
- * The provider's policy primary from the cached roster policy: null until the
- * policy has loaded, or when account routing is switched off.
+ * The effective default, including any available fallback, once the roster loads.
  */
 export function policyPrimaryFor(harness: string | null | undefined): string | null {
   const accountPolicy = getCachedLaunchRoster().accountPolicy;
-  if (!accountPolicy?.enabled) return null;
+  if (!accountPolicy) return null;
   const provider = typeof harness === "string" ? harness.trim().toLowerCase() : "";
   if (!provider) return null;
   return accountPolicy.policies.find((row) => row.provider === provider)?.primary ?? null;

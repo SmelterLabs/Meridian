@@ -65,6 +65,8 @@ export interface TaskReviewRun {
   diffHash?: string | null;
   /** Most recent HEAD SHA verified to have the same effective `diffHash` as `commitSha` (survives Bridge restart). */
   verifiedHeadSha?: string | null;
+  /** The verified head passed clean merge reconstruction, not just legacy diff comparison. */
+  cleanMergeVerified?: boolean;
   model: string;
   authorModel: string | null;
   status: "running" | "completed" | "failed" | "canceled";
@@ -117,6 +119,10 @@ export interface TaskReviewRun {
 
 /** Compact advisory summary embedded in `ProjectChatSessionSummary.latestReview`. */
 export interface TaskReviewSummary {
+  /** Actual worktree HEAD used for this comparison. */
+  headSha?: string | null;
+  sameCommitRereview?: boolean;
+  repliedAfterSendBack?: boolean;
   revision?: number;
   id: string;
   commitSha: string;

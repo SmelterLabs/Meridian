@@ -130,7 +130,6 @@ export function McRail({
           );
           setFetchedAccountPolicy((previous) =>
             previous &&
-            previous.enabled === accountTruth.policy.enabled &&
             sameShallowRecords(previous.policies, accountTruth.policy.policies)
               ? previous
               : accountTruth.policy,

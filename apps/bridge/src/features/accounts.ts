@@ -1,4 +1,7 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
+import { ACCOUNT_ACTION_PATHS } from "../routes-table.js";
+import { signInAccount, verifyAccount } from "../account-enrollment.js";
+import { PolicyValidationError } from "../account-store.js";
 import { AccountApi } from "../account-api.js";
 import type { AccountPolicyDocument } from "../account-types.js";
 import { sendJson } from "../http-util.js";
@@ -31,8 +34,26 @@ export function createAccounts(
 
   const accountApi = new AccountApi({
     accountManager: options.accountManager,
+    profilesStore: options.profilesStore,
     ...(options.accountBindings ? { accountBindings: options.accountBindings } : {}),
     maxBodyBytes: config.maxBodyBytes,
+    async checkIdentity(account, signIn) {
+      const bindings = options.accountBindings;
+      if (!bindings || cliUpdatesManager.isUpdateRunning()) {
+        throw new PolicyValidationError("Account checks are unavailable. Try again later.");
+      }
+      cliUpdatesManager.incrementInFlightStarts();
+      try {
+        if (signIn && !await signInAccount(account, bindings)) {
+          throw new PolicyValidationError("Sign-in did not complete. Check the CLI on the host and try again.");
+        }
+        return await verifyAccount({
+          manager: options.accountManager, bindings, env: process.env, now: new Date(),
+        }, account);
+      } finally {
+        cliUpdatesManager.decrementInFlightStarts();
+      }
+    },
     ...(wrappedRefreshIdentities ? { refreshIdentities: wrappedRefreshIdentities } : {}),
     ...(onPolicySaved ? { onPolicySaved } : {}),
   });
@@ -56,6 +77,16 @@ export function createAccounts(
             return true;
           }
           await accountApi.handlePutPolicy(req, res);
+          return true;
+        }
+        const action = ACCOUNT_ACTION_PATHS.find((candidate) => candidate === path);
+        if (action) {
+          if (method !== "POST") {
+            res.setHeader("Allow", "POST");
+            sendJson(res, 405, { error: "Method not allowed." });
+            return true;
+          }
+          await accountApi.handleAction(req, res, action);
           return true;
         }
         sendJson(res, 404, { error: "Not found" });

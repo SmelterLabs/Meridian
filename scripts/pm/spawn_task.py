@@ -49,14 +49,28 @@ def resolve_project_key(project_arg, call_fn=call):
 
 
 def default_project_model(project_key, call_fn=call):
+    return default_project_choice(project_key, call_fn).get("model")
+
+
+def default_project_choice(project_key, call_fn=call):
     data = call_fn("GET", f"/project-chat/sessions?project={quote(project_key)}")
     rows = data.get("sessions", []) if isinstance(data, dict) else []
     for row in rows:
-        if row.get("id") in ("", "main", None):
-            for field in ("defaultTaskModel", "model"):
-                if isinstance(row.get(field), str) and row[field]:
-                    return row[field]
-    return None
+        if row.get("id") not in ("", "main", None):
+            continue
+        model = row.get("defaultTaskModel")
+        if isinstance(model, str) and model:
+            choice = {"model": model}
+            if row.get("defaultTaskEffort"):
+                choice["effort"] = row["defaultTaskEffort"]
+            return choice
+        model = row.get("model")
+        if isinstance(model, str) and model:
+            # Let the Bridge check an effort-only project default against the inherited model.
+            if row.get("defaultTaskEffort") and model.startswith("claude:"):
+                return {"model": model}
+            return {key: row[key] for key in ("model", "effort") if row.get(key)}
+    return {}
 
 
 def read_prompt(args):
@@ -113,10 +127,9 @@ def read_steps_file(path):
 def spawn_task(project_key, title, prompt="", model=None, draft=False, call_fn=call, *, after=None, condition=None, plan_steps=None):
     if (after or condition) and not draft:
         raise SystemExit("--after and --condition require --draft.")
-    chosen_model = model or default_project_model(project_key, call_fn=call_fn)
+    choice = {"model": model} if model else default_project_choice(project_key, call_fn)
     body = {"project": project_key, "title": title}
-    if chosen_model:
-        body["model"] = chosen_model
+    body.update(choice)
     if plan_steps:
         body["planSteps"] = plan_steps
     if draft:

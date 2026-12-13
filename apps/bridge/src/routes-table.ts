@@ -15,6 +15,10 @@ export interface BridgeRouteSpec {
   readonly proxyDenied?: boolean;
 }
 
+export const ACCOUNT_ACTION_PATHS = [
+  "/accounts/add", "/accounts/rename", "/accounts/remove", "/accounts/sign-in", "/accounts/verify",
+] as const;
+
 export const PROJECT_MUTATION_PATHS = [
   "/projects/scaffold", "/projects/pinned", "/projects/order", "/projects/delete", "/projects/touch",
   "/projects/preview-command",
@@ -73,6 +77,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/token-bootstrap", methods: ["GET"] },
   { path: "/accounts", methods: ["GET"] },
   { path: "/accounts/policy", methods: ["PUT"] },
+  ...ACCOUNT_ACTION_PATHS.map((path) => ({ path, methods: ["POST"] })),
   { path: "/models/policy", methods: ["GET", "PUT"] },
   { path: "/models/catalog", methods: ["GET"] },
   { path: "/models/codex", methods: ["GET"] },
@@ -87,6 +92,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/projects/reload", methods: ["POST"], proxyDenied: true },
   ...PROJECT_MUTATION_PATHS.map((path) => ({ path, methods: ["POST"], proxyDenied: true })),
   { path: "/diagnostics", methods: ["GET"] },
+  { path: "/diagnostics/token-usage", methods: ["GET"] },
   { path: "/diagnostics/task-disk", methods: ["GET"] },
   { path: "/diagnostics/sweep-tasks", methods: ["POST"] },
   { path: "/cli-updates", methods: ["GET"] },

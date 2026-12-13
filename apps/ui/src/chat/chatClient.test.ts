@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent, ProjectChatStreamEvent, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
+import { describeReviewStatus } from "./reviewStatus";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
   ChatSession, ChatSessionError, MAIN_SESSION, closeChatSession, fetchPlanStep, compareFinishedTasks, createChatSession, isTaskMerged, listChatSessions,
   openChatPullRequest, resolveChatPullRequestConflicts, setChatSessionDone,
-  shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, updateDraftSession,
+  shipChatPullRequest, startDraftSession, taskFinishedAt, taskProgress, taskReviewState, taskStatus, taskStatusText, taskStatusTone, planStepTone, type ChatSessionSummary, updateDraftSession,
 } from "./chatClient";
 
 describe("finished-task ordering", () => {
@@ -405,6 +406,25 @@ describe("project chat browser session", () => {
     await vi.waitFor(() => expect(session.getState().turnId).toBeNull());
   });
 
+  it("changes effort without a model change and keeps the acknowledged value on failure", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false }, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event({ ...snapshot, effort: "medium" });
+    await vi.waitFor(() => expect(session.getState().effort).toBe("medium"));
+    expect(await session.act({ route: "model", body: { model: snapshot.model, effort: "high" } })).toBe(true);
+    expect(session.getState().effort).toBe("medium");
+    wire.event({ type: "model", model: snapshot.model, effort: "high" });
+    await vi.waitFor(() => expect(session.getState().effort).toBe("high"));
+    expect(await session.act({ route: "model", body: { model: snapshot.model, effort: "low" } })).toBe(false);
+    expect(session.getState().effort).toBe("high");
+    expect(session.getState().error).toBeTruthy();
+  });
+
   it("honors the server's model and snapshot and replays the conversation after reconnect", async () => {
     const wire = stream();
     const replay = stream();
@@ -791,7 +811,7 @@ describe("a task's pull request", () => {
   });
 
   describe("says where the review stands on a task waiting to be shipped or merged", () => {
-    const pr = { number: 101, url: "https://example.test/o/r/pull/101", state: "open" as const };
+    const pr = { number: 101, mergeableHead: "abc1234", url: "https://example.test/o/r/pull/101", state: "open" as const };
     const task = { id: "task-1", running: false, landed: false, pr: null, commits: 1 };
     const approved = {
       id: "rev-1", commitSha: "abc1234", model: "claude:claude-opus-4-6", status: "completed" as const,
@@ -803,7 +823,7 @@ describe("a task's pull request", () => {
       { name: "not reviewed", latestReview: null, review: "none", label: "Not reviewed", prWord: "not reviewed" },
       { name: "approved", latestReview: approved, review: "approved", label: "Approved · ready to merge", prWord: "approved" },
       { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested" },
-      { name: "a stale approval", latestReview: { ...approved, stale: true }, review: "stale", label: "Review out of date", prWord: "review out of date" },
+      { name: "a stale approval", latestReview: { ...approved, stale: true }, review: "stale", label: "Review out of date · re-review", prWord: "review out of date · re-review" },
     ] as const;
 
     for (const state of states) {
@@ -820,7 +840,7 @@ describe("a task's pull request", () => {
         { ...approved, stale: true, syncedWithBase: false, round: 3 },
       ]) {
         expect(taskStatus({ ...task, latestReview }).review).toBe("stale");
-        expect(taskStatus({ ...task, pr, latestReview }).label).toBe("PR #101 · review out of date");
+        expect(taskStatus({ ...task, pr, latestReview }).label).toBe("sentBackAt" in latestReview ? "PR #101 · fixes ready · re-review" : "PR #101 · review out of date · re-review");
       }
       // A base-branch merge that left the reviewed diff unchanged is not stale: the Bridge reports it so.
       expect(taskStatus({ ...task, latestReview: { ...approved, stale: false, syncedWithBase: true } }).review).toBe("approved");
@@ -829,18 +849,81 @@ describe("a task's pull request", () => {
     it("counts blockers, sent-back findings and a changes-requested verdict as changes requested", () => {
       // An approve verdict that still carries a blocker is not an approval.
       expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
-      expect(taskReviewState({ ...changesRequested, sentBackAt: "2026-12-08T10:01:00.000Z" })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...changesRequested, sentBackAt: "2026-12-08T10:01:00.000Z" })).toEqual({ state: "sent", label: "Sent back to task" });
       expect(taskReviewState({ ...changesRequested, findingCount: 1, blockerCount: 0, warningCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
       expect(taskReviewState({ ...changesRequested, findingCount: 0, blockerCount: 0, warningCount: 0 })).toEqual({ state: "changes", label: "Changes requested" });
     });
 
     it("names the other finished reviews without calling them approved", () => {
       const comment = { ...approved, verdict: "comment" as const };
-      expect(taskReviewState(comment)).toEqual({ state: "reviewed", label: "Reviewed" });
+      expect(taskReviewState(comment)).toEqual({ state: "reviewed", label: "Comment · re-review" });
       expect(taskReviewState({ ...comment, findingCount: 2, warningCount: 2 })).toEqual({ state: "warnings", label: "2 warnings" });
       expect(taskReviewState({ ...approved, status: "failed" as const, verdict: null })).toEqual({ state: "failed", label: "Review failed" });
-      expect(taskReviewState({ ...approved, status: "canceled" as const, verdict: null })).toEqual({ state: "none", label: "Not reviewed" });
+      expect(taskReviewState({ ...approved, status: "canceled" as const, verdict: null })).toEqual({ state: "canceled", label: "Review canceled · retry" });
       expect(taskReviewState(undefined)).toEqual({ state: "none", label: "Not reviewed" });
+    });
+
+    const plan = (state: NonNullable<ChatSessionSummary["plan"]>["state"]) => ({ state, currentStepIndex: 0, steps: [] });
+    const warnings = { ...approved, findingCount: 2, warningCount: 2 };
+    it.each([
+      ["running", "active"], ["failed", "failed"], ["pending", "rest"], ["skipped", "rest"], ["done", "rest"],
+    ] as const)("colours a %s plan step independently of its parent", (step, tone) => {
+      expect(planStepTone(step)).toBe(tone);
+    });
+    const table: [string, Partial<ChatSessionSummary>, string, string | null, boolean?][] = [
+      ["Idle", { commits: 0 }, "rest", null],
+      ["Replied", { commits: 0 }, "attention", null, true],
+      ["Idle", { id: MAIN_SESSION }, "rest", null],
+      ["Needs approval", { id: MAIN_SESSION, needsAttention: true }, "attention", null],
+      ["Working", { running: true }, "active", null],
+      ["Merging…", { merging: true }, "active", null],
+      ["Merging PR #101…", { merging: true, pr }, "active", null],
+      ["Draft", { draft: true, draftDependency: "Waiting for step 1" }, "rest", null],
+      ["Done", { done: true }, "rest", null],
+      ["Merged", { landed: true }, "rest", null],
+      ["Reverted", { pr: { ...pr, state: "merged", revertedAt: "time" } }, "rest", null],
+      ["Merged", { landed: true, cleanupError: "Files retained for review. Cleanup retries automatically." }, "rest", null],
+      ["Merged · cleanup failed", { landed: true, cleanupError: "Remove failed" }, "failed", null],
+      ["PR #101 · conflict", { pr: { ...pr, conflicted: true } }, "failed", null],
+      ["PR #101 · merge failed", { pr: { ...pr, mergeError: "Refused" } }, "failed", null],
+      ["Merge conflict", { hasLocalConflicts: true }, "failed", null],
+      ["Check task changes", { hasUncommitted: true }, "attention", null],
+      ["Check task changes", { workUnknown: true }, "attention", null],
+      ["Start plan", { plan: plan("idle") }, "attention", null],
+      ["Plan paused · resume", { plan: plan("paused") }, "attention", null],
+      ["Plan step failed", { plan: plan("failed") }, "failed", null],
+      ["Running plan", { plan: plan("running") }, "active", null],
+      ["Not reviewed · 1 commit", { suggestedLane: "standard" }, "attention", null],
+      ["Not reviewed · 1 commit", { suggestedLane: "fast", reviewLaneOverride: "deep" }, "attention", null],
+      ["Fast · ready to ship", { suggestedLane: "fast" }, "ready", null],
+      ["PR #101 · Fast · check PR", { pr, reviewLaneOverride: "fast" }, "attention", null],
+      ["Reviewing…", { latestReview: { ...approved, status: "running", verdict: null } }, "active", "running"],
+      ["Approved · ready to merge", { latestReview: { ...approved, followUpRunning: true } }, "ready", "approved"],
+      ["Approved · ready to merge", { latestReview: { ...approved, round: 2 } }, "ready", "approved"],
+      ["Approved · 2 warnings", { latestReview: warnings }, "attention", "advisory"],
+      ["Approved · 2 warnings", { latestReview: warnings, plan: plan("completed") }, "attention", "advisory"],
+      ["PR #101 · approved · 2 warnings", { latestReview: warnings, pr }, "attention", "advisory"],
+      ["Approved · ready to merge", { latestReview: { ...warnings, sentBackAt: "time" } }, "ready", "approved"],
+      ["PR #101 · approved", { latestReview: approved, pr }, "ready", "approved"],
+      ["PR #101 · approved · check PR", { latestReview: approved, pr: { ...pr, mergeableHead: "other" } }, "attention", "approved"],
+      ["PR #101 · review out of date · re-review", { pr, latestReview: { ...approved, round: 2, stale: true } }, "attention", "stale"],
+      ["Changes requested", { latestReview: changesRequested }, "attention", "issues"],
+      ["Changes requested · decide", { latestReview: { ...changesRequested, round: 2 } }, "attention", "issues"],
+      ["Changes requested", { latestReview: { ...changesRequested, round: 2, sameCommitRereview: true } }, "attention", "issues"],
+      ["Sent back to task", { latestReview: { ...changesRequested, sentBackAt: "time" } }, "rest", "sent_back"],
+      ["Task replied · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", repliedAfterSendBack: true } }, "attention", "sent_back"],
+      ["Fixes ready · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", stale: true } }, "attention", "fixes_ready"],
+      ["Comment · re-review", { latestReview: { ...approved, verdict: "comment" } }, "attention", "comment"],
+      ["2 warnings", { latestReview: { ...warnings, verdict: "comment" } }, "attention", "warnings"],
+      ["Review failed", { latestReview: { ...approved, status: "failed", verdict: null } }, "failed", "failed"],
+      ["Review canceled · retry", { latestReview: { ...approved, status: "canceled", verdict: null } }, "attention", "canceled"],
+    ];
+    it.each(table)("%s agrees with its tone and Details chip", (words, input, tone, chip, unread) => {
+      const row = { ...task, ...input };
+      const status = taskStatus(row, { unread: Boolean(unread) });
+      expect(taskStatusText(status, row.commits)).toBe(words);
+      expect(taskStatusTone(status)).toBe(tone);
+      expect(describeReviewStatus(row.latestReview)?.kind ?? null).toBe(chip);
     });
 
     it("keeps the states that outrank a resting review, and gives them no review state", () => {
@@ -856,11 +939,11 @@ describe("a task's pull request", () => {
     });
 
     it("puts the commit count after the status except where the status already says it all", () => {
-      expect(taskStatusText(taskStatus({ ...task, latestReview: null }), "1 commit")).toBe("Not reviewed · 1 commit");
-      expect(taskStatusText(taskStatus({ ...task, latestReview: changesRequested }), "1 commit")).toBe("Changes requested · 1 commit");
-      expect(taskStatusText(taskStatus({ ...task, latestReview: approved }), "1 commit")).toBe("Approved · ready to merge");
-      expect(taskStatusText(taskStatus({ ...task, pr, latestReview: approved }), "PR #101 open")).toBe("PR #101 · approved");
-      expect(taskStatusText(taskStatus({ ...task, needsAttention: true }), "1 commit")).toBe("Needs approval · 1 commit");
+      expect(taskStatusText(taskStatus({ ...task, latestReview: null }), 1)).toBe("Not reviewed · 1 commit");
+      expect(taskStatusText(taskStatus({ ...task, latestReview: changesRequested }), 1)).toBe("Changes requested");
+      expect(taskStatusText(taskStatus({ ...task, latestReview: approved }), 1)).toBe("Approved · ready to merge");
+      expect(taskStatusText(taskStatus({ ...task, pr, latestReview: approved }), 1)).toBe("PR #101 · approved");
+      expect(taskStatusText(taskStatus({ ...task, needsAttention: true }), 1)).toBe("Needs approval");
     });
   });
 
@@ -954,22 +1037,23 @@ describe("a task's pull request", () => {
       .mockResolvedValueOnce(Response.json({ ok: true, session: startedRow }));
     vi.stubGlobal("fetch", fetch);
 
-    const created = await createChatSession("project-a", "Follow-up", "claude:opus", { draft: true, prompt: "Follow-up prompt" });
+    const created = await createChatSession("project-a", "Follow-up", "claude:opus", { draft: true, prompt: "Follow-up prompt", effort: "medium" });
     expect(created.draft).toBe(true);
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
-      project: "project-a", title: "Follow-up", model: "claude:opus", draft: true, prompt: "Follow-up prompt",
+      project: "project-a", title: "Follow-up", model: "claude:opus", draft: true, prompt: "Follow-up prompt", effort: "medium",
     });
 
-    const updated = await updateDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    const updated = await updateDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt", effort: "high" });
     expect(updated.title).toBe("Updated");
     expect(String(fetch.mock.calls[1]?.[0])).toContain("/project-chat/session/draft");
     expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
-      project: "project-a", session: "draft-1", title: "Updated", prompt: "New prompt",
+      project: "project-a", session: "draft-1", title: "Updated", prompt: "New prompt", effort: "high",
     });
 
-    const started = await startDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    const started = await startDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt", effort: "high" });
     expect(started.draft).toBeUndefined();
     expect(started.branch).toBe("task/follow-up-1");
+    expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body)).effort).toBe("high");
     expect(String(fetch.mock.calls[2]?.[0])).toContain("/project-chat/session/start");
   });
 

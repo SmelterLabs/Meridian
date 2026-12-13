@@ -119,6 +119,9 @@ export function createProjectChatFeature(
         }
       };
 
+      if (body?.effort !== undefined && !limitedString(body.effort, 64)) {
+        throw new ProjectChatError(400, "Invalid reasoning effort.");
+      }
       if (path === "/project-chat/session/create") {
         const title = typeof body?.title === "string" ? body.title.slice(0, 120) : "";
         if (body?.model !== undefined && !limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
@@ -162,6 +165,7 @@ export function createProjectChatFeature(
         const session = await chat.createSession(root, {
           title,
           model: body?.model as string | undefined,
+          effort: body?.effort as string | undefined,
           projectChat,
           draft,
           after,
@@ -205,6 +209,7 @@ export function createProjectChatFeature(
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
+            effort: body.effort as string | undefined,
           });
           sendJson(res, 200, { ok: true, session: updated });
           return true;
@@ -224,6 +229,7 @@ export function createProjectChatFeature(
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
+            effort: body.effort as string | undefined,
           });
           sendJson(res, 200, { ok: true, session: started });
           return true;
@@ -312,7 +318,7 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/model":
           if (!limitedString(body.model, 512)) throw new ProjectChatError(400, "A model id is required.");
-          await chat.edit(project, body.model);
+          await chat.edit(project, body.model, body.effort as string | undefined);
           break;
         case "/project-chat/new":
           await chat.edit(project);

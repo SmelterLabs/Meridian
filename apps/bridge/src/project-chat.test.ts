@@ -12,6 +12,7 @@ import type { TaskReviewSnapshot } from "../../../shared/contracts/review.js";
 import { reviewSendBackHeader } from "../../../shared/review-recommendation.js";
 import type { ProjectChatEvent, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
+import type { AccountId } from "./account-types.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
@@ -41,9 +42,11 @@ let alpha: string;
 let beta: string;
 let claudeHome: string;
 let codexHome: string;
+let alternateClaude: AccountId;
+let unboundCodex: AccountId;
 let bridge: BridgeServer;
 let base: string;
-let spawns: Array<{ provider: string; modelId: string; resumeId?: string | undefined; cwd: string }>;
+let spawns: Array<{ effort?: string | undefined; provider: string; modelId: string; resumeId?: string | undefined; cwd: string }>;
 let syntheticSpawn: ChatSpawnFn | undefined;
 const readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 
@@ -53,7 +56,7 @@ async function startBridge(taskHome = join(root, "task-home")) {
   const accountManager = new DurableAccountManager(new AccountStore(root));
   const accountBindings = createAccountBindingRegistry([
     { accountId: "claude_personal", home: claudeHome },
-    { accountId: "claude_work", home: join(root, "alternate-home") },
+    { accountId: alternateClaude, home: join(root, "alternate-home") },
     { accountId: "codex_personal", home: codexHome },
   ], { allowlistedRoots: [root] });
   bridge = createBridgeServer({
@@ -69,7 +72,7 @@ async function startBridge(taskHome = join(root, "task-home")) {
     termhostOrigin: "http://127.0.0.1:1",
     projectChatSpawn(req) {
       if (syntheticSpawn) return syntheticSpawn(req);
-      spawns.push({ provider: req.provider, modelId: req.modelId, resumeId: req.resumeId, cwd: req.cwd });
+      spawns.push({ effort: req.effort, provider: req.provider, modelId: req.modelId, resumeId: req.resumeId, cwd: req.cwd });
       return spawn(process.execPath, [fixture, req.provider, req.modelId, req.resumeId ?? ""], {
         stdio: "pipe",
         cwd: req.cwd,
@@ -95,6 +98,11 @@ beforeEach(async () => {
   claudeHome = join(root, "claude-home");
   codexHome = join(root, "codex-home");
   await Promise.all([alpha, beta, claudeHome, codexHome, join(root, "alternate-home")].map((d) => mkdir(d, { recursive: true })));
+  // A fresh roster contains only the primary accounts. Bind just the extra Claude login.
+  const store = new AccountStore(root);
+  const alternate = await store.changeAccount({ action: "add", provider: "claude", label: "Alternate" }, (await store.getPolicy()).revision);
+  alternateClaude = alternate.id;
+  unboundCodex = (await store.changeAccount({ action: "add", provider: "codex", label: "Unbound" }, alternate.policy.revision)).id;
   syntheticSpawn = undefined;
   spawns = [];
   await startBridge();
@@ -211,6 +219,162 @@ async function directChat(spawnCli: ChatSpawnFn) {
   return { chat, project, events, waitFor, latestSnapshot };
 }
 
+it("uses the live Codex ladder for both context sizes, including new tiers and explicit empty lists", async () => {
+  const live = ["low", "medium", "persistent"];
+  const models = ["gpt-6.3-astra", "gpt-6.3-astra-900k", "other"].map((id) => ({
+    id, label: id, efforts: id === "other" ? null : live,
+  }));
+  const chat = new ProjectChat(root, {
+    modelFleet: {
+      snapshot: vi.fn().mockResolvedValue({ harnesses: { codex: { source: "live", models } } }),
+      refresh: vi.fn(), setDefault: vi.fn(), validationInventory: vi.fn(),
+    },
+  });
+  try {
+    const rows = (await chat.getAvailableModels()).filter((model) => model.id.startsWith("codex:"));
+    expect(rows.map((row) => row.efforts)).toEqual([live, live, []]);
+    const project = { key: "alpha", folder: alpha };
+    const empty = await chat.createSession(project, { model: "codex:other", title: "Other", draft: true });
+    expect(empty.effort).toBeUndefined();
+    const draft = await chat.createSession(project, { model: rows[1]!.id, title: "Extended", draft: true });
+    expect(draft.effort).toBe("medium");
+    expect((await chat.updateDraft(project, draft.id, { effort: "persistent" })).effort).toBe("persistent");
+    expect((await chat.updateDraft(project, draft.id, { model: "claude:claude-opus-5-5" })).effort).toBe("medium");
+  } finally {
+    await chat.dispose();
+  }
+});
+
+it.each([
+  { levels: ["low", "medium", "high"], expected: "medium" },
+  { levels: ["low", "high"], expected: undefined },
+  { levels: ["low", "medium", "ultra"], expected: "ultra" },
+])("lets the task helper inherit the main chat's effective effort with $levels", async ({ levels, expected }) => {
+  const data = await mkdtemp(join(root, "inherit-effort-"));
+  const id = "gpt-6.2-sol";
+  const model = `codex:${id}`;
+  await writeFile(storePath(data), JSON.stringify({
+    alpha: { provider: "codex", model, effort: "ultra", sessionId: "saved", messages: [] },
+  }));
+  const chat = new ProjectChat(data, {
+    modelFleet: {
+      snapshot: vi.fn().mockResolvedValue({ harnesses: {
+        codex: { source: "live", models: [{ id, label: id, efforts: levels }] },
+      } }),
+      refresh: vi.fn(), setDefault: vi.fn(), validationInventory: vi.fn(),
+    },
+  });
+  try {
+    const project = { key: "alpha", folder: alpha };
+    const [main] = await chat.listSessions(project.key);
+    expect(main!.model).toBe(model);
+    expect(main!.effort).toBe(expected);
+    const draft = await chat.createSession(project, {
+      title: "Follow-up", draft: true, model: main!.model, effort: main!.effort,
+    });
+    expect(draft.effort).toBe(expected);
+    expect(JSON.parse(await readFile(storePath(data), "utf8")).alpha.effort).toBe("ultra");
+  } finally {
+    await chat.dispose();
+  }
+});
+
+it("persists same-model overrides, resumes with them and rejects incompatible choices", async () => {
+  const a = await connect();
+  const model = a.first.model;
+  await post("send", { text: "env", attachments: [] });
+  await a.until("turn", ({ state }) => state === "finished");
+  expect((await post("model", { model, effort: "max" })).status).toBe(200);
+  expect(await a.until("model")).toMatchObject({ model, effort: "max" });
+  expect((await post("model", { model, effort: "900k" })).status).toBe(400);
+  const draft = await post("session/create", { model, draft: true, effort: "low", title: "Draft" });
+  const { session } = await draft.json() as { session: { id: string; effort: string } };
+  expect(session.effort).toBe("low");
+  expect((await post("session/draft", { session: session.id, effort: "high" })).status).toBe(200);
+  await stopBridge();
+  await startBridge();
+  const b = await connect();
+  expect(b.first.effort).toBe("max");
+  const saved = await connect("alpha&session=" + session.id);
+  expect(saved.first.effort).toBe("high");
+  await post("send", { text: "env", attachments: [] });
+  await b.until("turn", ({ state }) => state === "finished");
+  expect(spawns.at(-1)).toMatchObject({ effort: "max", resumeId: expect.any(String) });
+});
+
+it("delivers Codex effort on each turn separately from context, including after resume", async () => {
+  const turns: unknown[] = [];
+  const methods: unknown[] = [];
+  syntheticSpawn = () => fakeChild(({ id, method, params }, emit) => {
+    methods.push(method);
+    if (method === "turn/start") {
+      turns.push(params);
+      emit({ id, result: { turn: { id: "turn" } } });
+      emit({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+    } else if (id !== undefined) emit({ id, result: { thread: { id: "thread" } } });
+  });
+  const a = await connect();
+  const model = "codex:gpt-6.2-astra-900k";
+  expect((await post("model", { model })).status).toBe(200);
+  expect((await a.until("snapshot", (s) => s.model === model)).effort).toBe("medium");
+  await post("send", { text: "one", attachments: [] });
+  await a.until("turn", ({ state }) => state === "finished");
+  expect((await post("model", { model, effort: "ultra" })).status).toBe(200);
+  await stopBridge();
+  await startBridge();
+  const b = await connect();
+  expect(b.first.effort).toBe("ultra");
+  await post("send", { text: "two", attachments: [] });
+  await b.until("turn", ({ state }) => state === "finished");
+  expect(methods).toContain("thread/resume");
+  expect(turns).toMatchObject([{ model: "gpt-6.2-astra", effort: "medium" }, { model: "gpt-6.2-astra", effort: "ultra" }]);
+});
+
+it("applies ACP levels on new and loaded sessions and never publishes a refused pair", async () => {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const { chat, project, latestSnapshot } = await directChat((req) => fakeChild((frame, emit) => {
+    const { method, params } = frame as { method: string; params: Record<string, unknown> };
+    calls.push({ method, params });
+    if (req.provider === "opencode" && method === "session/set_model") {
+      emit({ id: frame.id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    const result = method === "session/set_config_option"
+      ? { configOptions: [{ id: params.configId, currentValue: params.value === "xhigh" ? "low" : params.value }] }
+      : { protocolVersion: 1, sessionId: "saved" };
+    emit({ id: frame.id, result });
+  }));
+  try {
+    const grok = "grok:grok-4.7";
+    await chat.edit(project, grok);
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "medium" });
+    await chat.edit(project, grok, "low");
+    await expect(chat.edit(project, grok, "xhigh")).rejects.toThrow();
+    expect((await latestSnapshot()).effort).toBe("low");
+    expect(calls.some((c) => c.method === "session/load")).toBe(true);
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "reasoning_effort", value: "low" });
+    await chat.edit(project, "antigravity:gemini-4-neon-high");
+    expect(calls.at(-1)?.params.modelId).toBe("gemini-4-neon-high");
+    expect((await latestSnapshot()).effort).toBe("high");
+    await chat.edit(project, "muse:subscription-default");
+    expect((await latestSnapshot()).effort).toBeUndefined();
+    expect(calls.at(-1)?.method).toBe("session/set_mode");
+    const glm = "opencode:zai/glm-5.3";
+    await chat.edit(project, glm);
+    expect((await latestSnapshot()).effort).toBe("default");
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "default" });
+    await chat.edit(project, glm, "max");
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "max" });
+    await expect(chat.edit(project, glm, "medium")).rejects.toThrow("does not support");
+    await chat.edit(project, "opencode:llama.cpp/qwen3.8-27b");
+    expect(calls.at(-2)?.params).toMatchObject({ configId: "model", value: "llama.cpp/qwen3.8-27b" });
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "medium" });
+    expect((await latestSnapshot()).effort).toBe("medium");
+  } finally {
+    await chat.dispose();
+  }
+});
+
 it("guards routes and keeps startup independent of any CLI", async () => {
   expect((await fetch(base.replace("/project-chat", "/health"))).status).toBe(200);
   expect((await fetch(base + "/stream?project=alpha")).status).toBe(401);
@@ -240,6 +404,7 @@ it("reports idle and active project chat turns in Bridge health", async () => {
 it("runs Claude with primary account env, streams deltas, steers mid-turn, stops, diffs edits, and resumes after restart", async () => {
   const a = await connect();
   expect(a.first.model.startsWith("claude:")).toBe(true);
+  expect(a.first.effort).toBe("medium");
   expect(a.first.models.some((m) => m.id.startsWith("claude:"))).toBe(true);
   expect(a.first.models.some((m) => m.id.startsWith("codex:"))).toBe(true);
   expect(a.first.models.some((m) => m.id.startsWith("antigravity:"))).toBe(true);
@@ -248,6 +413,7 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
   await post("send", { text: "env", attachments: [] });
   const envMsg = await a.until("message", ({ message }) => message.role === "assistant");
   expect(envMsg.message.text).toContain(claudeHome);
+  expect(spawns.at(-1)?.effort).toBe("medium");
   await a.until("turn", ({ state }) => state === "finished");
 
   // Mid-turn steer + Stop.
@@ -286,7 +452,7 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
     model: "claude:claude-sonnet-5-5",
     text: expect.stringContaining("Switched to Claude"),
   });
-  expect(await a.until("model")).toEqual({ type: "model", model: "claude:claude-sonnet-5-5" });
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-5" });
 
   // Consecutive switches before another message update the trailing notice in place instead of stacking.
   const claudeAlt = a.first.models.find((m) => m.id.startsWith("claude:") && m.id !== "claude:claude-sonnet-5-5")!.id;
@@ -294,9 +460,9 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
   const updatedNotice = await a.until("message", ({ message }) => message.role === "notice" && message.status === "model");
   expect(updatedNotice.message.id).toBe(switchNotice.message.id);
   expect(updatedNotice.message.model).toBe(claudeAlt);
-  expect(await a.until("model")).toEqual({ type: "model", model: claudeAlt });
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: claudeAlt });
   expect((await post("model", { model: "claude:claude-sonnet-5-5" })).status).toBe(200);
-  expect(await a.until("model")).toEqual({ type: "model", model: "claude:claude-sonnet-5-5" });
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-5" });
 
   // Persists across Bridge restart and resumes with sessionId.
   const saved = JSON.parse(await readFile(join(root, "project-chat.json"), "utf8"));
@@ -347,7 +513,7 @@ it("switches to Codex and Antigravity cleanly, passing Codex primary account env
 
   // Codex -900k suffix strips to base model + 872000 context window; failed turns report failure.
   expect((await post("model", { model: "codex:gpt-6.2-astra-900k" })).status).toBe(200);
-  expect(await a.until("model")).toEqual({ type: "model", model: "codex:gpt-6.2-astra-900k" });
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "codex:gpt-6.2-astra-900k" });
   await post("send", { text: "check-900k", attachments: [] });
   const astraReply = await a.until("message", ({ message }) => message.role === "assistant" && message.text.includes("gpt-6.2-astra"));
   expect(astraReply.message.text).toBe(`codex:gpt-6.2-astra:872000:${codexHome}`);
@@ -508,6 +674,32 @@ it("emits a Claude tool row on content_block_start and updates it in place from 
   }
 });
 
+it("records one turn through the authenticated usage route and keeps it after restart", async () => {
+  const url = base.replace("/project-chat", "/diagnostics/token-usage");
+  expect((await fetch(url)).status).toBe(401);
+  expect((await fetch(url, { headers, method: "POST" })).status).toBe(405);
+  for (const query of ["?period=year", "?period=all&period=today", "?project=alpha"]) {
+    expect((await fetch(url + query, { headers })).status).toBe(400);
+  }
+  syntheticSpawn = () => fakeChild((frame, emit) => {
+    if (frame.type !== "user") return;
+    emit({ type: "assistant", message: { id: "m1", usage: { input_tokens: 1000 }, content: [{ type: "text", text: "ok" }] } });
+    emit({ type: "result", usage: { input_tokens: 45, output_tokens: 5, cache_read_input_tokens: 30 } });
+    emit({ type: "result", usage: { input_tokens: 45, output_tokens: 5 } });
+  });
+  const stream = await connect();
+  expect((await post("send", { text: "private prompt", attachments: [] })).status).toBe(200);
+  await stream.until("turn", (e) => e.state === "finished");
+  await stopBridge();
+  await startBridge();
+  const restarted = base.replace("/project-chat", "/diagnostics/token-usage");
+  const report = await (await fetch(restarted + "?period=all", { headers })).json();
+  expect(report.totals).toEqual({ turns: 1, input: 75, cached: 30, output: 5, total: 80 });
+  expect(report.byModel).toMatchObject([{ provider: "claude", model: expect.any(String), total: 80 }]);
+  expect(report.byProject).toMatchObject([{ project: "alpha", total: 80 }]);
+  expect(JSON.stringify(report)).not.toContain("private prompt");
+});
+
 it("streams Codex tool output as clean append chunks without inserted newlines", async () => {
   const spawnCli: ChatSpawnFn = () => fakeChild((frame, emit) => {
     const { id, method } = frame;
@@ -515,6 +707,13 @@ it("streams Codex tool output as clean append chunks without inserted newlines",
     if (method === "thread/start" || method === "thread/resume") { emit({ jsonrpc: "2.0", id, result: { thread: { id: "thread-1" } } }); return; }
     if (method === "turn/start") {
       emit({ jsonrpc: "2.0", id, result: { turn: { id: "turn-1" } } });
+      for (const threadId of ["other", "thread-1", "thread-1"]) {
+        emit({ jsonrpc: "2.0", method: "thread/tokenUsage/updated", params: {
+          threadId, turnId: "turn-1", tokenUsage: {
+            total: { totalTokens: 1040 }, last: { inputTokens: 35, outputTokens: 5, totalTokens: 40, cachedInputTokens: 20 },
+          },
+        } });
+      }
       emit({ jsonrpc: "2.0", method: "item/started", params: { item: { id: "cmd-1", type: "commandExecution", command: "echo hello", status: "inProgress" } } });
       emit({ jsonrpc: "2.0", method: "item/commandExecution/outputDelta", params: { itemId: "cmd-1", delta: "hel" } });
       emit({ jsonrpc: "2.0", method: "item/commandExecution/outputDelta", params: { itemId: "cmd-1", delta: "lo " } });
@@ -535,6 +734,8 @@ it("streams Codex tool output as clean append chunks without inserted newlines",
     const tools = finalSnapshot.messages.filter((m) => m.role === "tool");
     expect(tools).toHaveLength(1);
     expect(tools[0]!.text).toBe("$ echo hello\nhello world");
+    const report = await (await fetch(base.replace("/project-chat", "/diagnostics/token-usage"), { headers })).json();
+    expect(report.byModel).toMatchObject([{ provider: "codex", model: codexModel.slice(6), turns: 1, total: 40, cached: 20 }]);
   } finally {
     await chat.dispose();
   }
@@ -550,7 +751,7 @@ it("splits Antigravity fallback replies around a tool call into separate message
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "before " } } } });
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "Do thing", status: "in_progress" } } });
       emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after" } } } });
-      emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 80, outputTokens: 12 } } });
     }
   });
   const { chat, project, waitFor, latestSnapshot } = await directChat(spawnCli);
@@ -569,6 +770,8 @@ it("splits Antigravity fallback replies around a tool call into separate message
     ]);
     expect(tail[1]).toMatchObject({ title: "Do thing", status: "running" });
     expect(tail[0]!.id).not.toBe(tail[2]!.id);
+    const report = await (await fetch(base.replace("/project-chat", "/diagnostics/token-usage"), { headers })).json();
+    expect(report.byModel).toMatchObject([{ provider: "antigravity", turns: 1, total: 92, cached: null }]);
   } finally {
     await chat.dispose();
   }
@@ -598,7 +801,7 @@ describe("project settings", () => {
 
   it("merges concurrent changes under the registry lock, preserves siblings and resets individual fields", async () => {
     expect(await (await settings()).json()).toEqual({});
-    const first = { task: { cli: "codex", effort: "high" }, accounts: { claude: "claude_work" }, reviewLane: "deep" };
+    const first = { task: { cli: "codex", effort: "high" }, accounts: { claude: alternateClaude }, reviewLane: "deep" };
     const second = { gateCommand: "pnpm test", previewCommand: "pnpm dev", terminalShell: "pwsh" };
     const changes = await Promise.all([settings(first), settings(second)]);
     expect(changes.map(r => r.status)).toEqual([200, 200]);
@@ -662,8 +865,10 @@ describe("project settings", () => {
     expect(draft.model).toBe("codex:gpt-6.2-sol");
     const main = async () => (await (await fetch(base + "/sessions?project=alpha", { headers })).json()).sessions[0];
     expect(await main()).toMatchObject({
-      model: initial.projectChat.model, defaultTaskModel: draft.model, defaultProjectChatModel: initial.projectChat.model,
+      model: initial.projectChat.model, defaultTaskModel: draft.model, defaultTaskEffort: "high", defaultProjectChatModel: initial.projectChat.model,
     });
+    expect(draft).toMatchObject({ effort: "high" });
+    expect(await create({ draft: true, model: draft.model, effort: "low" })).toMatchObject({ effort: "low" });
     const task = await create({ model: "grok:grok-4.7" });
     expect(task.model).toBe("grok:grok-4.7");
     expect((await runGit(["rev-parse", "HEAD"], task.folder)).stdout.trim()).toBe(original);
@@ -710,7 +915,7 @@ describe("project settings", () => {
     };
     await settings({ projectChat: { effort: "low" } });
     const stream = await connect();
-    for (const [account, home] of [[null, claudeHome], ["claude_work", join(root, "alternate-home")], [null, claudeHome]] as const) {
+    for (const [account, home] of [[null, claudeHome], [alternateClaude, join(root, "alternate-home")], [null, claudeHome]] as const) {
       expect((await settings({ accounts: { claude: account } })).status).toBe(200);
       await post("send", { text: "env", attachments: [] });
       await stream.until("turn", ({ state }) => state === "finished");
@@ -724,7 +929,7 @@ describe("project settings", () => {
   });
 
   it("refuses a selected account with no home instead of launching the global primary", async () => {
-    expect((await settings({ accounts: { codex: "codex_work_1" }, projectChat: { cli: "codex" } })).status).toBe(200);
+    expect((await settings({ accounts: { codex: unboundCodex }, projectChat: { cli: "codex" } })).status).toBe(200);
     const response = await fetch(base + "/stream?project=alpha", { headers });
     expect(response.status).toBe(409);
     expect(spawns).toHaveLength(0);
@@ -763,8 +968,8 @@ describe("project settings", () => {
       await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
       return (await snapshot()).latest!;
     };
-    await settings({ reviewLane: "deep", reviewInstructions: { mode: "append", text: "Local rule" },
-      accounts: { claude: "claude_work" } });
+    expect((await settings({ reviewLane: "deep", reviewInstructions: { mode: "append", text: "Local rule" },
+      accounts: { claude: alternateClaude } })).status).toBe(200);
     expect(await snapshot()).toMatchObject({ lane: "deep", laneOverride: null });
     expect(await review()).toMatchObject({ lane: "deep", effort: "deep" });
     expect(prompts[0]).toContain("Global rule\\n\\nLocal rule");
@@ -783,7 +988,7 @@ describe("project settings", () => {
     await review();
     expect(prompts[2]).toContain("Global rule");
     expect(prompts[2]).not.toContain("Only rule");
-    await settings({ accounts: { claude: "claude_work" } });
+    await settings({ accounts: { claude: alternateClaude } });
     const reviewId = (await snapshot()).latest!.id;
     expect((await post("review/reply", { session, reviewId, text: "Explain the verdict." })).status).toBe(200);
     await vi.waitFor(async () => expect((await snapshot()).latest?.followUpRunning).toBeFalsy(), { timeout: 10000 });
@@ -3286,7 +3491,9 @@ it("auto-titles only unnamed tasks, preserving supplied names, draft titles and 
     const draft = await chat.createSession(project, {
       title: "Migration 3b/8: Move reports", model: "grok:grok-4.7", draft: true, prompt: "Update the reports",
     });
-    await chat.startDraft(project, draft.id);
+    expect(draft.effort).toBe("medium");
+    await chat.updateDraft(project, draft.id, { effort: "low" });
+    expect((await chat.startDraft(project, draft.id)).effort).toBe("low");
     await vi.waitFor(async () => {
       expect(prompts.at(-1)).toContain("Update the reports");
       expect((await row(draft.id)).running).toBe(false);

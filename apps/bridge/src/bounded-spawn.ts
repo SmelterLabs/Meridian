@@ -8,6 +8,7 @@ import { resolve as pathResolve, win32 as windowsPath } from "node:path";
 import { isAuthEnvName, stripSecretEnvironment } from "./child-env.js";
 
 export interface ProcessRunnerOptions {
+  readonly windowsVerbatimArguments?: boolean;
   readonly cwd?: string;
   readonly env?: Record<string, string | undefined>;
   readonly timeoutMs?: number;
@@ -86,8 +87,8 @@ export function windowsCmdShimInvocation(
   args: readonly string[],
   systemRoot: string,
 ): { executable: string; args: string[]; windowsVerbatimArguments: true } {
-  if (!windowsPath.isAbsolute(systemRoot) || !windowsPath.isAbsolute(shim) || !/\.cmd$/i.test(shim)) {
-    throw new Error("A Windows shim requires absolute SystemRoot and .cmd paths.");
+  if (!windowsPath.isAbsolute(systemRoot) || !windowsPath.isAbsolute(shim) || !/\.(?:cmd|bat)$/i.test(shim)) {
+    throw new Error("A Windows shim requires absolute SystemRoot and batch file paths.");
   }
   if ([shim, ...args].some((value) => /[\u0000-\u001f\u007f"%!^&|<>()]/u.test(value))) {
     throw new Error("Windows shim arguments contain unsupported cmd characters.");
@@ -248,6 +249,7 @@ export const spawnBoundedProcess: ProcessRunner = (
     let child;
     try {
       child = spawn(executable, [...args], {
+        windowsVerbatimArguments: options?.windowsVerbatimArguments ?? false,
         cwd,
         env,
         shell: false,

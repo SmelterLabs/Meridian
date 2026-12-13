@@ -61,7 +61,7 @@ export function GitHubSection({ loadStatus = defaultLoadStatus }: GitHubSectionP
   return (
     <div className="settings-github" data-testid="settings-github">
       <p className="settings-note">
-        Meridian uses the local GitHub CLI (<code>gh</code>) for creating repositories, cloning, and opening pull requests. No separate token is stored in Meridian.
+        <strong>GitHub</strong> uses your local GitHub CLI sign-in to create and clone repositories and open pull requests.
       </p>
 
       <div className="settings-github-card">
@@ -82,7 +82,7 @@ export function GitHubSection({ loadStatus = defaultLoadStatus }: GitHubSectionP
               ) : null}
             </div>
             {status?.authenticated && status.host ? (
-              <p className="settings-github-detail">Host: <code>{status.host}</code></p>
+              <p className="settings-github-detail">Host <code>{status.host}</code></p>
             ) : null}
             {status && !status.installed ? (
               <p className="settings-github-detail">

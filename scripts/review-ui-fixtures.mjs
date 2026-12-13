@@ -12,8 +12,18 @@ const NOW = Date.parse("2026-01-15T15:00:00Z");
 const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
 
 const MODELS = [
-  { id: "claude:claude-opus-5-5", label: "Claude Opus 5.5" },
-  { id: "codex:gpt-6.1-codex", label: "GPT-6.1 Codex" },
+  { id: "claude:claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "codex:gpt-6.1-codex", label: "GPT-6.1 Codex", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "claude:opus[1m]", label: "Opus 5 · 1M", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude:claude-sonnet-5-5", label: "Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "codex:gpt-6.3-astra-900k", label: "GPT-6.3 Astra · 900K", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
+  ...["high", "medium", "low", "xhigh"].map((variantEffort) => ({
+    id: `antigravity:gemini-4-neon-${variantEffort}`, label: "Gemini 4 Neon", variantEffort,
+  })),
+  { id: "opencode:zai/glm-5.3", label: "GLM 5.3", efforts: ["low", "high", "max", "default"] },
+  { id: "opencode:llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8", efforts: ["low", "medium", "high", "default"] },
+  { id: "grok:grok-4.7", label: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"] },
+  { id: "muse:subscription-default", label: "Muse" },
 ];
 
 const PROJECTS = [
@@ -486,6 +496,71 @@ export const SHOTS = [
       // A right-click on a code block in a reply: the themed menu, most specific item first.
       await page.rightClick(".project-chat-codeblock pre");
       await page.waitFor(".ctx-menu [role='menuitem']");
+    },
+  },
+  {
+    file: "model-picker.png",
+    checkOnly: true,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", {key:"q", ctrlKey:true, bubbles:true}))');
+      const trigger = ".quick-task-popover .chat-model-trigger";
+      const search = ".model-search input";
+      const verify = async (expression) => {
+        if (!await page.evaluate(expression)) throw new Error(`Picker check failed: ${expression}`);
+      };
+      const key = (key) => page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {
+        key: ${JSON.stringify(key)}, bubbles: true, cancelable: true
+      }))`);
+      const query = (text) => page.evaluate(`(() => {
+        const input = document.querySelector(".model-search input");
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(text)});
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+      })()`);
+      await page.click(trigger);
+      await verify('document.activeElement.matches(".model-search input")');
+      await verify('document.querySelector(".model-segments [aria-pressed=true]").textContent === "Medium"');
+      await verify('document.querySelector(".model-row[data-current=true]").textContent.includes("Opus 5.5")');
+      // The second click chooses both provider and effort, without a provider tab or confirmation.
+      const codex = '.model-main[title^="Codex"]';
+      const row = await page.evaluate(`document.querySelector('${codex}').getBoundingClientRect().toJSON()`);
+      await page.mouseTo(row.left + 20, row.top + 10);
+      await page.click('.model-row:has(.model-main[title^="Codex"]) [data-level="high"]');
+      await verify('document.activeElement.matches(".quick-task-popover .chat-model-trigger") && document.activeElement.textContent.includes("High")');
+      await page.click(trigger);
+      await page.click('.model-row[data-current=true] .model-star');
+      await verify('document.querySelector("[aria-label=Favorites] .model-main").ariaPressed === "true"');
+      await key("Escape");
+      await page.click(trigger);
+      await verify('document.querySelectorAll("[aria-label=Favorites] .model-main").length === 1');
+      await query("codex");
+      await verify('document.querySelectorAll(".model-main").length === 2');
+      await key("ArrowDown");
+      await key("ArrowRight");
+      await verify('document.activeElement.dataset.level === "high"');
+      await key("ArrowLeft");
+      await verify('document.activeElement.dataset.level === "medium"');
+      await key("Escape");
+      await page.click(trigger);
+      await query("antigravity");
+      await key("Enter");
+      await verify('document.activeElement.textContent.includes("Neon") && document.activeElement.textContent.includes("High")');
+      await page.click(trigger);
+      await page.click('.model-segments [data-level="medium"]');
+      await verify('document.activeElement.textContent.includes("Medium")');
+      await page.click(trigger);
+      await page.click('.model-main[title^="OpenCode"]');
+      await verify('document.activeElement.textContent.includes("Default")');
+      await page.click(trigger);
+      await page.click('.model-main[title*="Qwen"]');
+      await verify('document.activeElement.textContent.includes("Medium")');
+      await page.click(trigger);
+      await page.click('.model-main[title^="Muse"]');
+      await page.click(trigger);
+      await verify('document.querySelector(".model-effort").textContent.includes("no adjustable effort")');
+      await page.evaluate('document.querySelector(".quick-task-input").dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}))');
+      await verify('!document.querySelector(".chat-model-popover") && !!document.querySelector(".quick-task-popover")');
     },
   },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on
