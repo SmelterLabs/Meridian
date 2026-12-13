@@ -4392,10 +4392,10 @@ it("reorders pinned projects in Project Chats under non-Project groupings, honor
   expect(rowOf("Delta").attributes.get("draggable")).toBeUndefined();
 
   // Pressing on the star pin button inside a Project Chats row cancels dragstart even when dragstart's
-  // target is the draggable <li> itself.
+  // target is the draggable <li> itself. The star sits in the row's end slot, which is what the row asks for.
   const preventRowDrag = vi.fn();
   await chat.fire(rowOf("Gamma"), "onPointerDown", {
-    target: { closest: (sel: string) => sel.includes(".project-chat-row-pin") ? {} : null },
+    target: { closest: (sel: string) => sel.includes(".project-chat-row-end") ? {} : null },
   });
   await chat.fire(rowOf("Gamma"), "onDragStart", {
     target: { closest: () => null },

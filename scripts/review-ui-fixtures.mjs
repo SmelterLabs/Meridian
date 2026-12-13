@@ -25,6 +25,9 @@ const TASK_UI = "task-summary";
 const TASK_REVIEWED = "task-cart-api";
 const TASK_MERGED = "task-price-format";
 const TASK_DRAFT = "task-receipt-email";
+const TASK_PLAN_DRAFT = "task-gift-cards";
+const TASK_PLAN_RUNNING = "task-saved-addresses";
+const TASK_PLAN_DONE = "task-order-history";
 
 function session(id, title, extra = {}) {
   return {
@@ -33,6 +36,17 @@ function session(id, title, extra = {}) {
     running: false, commits: 0, pr: null, landed: false, messageCount: 4,
     createdAt: ago(300), updatedAt: ago(10), lastTurnAt: ago(10),
     ...extra,
+  };
+}
+
+/** A Grouped Plan Run as a task row carries it: one step per title, the first `done` of them finished. */
+function plan(state, titles, done = 0) {
+  return {
+    state, currentStepIndex: Math.min(done, titles.length - 1),
+    steps: titles.map((title, index) => ({
+      id: `step-${index + 1}`, title, prompt: `${title}.`,
+      status: index < done ? "done" : index === done && state === "running" ? "running" : "pending",
+    })),
   };
 }
 
@@ -66,6 +80,20 @@ const SESSIONS = [
     pr: { number: 212, url: "https://example.com/orchard/pull/212", state: "open", base: "main" },
   }),
   session(TASK_DRAFT, "Checkout 3/4: Receipt email", { draft: true, branch: null, folder: null, draftPrompt: "Send a receipt email when an order is placed.", messageCount: 0, lastTurnAt: ago(200) }),
+  session(TASK_PLAN_DRAFT, "Gift cards: buy, send and redeem at checkout", {
+    draft: true, branch: null, folder: null, draftPrompt: "Add gift cards to checkout.", messageCount: 0, lastTurnAt: ago(180),
+    plan: plan("idle", ["Gift card model", "Purchase flow", "Delivery email", "Redeem at checkout", "Balance page", "Refund rules"]),
+  }),
+  session(TASK_PLAN_RUNNING, "Saved addresses for returning shoppers", {
+    running: true, commits: 1, lastCommitModel: MODELS[0].id, lastTurnAt: ago(2),
+    pr: { number: 215, url: "https://example.com/orchard/pull/215", state: "open", base: "main" },
+    plan: plan("running", ["Address book API", "Address picker", "Default address"], 1),
+  }),
+  session(TASK_PLAN_DONE, "Order history page with reorder", {
+    commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
+    pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
+    plan: plan("completed", ["Order list", "Order detail", "Reorder button"], 3),
+  }),
   session(TASK_MERGED, "Show prices in the shopper's currency", {
     commits: 1, landed: true, done: true, branch: null, folder: null, completedAt: ago(1_500), lastTurnAt: ago(1_500),
     pr: { number: 207, url: "https://example.com/orchard/pull/207", state: "merged", base: "main", mergedAt: ago(1_500) },
@@ -265,8 +293,102 @@ async function openTask(page, title) {
 }
 
 /**
+ * Every sidebar row, measured the way a person meets it: at rest, under the pointer and holding keyboard
+ * focus. The controls and labels on a row's first line must each have their own space inside the row,
+ * and the title must keep some of it. Returns one sentence per fault found.
+ */
+const MEASURE_ROWS = `((state) => {
+  const faults = [];
+  const shown = (el) => {
+    const box = el.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return null;
+    // A label that no longer fits line one is wrapped below it, out of sight.
+    const line = el.closest(".project-chat-row-line1")?.getBoundingClientRect();
+    if (line && box.top >= line.bottom) return null;
+    for (let at = el; at && at.nodeType === 1; at = at.parentElement) {
+      const style = getComputedStyle(at);
+      if (style.visibility === "hidden" || Number(style.opacity) < 0.05) return null;
+    }
+    return box;
+  };
+  const rows = [...document.querySelectorAll(".project-chat-task > .project-chat-session-row")];
+  // Rows scrolled out of the list are measured, but nothing can be clicked there.
+  const list = document.querySelector(".project-chat-groups").getBoundingClientRect();
+  for (const row of rows) {
+    const title = row.querySelector(".project-chat-session-title")?.textContent ?? "";
+    const frame = row.querySelector(".project-chat-session").getBoundingClientRect();
+    const parts = [...row.querySelectorAll([
+      ".project-chat-session-title", ".project-chat-plan-badge", ".project-chat-pr-pill", ".project-chat-conflict-badge",
+      ".project-chat-step-chip", ".project-chat-draft-start", ".project-chat-row-end button", ".project-chat-row-end input",
+    ].join(","))].map((el) => ({ el, name: el.getAttribute("aria-label") ?? el.className, box: shown(el) })).filter((part) => part.box);
+    for (const { el, name, box } of parts) {
+      // A control is its own click target: what the pointer meets at its middle is the control itself.
+      const control = el.matches("button, input");
+      const inView = box.top >= list.top && box.bottom <= list.bottom;
+      if (control && inView && getComputedStyle(el).pointerEvents !== "none" && !el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) {
+        faults.push(state + ": '" + name + "' is covered on the row '" + title + "'");
+      }
+      if (box.left < frame.left - 0.5 || box.right > frame.right + 0.5 || box.top < frame.top - 0.5 || box.bottom > frame.bottom + 0.5) {
+        faults.push(state + ": '" + name + "' leaves the row '" + title + "'");
+      }
+    }
+    for (let a = 0; a < parts.length; a += 1) for (let b = a + 1; b < parts.length; b += 1) {
+      const one = parts[a].box, two = parts[b].box;
+      if (Math.min(one.right, two.right) - Math.max(one.left, two.left) > 0.5 && Math.min(one.bottom, two.bottom) - Math.max(one.top, two.top) > 0.5) {
+        faults.push(state + ": '" + parts[a].name + "' overlaps '" + parts[b].name + "' on the row '" + title + "'");
+      }
+    }
+    const label = row.querySelector(".project-chat-session-title").getBoundingClientRect();
+    if (label.width < 30) faults.push(state + ": the title of '" + title + "' is left " + Math.round(label.width) + "px");
+  }
+  return { faults, rows: rows.length };
+})`;
+
+async function checkSidebarRows(page) {
+  await page.waitFor(".project-chat-plan-toggle");
+  // The Done group is folded shut until asked for.
+  await page.evaluate(`document.querySelector(".project-chat-completed-toggle[aria-expanded='false']")?.click()`);
+  await page.settle();
+  const faults = [];
+  const measure = async (state) => {
+    const found = await page.evaluate(`${MEASURE_ROWS}(${JSON.stringify(state)})`);
+    faults.push(...found.faults);
+    return found.rows;
+  };
+  const count = await measure("at rest");
+  if (count < 6) throw new Error(`Only ${count} sidebar rows are on screen.`);
+  for (let index = 0; index < count; index += 1) {
+    const row = `[...document.querySelectorAll(".project-chat-task > .project-chat-session-row")][${index}]`;
+    const at = await page.evaluate(`(() => {
+      const el = ${row};
+      el.scrollIntoView({ block: "nearest" });
+      const box = el.getBoundingClientRect();
+      return { x: box.left + 30, y: box.top + box.height / 2 };
+    })()`);
+    await page.mouseTo(at.x, at.y);
+    await measure("under the pointer");
+    await page.mouseTo(0, 0);
+    await page.evaluate(`${row}.querySelector(".project-chat-session").focus()`);
+    await measure("with keyboard focus");
+    await page.evaluate(`document.activeElement?.blur()`);
+  }
+  // Last, and what the picture of a failure shows: the draft plan open, with the pointer on its row.
+  await page.click(".project-chat-task[data-draft='true'] .project-chat-plan-toggle");
+  await page.waitFor(".project-chat-plan-drawer");
+  const at = await page.evaluate(`(() => {
+    const box = document.querySelector(".project-chat-task[data-draft='true'] .project-chat-plan-toggle").closest(".project-chat-session-row").getBoundingClientRect();
+    return { x: box.left + 30, y: box.top + box.height / 2 };
+  })()`);
+  await page.mouseTo(at.x, at.y);
+  await measure("open, under the pointer");
+  if (faults.length) throw new Error([...new Set(faults)].join("; "));
+}
+
+/**
  * The cockpit states captured, in order. `prepare` drives the page to the state and returns once
- * what the screenshot is for is on screen.
+ * what the screenshot is for is on screen. A state marked `checkOnly` is driven and measured the same
+ * way but leaves a picture only when it fails, which keeps the run inside the eight files a
+ * `review:ui` script may write.
  */
 export const SHOTS = [
   {
@@ -337,4 +459,15 @@ export const SHOTS = [
       await page.waitFor(".ctx-menu [role='menuitem']");
     },
   },
+  // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on
+  // screen. The run fails when two things on a row share a spot: see `checkSidebarRows`.
+  ...["celestial", "night-circuit", "dusk"].map((theme) => ({
+    file: `sidebar-rows-${theme}.png`,
+    checkOnly: true,
+    storage: {
+      "meridian.theme": theme, "meridian.taskSidebarWidth": "210", "meridian.taskSidebarGroupBy": "status",
+      "meridian.taskDetailsOpen": "0",
+    },
+    prepare: checkSidebarRows,
+  })),
 ];

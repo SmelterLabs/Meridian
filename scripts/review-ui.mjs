@@ -269,6 +269,10 @@ async function openPage(port, appOrigin) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse, buttons: 0 });
     },
+    /** Moves the mouse itself, so the page's own hover rules apply at that point. */
+    async mouseTo(x, y) {
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    },
     async viewport(width, height) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     },
@@ -320,8 +324,9 @@ async function main() {
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
         await shot.prepare(page);
         await page.settle();
-        await page.screenshot(join(outDir, shot.file));
-        log(`wrote ${shot.file}`);
+        // A state that is only a check leaves no picture unless it fails (below).
+        if (!shot.checkOnly) await page.screenshot(join(outDir, shot.file));
+        log(`${shot.checkOnly ? "checked" : "wrote"} ${shot.file}`);
       } catch (error) {
         failures.push(`${shot.file}: ${error instanceof Error ? error.message : String(error)}`);
         // What the page looked like when the step gave up is the fastest way to see why.
@@ -336,7 +341,8 @@ async function main() {
     served?.stop();
   }
   if (failures.length) throw new Error(`${failures.length} state${failures.length === 1 ? "" : "s"} could not be captured:\n  ${failures.join("\n  ")}`);
-  log(`done: ${shots.length} screenshot${shots.length === 1 ? "" : "s"} in ${outDir}`);
+  const written = shots.filter((shot) => !shot.checkOnly).length;
+  log(`done: ${written} screenshot${written === 1 ? "" : "s"} in ${outDir}${written < shots.length ? `, ${shots.length - written} checked` : ""}`);
 }
 
 main().then(
