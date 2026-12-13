@@ -105,7 +105,7 @@ it("shows the selected project, renders safe GFM, and keeps Send with a Stop bes
     turnId: "turn-1",
     model: "claude:claude-opus-5-5",
     models: [
-      { id: "claude:claude-opus-5-5", label: "Claude · Opus 5.5" },
+      { id: "claude:claude-opus-5-5", label: "Claude · Opus 5.5", efforts: ["low", "medium", "high"] },
       { id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" },
       { id: "antigravity:gemini-4-neon-high", label: "Antigravity · Gemini 4 Neon (High)" },
     ],
@@ -120,7 +120,7 @@ it("shows the selected project, renders safe GFM, and keeps Send with a Stop bes
   );
   const html = renderConversation();
   expect(html).toContain('<h2 title="Project A">Project A</h2>');
-  expect(html).toMatch(/<form[^>]*project-chat-composer[^>]*>.*<button[^>]*aria-label="Model"[^>]*disabled=""[^>]*>.*<span>Claude · Opus 5\.5<\/span>/);
+  expect(html).toMatch(/<form[^>]*project-chat-composer[^>]*>.*<button[^>]*aria-label="Model"[^>]*disabled=""[^>]*>.*<span>Opus 5\.5<\/span>.*· Medium/);
   expect(html).toContain("<h4>Claude</h4>");
   expect(html).toContain("<table>");
   expect(html).toContain("<pre><code");

@@ -57,7 +57,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Discuss a repository in its main folder and hand work off to tasks.
 - Create, select and close additional project chat tabs; start a new conversation.
-- Select a coding tool, model and available effort or context variants.
+- [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
+- See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
@@ -79,7 +80,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Save a lightweight draft without a checkout or running process.
 - [Quick Prompt](TECHNICAL-GUIDE.md#architecture): open a floating composer over the current tab from a project row's button or Ctrl+Q, with an inline project dropdown; Enter starts a task with the project context brief, Shift+Enter saves it as a draft, Ctrl+Enter or Alt+Enter breaks the line ([tests](apps/ui/src/chat/QuickTaskPopover.test.tsx)).
 - Give a quick task a bounded brief (guide pointers and the tail of Project Chat, 4 KiB) built by the Bridge ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
-- Edit a draft's title, prompt and model with autosave.
+- Inherit the model and compatible effort in new tasks and Quick Prompt. Edit a draft's title, prompt, model and effort with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
 - [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially or in parallel waves (`dependsOn` sub-worktrees auto-merged back into the shared plan branch) from a single collapsible sidebar row and in-session progress track (Start, Pause after step/wave, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).

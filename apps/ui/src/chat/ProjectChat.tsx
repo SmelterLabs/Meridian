@@ -27,6 +27,7 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
+import { useComposerModel } from "./modelPicker";
 import {
   getProjectChatTabAttention, markProjectChatTabRead, markTaskRead, projectChatTabKey, pruneTaskReadMap,
   readTaskReadMap, reconcileProjectChatAttention, summarizeProjectChatAttention, syncActiveProjectChatActivity,
@@ -162,6 +163,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const [selected, setSelected] = useState<{ projectKey: string; sessionId: string } | null>(() => readSavedTask());
   const [models, setModels] = useState<ProjectChatModel[]>([]);
   const [currentModel, setCurrentModel] = useState("");
+  const [currentEffort, setCurrentEffort] = useState<string>();
   // The New task composer comes back after a reload or a cold start only when something was written in it.
   const [draftProjectKey, setDraftProjectKeyState] = useState<string | null>(
     () => drafts.get(NEW_TASK_DRAFT_KEY) ? readNewTaskProject() : null,
@@ -170,7 +172,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setDraftProjectKeyState(key);
     writeNewTaskProject(key);
   }, []);
-  const [model, setModel] = useState("");
+  const taskChoice = useComposerModel("task", models, currentModel, currentEffort);
   const [busy, setBusy] = useState<string | null>(null);
   const [startingDrafts, setStartingDrafts] = useState<ReadonlySet<string>>(() => new Set());
   const pendingDraftStartsRef = useRef<Map<string, { projectKey: string; row: ChatSessionSummary }>>(new Map());
@@ -187,7 +189,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The Quick Prompt composer: which project it targets while it is open, and its own model, busy and error state,
   // so that it never disturbs the tab underneath it.
   const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
-  const [quickModel, setQuickModel] = useState("");
+  const quickChoice = useComposerModel("quick", models, currentModel, currentEffort);
   const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
@@ -457,7 +459,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }
   }, [activeProject, activeSessions, activeSessionId, selectTask]);
 
-  const onModels = useCallback((list: ProjectChatModel[], chosenModel: string) => {
+  const onModels = useCallback((list: ProjectChatModel[], chosenModel: string, effort?: string) => {
+    setCurrentEffort(effort);
     setModels(list);
     setCurrentModel(chosenModel);
   }, []);
@@ -474,7 +477,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     const unsubscribe = session.subscribe(() => {
       const state = session.getState();
       if (!state.models.length) return;
-      onModels(state.models, state.model);
+      onModels(state.models, state.model, state.effort);
       session.close();
     });
     session.connect();
@@ -523,7 +526,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }, []);
 
   const targetProjectKey = draftProjectKey || activeProject?.key || projects?.[0]?.key || "";
-  const chosenModel = model || currentModel;
+  const { model: chosenModel, effort: chosenEffort } = taskChoice;
 
   /** The message a task was just started with: its conversation shows it until the chat itself has loaded. */
   const [firstMessage, setFirstMessage] = useState<{ key: string; text: string; attachments: ProjectChatAttachment[] } | null>(null);
@@ -541,6 +544,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     try {
       // The preview names the branch. Leave the title blank so the first reply can name the task.
       const created = await createChatSession(targetProjectKey, "", chosenModel, {
+        effort: chosenEffort,
         prompt: taskPreview(trimmed, attachments[0]?.name ?? "New task"),
       });
       const proj = projects?.find((p) => p.key === targetProjectKey);
@@ -552,7 +556,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       await sendChatMessage(targetProjectKey, created.id, trimmed, attachments);
       setFirstMessage({ key: `${targetProjectKey}\u0000${created.id}`, text: trimmed, attachments });
       setDraftProjectKey(null);
-      setModel("");
+      taskChoice.select();
       selectTask(targetProjectKey, created.id, proj?.folder);
       if (projects) void refreshAll(projects);
     } catch (failure) {
@@ -569,6 +573,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setError(null);
     try {
       const created = await createChatSession(targetProjectKey, taskPreview(trimmed, "Draft task"), chosenModel, {
+        effort: chosenEffort,
         draft: true,
         prompt: trimmed,
       });
@@ -580,7 +585,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       });
       drafts.delete(NEW_TASK_DRAFT_KEY);
       setDraftProjectKey(null);
-      setModel("");
+      taskChoice.select();
       selectTask(targetProjectKey, created.id, proj?.folder);
       if (projects) void refreshAll(projects);
     } catch (failure) {
@@ -633,14 +638,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   async function submitQuickPrompt(kind: "go" | "draft", promptText: string) {
     const projectKey = quickProjectKey;
     const trimmed = promptText.trim();
-    const chosen = quickModel || currentModel;
+    const { model: chosen, effort } = quickChoice;
     if (!projectKey || !trimmed || !chosen || quickBusy) return;
     setQuickBusy(kind);
     setQuickError(null);
     try {
       const created = kind === "go"
-        ? await createChatSession(projectKey, "", chosen, { prompt: trimmed, start: true, context: true })
-        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { draft: true, prompt: trimmed, context: true });
+        ? await createChatSession(projectKey, "", chosen, { effort, prompt: trimmed, start: true, context: true })
+        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { effort, draft: true, prompt: trimmed, context: true });
       refreshSeqRef.current++;
       setSessionsByProject((prev) => {
         const rows = prev[projectKey];
@@ -651,7 +656,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments: [] });
       clearQuickPrompt(projectKey);
       setQuickProjectKey(null);
-      setQuickModel("");
+      quickChoice.select();
       if (projects) void refreshAll(projects);
     } catch (failure) {
       setQuickError(failure instanceof Error
@@ -705,7 +710,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   async function requestDraftStart(
     proj: RegisteredProject,
     row: ChatSessionSummary,
-    fields?: { title?: string; prompt?: string; model?: string },
+    fields?: { title?: string; prompt?: string; model?: string; effort?: string | undefined },
   ): Promise<{ started: ChatSessionSummary; sentPrompt: string } | null> {
     const key = draftStartBusyKey(proj.key, row.id);
     if (pendingDraftStartsRef.current.has(key)) return null;
@@ -717,7 +722,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     });
     let succeeded = false;
     try {
-      let effectiveFields: { title?: string; prompt?: string; model?: string };
+      let effectiveFields: { title?: string; prompt?: string; model?: string; effort?: string | undefined };
       let sentPrompt = fields?.prompt ?? row.draftPrompt ?? "";
       const openEditor = openDraftEditorRef.current;
       if (openEditor && openEditor.key === `${proj.key}\u0000${row.id}`) {
@@ -784,7 +789,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     setError(null);
     try {
       const title = nextProjectChatTitle(projectChatTabs);
-      const created = await createChatSession(proj.key, title, currentModel, { projectChat: true });
+      const created = await createChatSession(proj.key, title, currentModel, { projectChat: true, effort: currentEffort });
       setSessionsByProject((prev) => {
         const rows = prev[proj.key];
         if (!rows || rows.some((r) => r.id === created.id)) return prev;
@@ -1141,8 +1146,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           busy={busy === "create"}
           error={error}
           onChangeProject={(key) => setDraftProjectKey(key)}
-          onSelectModel={setModel}
-          onCancel={() => { drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
+          effort={chosenEffort}
+          onSelectModel={taskChoice.select}
+          onCancel={() => { taskChoice.select(); drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
           onSubmit={(text, attachments) => void submitDraftTask(text, attachments)}
           onSaveDraft={(text) => void saveNewDraftTask(text)}
         />
@@ -1241,14 +1247,15 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           project={quickProject}
           projects={projects ?? [quickProject]}
           models={models}
-          model={quickModel || currentModel}
+          model={quickChoice.model}
           busy={quickBusy}
           error={quickError}
           onSelectProject={(projectKey) => {
             setQuickError(null);
             setQuickProjectKey(projectKey);
           }}
-          onSelectModel={setQuickModel}
+          effort={quickChoice.effort}
+          onSelectModel={quickChoice.select}
           onGo={(text) => void submitQuickPrompt("go", text)}
           onSaveDraft={(text) => void submitQuickPrompt("draft", text)}
           onClose={closeQuickPrompt}
@@ -1349,6 +1356,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
   const [listFailed, setListFailed] = useState(false);
   const [models, setModels] = useState<ProjectChatModel[]>([]);
   const [currentModel, setCurrentModel] = useState("");
+  const [currentEffort, setCurrentEffort] = useState<string>();
   const [listOpen, setListOpen] = useState(() => localStorage.getItem(SESSIONS_OPEN_KEY) !== "0");
   const [chatAttention, setChatAttention] = useState<ProjectChatAttentionMap>(() => new Map());
   const showList = wide || listOpen;
@@ -1426,7 +1434,8 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
       branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
     }];
   }, [isViewingProjectChat, sessions, currentModel]);
-  const onModels = useCallback((list: ProjectChatModel[], model: string) => {
+  const onModels = useCallback((list: ProjectChatModel[], model: string, effort?: string) => {
+    setCurrentEffort(effort);
     setModels(list);
     setCurrentModel(model);
   }, []);
@@ -1435,7 +1444,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
     if (tabBusy) return;
     setTabBusy(true);
     try {
-      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), currentModel, { projectChat: true });
+      const created = await createChatSession(project.key, nextProjectChatTitle(projectChatTabs), currentModel, { projectChat: true, effort: currentEffort });
       listRequest.current++;
       setSessions((rows) => {
         if (!rows || rows.some(({ id }) => id === created.id)) return rows;
@@ -1505,6 +1514,7 @@ function SessionWorkspace({ project, onClose, wide, onToggleWide, onTogglePin }:
           projectChatAttention={summarizeProjectChatAttention(chatAttention, project.key, sessions ?? [], activeProjectChatKey)}
           models={models}
           defaultModel={currentModel}
+          defaultEffort={currentEffort}
           onSelect={select}
           listFailed={listFailed}
           onCreated={(row) => {
@@ -1642,7 +1652,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   /** The message this task was just started with, shown while its chat loads. */
   firstMessage?: { text: string; attachments?: ProjectChatAttachment[] } | undefined;
   onClose?: (() => void) | undefined;
-  onModels?: (models: ProjectChatModel[], model: string) => void;
+  onModels?: (models: ProjectChatModel[], model: string, effort?: string) => void;
   pinned?: boolean;
   onTogglePin?: (() => void) | undefined;
   onActivity?: (
@@ -2027,8 +2037,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
     [state.messages, turnId],
   );
   useEffect(() => {
-    if (state.models.length) onModels?.(state.models, state.model);
-  }, [onModels, state.models, state.model]);
+    if (state.models.length) onModels?.(state.models, state.model, state.effort);
+  }, [onModels, state.models, state.model, state.effort]);
   useEffect(() => {
     onActivity?.(sessionId, state.messages.length, turnId !== null, {
       connected,
@@ -2323,7 +2333,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           onRemoveFile={(index) => { setFiles(files.filter((_, i) => i !== index)); setFileError(null); }}
           onAddFiles={addFiles}
           onOpenImage={setLightbox}
-          onSelectModel={(model) => void session.act({ route: "model", body: { model } })}
+          effort={state.effort}
+          onSelectModel={(model, effort) => { void session.act({ route: "model", body: { model, effort } }); }}
           onSend={() => void send()}
           onCancelTurn={(id) => void session.act({ route: "cancel", body: { turnId: id } })}
         />

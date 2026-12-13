@@ -18,7 +18,8 @@ import { cliChildEnvironment, opencodeHome } from "./child-env.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
-import { DEFAULT_CLAUDE_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
+import { chatEffort } from "../../../shared/chat-effort.js";
+import { effortOptionsForModel, DEFAULT_CLAUDE_MODEL, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
 import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
 import {
@@ -112,6 +113,7 @@ type Conversation = {
   imageOrder: WeakMap<ProjectChatMessage, number>;
   models: ProjectChatModel[];
   model: string;
+  effort: string | undefined;
   tools: Map<string, ToolRow>;
   /** The CLI session that has been given the task briefing; another id here means a session that has not. */
   briefed: string | undefined;
@@ -564,6 +566,15 @@ function failureReason(error: unknown): string {
   return error instanceof Error ? sanitizeCliDiagnostic(error.message) : "";
 }
 
+/** Reject invalid requests. Only a previously saved or inherited level may fall back. */
+function resolveEffort(models: ProjectChatModel[], model: string, requested?: string, inherited?: string) {
+  const effort = chatEffort(models.find((entry) => entry.id === model), requested ?? inherited);
+  if (requested !== undefined && requested !== effort) {
+    throw new ProjectChatError(400, "This model does not support the requested reasoning effort.");
+  }
+  return effort;
+}
+
 function snapshot(state: ProjectState): Snapshot {
   const conversation = state.conversation;
   return {
@@ -571,6 +582,7 @@ function snapshot(state: ProjectState): Snapshot {
     messages: conversation?.messages ?? [],
     models: conversation?.models ?? [],
     model: conversation?.model ?? "",
+    effort: conversation?.effort,
     turnId: state.turn?.id ?? null,
     interrupting: state.turn?.interrupting ?? false,
     permission: state.turn?.permission?.visible ?? null,
@@ -1457,7 +1469,7 @@ export class ProjectChat {
     this.trySave();
   }
 
-  private persistConversation(projectKey: string, conversation: Conversation, preserveUpdatedAt = false): void {
+  private persistConversation(projectKey: string, conversation: Conversation, preserveUpdatedAt = false, selecting = false): void {
     this.clearSaveTimer(projectKey);
     const store = this.loadStore();
     const previous = store.get(projectKey);
@@ -1479,6 +1491,7 @@ export class ProjectChat {
       provider: conversation.provider,
       accountId: conversation.accountId,
       model: conversation.model,
+      effort: conversation.effort,
       sessionId: conversation.id,
       messageCount: stats.messageCount,
       lastAssistantMessageId: stats.lastAssistantMessageId,
@@ -1487,6 +1500,16 @@ export class ProjectChat {
       needsHandoff: conversation.needsHandoff ? true : undefined,
     });
     // Only rewrite this session's transcript file + the lightweight index.
+    // A switch is acknowledged only after its durable choice and transcript are saved.
+    // Write the index first for a switch so a refused choice cannot leave a switch notice.
+    if (selecting) {
+      const saved = this.trySave();
+      if (saved && this.chatStore.trySaveMessages(projectKey, messages)) return;
+      if (previous) store.set(projectKey, previous);
+      else store.delete(projectKey);
+      if (saved) this.trySave();
+      throw new ProjectChatError(507, "Could not save the model and reasoning effort.");
+    }
     const savedTranscript = this.chatStore.trySaveMessages(projectKey, messages);
     const savedIndex = this.trySave();
     // A store that cannot be written just now is written by the next save; a turn must still be able to end.
@@ -1500,27 +1523,33 @@ export class ProjectChat {
     const models: ProjectChatModel[] = [];
     const seen = new Set<string>();
     for (const provider of PROVIDERS) {
-      const live = fleet?.harnesses[provider]?.models ?? [];
-      if (live.length > 0) {
-        for (const entry of live) {
-          const id = `${provider}:${entry.id}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
-          models.push({
-            id,
-            label: formatProviderModelLabel(SHARED_MODELS, id, { preferredLabel: entry.label }),
-          });
+      const inventory = fleet?.harnesses[provider];
+      const entries = inventory?.models.length ? inventory.models
+        : SELECTABLE_MODELS[provider].map((id) => ({ id, label: id, efforts: null }));
+      for (const entry of entries) {
+        const id = `${provider}:${entry.id}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const model: ProjectChatModel = {
+          id, label: formatProviderModelLabel(SHARED_MODELS, id, { preferredLabel: entry.label }),
+        };
+        // Terminal profile defaults are not chat capabilities. Use the actual ACP options
+        // for the catalogue models, and never infer thinking levels from context sizes.
+        if (provider === "antigravity") {
+          const variant = /-(none|minimal|low|medium|high|xhigh|max|ultra)$/.exec(entry.id);
+          if (variant) model.variantEffort = variant[1]!;
+        } else if (provider === "codex" && inventory?.source === "live") {
+          model.efforts = entry.efforts ?? [];
+        } else if (provider === "claude" || provider === "codex") {
+          model.efforts = entry.efforts ?? effortOptionsForModel(provider, entry.id);
+        } else if (provider === "grok" && /^(?:grok-4\.[567]|grok-4\.7-build-fast)$/.test(entry.id)) {
+          model.efforts = entry.efforts ?? (entry.id === "grok-4.5" ? ["low", "medium", "high"] : ["low", "medium", "high", "xhigh"]);
+        } else if (provider === "opencode" && entry.id === "llama.cpp/qwen3.8-27b") {
+          model.efforts = ["low", "medium", "high", "default"];
+        } else if (provider === "opencode" && /^zai\/glm-5\.3(?:-flash)?$/.test(entry.id)) {
+          model.efforts = ["low", "high", "max", "default"];
         }
-      } else {
-        for (const modelId of SELECTABLE_MODELS[provider]) {
-          const id = `${provider}:${modelId}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
-          models.push({
-            id,
-            label: formatProviderModelLabel(SHARED_MODELS, id),
-          });
-        }
+        models.push(model);
       }
     }
     return models;
@@ -1621,7 +1650,7 @@ export class ProjectChat {
   private async open(
     project: Project,
     state: ProjectState,
-    opts: { reset?: boolean | undefined; targetModel?: string | undefined } = {},
+    opts: { reset?: boolean | undefined; targetModel?: string | undefined; effort?: string | undefined } = {},
   ): Promise<Conversation> {
     if (state.opening) {
       if (state.opening.folder !== project.folder) throw new ProjectChatError(409, "The project folder changed during session setup.");
@@ -1668,7 +1697,9 @@ export class ProjectChat {
           // The saved model is no longer offered: stay on the same CLI if it has any model, so the
           // conversation resumes, before falling back to the default.
           : (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
+      if (!reset && opts.targetModel && opts.targetModel !== chosenModel) throw new ProjectChatError(400, "Unknown model.");
       const parsed = parseProviderModel(chosenModel)!;
+      const effort = resolveEffort(models, chosenModel, opts.effort, store.get(exitKey)?.effort);
       const account = await this.resolveAccountEnv(parsed.provider, project.folder);
       const { accountId } = account;
       const isTaskSession = Boolean(
@@ -1698,6 +1729,7 @@ export class ProjectChat {
         imageOrder: new WeakMap(),
         models,
         model: chosenModel,
+        effort,
         tools: new Map(),
         briefed: accountChanged ? undefined : saved?.briefed,
         lastUsedAt: ++this.useSeq,
@@ -1738,7 +1770,7 @@ export class ProjectChat {
         return child;
       };
       const driver = await createChatDriver(
-        { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, resumeId },
+        { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId },
         spawnTracked,
         {
           onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
@@ -1756,7 +1788,7 @@ export class ProjectChat {
               if (!conversation.driver && conversation.id && conversation.messages.length > 0) conversation.needsHandoff = true;
             }
             conversation.id = sid;
-            this.persistConversation(storeKey(project.key, project.session), conversation);
+            if (state.conversation === conversation) this.persistConversation(exitKey, conversation);
           },
           onClose: (reason, info) => {
             if (state.conversation !== conversation) return;
@@ -1782,10 +1814,15 @@ export class ProjectChat {
         throw new Error(UNAVAILABLE);
       }
       conversation.lastUsedAt = ++this.useSeq;
+      try {
+        this.persistConversation(exitKey, conversation, false, Boolean(opts.targetModel && !reset));
+      } catch (error) {
+        driver.close();
+        throw error;
+      }
       state.conversation = conversation;
       this.evictedTranscripts.delete(exitKey);
       oldDriver?.close();
-      this.persistConversation(storeKey(project.key, project.session), conversation);
       publish(state, snapshot(state));
       if (!state.turn && !state.editing) {
         this.scheduleIdleDriverEviction(exitKey);
@@ -1793,6 +1830,7 @@ export class ProjectChat {
       }
       return conversation;
     })().catch((error: unknown) => {
+      if (error instanceof ProjectChatError) throw error;
       // What the CLI said as it failed to start (not found, not signed in, a crash) is the useful part.
       const said = error instanceof ChatBackendError ? failureReason(error) : "";
       throw new ProjectChatError(503, said ? `${UNAVAILABLE.slice(0, -1)}: ${said}` : UNAVAILABLE);
@@ -1843,6 +1881,7 @@ export class ProjectChat {
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
         : [],
       models,
+      effort: resolveEffort(models, passive.model, undefined, passive.effort),
       model: models.some(({ id }) => id === passive.model) ? passive.model : models[0]?.id ?? "",
       turnId: null,
       interrupting: false,
@@ -2648,6 +2687,7 @@ export class ProjectChat {
           const conflictRow: PersistedProject = {
             provider: parsed.provider,
             model: preferredModel,
+            effort: resolveEffort(models, preferredModel, undefined, currentRow.effort),
             sessionId: "",
             messageCount: 0,
             lastAssistantMessageId: null,
@@ -2763,7 +2803,7 @@ export class ProjectChat {
     publish(state, { type: "permission", permission: null });
   }
 
-  async edit(project: Project, model?: string): Promise<void> {
+  async edit(project: Project, model?: string, requested?: string): Promise<void> {
     this.assertNotMerged(project);
     if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
       throw new ProjectChatError(409, "Start this draft task before changing its session.");
@@ -2785,22 +2825,40 @@ export class ProjectChat {
         if (!parsed || !conversation.models.some(({ id }) => id === model)) {
           throw new ProjectChatError(400, "Unknown model.");
         }
-        if (model === conversation.model) return;
+        const effort = resolveEffort(conversation.models, model, requested, conversation.effort);
+        if (model === conversation.model && effort === conversation.effort) {
+          publish(state, { type: "model", model, effort });
+          return;
+        }
         if (parsed.provider === conversation.provider) {
-          await conversation.driver.setModel(parsed.modelId);
-          const notice = recordModelSwitch(conversation, model, conversation.model);
+          const next = { ...conversation, messages: [...conversation.messages], model, effort };
+          const last = next.messages.at(-1);
+          if (last?.status === "model") next.messages[next.messages.length - 1] = { ...last };
+          const notice = recordModelSwitch(next, model, conversation.model);
+          try {
+            await conversation.driver.setModel(parsed.modelId, effort);
+            this.persistConversation(editKey, next, false, true);
+          } catch (error) {
+            // Some CLIs apply the model before refusing the effort. Resume from the last saved pair.
+            this.keepTranscript(editKey, conversation);
+            state.conversation = undefined;
+            conversation.driver.close();
+            throw error;
+          }
           conversation.model = model;
-          this.persistConversation(storeKey(project.key, project.session), conversation);
+          conversation.effort = effort;
+          conversation.messages = next.messages;
           if (notice) publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
-          publish(state, { type: "model", model });
+          publish(state, { type: "model", model, effort });
         } else {
           // Keep the conversation transcript and hand it off to the new provider's CLI on the next turn.
-          await this.open(project, state, { targetModel: model });
+          await this.open(project, state, { targetModel: model, effort });
         }
       }
     })().catch((error: unknown) => {
       if (error instanceof ProjectChatError) throw error;
-      throw new ProjectChatError(503, UNAVAILABLE);
+      const reason = error instanceof ChatBackendError ? failureReason(error) : "";
+      throw new ProjectChatError(503, reason ? `Could not change the model or effort: ${reason}` : UNAVAILABLE);
     }).finally(() => {
       state.editing = false;
       this.operations.delete(operation);
@@ -2977,6 +3035,7 @@ export class ProjectChat {
       id: session,
       title: row?.title || (kind === "project-chat" ? "Project chat" : "Task"),
       model: row?.model ?? fallbackModel,
+      effort: row?.effort,
       provider: row?.provider ?? parsed?.provider ?? "claude",
       kind,
       branch: row?.branch ?? null,
@@ -3760,6 +3819,7 @@ export class ProjectChat {
     opts: {
       title: string;
       model?: string | undefined;
+      effort?: string | undefined;
       projectChat?: boolean | undefined;
       draft?: boolean | undefined;
       after?: string[] | undefined;
@@ -3784,6 +3844,7 @@ export class ProjectChat {
     const parsed = model ? parseProviderModel(model) : null;
     if (!model || !parsed || !models.some(({ id }) => id === model)) throw new ProjectChatError(400, "Unknown model.");
 
+    const effort = resolveEffort(models, model, opts.effort);
     if (opts.projectChat) {
       const store = this.loadStore();
       const tabs = [...store.values()].filter((row) => row.project === project.key && row.session !== MAIN_SESSION && row.kind === "project-chat");
@@ -3796,7 +3857,7 @@ export class ProjectChat {
       const title = opts.title.trim().slice(0, 120) || "Project chat";
       const row: PersistedProject = {
         provider: parsed.provider,
-        model,
+        model, effort,
         sessionId: "",
         messageCount: 0,
         lastAssistantMessageId: null,
@@ -3829,7 +3890,7 @@ export class ProjectChat {
       const title = opts.title.trim().slice(0, 120) || "Draft task";
       const row: PersistedProject = {
         provider: parsed.provider,
-        model,
+        model, effort,
         sessionId: "",
         messageCount: 0,
         lastAssistantMessageId: null,
@@ -3875,7 +3936,7 @@ export class ProjectChat {
     const now = new Date().toISOString();
     const place: TaskPlace = { root: project.folder, ...names };
     const row: PersistedProject = {
-      provider: parsed.provider, model, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
+      provider: parsed.provider, model, effort, sessionId: "", messageCount: 0, lastAssistantMessageId: null,
       project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle), titleProtected: true,
       createdAt: now, updatedAt: now, lastTurnAt: now,
       ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
@@ -3917,7 +3978,7 @@ export class ProjectChat {
   async updateDraft(
     project: { key: string },
     session: string,
-    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined },
+    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined; effort?: string | undefined },
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!session || session === MAIN_SESSION) throw new ProjectChatError(409, "This session is not a draft task.");
@@ -3932,13 +3993,15 @@ export class ProjectChat {
 
     let nextModel = row.model;
     let nextProvider = row.provider;
-    if (opts.model !== undefined) {
+    let nextEffort = row.effort;
+    if (opts.model !== undefined || opts.effort !== undefined) {
       const models = await this.buildModels();
-      const parsed = parseProviderModel(opts.model);
-      if (!parsed || !models.some(({ id }) => id === opts.model)) {
+      nextModel = opts.model ?? row.model;
+      const parsed = parseProviderModel(nextModel);
+      if (!parsed || !models.some(({ id }) => id === nextModel)) {
         throw new ProjectChatError(400, "Unknown model.");
       }
-      nextModel = opts.model;
+      nextEffort = resolveEffort(models, nextModel, opts.effort, row.effort);
       nextProvider = parsed.provider;
     }
 
@@ -3953,12 +4016,14 @@ export class ProjectChat {
       draftWait: row.draftWait,
       draftPrompt: row.draftPrompt,
       model: row.model,
+      effort: row.effort,
       provider: row.provider,
       updatedAt: row.updatedAt,
     };
     if (opts.title !== undefined) row.title = opts.title.trim().slice(0, 120) || "Draft task";
     if (opts.prompt !== undefined) row.draftPrompt = opts.prompt.slice(0, 32_768);
     row.model = nextModel;
+    row.effort = nextEffort;
     row.provider = nextProvider;
     row.updatedAt = new Date().toISOString();
     try {
@@ -3968,6 +4033,7 @@ export class ProjectChat {
       if (before.draftWait === undefined) delete row.draftWait; else row.draftWait = before.draftWait;
       if (before.draftPrompt === undefined) delete row.draftPrompt; else row.draftPrompt = before.draftPrompt;
       row.model = before.model;
+      row.effort = before.effort;
       row.provider = before.provider;
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
       throw error;
@@ -3981,7 +4047,7 @@ export class ProjectChat {
   async startDraft(
     project: { key: string; folder: string },
     session: string,
-    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined } = {},
+    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined; effort?: string | undefined } = {},
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!session || session === MAIN_SESSION) throw new ProjectChatError(409, "This session is not a draft task.");
@@ -4037,11 +4103,13 @@ export class ProjectChat {
       draftPrompt: row.draftPrompt,
       draftContext: row.draftContext,
       model: row.model,
+      effort: row.effort,
       provider: row.provider,
       updatedAt: row.updatedAt,
       commits: row.commits,
     };
     const place: TaskPlace = { root: project.folder, ...names };
+    row.effort = resolveEffort(models, model, opts.effort, row.effort);
     row.title = finalTitle;
     row.titleProtected = true;
     if (suppliedTitle) row.autoTitled = true;
@@ -4418,7 +4486,7 @@ export class ProjectChat {
         return child;
       };
       const driver = await createChatDriver(
-        { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId },
+        { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort) },
         spawnTracked,
         {
           onMessageDelta: (replyKey, text, mode) => {

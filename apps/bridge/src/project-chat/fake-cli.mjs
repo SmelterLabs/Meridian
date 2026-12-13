@@ -175,6 +175,10 @@ if (mode === "claude") {
       send({ id, result: { sessionId: sid } });
       return;
     }
+    if (method === "session/set_config_option") {
+      send({ id, result: { configOptions: [{ id: params.configId, currentValue: params.value }] } });
+      return;
+    }
     if (method === "session/set_mode") { send({ id, result: {} }); return; }
     if (method === "session/set_model") { activeModel = params.modelId; send({ id, result: {} }); return; }
     if (id === "ext-1") return; // the client's answer to a vendor extension call

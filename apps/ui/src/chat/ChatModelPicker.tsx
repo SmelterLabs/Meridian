@@ -1,7 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { chatEffort } from "../../../../shared/chat-effort.js";
+import { levelName, matchingRows, modelRows, pickerPosition, rowChoice, type ModelRow } from "./modelPicker";
+import { useId, useLayoutEffect, type KeyboardEvent as ReactKeyboardEvent, useMemo, useRef, useState } from "react";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
-  formatModelDisplayName,
   formatProviderModelLabel,
   providerDisplayName,
 } from "../mc/modelDisplayName";
@@ -9,61 +11,12 @@ import antigravityIcon from "./icons/antigravity.svg";
 import geminiIcon from "./icons/gemini.svg";
 import museIcon from "./icons/muse.svg";
 
-const VARIANT_ORDER = ["Low", "Medium", "High", "XHigh", "Standard", "900K", "1M"];
-
 function providerKey(id: string) {
   return id.split(":", 1)[0] ?? "";
 }
 
 export function providerName(id: string) {
   return providerDisplayName(id);
-}
-
-function modelLabel({ id, label }: ProjectChatModel) {
-  return formatModelDisplayName(id, {
-    provider: providerKey(id).toLowerCase(),
-    preferredLabel: label,
-    includeFamilyPrefix: false,
-  });
-}
-
-type Variant = { id: string; label: string };
-type ModelGroup = { name: string; variants: Variant[] };
-
-export function groupChatModels(models: readonly ProjectChatModel[]) {
-  const providers = new Map<string, Map<string, ModelGroup>>();
-  for (const model of models) {
-    const provider = providerKey(model.id);
-    const label = modelLabel(model);
-    const suffix = /^(.*?)\s+\(([^()]+)\)$/.exec(label);
-    const extended900k = /(?:\s*·\s*|\s+|-)900k$/i.test(label) || /-900k$/i.test(model.id);
-    const extended1m = !extended900k && (/(?:\s*·\s*|\s+|-)1m$/i.test(label) || /\[1m\]$/i.test(model.id));
-    const name = extended900k
-      ? label.replace(/(?:\s*·\s*|\s+|-)900k$/i, "").trim()
-      : extended1m
-        ? label.replace(/(?:\s*·\s*|\s+|-)1m$/i, "").trim()
-        : suffix?.[1] ?? label;
-    const variant = extended900k ? "900K" : extended1m ? "1M" : suffix?.[2] ?? "";
-    let groups = providers.get(provider);
-    if (!groups) providers.set(provider, groups = new Map());
-    let group = groups.get(name);
-    if (!group) groups.set(name, group = { name, variants: [] });
-    group.variants.push({ id: model.id, label: variant });
-  }
-
-  function rank(label: string) {
-    const index = VARIANT_ORDER.indexOf(label);
-    return index < 0 ? VARIANT_ORDER.length : index;
-  }
-  return Array.from(providers, ([key, groups]) => ({
-    key,
-    models: Array.from(groups.values(), (group) => ({
-      name: group.name,
-      variants: group.variants.length === 1 ? group.variants : group.variants
-        .map(({ id, label }) => ({ id, label: label || "Standard" }))
-        .sort((a, b) => rank(a.label) - rank(b.label)),
-    })),
-  }));
 }
 
 export function ProviderIcon({ model, size = 20 }: { model: string; size?: number }) {
@@ -128,139 +81,262 @@ export function ProviderIcon({ model, size = 20 }: { model: string; size?: numbe
   );
 }
 
+const FAVORITES = "meridian.chat.modelFavorites";
+
+function readFavorites(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(FAVORITES) ?? "[]");
+    return Array.isArray(saved) ? [...new Set(saved.filter((key): key is string => typeof key === "string"))] : [];
+  } catch { return []; }
+}
+
 type Props = {
   models: readonly ProjectChatModel[];
   model: string;
+  effort?: string | undefined;
   disabled: boolean;
   placement?: "up" | "down";
-  onSelect: (id: string) => void;
+  onSelect: (id: string, effort?: string) => void;
 };
 
-export function ChatModelPicker({ models, model, disabled, placement = "down", onSelect }: Props) {
+function navigate(event: ReactKeyboardEvent<HTMLDivElement>, searching: boolean) {
+  if (event.nativeEvent.isComposing) return;
+  const target = event.target as HTMLElement;
+  const panel = event.currentTarget;
+  const group = target.closest(".model-row, .model-effort");
+  const key = event.key;
+  if (key === "Enter" && target.tagName === "INPUT") {
+    event.preventDefault();
+    if (searching) panel.querySelector<HTMLButtonElement>(".model-main")?.click();
+  } else if (group && (key === "ArrowRight" || key === "ArrowLeft")) {
+    const levels = [...group.querySelectorAll<HTMLButtonElement>("[data-level]")];
+    const at = levels.indexOf(target as HTMLButtonElement);
+    const next = key === "ArrowRight"
+      ? at < 0 ? levels.find((button) => button.dataset.marked === "true") ?? levels[0] : levels[at + 1]
+      : levels[at - 1] ?? group.querySelector<HTMLButtonElement>(".model-main");
+    event.preventDefault();
+    next?.focus();
+  } else if (key === "ArrowDown" || key === "ArrowUp") {
+    const stops = [...panel.querySelectorAll<HTMLElement>("[data-nav]")];
+    const at = stops.indexOf(group?.querySelector<HTMLElement>("[data-nav]") ?? target);
+    event.preventDefault();
+    stops[Math.max(0, Math.min(stops.length - 1, at + (key === "ArrowDown" ? 1 : -1)))]?.focus();
+  }
+}
+
+export function ChatModelPicker({ models, model, effort, disabled, placement = "down", onSelect }: Props) {
   const id = useId();
-  const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const dialog = useRef<HTMLDivElement>(null);
-  const [browsing, setBrowsing] = useState<{ provider: string; base?: string }>();
-  const providers = useMemo(() => groupChatModels(models), [models]);
-  const activeProvider = providerKey(model);
-  const provider = providers.find(({ key }) => key === browsing?.provider) ?? providers[0];
-  const highlighted = provider?.models.find(({ name }) => name === browsing?.base)
-    ?? provider?.models.find(({ variants }) => variants.some(({ id }) => id === model));
-  const unavailable = disabled || !provider;
-  const open = !unavailable && browsing !== undefined;
-  const active = models.find(({ id }) => id === model);
-  const currentLabel = formatProviderModelLabel(model, { preferredLabel: active?.label });
-
-  useEffect(() => {
-    if (unavailable) setBrowsing(undefined);
-  }, [unavailable]);
-
-  useEffect(() => {
-    if (!open) return;
-    dialog.current?.focus();
-    function handlePointer(event: PointerEvent) {
-      if (!root.current?.contains(event.target as Node)) setBrowsing(undefined);
+  const panel = useRef<HTMLDivElement>(null);
+  const restoreAfterSave = useRef(false);
+  const [visible, setVisible] = useState(false);
+  const [search, setSearch] = useState("");
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [position, setPosition] = useState<ReturnType<typeof pickerPosition>>();
+  const rows = useMemo(() => modelRows(models), [models]);
+  const groups = useMemo(() => {
+    const providers = new Map<string, ModelRow[]>();
+    for (const row of rows) {
+      if (!providers.has(row.provider)) providers.set(row.provider, []);
+      providers.get(row.provider)!.push(row);
     }
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setBrowsing(undefined);
-      trigger.current?.focus();
-    }
-    document.addEventListener("pointerdown", handlePointer);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointer);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, [open]);
+    return providers;
+  }, [rows]);
+  const unavailable = disabled || !rows.length;
+  const open = visible && !unavailable;
+  const active = models.find((item) => item.id === model);
+  const current = rows.find((row) => row.variants.some((item) => item.id === model));
+  const level = chatEffort(active, effort);
+  const label = formatProviderModelLabel(model, { preferredLabel: active?.label });
+  const title = active?.variantEffort ? label.replace(/\s+\([^()]+\)$/, "") : label;
+  const query = search.trim();
 
-  function select(id: string) {
-    setBrowsing(undefined);
+  function close() {
+    setVisible(false);
     trigger.current?.focus();
-    onSelect(id);
   }
 
+  useLayoutEffect(() => {
+    if (unavailable) setVisible(false);
+    // A pending save can disable the trigger and move focus to the body. Restore
+    // on the first enabled render, unless the person has moved elsewhere.
+    if (!visible && !unavailable && restoreAfterSave.current) {
+      if (document.activeElement === document.body) trigger.current?.focus();
+      restoreAfterSave.current = false;
+    }
+  }, [visible, unavailable]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function place(event?: Event) {
+      if (event?.target instanceof Node && panel.current?.contains(event.target)) return;
+      if (trigger.current) setPosition(pickerPosition(trigger.current.getBoundingClientRect(),
+        placement === "up", window.innerWidth, window.innerHeight));
+    }
+    function outside(event: PointerEvent) {
+      if (!panel.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setVisible(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+    place();
+    panel.current?.querySelector("input")?.focus({ preventScroll: true });
+    const frame = requestAnimationFrame(() => {
+      panel.current?.querySelector('[data-current="true"]')?.scrollIntoView({ block: "nearest" });
+    });
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, placement]);
+
+  function favorite(key: string) {
+    const next = favorites.includes(key) ? favorites.filter((item) => item !== key) : [...favorites, key];
+    try {
+      localStorage.setItem(FAVORITES, JSON.stringify(next));
+      setFavorites(next);
+      setError("");
+    } catch { setError("Couldn’t save favorites in this browser."); }
+  }
+
+  function carriedLevel(row: ModelRow) {
+    // An opaque provider default belongs to that model, not the next one.
+    return row !== current && level === "default" ? undefined : level;
+  }
+
+  function pick(row: ModelRow, wanted = carriedLevel(row)) {
+    const choice = rowChoice(row, wanted);
+    close();
+    if (choice.model !== model || choice.effort !== level) {
+      restoreAfterSave.current = true;
+      onSelect(choice.model, choice.effort);
+    }
+  }
+
+  function levels(row: ModelRow, footer = false) {
+    const marked = row === current ? level : rowChoice(row, carriedLevel(row)).effort;
+    const stop = marked ?? row.levels[0];
+    return (
+      <div className={footer ? "model-segments" : "model-levels"} role="group" aria-label={`Reasoning effort for ${row.name}`}>
+        {row.levels.map((value) => {
+          const name = levelName(value);
+          return <button key={value} type="button" data-level={value} data-marked={value === marked}
+            tabIndex={footer && value === stop ? 0 : -1} data-nav={footer && value === stop ? "" : undefined}
+            aria-pressed={row === current && value === level} aria-label={`${row.name}: ${name} effort`}
+            title={value === "default" ? "Use the provider’s default effort" : `${name} effort`}
+            onClick={() => pick(row, value)}>{name}</button>;
+        })}
+      </div>
+    );
+  }
+
+  function renderRow(row: ModelRow, pinned = false) {
+    const selected = row === current;
+    const starred = favorites.includes(row.key);
+    return (
+      <div className="model-row" key={row.key} data-current={selected}>
+        <button type="button" className="model-main" data-nav="" aria-pressed={selected}
+          title={`${providerName(row.provider)} · ${row.name}`} onClick={() => pick(row)}>
+          <ProviderIcon model={row.key} size={14} />
+          <span>{row.name}</span>
+          {(query || pinned) && <small>{providerName(row.provider)}</small>}
+          {selected && <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 8l4 4 8-9" stroke="currentColor" strokeWidth="2" fill="none" />
+          </svg>}
+        </button>
+        {row.levels.length > 0 && levels(row)}
+        <button type="button" className="model-star" aria-pressed={starred} data-pinned={pinned}
+          title={starred ? "Remove from favorites" : "Add to favorites"}
+          aria-label={`${starred ? "Remove" : "Add"} ${row.name} (${row.provider}) ${starred ? "from" : "to"} favorites`}
+          onClick={() => favorite(row.key)}>
+          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 1l2.2 4.5 5 .7-3.6 3.5.9 5L8 12.3l-4.5 2.4.9-5L.8 6.2l5-.7Z"
+              strokeLinejoin="round" stroke="currentColor" fill={starred ? "currentColor" : "none"} />
+          </svg>
+        </button>
+      </div>
+    );
+  }
+
+  const pinned = favorites.flatMap((key) => rows.filter((row) => row.key === key));
+  const matches = query ? matchingRows(rows, query, favorites) : [];
   return (
-    <div className="chat-model-picker" data-placement={placement} ref={root}>
-      <button
-        type="button"
-        ref={trigger}
-        className="chat-model-trigger"
-        aria-label="Model"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        title={currentLabel}
-        disabled={unavailable}
-        onClick={() => setBrowsing(open ? undefined : { provider: activeProvider })}
-      >
+    <div className="chat-model-picker">
+      <button type="button" ref={trigger} className="chat-model-trigger" aria-label="Model"
+        aria-description={`${title} · ${levelName(level)}`} aria-haspopup="dialog" aria-expanded={open}
+        aria-controls={open ? id : undefined} title={`${title} · ${levelName(level)}`} disabled={unavailable}
+        onClick={() => {
+          setSearch("");
+          setError("");
+          setCollapsed([]);
+          setFavorites(readFavorites());
+          setVisible(!open);
+        }}>
         <ProviderIcon model={model} size={16} />
-        <span>{currentLabel}</span>
-        <span className="chat-model-caret" aria-hidden="true" />
+        <span>{current?.name ?? title}</span>
+        <span className="model-current-effort">· {levelName(level)}</span>
+        <span aria-hidden="true">{(placement === "up") !== open ? "▴" : "▾"}</span>
       </button>
-      {open && provider && (
-        <div className="chat-model-popover" role="dialog" aria-label="Choose a model" id={id} tabIndex={-1} ref={dialog}>
-          <div
-            className="chat-model-providers"
-            role="tablist"
-            aria-label="Model provider"
-            onKeyDown={(event) => {
-              const index = providers.indexOf(provider);
-              const last = providers.length - 1;
-              let next: number;
-              switch (event.key) {
-                case "ArrowLeft": next = index === 0 ? last : index - 1; break;
-                case "ArrowRight": next = index === last ? 0 : index + 1; break;
-                case "Home": next = 0; break;
-                case "End": next = last; break;
-                default: return;
-              }
-              event.preventDefault();
-              setBrowsing({ provider: providers[next]!.key });
-              event.currentTarget.querySelectorAll("button")[next]?.focus();
-            }}
-          >
-            {providers.map(({ key }) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                id={`${id}-${key}`}
-                aria-selected={key === provider.key}
-                aria-controls={key === provider.key ? `${id}-models` : undefined}
-                tabIndex={key === provider.key ? 0 : -1}
-                onClick={() => setBrowsing({ provider: key })}
-              >
-                {providerName(key)}
-              </button>
-            ))}
+      {open && createPortal(
+        <div className="chat-model-popover" ref={panel} id={id} role="dialog" aria-label="Model picker"
+          style={position} onKeyDown={(event) => navigate(event, Boolean(query))}>
+          <div className="model-search">
+            <label>
+              <svg width="13" height="13" viewBox="0 0 16 16" stroke="currentColor" fill="none" strokeWidth="1.5" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="5" /><path d="M10 10l5 5" />
+              </svg>
+              <input data-nav="" placeholder="Search models" aria-label="Search models or providers"
+                autoComplete="off" spellCheck={false} value={search} onChange={(event) => setSearch(event.target.value)} />
+            </label>
           </div>
-          <div className="chat-model-list" id={`${id}-models`} role="tabpanel" aria-labelledby={`${id}-${provider.key}`}>
-            {provider.models.map(({ name, variants }) => (
-              <button
-                key={name}
-                type="button"
-                aria-pressed={highlighted?.name === name}
-                onClick={() => variants.length === 1
-                  ? select(variants[0]!.id)
-                  : setBrowsing({ provider: provider.key, base: name })}
-              >
-                {name}
-                {variants.length === 1 && variants[0]!.label && <span>{variants[0]!.label}</span>}
-              </button>
-            ))}
+          {error && <div role="alert">{error}</div>}
+          <div className="chat-model-list" key={query ? "matches" : "all"}>
+            {query ? <section aria-label="Matches">
+              {matches.map((row) => renderRow(row))}
+              {!matches.length && <p>No matching models found.</p>}
+            </section> : <>
+              {pinned.length > 0 && <section aria-label="Favorites">
+                <h4>Favorites</h4>
+                {pinned.map((row) => renderRow(row, true))}
+              </section>}
+              <section aria-label="All models">
+                <h4>All models</h4>
+                {[...groups].map(([provider, items]) => {
+                  const folded = collapsed.includes(provider);
+                  return <div key={provider}>
+                    <button type="button" data-nav="" className="model-provider" aria-expanded={!folded}
+                      onClick={() => setCollapsed(folded ? collapsed.filter((p) => p !== provider) : [...collapsed, provider])}>
+                      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M3 1l4 4-4 4" stroke="currentColor" strokeWidth="1.5" fill="none" />
+                      </svg>
+                      <ProviderIcon model={provider} size={13} />{providerName(provider)}
+                      <small>{folded && current?.provider === provider && "● "}{items.length}</small>
+                    </button>
+                    {!folded && <div className="model-group">{items.map((row) => renderRow(row))}</div>}
+                  </div>;
+                })}
+              </section>
+              {!pinned.length && <p>Star a model to keep it at the top.</p>}
+            </>}
           </div>
-          {highlighted && highlighted.variants.length > 1 && (
-            <div className="chat-model-variants" role="group" aria-label={`${highlighted.name} variants`}>
-              {highlighted.variants.map(({ id, label }) => (
-                <button key={id} type="button" aria-pressed={id === model} onClick={() => select(id)}>{label}</button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+          <div className="model-effort">
+            <h4>Effort</h4>
+            {current?.levels.length ? levels(current, true) :
+              <span>{level ? `${levelName(level)} is fixed for this variant.` : "This model has no adjustable effort in chat."}</span>}
+          </div>
+        </div>, document.body)}
     </div>
   );
 }

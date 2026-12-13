@@ -50,7 +50,7 @@ export interface ChatDriver {
   send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short">;
   steer(text: string): Promise<void>;
   cancel(): void;
-  setModel(modelId: string): Promise<void>;
+  setModel(modelId: string, effort?: string): Promise<void>;
   close(): void;
 }
 
@@ -59,6 +59,7 @@ export interface ChatSpawnRequest {
   cwd: string;
   env: NodeJS.ProcessEnv;
   modelId: string;
+  effort?: string | undefined;
   resumeId?: string | undefined;
   readOnly?: boolean | undefined;
 }
@@ -75,7 +76,7 @@ export function parseProviderModel(fullId: string): { provider: ChatProvider; mo
 }
 
 export function defaultSpawnCli(req: ChatSpawnRequest): ChildProcessWithoutNullStreams {
-  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly);
+  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly, req.effort);
   if (req.provider === "codex") return spawnCodex(req.cwd, req.env);
   return spawnAcp(req.provider, req.cwd, req.env);
 }
@@ -163,6 +164,7 @@ export class ClaudeDriver implements ChatDriver {
     private readonly spawnCli: ChatSpawnFn,
     private readonly cb: ChatDriverCallbacks,
     private readonly readOnly?: boolean,
+    private effort?: string,
   ) {
     this.modelId = modelId;
     this.sessionId = resumeId;
@@ -177,6 +179,7 @@ export class ClaudeDriver implements ChatDriver {
       cwd: this.cwd,
       env: this.env,
       modelId: this.modelId,
+      effort: this.effort,
       resumeId: this.sessionId,
       ...(this.readOnly !== undefined ? { readOnly: this.readOnly } : {}),
     });
@@ -438,8 +441,9 @@ export class ClaudeDriver implements ChatDriver {
     });
   }
 
-  async setModel(modelId: string): Promise<void> {
+  async setModel(modelId: string, effort?: string): Promise<void> {
     this.modelId = modelId;
+    this.effort = effort;
     // Restart idle child so the next turn launches with --model <modelId> --resume <sessionId>.
     const old = this.child;
     const oldClosed = this.childClosed;
@@ -482,6 +486,7 @@ export class CodexDriver implements ChatDriver {
   private threadId = "";
   private modelId: string;
   private extended: boolean;
+  private effort: string | undefined;
   private activeTurn: { turnId: string; resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
   private streamedReplies = new Set<string>();
 
@@ -519,6 +524,7 @@ export class CodexDriver implements ChatDriver {
     spawnCli: ChatSpawnFn,
     cb: ChatDriverCallbacks,
     readOnly?: boolean,
+    effort?: string,
   ): Promise<CodexDriver> {
     const child = spawnCli({
       provider: "codex",
@@ -529,6 +535,7 @@ export class CodexDriver implements ChatDriver {
       ...(readOnly !== undefined ? { readOnly } : {}),
     });
     const driver = new CodexDriver(child, cwd, modelId, cb);
+    driver.effort = effort;
     try {
       await driver.rpc.request("initialize", {
         clientInfo: { name: "meridian", version: "0.1.0" },
@@ -669,8 +676,14 @@ export class CodexDriver implements ChatDriver {
       this.activeTurn = { turnId: "", resolve, reject, interrupted: false };
     });
     const resolved = resolveCodexModel(this.modelId);
+    // Either RPC rejection or process exit may arrive first. Observe both promises,
+    // including when the server refuses a model/effort before assigning a turn id.
+    void done.catch(() => {});
     const res = fields(await this.rpc.request("turn/start", {
-      threadId: this.threadId, input, model: resolved.model,
+      threadId: this.threadId, input, model: resolved.model, effort: this.effort,
+    }).catch((error: unknown) => {
+      this.activeTurn = null;
+      throw error;
     }));
     const turnObj = fields(res?.turn);
     if (this.activeTurn && limitedString(turnObj?.id, 256)) {
@@ -704,11 +717,9 @@ export class CodexDriver implements ChatDriver {
     }).catch(() => {});
   }
 
-  async setModel(modelId: string): Promise<void> {
+  async setModel(modelId: string, effort?: string): Promise<void> {
     const next = resolveCodexModel(modelId);
     const windowChanged = next.extended !== this.extended;
-    this.modelId = modelId;
-    this.extended = next.extended;
     if (windowChanged && this.threadId) {
       await this.rpc.request("thread/resume", {
         threadId: this.threadId,
@@ -717,8 +728,11 @@ export class CodexDriver implements ChatDriver {
         sandbox: "danger-full-access",
         model: next.model,
         ...(next.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
-      }).catch(() => {});
+      });
     }
+    this.modelId = modelId;
+    this.extended = next.extended;
+    this.effort = effort;
   }
 
   close(): void {
@@ -775,6 +789,7 @@ export class AcpDriver implements ChatDriver {
     spawnCli: ChatSpawnFn,
     cb: ChatDriverCallbacks,
     readOnly?: boolean,
+    effort?: string,
   ): Promise<AcpDriver> {
     const child = spawnCli({
       provider,
@@ -808,7 +823,7 @@ export class AcpDriver implements ChatDriver {
         const ok = await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).then(() => true, () => false);
         if (ok) break;
       }
-      await driver.setModel(modelId).catch(() => {});
+      await driver.setModel(modelId, effort);
       return driver;
     } catch (error) {
       driver.close();
@@ -945,13 +960,34 @@ export class AcpDriver implements ChatDriver {
     this.rpc.notify("session/cancel", { sessionId: this.sessionId });
   }
 
-  async setModel(modelId: string): Promise<void> {
+  async setModel(modelId: string, effort?: string): Promise<void> {
     if (!modelId || ACP_NO_MODEL.has(modelId)) return;
-    const viaModel = await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId })
-      .then(() => true, () => false);
-    if (viaModel) return;
-    // OpenCode exposes its model as a session config option instead.
-    await this.rpc.request("session/set_config_option", { sessionId: this.sessionId, configId: "model", value: modelId });
+    const result = await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId })
+      .then((reply) => fields(reply) ?? {}, () => null);
+    if (!result) {
+      await this.configure("model", modelId);
+    } else if (this.provider === "grok") {
+      const accepted = fields(fields(result._meta)?.model);
+      if (accepted && accepted.Ok !== modelId) throw new ChatBackendError("Grok refused the selected model.");
+    }
+    // Antigravity selects the thought level with the concrete model id.
+    if (effort && this.provider !== "antigravity") {
+      await this.configure(this.provider === "grok" ? "reasoning_effort" : "effort", effort);
+    }
+  }
+
+  private async configure(configId: string, value: string): Promise<void> {
+    const result = fields(await this.rpc.request("session/set_config_option", {
+      sessionId: this.sessionId, configId, value,
+    }));
+    if (Array.isArray(result?.configOptions)) {
+      const setting = result.configOptions.map(fields).find((option) => option?.id === configId);
+      const variant = this.provider === "antigravity" && configId === "model"
+        ? result.configOptions.map(fields).find((option) => option?.id === "thought_level") : undefined;
+      if (setting?.currentValue !== value && (!variant || `${setting?.currentValue}-${variant.currentValue}` !== value)) {
+        throw new ChatBackendError(`The CLI did not apply ${configId} "${value}".`);
+      }
+    }
   }
 
   close(): void {
@@ -965,10 +1001,10 @@ export async function createChatDriver(
   cb: ChatDriverCallbacks,
 ): Promise<ChatDriver> {
   if (req.provider === "claude") {
-    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
   }
   if (req.provider === "codex") {
-    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
   }
-  return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly);
+  return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
 }

@@ -405,6 +405,25 @@ describe("project chat browser session", () => {
     await vi.waitFor(() => expect(session.getState().turnId).toBeNull());
   });
 
+  it("changes effort without a model change and keeps the acknowledged value on failure", async () => {
+    const wire = stream();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(wire.body))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false }, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    const session = open("project-a");
+    wire.event({ ...snapshot, effort: "medium" });
+    await vi.waitFor(() => expect(session.getState().effort).toBe("medium"));
+    expect(await session.act({ route: "model", body: { model: snapshot.model, effort: "high" } })).toBe(true);
+    expect(session.getState().effort).toBe("medium");
+    wire.event({ type: "model", model: snapshot.model, effort: "high" });
+    await vi.waitFor(() => expect(session.getState().effort).toBe("high"));
+    expect(await session.act({ route: "model", body: { model: snapshot.model, effort: "low" } })).toBe(false);
+    expect(session.getState().effort).toBe("high");
+    expect(session.getState().error).toBeTruthy();
+  });
+
   it("honors the server's model and snapshot and replays the conversation after reconnect", async () => {
     const wire = stream();
     const replay = stream();
@@ -954,22 +973,23 @@ describe("a task's pull request", () => {
       .mockResolvedValueOnce(Response.json({ ok: true, session: startedRow }));
     vi.stubGlobal("fetch", fetch);
 
-    const created = await createChatSession("project-a", "Follow-up", "claude:opus", { draft: true, prompt: "Follow-up prompt" });
+    const created = await createChatSession("project-a", "Follow-up", "claude:opus", { draft: true, prompt: "Follow-up prompt", effort: "medium" });
     expect(created.draft).toBe(true);
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
-      project: "project-a", title: "Follow-up", model: "claude:opus", draft: true, prompt: "Follow-up prompt",
+      project: "project-a", title: "Follow-up", model: "claude:opus", draft: true, prompt: "Follow-up prompt", effort: "medium",
     });
 
-    const updated = await updateDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    const updated = await updateDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt", effort: "high" });
     expect(updated.title).toBe("Updated");
     expect(String(fetch.mock.calls[1]?.[0])).toContain("/project-chat/session/draft");
     expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
-      project: "project-a", session: "draft-1", title: "Updated", prompt: "New prompt",
+      project: "project-a", session: "draft-1", title: "Updated", prompt: "New prompt", effort: "high",
     });
 
-    const started = await startDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt" });
+    const started = await startDraftSession("project-a", "draft-1", { title: "Updated", prompt: "New prompt", effort: "high" });
     expect(started.draft).toBeUndefined();
     expect(started.branch).toBe("task/follow-up-1");
+    expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body)).effort).toBe("high");
     expect(String(fetch.mock.calls[2]?.[0])).toContain("/project-chat/session/start");
   });
 

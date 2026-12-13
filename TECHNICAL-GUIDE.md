@@ -24,7 +24,7 @@ The browser normally talks to one origin. Chat and review read newline-delimited
 - **The rename is retried.** A virus scanner reading the file just written, an editor or a script holds it for milliseconds, so the rename is retried on a short backoff: eight attempts over about two seconds for the asynchronous writers, which fits inside the three seconds another writer waits for the registry lock, and seven attempts over about 0.6 seconds for the synchronous ones, because they block the Bridge while they wait. When the attempts run out the change fails with a sentence saying the file is in use by another program and to try again, not the raw rename error; the live file is unchanged and the temporary file is removed. Any other error is not retried. The registry's backup is still written first.
 - **The Bridge does not read the registry while it renames over it.** Its own reads count as holders: a project list load that overlapped a pin's rename made the pin fail, and the list is loaded again right after every change, so quick consecutive clicks hit it. Registry reads and each rename attempt take a per-file turn inside the process ([`readRegistryFile`](apps/bridge/src/registry-writer.ts)); read the registry through it, never with a bare `readFile`. The turn is per attempt, so a registry held by another program delays reads by one attempt, not the whole backoff. The writer queue and the lock file order writers only; they never covered readers.
 
-Model changes operate on profiles alone. A fresh profile store uses the baseline harness order. Existing profiles retain their models and account bindings when old role and launch settings are removed. A formerly exempt duplicate rank moves after the occupied ranks.
+Terminal default changes operate on profiles alone. A fresh profile store uses the baseline harness order. Existing profiles retain their models and account bindings when old role and launch settings are removed. A formerly exempt duplicate rank moves after the occupied ranks.
 
 **Task preparation.** Creating a task and starting a draft both use `prepareTask` in `apps/bridge/src/sessions/prepare-task.ts`. It reads `.seatinclude` in the project root, one relative file per line, skipping missing sources and existing destinations. It then links each available `sharedDirectories` entry from the `task` section of `meridian.yaml` (the original `seat` section is also accepted). These are junctions on Windows and directory symlinks elsewhere. `node_modules` is shared only if listed. A link points into the original checkout, so choose it only for directories safe to share. Setup commands never run during task creation. OpenCode uses the project's provider seed, then Meridian's, if neither checkout has `opencode.json`. Preparation errors are logged. Even after a partial failure, the Bridge records file hashes and links before the first turn so close can distinguish unchanged copies from edits and unlink directories safely.
 
@@ -132,6 +132,25 @@ For a private remote browser, proxy HTTPS to the loopback Bridge and allow only 
 | Task home | Git-linked copies, ignored build products and local files | Inspect `git worktree list`, status and unique commits before cleanup. Never treat a directory name alone as evidence it is disposable. |
 | Local application directory | `%LOCALAPPDATA%/com.smelterlabs.meridian`, including Runtime discovery data and launcher logs | A saved terminal descriptor is not a live shell. Check process and build identity before reconnecting. |
 | Browser origin | Selection, drafts, read markers, panel dimensions, theme, the ding switch, cached service credential | Browser state is private and does not sync between origins. File objects do not survive reload. |
+
+### Chat models and reasoning effort
+
+[ChatModelPicker](apps/ui/src/chat/ChatModelPicker.tsx) is shared by conversations, new tasks, the draft editor and Quick Prompt. Its fixed popover is portalled above clipping panes, including the Quick Prompt dialog. Provider groups start open to keep every model one click away. [Row construction](apps/ui/src/chat/modelPicker.ts) combines only ids with an explicit effort suffix identified by the Bridge. A context window or a named variant always has its own row. On phone widths the task list sits above the conversation to leave the model and effort visible. Favorites are provider-qualified row keys in browser local storage. Unsubmitted choices live in tab session storage until creation or reset, so opening a composer leaves the underlying conversation alone.
+
+The Bridge builds the catalogue in [ProjectChat](apps/bridge/src/project-chat.ts). The [shared resolver](shared/chat-effort.js) keeps a compatible choice, otherwise requests Medium when offered, then the provider default. An already selected variant has a known level. The Bridge rejects an invalid explicit pair. Session summaries, stream snapshots, model events and the saved session index carry the effort beside the model. Creation, draft edits and start use the same fields. The task helper inherits the main conversation's pair when no model override is supplied. A draft can read its own passive stream for the catalogue after a cold load.
+
+[Driver settings](apps/bridge/src/project-chat/cli-drivers.ts) are specific to the chat transport. Terminal launch defaults and review depth have separate meanings.
+
+| Driver | How chat applies effort |
+| --- | --- |
+| Claude Code | Use the shared catalogue and pass `--effort` on launch and resume. Changing effort restarts the idle child with its session id. |
+| Codex | Use live per-model options when available, otherwise the shared catalogue. Send `effort` on each `turn/start`, including resumed threads. The 900K suffix still selects the thread context window. |
+| Antigravity | Pick a concrete model id from the inventory, including its thought level. Orchestrator names are distinct models. |
+| Grok | Set ACP `reasoning_effort` after the model. The 4.5 list ends at High. The 4.6 and 4.7 lists include XHigh. |
+| OpenCode | GLM 5.3 and Flash use ACP `effort` with Low, High, Max or Default. Explicitly send `default` to clear an earlier override. Local Qwen with the project's provider seed accepts Low, Medium, High and Default. |
+| Muse | The subscription selects the model. Its ACP interface exposes no effort setting. |
+
+A live change is published after driver configuration and persistence. If a driver accepts the model but refuses the effort, retire that driver so the next turn reopens the saved pair. Claude and Codex can still refuse a setting when the next turn runs. Their turn errors remain visible. Run `pnpm review:ui model-picker` for the browser interaction check and the [Bridge tests](apps/bridge/src/project-chat.test.ts) for transport and restart coverage.
 
 ### Browser behavior
 
