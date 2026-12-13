@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { CliUpdatesBody } from "../cliUpdates/CliUpdatesPanel";
 import { cliUpdatesController, type CliUpdatesController } from "../cliUpdates/controller";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
@@ -67,10 +67,20 @@ function changeSentence(change: ModelChangeReport): string {
   return `${harnessDisplayName(change.harness)}: ${fromLabel} replaced by ${toLabel} (${countLabel(change.profiles, "profile", "profiles")})`;
 }
 
-function formatRefreshedAt(value: string): string {
+function LastRefreshed({ value }: { value: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return <span>Last refreshed: unknown</span>;
+  const minutes = Math.floor((now - date.getTime()) / 60_000);
+  const relative = minutes < 1 ? "just now"
+    : minutes < 60 ? countLabel(minutes, "minute", "minutes") + " ago"
+    : minutes < 1440 ? countLabel(Math.floor(minutes / 60), "hour", "hours") + " ago"
+    : countLabel(Math.floor(minutes / 1440), "day", "days") + " ago";
+  return <time dateTime={value}>Last refreshed: {relative} ({date.toLocaleString()})</time>;
 }
 
 function harnessIds(data: ModelFleetSnapshot): ModelDefaultsHarness[] {
@@ -103,25 +113,23 @@ function DefaultRow({
     onSave({ harness, model: modelId, effort });
   };
   return (
-    <li className="cli-updates-row" data-harness={harness} aria-busy={locked}>
-      <div className="cli-updates-row-heading"><strong>{name}</strong></div>
-      <div className="cli-updates-row-heading">
-        <span>Model</span>
+    <tr data-harness={harness} aria-busy={locked}>
+      <th scope="row">{name}</th>
+      <td>
         {inventory.models.length > 1 ? (
           <select className="fleet-select" aria-label={`${name} model`} disabled={locked} value={saved.model} onChange={(event) => saveModel(event.target.value)}>
             {choices.map((model) => <option key={model.id} value={model.id}>{modelOptionLabel(harness, model)}</option>)}
           </select>
         ) : <span>{inventory.models.length === 0 ? "No models" : modelText}</span>}
-      </div>
-      <div className="cli-updates-row-heading">
-        <span>Effort</span>
+      </td>
+      <td>
         {efforts.length > 1 ? (
           <select className="fleet-select" aria-label={`${name} effort`} disabled={locked} value={saved.effort} onChange={(event) => onSave({ harness, model: saved.model, effort: event.target.value })}>
             {efforts.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
           </select>
         ) : <span>{effortText}</span>}
-      </div>
-    </li>
+      </td>
+    </tr>
   );
 }
 
@@ -133,6 +141,8 @@ function FleetWindow({
   cliUpdates: CliUpdatesController;
 }) {
   const data = state.data;
+  const cliState = useSyncExternalStore(cliUpdates.subscribe, cliUpdates.getSnapshot, cliUpdates.getSnapshot);
+  const updatesAvailable = cliState.data?.rows.some((row) => row.state !== "missing" && row.updateAvailable === true);
   const changes = data?.lastChanges ?? [];
   const save = (input: ModelSelectionInput) => {
     if (state.pending || state.savingHarness) return;
@@ -146,10 +156,13 @@ function FleetWindow({
       </section>
       <section className="cli-updates fleet-section" aria-busy={state.pending} aria-labelledby="fleet-models-heading" data-section="models">
         <h3 id="fleet-models-heading">Models</h3>
+        {updatesAvailable && <p className="fleet-update-warning" role="status">Update your CLIs first — model lists come from your installed CLIs.</p>}
         <div className="cli-updates-actions">
           <button type="button" className="mc-insight-button" disabled={state.pending || state.savingHarness !== null} onClick={controller.refresh}>Refresh models</button>
+          <span className="cli-updates-secondary">
+            {data?.refreshedAt ? <LastRefreshed value={data.refreshedAt} /> : "Never refreshed"}
+          </span>
         </div>
-        <p>{data?.refreshedAt ? <time dateTime={data.refreshedAt}>{formatRefreshedAt(data.refreshedAt)}</time> : "Never refreshed"}</p>
         {state.pending ? <p role="status">Updating the model list…</p> : null}
         {state.savingHarness ? <p role="status">Saving the {harnessDisplayName(state.savingHarness)} default…</p> : null}
         {state.error ? <p role="alert" className="cli-updates-error">{state.error}</p> : null}
@@ -177,18 +190,25 @@ function FleetWindow({
       </section>
       <section className="cli-updates fleet-section" aria-busy={state.savingHarness !== null} aria-labelledby="fleet-defaults-heading" data-section="defaults">
         <h3 id="fleet-defaults-heading">Defaults</h3>
-        <ul className="cli-updates-rows">
-          {data ? harnessIds(data).map((harness) => (
-            <DefaultRow
-              key={harness}
-              harness={harness}
-              inventory={data.harnesses[harness]}
-              saved={data.defaults[harness]}
-              locked={state.pending || state.savingHarness === harness}
-              onSave={save}
-            />
-          )) : null}
-        </ul>
+        {data && <div className="fleet-defaults">
+          <table aria-labelledby="fleet-defaults-heading">
+            <thead>
+              <tr><th scope="col">CLI</th><th scope="col">Default Model</th><th scope="col">Default Effort</th></tr>
+            </thead>
+            <tbody>
+              {harnessIds(data).map((harness) => (
+                <DefaultRow
+                  key={harness}
+                  harness={harness}
+                  inventory={data.harnesses[harness]}
+                  saved={data.defaults[harness]}
+                  locked={state.pending || state.savingHarness === harness}
+                  onSave={save}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>}
       </section>
     </div>
   );

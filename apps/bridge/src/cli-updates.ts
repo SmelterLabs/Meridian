@@ -318,39 +318,28 @@ export class CliUpdatesManager {
   private formatRow(
     row: CliUpdateRow,
     liveSessions: number | null,
-    isJobRunning = false,
   ): CliUpdateRow {
     let state = row.state;
     let detail = row.detail;
-    let canUpdate = false;
-
-    if (isJobRunning) {
-      canUpdate = false;
-    } else if (liveSessions === null) {
-      // Unknown session safety
-      canUpdate = false;
-      if (state !== "failed") {
-        if (state === "ready" || state === "current" || state === "updated") {
-          detail = "Runtime sessions unavailable; update blocked for safety";
-        }
-      }
-    } else if (liveSessions > 0) {
-      // Known busy
+    // Detector readiness only means that an updater exists.
+    if (liveSessions !== null && liveSessions > 0) {
       state = "busy";
       detail = `${liveSessions} active tile${liveSessions === 1 ? "" : "s"} open`;
-      canUpdate = false;
-    } else {
-      // liveSessions === 0
-      if (state === "ready") {
-        canUpdate = true;
-        detail = row.detail || "Ready to update";
-      } else if (state === "updated" || state === "current") {
-        canUpdate = true;
-      } else if (state === "failed") {
-        // Safe final checks: enable UI Retry when idle, supported, and installation exists
-        canUpdate = row.installation !== null;
+    } else if (state === "ready" || state === "current" || state === "updated") {
+      if (state !== "updated" && row.updateAvailable === false) {
+        state = "current";
+        detail = "Up to date";
+      } else if (state === "current" && row.updateAvailable === true) {
+        state = "ready";
+      } else if (state === "ready" && row.updateAvailable === undefined) {
+        detail = "Latest version unknown";
+      }
+      if (liveSessions === null && row.updateAvailable === true) {
+        detail = "Runtime sessions unavailable; update blocked for safety";
       }
     }
+    const canUpdate = liveSessions === 0 && row.updateAvailable === true &&
+      (state === "ready" || state === "updated" || (state === "failed" && row.installation !== null));
 
     return {
       id: row.id,
@@ -395,20 +384,12 @@ export class CliUpdatesManager {
     existingAvailable: boolean | undefined,
     latestByCli: Map<CliId, string | null>,
   ): { latestVersion?: string | null; updateAvailable?: boolean } {
-    const hasLatestCheck = latestByCli.has(row.id);
-    const fetchedLatest = hasLatestCheck ? (latestByCli.get(row.id) ?? null) : undefined;
+    const fetchedLatest = latestByCli.get(row.id);
     // Preserve a previously known latestVersion when a transient registry lookup returns null.
-    const latestVersion =
-      fetchedLatest !== undefined && fetchedLatest !== null
-        ? fetchedLatest
-        : existingLatest !== undefined && existingLatest !== null
-          ? existingLatest
-          : fetchedLatest;
+    const latestVersion = fetchedLatest === null ? existingLatest ?? null : fetchedLatest ?? existingLatest;
     if (latestVersion !== undefined) {
-      return {
-        latestVersion,
-        updateAvailable: Boolean(latestVersion && row.version && isNewerVersion(row.version, latestVersion)),
-      };
+      if (!latestVersion || !row.version) return { latestVersion };
+      return { latestVersion, updateAvailable: isNewerVersion(row.version, latestVersion) };
     }
     if (existingAvailable !== undefined) {
       return { updateAvailable: existingAvailable };
@@ -435,10 +416,11 @@ export class CliUpdatesManager {
         }
         const rows = this.cachedSnapshot.rows.map((r) => {
           const merged = this.mergeLatestVersion(r, r.latestVersion, r.updateAvailable, latestByCli);
-          return {
-            ...r,
-            ...merged,
-          };
+          const newlyAvailable = merged.updateAvailable && !r.updateAvailable &&
+            (r.state === "ready" || r.state === "current");
+          return this.formatRow({
+            ...r, ...merged, detail: newlyAvailable ? "Ready to update" : r.detail,
+          }, r.activeSessions);
         });
         const updated: CliUpdatesSnapshot = {
           ...this.cachedSnapshot,
@@ -529,7 +511,7 @@ export class CliUpdatesManager {
             previousVersion: existing?.previousVersion ?? null,
             ...mergedLatest,
           };
-          return this.formatRow(baseRow, live, false);
+          return this.formatRow(baseRow, live);
         });
 
         const snapshot: CliUpdatesSnapshot = {
@@ -630,7 +612,7 @@ export class CliUpdatesManager {
         installation: null,
         state: "ready" as CliUpdateState,
         detail: "Not yet checked",
-        canUpdate: true,
+        canUpdate: false,
         activeSessions: null,
       }));
 
@@ -973,11 +955,9 @@ export class CliUpdatesManager {
                     version: postVersion,
                     installation: detected.updatedInstallation ?? r.installation,
                     previousVersion: previousVersion,
-                    ...(r.latestVersion !== undefined
+                    ...(r.latestVersion
                       ? {
-                          updateAvailable: Boolean(
-                            r.latestVersion && isNewerVersion(postVersion, r.latestVersion),
-                          ),
+                          updateAvailable: isNewerVersion(postVersion, r.latestVersion),
                         }
                       : {}),
                     state: newState,
@@ -1027,7 +1007,7 @@ export class CliUpdatesManager {
               detail: "Update stopped unexpectedly",
             };
           }
-          return this.formatRow(row, live, false);
+          return this.formatRow(row, live);
         });
 
         this.cachedSnapshot = {

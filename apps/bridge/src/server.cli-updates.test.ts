@@ -13,7 +13,7 @@ import { createBridgeServer, type BridgeServer } from "./server.js";
 import { UsageRosterService } from "./usage/roster.js";
 import type { CliId, DetectedCli } from "./cli-update-providers.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
-import { CliUpdatesManager } from "./cli-updates.js";
+import { ALL_CLI_IDS } from "./cli-updates.js";
 
 const TOKEN = "test-daemon-token-1234567890";
 const AUTH_HEADER = { authorization: `Bearer ${TOKEN}`, origin: "http://127.0.0.1:8740" };
@@ -291,9 +291,16 @@ describe("CLI updates HTTP routes & admission integration", () => {
       modelsCatalog: options?.modelsCatalog ?? new ModelsCatalog(appDataDir),
       cliUpdatesDeps: {
         runner,
-        detectCli: (options?.detectCli ?? defaultDetectCli) as any,
+        fetchLatestVersion: async () => "1.1.0",
+        detectCli: options?.detectCli ?? defaultDetectCli,
+        detectInstalledClis: async () => {
+          if (options?.failDiscovery) throw Error("fixture-private-inventory-error");
+          return Promise.all(ALL_CLI_IDS.map(async (id) => {
+            const { name, version, installation, state, detail, supported } = await (options?.detectCli ?? defaultDetectCli)(id);
+            return { id, name, version, installation, state, detail, canUpdate: supported, previousVersion: null, activeSessions: null };
+          }));
+        },
         externalProcessScanner: async () => [],
-        ...(options?.failDiscovery ? { detectInstalledClis: async () => { throw Error("fixture-private-inventory-error"); } } : {}),
         ...(options?.listSessions ? { listSessions: options.listSessions } : {}),
       },
     });

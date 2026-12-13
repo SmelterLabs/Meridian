@@ -178,9 +178,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Refresh Codex inventory by account and choose supported model variants.
-- Change model and effort defaults while preserving independent overrides.
+- Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
+- See when models were last refreshed and whether any installed CLI has an update before refreshing.
 - Reconcile superseded models and inspect recent changes.
-- Check installed CLI versions, update one or all and reconcile uncertain results.
+- Check installed CLI versions, update one or all eligible CLIs with a newer version and reconcile uncertain results.
 - Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
 
 ## Diagnose, maintain and update
