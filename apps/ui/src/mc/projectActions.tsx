@@ -161,6 +161,8 @@ export function useProjectActions(
         if (edit.kind === "order") await transport.call("projects_set_order", { order: edit.folders });
         else await transport.call("projects_set_pinned", { folder: edit.folder, pinned: edit.pinned });
         store.settle(edit, true);
+        // A saved change ends any earlier failure message; nothing else on these surfaces dismisses it.
+        setError(null);
         notifyProjectsChanged();
         try {
           onRefreshProjects();

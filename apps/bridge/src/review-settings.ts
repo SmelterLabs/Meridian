@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { replaceFileAtomicSync } from "./atomic-file.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
 
 const SETTINGS_FILE = "review-settings.json";
@@ -277,13 +278,9 @@ export class ReviewSettingsStore {
     const sanitized = sanitizeSettings(next);
     const path = this.filePath();
     const temp = join(this.appDataDir, `review-settings-${randomUUID()}.tmp`);
-    mkdirSync(this.appDataDir, { recursive: true });
-    try {
-      writeFileSync(temp, JSON.stringify(sanitized, null, 2), { flag: "wx", mode: 0o600 });
-      renameSync(temp, path);
-    } finally {
-      rmSync(temp, { force: true });
-    }
+    replaceFileAtomicSync(path, JSON.stringify(sanitized, null, 2), {
+      tmpPath: temp, ensureDir: true, write: { flag: "wx", mode: 0o600 }, description: "The review settings file",
+    });
     this.cached = sanitized;
     return { ...sanitized, rankedModels: [...sanitized.rankedModels] };
   }

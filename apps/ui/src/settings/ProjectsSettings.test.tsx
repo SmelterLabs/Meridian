@@ -139,6 +139,25 @@ it("uses the rail's registry commands for drag reorder and pin", async () => {
   await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith("projects_set_pinned", { folder: atlas.folder, pinned: true }));
 });
 
+it("clears a failed pin's message once a later pin is saved", async () => {
+  const { render } = fixture();
+  const alert = () => all(render().tree, (node) => node.props.className === "settings-project-error")[0];
+  const toggle = () =>
+    all(render().tree, (node) => node.props.project?.folder === atlas.folder && node.props.onToggle)[0].props.onToggle();
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  hooks.call.mockRejectedValueOnce(new Error("The project registry file is in use by another program."));
+
+  toggle();
+  await vi.waitFor(() => expect(alert()?.props.children).toBe(
+    "Failed to pin Atlas: The project registry file is in use by another program.",
+  ));
+
+  toggle();
+  await vi.waitFor(() => expect(alert()).toBeUndefined());
+  expect(hooks.call).toHaveBeenLastCalledWith("projects_set_pinned", { folder: atlas.folder, pinned: true });
+  vi.restoreAllMocks();
+});
+
 it("closes directly and asks for confirmation before deleting the picked project", () => {
   const { render, props } = fixture();
   render().picks[1].props.onClick();
