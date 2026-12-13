@@ -11,6 +11,9 @@ import {
   type DiagnosticsInputs,
 } from "../diagnostics.js";
 import { TaskDiskMonitor } from "../task-disk.js";
+import { fetchLiveRuntimeSessions } from "../cli-updates.js";
+import type { DiagnosticErrors } from "../diagnostic-errors.js";
+import type { DiagnosticsOperations } from "../../../../shared/contracts/diagnostics.js";
 import { DEFAULT_DAEMON_WS_PORT } from "../termhost-ws.js";
 import type { TaskSweepReport } from "../sessions/sweep.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
@@ -50,9 +53,10 @@ function stampOrNull(value: unknown): string | null {
   return typeof value === "string" && value.trim() && value.trim() !== "unstamped" ? value.trim() : null;
 }
 export function createDiagnostics(
-  { config, options, log, termhostOrigin, requireAuth }: FeatureContext,
+  { config, options, log, termhostOrigin, token, requireAuth }: FeatureContext,
   sweepIdleTasks?: (projectKey?: string) => Promise<IdleCacheSweepResult>,
   sweepReconcileTasks?: () => Promise<TaskSweepReport>,
+  activity?: { errors: DiagnosticErrors; runningServers: () => Promise<DiagnosticsOperations["previews"]> },
 ) {
   const taskDiskMonitor = options.taskDiskMonitor ?? new TaskDiskMonitor({
     taskHome: config.taskHome ?? join(config.appDataDir, "tasks"),
@@ -268,8 +272,29 @@ export function createDiagnostics(
           sendJson(res, 400, { error: "Only export=1 is accepted." });
           return true;
         }
-        const diagnostics = buildDiagnostics(await collectDiagnosticsInputs());
-        sendJson(res, 200, (wantsExport ? sanitizeForExport(diagnostics) : diagnostics) as unknown as Record<string, unknown>);
+        const inputs = await collectDiagnosticsInputs();
+        if (wantsExport || !activity) {
+          const diagnostics = buildDiagnostics(inputs);
+          sendJson(res, 200, { ...(wantsExport ? sanitizeForExport(diagnostics) : diagnostics) });
+          return true;
+        }
+        const [terminals, previews] = await Promise.all([
+          inputs.health?.runtimeHttp?.state === "ok"
+            ? fetchLiveRuntimeSessions(termhostOrigin, token, fetch, DIAGNOSTICS_PROBE_TIMEOUT_MS)
+            : null,
+          activity.runningServers(),
+        ]);
+        const diagnostics = buildDiagnostics(inputs);
+        activity.errors.checkRuntime(diagnostics.health, terminals === null);
+        const ui = stampOrNull(BUILD_IDENTITY.uiSourceSha);
+        const bridge = stampOrNull(BUILD_IDENTITY.bridgeSourceSha);
+        const operations: DiagnosticsOperations = {
+          terminals,
+          previews,
+          recentErrors: activity.errors.snapshot(),
+          bridgeSource: ui && bridge ? { ui, bridge } : null,
+        };
+        sendJson(res, 200, { ...diagnostics, operations });
         return true;
       }
       return false;

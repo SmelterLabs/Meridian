@@ -183,7 +183,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Operations](TECHNICAL-GUIDE.md#updates-and-service-boundaries) · [Diagnostics](apps/ui/src/diagnostics/) · [Cleanup](apps/bridge/src/sessions/sweep.ts)
 
-- Inspect service health, provenance, lifecycle, freshness and sanitized support information.
+- Check [System Health](TECHNICAL-GUIDE.md#diagnostics) for service failures and version differences. Expand **Support Details** to inspect builds, probes, freshness and lifecycle or copy a sanitized support bundle.
+- See open terminals, running task previews with their listening ports and the ten most recent errors since the Bridge started.
 - Measure task storage by project and warn on low free space with remembered dismissal.
 - Sweep all tasks or one project and inspect reclaimed space and skipped work.
 - Reconcile task folders on startup and periodically, retaining uncertain work.

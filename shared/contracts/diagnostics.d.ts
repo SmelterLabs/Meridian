@@ -50,12 +50,22 @@ export interface DiagnosticsUnsupportedEntry {
   readonly reason: string;
 }
 
+/** Local view only. Older Bridges and sanitized exports omit this entire block. */
+export interface DiagnosticsOperations {
+  /** A failed Runtime read is distinct from an empty terminal list. */
+  readonly terminals: readonly { id: string; harness: string }[] | null;
+  readonly previews: readonly { project: string; session: string; port: number; pid: number | null }[];
+  readonly recentErrors: readonly DiagnosticsLastError[];
+  readonly bridgeSource: { ui: string; bridge: string } | null;
+}
+
 /**
  * GET /diagnostics response: read-only support snapshot, facts never
  * actions. `unsupported` carries every gap and finding behind the numbers.
  */
 export interface DiagnosticsResponse {
   readonly schema: "meridian-diagnostics/v1";
+  readonly operations?: DiagnosticsOperations;
   readonly build: {
     readonly ui: DiagnosticsBuildEntry;
     readonly bridge: DiagnosticsBuildEntry;

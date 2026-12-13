@@ -302,7 +302,8 @@ describe("Diagnostics section (in the settings window)", () => {
     await openPanel();
     expect(load).toHaveBeenCalledTimes(1);
     expect(loadExport).toHaveBeenCalledTimes(1);
-    expect(bodyText()).toContain("Support snapshot");
+    expect(bodyText()).toContain("System Health");
+    expect(bodyText()).toContain("The terminal connection port did not respond.");
     expect(bodyText()).toContain("answered this request");
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));

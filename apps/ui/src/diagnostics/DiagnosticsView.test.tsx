@@ -56,6 +56,7 @@ function walk(node: ReactNode, visit: (node: any) => void) {
 }
 
 function textContent(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(textContent).join("");
   if (typeof node === "string" || typeof node === "number") return String(node);
   if (!node || typeof node !== "object") return "";
   const children = (node as any).props?.children;
@@ -158,7 +159,7 @@ describe("DiagnosticsView states", () => {
         }),
       }),
     );
-    expect(text).toContain("unknown — no last-error input supplied");
+    expect(text).toContain("unavailable in this report");
     expect(text).not.toContain("none recorded");
   });
 
@@ -176,33 +177,107 @@ describe("DiagnosticsView states", () => {
     expect(text).toContain("none recorded");
   });
 
-  it("flags a mismatched UI/Bridge build pair, and stays silent when matched or unknown", () => {
-    const data = fixtureResponse();
-    const mismatched = fixtureResponse({
-      build: { ...data.build, bridge: { ...data.build.bridge, sha: "b".repeat(40) } },
+  function healthy() {
+    const { build, health } = fixtureResponse();
+    return fixtureResponse({
+      build: { ...build, runtime: build.bridge },
+      health: { ...health, runtimeHttp: health.bridgeHttp, runtimeWs: health.bridgeHttp },
+      unsupported: [],
+      operations: { terminals: [], previews: [], recentErrors: [], bridgeSource: null },
     });
-    const banner = textContent(renderView({ data: mismatched }));
-    expect(banner).toContain("Mismatched build set: UI aaaaaaa != Bridge bbbbbbb");
-    expect(banner).toContain("nothing restarts or repairs automatically");
+  }
 
-    expect(textContent(renderView({ data }))).not.toContain("Mismatched build set");
-    const unknownSha = fixtureResponse({
-      build: { ...data.build, bridge: { ...data.build.bridge, sha: null } },
-    });
-    expect(textContent(renderView({ data: unknownSha }))).not.toContain("Mismatched build set");
+  it("leads with health and keeps technical details and copy inside a closed disclosure", () => {
+    const tree = renderView({ data: healthy(), diskPanel: "Task Disk Usage" });
+    const text = textContent(tree);
+    expect(text).toMatch(/System Health.*All systems healthy.*Task Disk Usage.*Active Processes & Ports.*Recent Errors.*Support Details/);
+    expect(text).toContain("No open terminals.");
+    expect(text).toContain("No previews running.");
+    expect(text).toContain("No errors recorded since the Bridge started.");
+    expect(text).not.toMatch(/Unsupported|Unavailable checks|Support snapshot/);
+    const details = findNode(tree, (node) => node.type === "details");
+    expect(details.props.open).toBeFalsy();
+    expect(textContent(details)).toMatch(/Support Details.*Copy support bundle.*Build.*Health.*Freshness.*Lifecycle/);
   });
 
-  it("lists unsupported sources with reasons, or reports none", () => {
+  it.each(["bridgeHttp", "runtimeHttp", "runtimeWs"] as const)("explains a failed %s check", (key) => {
+    const data = healthy();
+    const health = { ...data.health, [key]: { ...data.health[key], state: "unreachable" } };
+    const text = textContent(renderView({ data: { ...data, health } }));
+    expect(text).toContain("did not respond");
+    expect(text).not.toContain("All systems healthy");
+  });
+
+  it.each(["ui", "bridge", "runtime"] as const)("names all versions when %s differs", (key) => {
+    const data = healthy();
+    const build = { ...data.build, [key]: { ...data.build[key], version: "0.2.6" } };
+    const text = textContent(renderView({ data: { ...data, build } }));
+    expect(text).toMatch(/Versions differ .*UI v.*Bridge v.*Runtime v.*Updates/);
+    expect(text).not.toContain("All systems healthy");
+  });
+
+  it("does not mistake independent build commits for version drift or unsupported probes", () => {
+    const data = healthy();
+    const build = { ...data.build, bridge: { ...data.build.bridge, sha: "b".repeat(40) } };
+    const unsupported = [{ source: "build", reason: "mismatched build set" }];
+    expect(textContent(renderView({ data: { ...data, build, unsupported } }))).not.toMatch(/Versions differ|Unavailable checks/);
+  });
+
+  it("uses the same package source comparison as the title bar when versions match", () => {
+    vi.stubGlobal("__MERIDIAN_UI_SOURCE_SHA__", "1111111");
+    vi.stubGlobal("__MERIDIAN_BRIDGE_SOURCE_SHA__", "2222222");
+    try {
+      const data = healthy();
+      const operations = { ...data.operations!, bridgeSource: { ui: "3333333", bridge: "4444444" } };
+      expect(textContent(renderView({ data: { ...data, operations } }))).toContain("UI and Bridge were built from different code");
+      operations.bridgeSource.ui = "1111111";
+      expect(textContent(renderView({ data: { ...data, operations } }))).toContain("All systems healthy");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("flags a failed terminal inventory without losing working previews", () => {
+    const operations = {
+      terminals: null, bridgeSource: null, recentErrors: [],
+      previews: [{ project: "demo", session: "t1", port: 41000, pid: null }],
+    };
+    const text = textContent(renderView({ data: { ...healthy(), operations } }));
+    expect(text).toContain("list of open terminals is unavailable");
+    expect(text).toContain(":41000");
+    expect(text).not.toMatch(/All systems healthy|No open terminals/);
+  });
+
+  it("explains missing probes once in plain English and distinguishes unavailable lists from empty ones", () => {
     const text = textContent(renderView({ data: fixtureResponse() }));
-    expect(text).toContain("build.runtime");
-    expect(text).toContain("missing version");
-    const clean = textContent(renderView({ data: fixtureResponse({ unsupported: [] }) }));
-    expect(clean).toContain("None — every source reported.");
+    expect(text).toContain("The Runtime could not be checked.");
+    expect(text).toContain("terminal connection port returned an unexpected response");
+    expect(text).toContain("The Runtime build information is incomplete.");
+    expect(text).toContain("The terminal list is unavailable.");
+    expect(text).toContain("Error history is unavailable.");
+    expect(text).not.toMatch(/build.runtime|missing version|All systems healthy/);
   });
 
-  it("flags stale data with its generation time", () => {
-    const text = textContent(renderView({ data: fixtureResponse(), stale: true }));
-    expect(text).toContain("Showing cached data from 2026-10-03T12:00:01.000Z.");
+  it("shows live terminals, preview ports and the ten newest timestamped errors", () => {
+    const recentErrors = Array.from({ length: 11 }, (_, i) => ({
+      kind: "CLI", at: new Date(Date.UTC(2026, 1, 20 - i)).toISOString(), message: `Failure #${i}.`,
+    }));
+    const operations = {
+      terminals: [{ id: "shell-1", harness: "cmd" }],
+      previews: [{ project: "demo", session: "task-1", port: 5173, pid: 42 }],
+      bridgeSource: null, recentErrors,
+    };
+    const tree = renderView({ data: { ...healthy(), operations } });
+    expect(textContent(tree)).toMatch(/cmdshell-1.*:5173demo.*PID 42.*Failure #0.*Failure #9/);
+    expect(textContent(tree)).not.toContain("Failure #10.");
+    expect(findNodes(tree, (node) => node.type === "time" && node.props.title).map((el) => el.props.dateTime))
+      .toEqual(recentErrors.slice(0, 10).map((row) => row.at));
+  });
+
+  it("does not report cached data as healthy", () => {
+    const text = textContent(renderView({ data: healthy(), stale: true }));
+    expect(text).toContain("Showing cached data from");
+    expect(text).not.toContain("All systems healthy");
   });
 });
 
@@ -217,7 +292,7 @@ describe("DiagnosticsView export action", () => {
     );
     expect(button.type).toBe("button");
     expect(button.props.disabled).toBe(false);
-    expect(textContent(button)).toContain("Copy sanitized export");
+    expect(textContent(button)).toContain("Copy support bundle");
     button.props.onClick();
     expect(onCopyExport).toHaveBeenCalledTimes(1);
     expect(onCopyExport).toHaveBeenCalledWith(sanitizedExport);

@@ -22,6 +22,7 @@ import type { FeatureContext } from "./features/context.js";
 import { createCliUpdates } from "./features/cli-updates.js";
 import { createTerminalLaunch } from "./features/terminal-launch.js";
 import { createDiagnostics } from "./features/diagnostics.js";
+import { DiagnosticErrors } from "./diagnostic-errors.js";
 export { probeTcpPort } from "./features/diagnostics.js";
 import { createAccounts } from "./features/accounts.js";
 import { createProfiles } from "./features/profiles.js";
@@ -109,8 +110,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const staticUi = createStaticUiHandler(uiDir);
   const termhostOrigin = options.termhostOrigin ?? resolveTermhostOrigin();
   const termhostProxy = createTermhostProxy({ origin: termhostOrigin, token });
+  const errors = new DiagnosticErrors();
   const context: FeatureContext = {
-    options, config, token, termhostOrigin, log, requireAuth, isClosing: () => closing,
+    options: { ...options, projectChatSpawn: errors.watchLaunches(options.projectChatSpawn) },
+    config, token, termhostOrigin, log, requireAuth, isClosing: () => closing,
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
@@ -119,6 +122,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     context,
     (projectKey) => projectChat.chat.sweepIdleTaskCaches(projectKey),
     () => taskSweeper.sweepNow(),
+    { errors, runningServers: () => preview.runningServers() },
   );
   /** Set synchronously by close(). Delayed continuations must never reopen resources. */
   let closing = false;
@@ -221,6 +225,9 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     const method = (req.method ?? "GET").toUpperCase();
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const path = normalizeRoutePath(url.pathname);
+    res.once("finish", () => {
+      if (res.statusCode >= 500) errors.requestFailed(path, res.statusCode);
+    });
     const corsAllowed = applyCors(req, res);
     const featureRoute = { method, path, url };
 

@@ -286,6 +286,14 @@ When `core.hooksPath` is `.githooks`, commits on `main` are refused. The staged-
 
 For an authorized manual service change, inspect [restart-service.ps1](scripts/restart-service.ps1), [readiness](scripts/pm/service-readiness.ps1) and [the Runtime swap](scripts/pm/swap_runtime.ps1) first. Verify the checkout, expected executables and listening owners. The Bridge launcher can hand off a deferred restart; a handoff is not proof of restart. The Runtime swap expects a stamped locked release build under `apps/runtime/target-staging/release`, not the normal debug target. Verify the new stamp on health and both native ports after activation. Keep the last known-good artifacts and the matching source revision until those checks succeed.
 
+## Diagnostics
+
+[Settings → Diagnostics](apps/ui/src/diagnostics/DiagnosticsView.tsx) refreshes on open and on **Refresh**. System Health checks the Bridge response, Runtime identity, terminal port reachability and available component versions. Only the browser knows the loaded UI stamp. The view uses it locally and applies the [title bar's source comparison](apps/ui/src/buildTag.ts) because independently released packages can legitimately have different Git commits. A port accepting TCP connections cannot establish that a particular terminal works. Failed checks and cached readings cannot give an all-clear.
+
+The authenticated [Bridge report](apps/bridge/src/features/diagnostics.ts) includes local activity. After Runtime identifies itself, the Bridge reads live IDs and harnesses from `/pty/list_sessions`. An unreadable list stays unavailable. The [preview runner](apps/bridge/src/project-chat/preview.ts) rechecks each ready server's actual listening port because it may have ignored the assigned port. The PID belongs to the preview supervisor.
+
+[Recent Errors](apps/bridge/src/diagnostic-errors.ts) keeps the ten newest HTTP server failures, Runtime check failures and CLI spawn failures in memory for this Bridge instance. Rechecking a continuing outage does not create more entries. Descriptions use known operations and failure categories so command lines, request data and child output never enter the history. **Copy support bundle** uses a separate `GET /diagnostics?export=1` with the [metadata allowlist](apps/bridge/src/diagnostics.ts). The export skips process collection and excludes the activity block. The [client](apps/ui/src/transport/diagnostics.ts) rejects a bundle that contains it.
+
 ## Troubleshooting
 
 - **UI absent or mismatched:** check `ui.served`, the UI directory and the UI/Bridge source stamps. A documentation commit can change HEAD without changing either package. Do not restart the Runtime to repair a stale page.

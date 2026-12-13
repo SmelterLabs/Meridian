@@ -24,31 +24,21 @@ export function DiagnosticsSection() {
   };
   return (
     <div className="settings-diagnostics">
-      <div className="settings-section-actions">
-        <button type="button" className="mc-insight-button" disabled={state.loading} onClick={handleRefresh}>
-          Refresh
-        </button>
-      </div>
-      <TaskDiskPanel refreshNonce={diskRefreshNonce} />
       <DiagnosticsView
+        diskPanel={<TaskDiskPanel refreshNonce={diskRefreshNonce} />}
         data={state.data}
         loading={state.loading}
         error={state.error}
         stale={state.stale}
         sanitizedExport={state.exported}
         onCopyExport={(exported) => void copyDiagnosticsExport(exported)}
+        copyStatus={state.copy.message && (
+          <span className={`mc-insight-status${state.copy.state === "failed" ? " is-failed" : ""}`} role="status">
+            {state.copy.message}
+          </span>
+        )}
         onRetry={handleRefresh}
       />
-      {state.stale && state.error ? (
-        <p className="mc-insight-error" role="alert">
-          {state.error}
-        </p>
-      ) : null}
-      {state.copy.message ? (
-        <p className={`mc-insight-status${state.copy.state === "failed" ? " is-failed" : ""}`} role="status">
-          {state.copy.message}
-        </p>
-      ) : null}
     </div>
   );
 }
