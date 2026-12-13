@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   AccountStore,
-  DurableAccountManager,
   MalformedHealthError,
   MalformedPolicyError,
   PolicyValidationError,
@@ -31,7 +30,7 @@ describe("AccountStore", () => {
 
   const getFakeNow = () => fakeNowMs;
 
-  function makeEnabledPolicy(
+  function copyPolicy(
     base: AccountPolicyDocument,
   ): AccountPolicyDocument {
     return {
@@ -47,20 +46,58 @@ describe("AccountStore", () => {
     };
   }
 
-  describe("initial disabled migration", () => {
-    it("starts disabled and legacy-bound on an empty directory", async () => {
+  async function seedLegacy() {
+    const store = new AccountStore(testDir, { now: getFakeNow });
+    await mkdir(dirname(store.policyFilePath), { recursive: true });
+    await writeFile(store.policyFilePath, JSON.stringify({ ...DEFAULT_ACCOUNT_POLICY, enabled: false }));
+    return store;
+  }
+
+  describe("initial policy and migration", () => {
+    it.each([false, true])("imports legacy enabled=%s once with original ids, order, health and revision", async (enabled) => {
+      const store = await seedLegacy();
+      const policies = [
+        { provider: "codex", primary: "codex_work_1", fallbackOrder: ["codex_personal"], automaticFallback: true },
+        { provider: "claude", primary: "claude_work_2", fallbackOrder: ["claude_work", "claude_personal"], automaticFallback: false },
+      ];
+      await writeFile(store.policyFilePath, JSON.stringify({ schemaVersion: 1, revision: 14, enabled, policies }));
+      await writeFile(store.healthFilePath, JSON.stringify({ claude_work: { state: "ready", identityVerified: true } }));
+      expect(await store.getPolicy()).toEqual({ schemaVersion: 1, revision: 14, enabled: true, policies });
+      expect(await store.getAccounts()).toHaveLength(6);
+      expect(await store.getAccounts()).toContainEqual(expect.objectContaining({ id: "claude_work", identityVerified: true }));
+      const disk = JSON.parse(await readFile(store.policyFilePath, "utf8"));
+      expect(disk.schemaVersion).toBe(2);
+      expect(disk).not.toHaveProperty("enabled");
+      await store.changeAccount({ action: "remove", id: "claude_work" }, 14);
+      const restarted = new AccountStore(testDir);
+      expect(await restarted.getAccounts()).toHaveLength(5);
+      expect((await restarted.getPolicy()).policies[1]?.fallbackOrder).toEqual(["claude_personal"]);
+    });
+
+    it("does not accept a deleted id through policy, late probe or a stale rename", async () => {
+      const store = new AccountStore(testDir);
+      const { id, policy } = await store.changeAccount({ action: "add", provider: "codex", label: "Other" }, 1);
+      await store.changeAccount({ action: "remove", id }, 2);
+      await expect(store.changeAccount({ action: "rename", id, label: "Old" }, 2)).rejects.toThrow(RevisionConflictError);
+      await expect(store.updateAccountHealth(id, { identityVerified: true })).rejects.toThrow(PolicyValidationError);
+      policy.policies[0]!.fallbackOrder.push(id);
+      await expect(store.savePolicy(policy, 3)).rejects.toThrow(PolicyValidationError);
+      expect((await store.getPolicy()).revision).toBe(3);
+    });
+
+    it("starts with one default per provider on an empty directory", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const policy = await store.getPolicy();
 
       expect(policy).toEqual({
         schemaVersion: 1,
         revision: 1,
-        enabled: false,
+        enabled: true,
         policies: [
           {
             provider: "codex",
             primary: "codex_personal",
-            fallbackOrder: ["codex_work_1"],
+            fallbackOrder: [],
             automaticFallback: false,
           },
           {
@@ -73,7 +110,7 @@ describe("AccountStore", () => {
       });
 
       const accounts = await store.getAccounts();
-      expect(accounts).toHaveLength(6);
+      expect(accounts).toHaveLength(2);
       for (const account of accounts) {
         expect(account.state).toBe("unknown");
         expect(account.identityVerified).toBe(false);
@@ -89,16 +126,16 @@ describe("AccountStore", () => {
       const initial = await store.getPolicy();
       expect(initial.revision).toBe(1);
 
-      const saved = await store.savePolicy(makeEnabledPolicy(initial), 1);
+      const saved = await store.savePolicy(copyPolicy(initial), 1);
       expect(saved.revision).toBe(2);
       expect(saved.enabled).toBe(true);
 
       await expect(
-        store.savePolicy(makeEnabledPolicy(initial), 1),
+        store.savePolicy(copyPolicy(initial), 1),
       ).rejects.toThrow(RevisionConflictError);
 
       try {
-        await store.savePolicy(makeEnabledPolicy(initial), 1);
+        await store.savePolicy(copyPolicy(initial), 1);
       } catch (err) {
         expect(err).toBeInstanceOf(RevisionConflictError);
         const conflict = err as RevisionConflictError;
@@ -114,7 +151,7 @@ describe("AccountStore", () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
       const original = await readFile(store.policyFilePath, "utf8");
-      const proposed = makeEnabledPolicy(initial);
+      const proposed = copyPolicy(initial);
 
       await expect(
         store.savePolicy(proposed, undefined as unknown as number),
@@ -133,12 +170,12 @@ describe("AccountStore", () => {
 
       const current = await store.getPolicy();
       expect(current.revision).toBe(1);
-      expect(current.enabled).toBe(false);
+      expect(current.enabled).toBe(true);
       expect(await readFile(store.policyFilePath, "utf8")).toBe(original);
     });
 
     it("prevents an older leased turn from clobbering N+1 policy", async () => {
-      const store = new AccountStore(testDir, { now: getFakeNow });
+      const store = await seedLegacy();
       const rev1 = await store.getPolicy();
 
       const rev2Proposed: AccountPolicyDocument = {
@@ -187,13 +224,13 @@ describe("AccountStore", () => {
       });
 
       await expect(
-        failing.savePolicy(makeEnabledPolicy(initial), 1),
+        failing.savePolicy(copyPolicy(initial), 1),
       ).rejects.toThrow("ENOSPC");
 
       expect(await readFile(store.policyFilePath, "utf8")).toBe(original);
       const current = await store.getPolicy();
       expect(current.revision).toBe(1);
-      expect(current.enabled).toBe(false);
+      expect(current.enabled).toBe(true);
     });
 
     it("leaves prior bytes authoritative when rename fails, and cleans up the temp file", async () => {
@@ -212,7 +249,7 @@ describe("AccountStore", () => {
       });
 
       await expect(
-        failing.savePolicy(makeEnabledPolicy(initial), 1),
+        failing.savePolicy(copyPolicy(initial), 1),
       ).rejects.toThrow("EXDEV");
 
       expect(await readFile(store.policyFilePath, "utf8")).toBe(original);
@@ -240,10 +277,10 @@ describe("AccountStore", () => {
         },
       });
       await expect(
-        store.savePolicy(makeEnabledPolicy(initial), 1),
+        store.savePolicy(copyPolicy(initial), 1),
       ).rejects.toThrow("ENOSPC");
 
-      const saved = await store.savePolicy(makeEnabledPolicy(initial), 1);
+      const saved = await store.savePolicy(copyPolicy(initial), 1);
       expect(saved.revision).toBe(2);
       expect(saved.enabled).toBe(true);
     });
@@ -251,7 +288,7 @@ describe("AccountStore", () => {
     it("serializes concurrent policy writes so only one CAS winner lands", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
-      const proposed = makeEnabledPolicy(initial);
+      const proposed = copyPolicy(initial);
 
       const results = await Promise.allSettled([
         store.savePolicy(proposed, 1),
@@ -278,7 +315,7 @@ describe("AccountStore", () => {
       const initial = await store.getPolicy();
 
       const [savedPolicy, updatedAccount] = await Promise.all([
-        store.savePolicy(makeEnabledPolicy(initial), 1),
+        store.savePolicy(copyPolicy(initial), 1),
         store.updateAccountHealth("codex_personal", {
           state: "ready",
           identityVerified: true,
@@ -304,7 +341,7 @@ describe("AccountStore", () => {
     });
 
     it("prevents the stale-revision regression: a revision N health write does not overwrite revision N+1 policy", async () => {
-      const store = new AccountStore(testDir, { now: getFakeNow });
+      const store = await seedLegacy();
       const rev1 = await store.getPolicy();
       expect(rev1.revision).toBe(1);
 
@@ -348,7 +385,7 @@ describe("AccountStore", () => {
       const store1 = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store1.getPolicy();
 
-      await store1.savePolicy(makeEnabledPolicy(initial), 1);
+      await store1.savePolicy(copyPolicy(initial), 1);
       await store1.updateAccountHealth("claude_personal", {
         state: "ready",
         identityVerified: true,
@@ -408,7 +445,7 @@ describe("AccountStore", () => {
   });
 
   describe("strict durable policy", () => {
-    it("rejects policy with unsupported Claude automatic fallback on save", async () => {
+    it("rejects an unregistered Claude fallback on save", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
 
@@ -430,13 +467,13 @@ describe("AccountStore", () => {
       ).rejects.toThrow(PolicyValidationError);
     });
 
-    it("rejects Claude automaticFallback true on load", async () => {
+    it("rejects malformed automaticFallback on load", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       await store.getPolicy();
       const loaded = JSON.parse(
         await readFile(store.policyFilePath, "utf8"),
       ) as AccountPolicyDocument;
-      loaded.policies[1]!.automaticFallback = true;
+      Object.assign(loaded.policies[1]!, { automaticFallback: "false" });
       await writeFile(
         store.policyFilePath,
         `${JSON.stringify(loaded, null, 2)}\n`,
@@ -549,7 +586,7 @@ describe("AccountStore", () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
       const extra = {
-        ...makeEnabledPolicy(initial),
+        ...copyPolicy(initial),
         unexpected: true,
       } as AccountPolicyDocument;
 
@@ -570,7 +607,7 @@ describe("AccountStore", () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
       const extraPolicy = {
-        ...makeEnabledPolicy(initial),
+        ...copyPolicy(initial),
         policies: [
           { ...initial.policies[0]!, tokenPath: "/nope" },
           initial.policies[1]!,
@@ -585,7 +622,7 @@ describe("AccountStore", () => {
     it("persists an exact-schema object rather than spreading caller extras", async () => {
       const store = new AccountStore(testDir, { now: getFakeNow });
       const initial = await store.getPolicy();
-      const saved = await store.savePolicy(makeEnabledPolicy(initial), 1);
+      const saved = await store.savePolicy(copyPolicy(initial), 1);
       expect(Object.keys(saved).sort()).toEqual(
         ["enabled", "policies", "revision", "schemaVersion"].sort(),
       );
@@ -597,7 +634,7 @@ describe("AccountStore", () => {
         await readFile(store.policyFilePath, "utf8"),
       ) as Record<string, unknown>;
       expect(Object.keys(onDisk).sort()).toEqual(
-        ["enabled", "policies", "revision", "schemaVersion"].sort(),
+        ["accounts", "policies", "revision", "schemaVersion"].sort(),
       );
     });
   });
@@ -673,6 +710,7 @@ describe("AccountStore", () => {
     });
 
     it("drops unknown accounts and unknown keys so they cannot become selectable or persist", async () => {
+      await seedLegacy();
       const store = await seedHealth({
         codex_personal: {
           state: "ready",

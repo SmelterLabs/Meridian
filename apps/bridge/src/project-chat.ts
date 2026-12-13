@@ -12,7 +12,7 @@ import type {
 } from "../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
-import { bindAccountRuntime, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
+import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
 import { recordTokenUsage } from "./usage/tokens.js";
@@ -1535,20 +1535,12 @@ export class ProjectChat {
     cwd: string,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
-    if ((provider === "claude" || provider === "codex") && this.deps.accountManager && this.deps.accountBindings) {
-      try {
-        const policy = await this.deps.accountManager.getPolicy();
-        const primary = policy.policies.find((p) => p.provider === provider)?.primary;
-        if (primary) {
-          const bound = bindAccountRuntime(primary, this.deps.accountBindings);
-          return {
-            env: probeChildEnvironment(provider, bound.home, process.env, primary),
-            accountId: primary,
-          };
-        }
-      } catch {
-        // Fall back to default CLI environment when account binding is absent.
-      }
+    const bound = await this.activeBinding(provider);
+    if (bound) {
+      return {
+        env: probeChildEnvironment(bound.provider, bound.home, process.env, bound.accountId),
+        accountId: bound.accountId,
+      };
     }
     return { env: cliChildEnvironment(), accountId: undefined };
   }
@@ -1559,16 +1551,17 @@ export class ProjectChat {
     return dir ? { ...env, [VISUAL_PROOF_DIR_ENV]: dir } : env;
   }
 
-  private async resolveActiveAccountId(provider: ChatProvider): Promise<AccountId | undefined> {
+  private async activeBinding(provider: ChatProvider) {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
     }
     try {
       const policy = await this.deps.accountManager.getPolicy();
-      const primary = policy.policies.find((p) => p.provider === provider)?.primary;
-      if (!primary) return undefined;
-      bindAccountRuntime(primary, this.deps.accountBindings);
-      return primary;
+      const row = policy.policies.find((p) => p.provider === provider);
+      if (!row) return undefined;
+      const accounts = row.automaticFallback && row.fallbackOrder.length
+        ? await this.deps.accountManager.getAccounts() : [];
+      return bindAccountRuntime(launchAccountId(row, accounts, this.deps.accountBindings), this.deps.accountBindings);
     } catch {
       return undefined;
     }
@@ -1640,7 +1633,7 @@ export class ProjectChat {
         state.conversation.lastUsedAt = ++this.useSeq;
         return state.conversation;
       }
-      const desiredAccount = await this.resolveActiveAccountId(state.conversation.provider);
+      const desiredAccount = (await this.activeBinding(state.conversation.provider))?.accountId;
       // Re-read after the await in case a concurrent open() started while policy was being read.
       const concurrentOpening = ((): ProjectState["opening"] => state.opening)();
       if (concurrentOpening) {

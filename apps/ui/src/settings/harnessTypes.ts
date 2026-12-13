@@ -46,13 +46,15 @@ export function asChatHarness(value: unknown): ChatHarness | null {
 
 export type AccountProvider = "codex" | "claude";
 
-export type AccountId =
-  | "codex_personal"
-  | "codex_work_1"
-  | "claude_personal"
-  | "claude_personal_2"
-  | "claude_work"
-  | "claude_work_2";
+export type AccountId = `${AccountProvider}_${string}`;
+
+export type SingleProvider = "opencode" | "grok" | "antigravity" | "muse";
+
+export interface SingleLoginStatus {
+  provider: SingleProvider;
+  installed: boolean;
+  authentication: "configured" | "missing" | "unknown";
+}
 
 export type AccountState =
   | "ready"
@@ -72,7 +74,6 @@ export interface ProviderPolicy {
 export interface AccountPolicyDocument {
   schemaVersion: 1;
   revision: number;
-  enabled: boolean;
   policies: ProviderPolicy[];
 }
 

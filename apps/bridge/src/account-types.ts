@@ -1,12 +1,17 @@
 export type AccountProvider = "codex" | "claude";
 
-export type AccountId =
-  | "codex_personal"
-  | "codex_work_1"
-  | "claude_personal"
-  | "claude_personal_2"
-  | "claude_work"
-  | "claude_work_2";
+export type AccountId = `${AccountProvider}_${string}`;
+
+export interface AccountEntry {
+  id: AccountId;
+  provider: AccountProvider;
+  label: string;
+}
+
+export type AccountChange =
+  | { action: "add"; provider: AccountProvider; label: string }
+  | { action: "rename"; id: AccountId; label: string }
+  | { action: "remove"; id: AccountId };
 
 export type AccountState =
   | "ready"
@@ -26,14 +31,12 @@ export interface ProviderPolicy {
 export interface AccountPolicyDocument {
   schemaVersion: 1;
   revision: number;
-  enabled: boolean;
+  /** Compatibility for older clients. Always true on output. */
+  enabled?: boolean;
   policies: ProviderPolicy[];
 }
 
-export interface PublicAccount {
-  id: AccountId;
-  provider: AccountProvider;
-  label: string;
+export interface PublicAccount extends AccountEntry {
   state: AccountState;
   checkedAt: string | null;
   resetAt: string | null;
@@ -64,6 +67,10 @@ export interface AccountManager {
     proposed: AccountPolicyDocument,
     expectedRevision: number,
   ): Promise<AccountPolicyDocument>;
+  changeAccount?(change: AccountChange, expectedRevision: number): Promise<{
+    policy: AccountPolicyDocument;
+    id: AccountId;
+  }>;
   getAccounts(): Promise<PublicAccount[]>;
   updateAccountHealth(
     accountId: AccountId,
@@ -71,23 +78,8 @@ export interface AccountManager {
   ): Promise<PublicAccount>;
 }
 
-export const CODEX_ACCOUNT_IDS: readonly AccountId[] = [
-  "codex_personal",
-  "codex_work_1",
-] as const;
-
-export const CLAUDE_ACCOUNT_IDS: readonly AccountId[] = [
-  "claude_personal",
-  "claude_personal_2",
-  "claude_work",
-  "claude_work_2",
-] as const;
-
-export const KNOWN_ACCOUNTS: readonly {
-  readonly id: AccountId;
-  readonly provider: AccountProvider;
-  readonly label: string;
-}[] = [
+// Import the implicit roster of a version-one policy and recognize its ids in saved sessions.
+export const LEGACY_ACCOUNTS: readonly AccountEntry[] = [
   { id: "codex_personal", provider: "codex", label: "Personal" },
   { id: "codex_work_1", provider: "codex", label: "Codex Work 1" },
   { id: "claude_personal", provider: "claude", label: "Personal" },
@@ -96,15 +88,17 @@ export const KNOWN_ACCOUNTS: readonly {
   { id: "claude_work_2", provider: "claude", label: "Work 2" },
 ] as const;
 
+export const DEFAULT_ACCOUNTS = LEGACY_ACCOUNTS.filter((row) => row.id.endsWith("_personal"));
+
 export const DEFAULT_ACCOUNT_POLICY: AccountPolicyDocument = {
   schemaVersion: 1,
   revision: 1,
-  enabled: false,
+  enabled: true,
   policies: [
     {
       provider: "codex",
       primary: "codex_personal",
-      fallbackOrder: ["codex_work_1"],
+      fallbackOrder: [],
       automaticFallback: false,
     },
     {
@@ -116,16 +110,17 @@ export const DEFAULT_ACCOUNT_POLICY: AccountPolicyDocument = {
   ],
 };
 
-function isClaudeAccountId(id: string): boolean {
-  return CLAUDE_ACCOUNT_IDS.some((known) => known === id);
+/** Syntax only. Authorization requires membership in the stored roster. */
+export function isAccountId(id: unknown): id is AccountId {
+  return typeof id === "string" && (
+    /^(codex|claude)_[a-f0-9]{32}$/.test(id) ||
+    LEGACY_ACCOUNTS.some((account) => account.id === id)
+  );
 }
 
-export function isAccountId(id: string): id is AccountId {
-  return (
-    id === "codex_personal" ||
-    id === "codex_work_1" ||
-    isClaudeAccountId(id)
-  );
+export function isAccountLabel(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && value.length >= 1 && value.length <= 64 &&
+    !/[\x00-\x1f\x7f\\/:=]|\b(?:sk-|bearer\s|basic\s|CODEX_HOME\b|CLAUDE_CONFIG_DIR\b)/i.test(value);
 }
 
 export function isAccountProvider(
@@ -146,13 +141,8 @@ export function isAccountState(state: string): state is AccountState {
 }
 
 export function getProviderForAccountId(id: AccountId): AccountProvider {
-  if (id === "codex_personal" || id === "codex_work_1") {
-    return "codex";
-  }
-  if (isClaudeAccountId(id)) {
-    return "claude";
-  }
-  throw new Error(`Unknown account ID: ${id}`);
+  if (!isAccountId(id)) throw new Error("Unknown account ID");
+  return id.startsWith("codex_") ? "codex" : "claude";
 }
 
 export function directorySelectorForProvider(

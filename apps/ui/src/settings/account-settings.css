@@ -19,16 +19,8 @@
   box-shadow: var(--dt-elevation-3);
 }
 
-.account-settings-header,
-.account-settings-actions,
-.account-settings-global-warning,
-.account-settings-feedback,
-.account-settings-load-error,
-.account-settings-loading {
-  padding: var(--dt-space-3) var(--dt-space-4);
-}
-
 .account-settings-header {
+  padding: 14px 18px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -42,13 +34,11 @@
   font-family: var(--font-display);
 }
 
-.account-settings-header p,
-.account-settings-provider p {
+.account-settings-header p {
   margin: var(--dt-space-1) 0 0;
   color: var(--text-dim);
 }
 
-.account-settings-eyebrow,
 .account-settings-origin {
   color: var(--indigo);
   font-size: 0.75rem;
@@ -69,347 +59,142 @@
   cursor: pointer;
 }
 
-.account-settings-global-warning {
+
+.account-settings-panel .account-settings-body { padding: 16px; }
+.account-settings-body {
+  container-type: inline-size;
   display: grid;
-  gap: var(--dt-space-1);
-  background: var(--warn-soft);
-  border-bottom: 1px solid var(--panel-border);
-}
-
-.account-settings-global-warning label,
-.account-settings-fallback-toggle {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--dt-space-2);
-  font-weight: 650;
-}
-
-.account-settings-global-warning span {
-  color: var(--text-dim);
-  font-size: 0.78rem;
-}
-
-.account-settings-provider-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--dt-space-3);
-  padding: var(--dt-space-4);
-}
-
-.account-settings-provider {
-  min-width: 0;
-  margin: 0;
-  padding: var(--dt-space-3);
-  background: var(--panel-subtle);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--dt-radius-inner);
-}
-
-.account-settings-provider legend {
-  padding: 0 var(--dt-space-1);
-  color: var(--ink);
-  font-family: var(--font-display);
-  font-size: 1.05rem;
-  font-weight: 700;
-}
-
-.account-settings-account-list {
-  display: grid;
-  gap: var(--dt-space-2);
-  margin-top: var(--dt-space-3);
-}
-
-.account-settings-account-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--dt-space-1) var(--dt-space-2);
-  padding: var(--dt-space-2);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--dt-radius-sm);
-}
-
-.account-settings-account-row.is-unavailable {
-  color: var(--text-dim);
-  background: var(--dt-surface-2);
-}
-
-.account-settings-account-main {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--dt-space-2);
-  min-width: 0;
-}
-
-.account-settings-account-label {
-  overflow-wrap: anywhere;
-  font-weight: 700;
-}
-
-.account-settings-account-identity,
-.account-settings-times {
-  color: var(--text-dim);
-  font-size: 0.76rem;
-}
-
-.account-settings-times {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--dt-space-2);
-}
-
-.account-settings-state {
-  align-self: start;
-  padding: 2px var(--dt-space-1);
-  color: var(--text-dim);
-  background: var(--dt-surface-2);
-  border-radius: var(--dt-radius-sm);
-  font-size: 0.72rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.account-settings-state.state-ready {
-  color: var(--ok-text);
-  background: var(--ok-soft);
-}
-
-.account-settings-state.state-exhausted,
-.account-settings-state.state-temporary_failure {
-  color: var(--warn-text);
-  background: var(--warn-soft);
-}
-
-.account-settings-state.state-login_required,
-.account-settings-state.state-disabled {
-  color: var(--err-text);
-  background: var(--err-soft);
-}
-
-.account-settings-fallback-toggle {
-  margin-top: var(--dt-space-3);
-  padding-top: var(--dt-space-3);
-  border-top: 1px solid var(--panel-border);
-}
-
-.account-settings-feedback {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--dt-space-2);
-  min-height: 1.25rem;
-  color: var(--text-dim);
-}
-
-.account-settings-feedback .is-success {
-  color: var(--ok-text);
-}
-
-.account-settings-feedback .is-error,
-.account-settings-load-error {
-  color: var(--err-text);
-}
-
-.account-settings-load-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--dt-space-2);
-}
-
-/* Pinned to the bottom of the panel: the panel scrolls, and Save used to sit
-   below the fold on a desktop window, so a changed radio button looked like it
-   had no way to be applied. */
-.account-settings-actions {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--dt-space-2);
-  background: var(--panel);
-  border-top: 1px solid var(--panel-border);
-}
-
-.account-settings-actions.has-unsaved {
-  border-top-color: var(--warn);
-}
-
-.account-settings-unsaved {
-  margin-right: auto;
-  color: var(--warn-text);
-  font-weight: 650;
-}
-
-.account-settings-actions button,
-.account-settings-load-error button {
-  min-height: 36px;
-  padding: var(--dt-space-2) var(--dt-space-3);
-  color: var(--text);
-  background: var(--panel-subtle);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--dt-radius-sm);
-  font: inherit;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.account-settings-actions .account-settings-save {
-  color: var(--panel);
-  background: var(--indigo);
-  border-color: var(--indigo);
-}
-
-.account-settings-panel button:focus-visible,
-.account-settings-panel input:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-.account-settings-panel button:disabled,
-.account-settings-panel input:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.account-settings-panel input {
-  accent-color: var(--accent);
-}
-
-@media (max-width: 640px) {
-  .account-settings-overlay {
-    align-items: stretch;
-    padding: 0;
-  }
-
-  .account-settings-panel {
-    width: 100%;
-    max-height: 100vh;
-    border-width: 0;
-    border-radius: 0;
-  }
-
-  .account-settings-provider-grid {
-    grid-template-columns: minmax(0, 1fr);
-    padding: var(--dt-space-3);
-  }
-
-  .account-settings-header,
-  .account-settings-actions,
-  .account-settings-global-warning,
-  .account-settings-feedback,
-  .account-settings-load-error,
-  .account-settings-loading {
-    padding-inline: var(--dt-space-3);
-  }
-
-  .account-settings-account-row {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .account-settings-state {
-    justify-self: start;
-  }
-
-  .account-settings-actions {
-    position: sticky;
-    bottom: 0;
-    background: var(--panel);
-  }
-}
-
-/* Inside the settings window the body takes the window's scale: 13px text,
-   14px group headings, 11.5px chips and meta, and the window's small buttons.
-   The account lists scroll and the save bar sits below them, never over them.
-   A harness group is a heading with its rows under it, not a box in a box.
-   The standalone dialog above keeps its own scale. Selectors carry
-   .settings-section so they outrank the themes' account rules. */
-.settings-window .settings-section:has(> .account-settings-actions) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-bottom: 0;
-}
-
-.settings-window .settings-section > :is(
-  .account-settings-loading,
-  .account-settings-load-error,
-  .account-settings-global-warning,
-  .account-settings-provider-grid,
-  .account-settings-feedback,
-  .account-settings-actions
-) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
   font-size: 13px;
   line-height: 1.45;
+  color: var(--text);
 }
 
-.settings-window .settings-section .account-settings-loading,
-.settings-window .settings-section .account-settings-load-error {
-  padding: var(--dt-space-2) 0;
+.login-section { display: grid; gap: 10px; min-width: 0; }
+.login-section h3, .login-section h4 { margin: 0; color: var(--ink); font-weight: 600; }
+.login-section h3 { font-size: 16px; letter-spacing: -.015em; }
+.login-section h4 { font-size: 14px; }
+.login-section > p, .login-section .settings-note, .login-instructions {
+  margin: -4px 0 2px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  font-size: 13px;
 }
-
-.settings-window .settings-section .account-settings-global-warning {
-  flex: 0 0 auto;
-  gap: 2px;
-  padding: var(--dt-space-2) var(--dt-space-3);
-  border-bottom: 0;
-  border-radius: var(--dt-radius-sm);
+.login-heading, .login-provider h4, .login-single-row strong, .login-actions,
+.login-order, .login-feedback, .login-editor, .login-editor label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-
-.settings-window .settings-section .account-settings-global-warning span,
-.settings-window .settings-section .account-settings-account-identity,
-.settings-window .settings-section .account-settings-times,
-.settings-window .settings-section .account-settings-state {
-  font-size: 11.5px;
+.login-heading, .login-feedback { justify-content: space-between; }
+.login-list {
+  min-width: 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 50%, transparent);
 }
-
-.settings-window .settings-section .account-settings-global-warning label,
-.settings-window .settings-section .account-settings-fallback-toggle,
-.settings-window .settings-section .account-settings-account-label {
-  font-weight: 600;
+.login-provider {
+  background: var(--panel-subtle);
+  border-radius: 10px 10px 0 0;
+  padding: 7px 12px;
 }
-
-.settings-window .settings-section .account-settings-provider-grid {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  gap: var(--dt-space-4);
-  padding: var(--dt-space-3) 0;
+.login-entry, .login-single + .login-single { border-top: 1px solid var(--panel-border); }
+.login-row, .login-single-row {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  min-height: 44px;
+  box-sizing: border-box;
 }
-
-.settings-window .settings-section fieldset.account-settings-provider {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+.login-row { grid-template-columns: minmax(0, 1fr) minmax(198px, 32%) minmax(185px, 28%); }
+.login-single-row { grid-template-columns: 1.2fr 1fr 1fr 100px; }
+.login-single-row > span { color: var(--text-dim); }
+.login-name { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.login-name b, .login-single-row strong { font-weight: 550; }
+.login-name span { color: var(--text-dim); font-size: 12px; }
+.login-name .login-ok, .login-single-row .login-ok { color: var(--ok-text); }
+.login-ok::before {
+  display: inline-block;
+  content: "";
+  background: var(--ok);
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 2px 0;
+  border-radius: 50%;
 }
-
-.settings-window .settings-section .account-settings-provider legend {
-  padding: 0 0 var(--dt-space-1);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.settings-window .settings-section .account-settings-account-list {
-  margin-top: var(--dt-space-2);
-}
-
-.settings-window .settings-section .account-settings-feedback {
-  flex: 0 0 auto;
-  min-height: 0;
-  padding: var(--dt-space-1) 0;
-}
-
-.settings-window .settings-section .account-settings-actions {
-  position: static;
-  flex: 0 0 auto;
-  padding: var(--dt-space-2) 0 var(--dt-space-3);
-}
-
-.settings-window .settings-section .account-settings-actions button,
-.settings-window .settings-section .account-settings-load-error button {
-  min-height: 0;
-  padding: 4px 12px;
+.login-order, .login-actions { gap: 4px; }
+.login-actions { justify-content: flex-end; }
+.login-primary {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
+  padding: 5px 10px;
+}
+.account-settings-body :is(button, select, input) {
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  min-height: 29px;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 9px;
+  box-sizing: border-box;
+}
+.account-settings-body :is(button, select) { cursor: pointer; }
+.account-settings-body button { display: inline-flex; align-items: center; justify-content: center; }
+.account-settings-body .login-add { font-weight: 550; }
+.account-settings-body .login-actions button:has(svg), .account-settings-body .login-order button {
+  padding: 4px;
+  min-width: 28px;
+  color: var(--text-dim);
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
+}
+.account-settings-body .login-order select { width: 132px; }
+.login-actions svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.account-settings-body .login-accent { background: var(--accent-soft); font-weight: 600; }
+.account-settings-body .login-danger { color: var(--err-text); background: var(--err-soft); }
+.account-settings-body :is(button, select):hover:enabled { background: var(--control-hover); color: var(--text); }
+.account-settings-body :disabled { cursor: default; opacity: .55; }
+.account-settings-body :focus-visible, .account-settings-close:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.login-editor, .login-feedback { flex-wrap: wrap; background: var(--panel-subtle); padding: 10px 12px; }
+.login-editor label, .login-editor > span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.login-editor label { flex-wrap: wrap; }
+.login-editor input { flex: 1; min-width: 100px; font-size: 13px; }
+.login-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+}
+.login-feedback[role="alert"] { color: var(--err-text); }
+.login-instructions { margin: 0; padding: 4px 12px 12px; }
+.login-instructions code { color: var(--text); user-select: all; }
+@container (max-width: 565px) {
+  .login-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .login-actions { grid-column: 1 / -1; }
+  .login-single-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .login-single-row > span { font-size: 12px; }
+  .login-single-row button { justify-self: end; }
+  .login-order select { max-width: 122px; }
+  .login-order { flex-wrap: wrap; justify-content: flex-end; max-width: 144px; }
+  .login-section .settings-github-row { flex-wrap: wrap; }
 }
