@@ -185,6 +185,9 @@ export interface ProjectChatDeps {
   readonly log?: ((message: string) => void) | undefined;
   /** Told when a landing moved the project folder forward (post-merge builds). Must not throw. */
   readonly onLanded?: ((event: { folder: string; beforeSha: string; afterSha: string }) => void) | undefined;
+  /** Meridian's own served checkout changes only through its updater. A landing whose project folder `is`
+   *  that checkout leaves it where it is and calls `onMerged` (an update check) in place of the pull. */
+  readonly servedRepo?: { is(folder: string): boolean; onMerged(): void } | undefined;
   /** Told when a turn finishes and no active chat turns remain (auto-restart pending Bridge builds). Must not throw. */
   readonly onChatIdle?: (() => void) | undefined;
   /** Delay before retrying `gh pr merge` once after a clean base-branch sync push (default 1500 ms). */
@@ -2452,16 +2455,8 @@ export class ProjectChat {
             ...(info?.mergeCommitSha ? { mergeCommitSha: info.mergeCommitSha } : {}),
           };
           await cleanupTemp(true);
-          const head = async () => { const r = await git(["rev-parse", "HEAD"], root); return r.code === 0 ? r.stdout.trim() : ""; };
-          const beforeSha = await head();
-          const folderResult = await fastForwardFolder(root, baseBranch, git);
-          const afterSha = folderResult.updated ? await head() : "";
-          if (folderResult.updated && afterSha && afterSha !== beforeSha) {
-            if (!revertPr.mergeCommitSha) revertPr.mergeCommitSha = afterSha;
-            if (beforeSha && this.deps.onLanded) {
-              try { this.deps.onLanded({ folder: root, beforeSha, afterSha }); } catch { /* Builds never block a revert landing. */ }
-            }
-          }
+          const folderResult = await this.pullProjectFolder(root, baseBranch, git);
+          if (folderResult.movedTo && !revertPr.mergeCommitSha) revertPr.mergeCommitSha = folderResult.movedTo;
           const savedRow = this.loadStore().get(key);
           if (savedRow?.pr) {
             savedRow.pr = {
@@ -3236,6 +3231,31 @@ export class ProjectChat {
   /** Cleans up a task whose pull request just merged: deletes its copy and local/remote branches,
    *  fast-forwards the project's main folder when clean, marks the task `landed` (read-only), and writes
    *  a single summary line into the chat transcript. Returns `true` when this call completed the cleanup. */
+  /**
+   * After a pull request merged: fast-forwards the project folder to its base branch and tells the build
+   * queue what moved. `movedTo` is the commit the folder moved to, empty when it did not move.
+   *
+   * Meridian's own served checkout is the exception: it is left on the running commit and the updater is
+   * asked to check, so the merge is offered as "Update available". Pulling and building it here would
+   * restart services under the user without the pre-update prompt.
+   */
+  private async pullProjectFolder(root: string, base: string, git: GitRunner): Promise<{ said: string; movedTo: string }> {
+    const served = this.deps.servedRepo;
+    if (served?.is(root)) {
+      try { served.onMerged(); } catch { /* A failed check never blocks a landing. */ }
+      return { said: "Meridian's own folder was left as it is: the change arrives through Meridian's updater (Update available).", movedTo: "" };
+    }
+    const head = async () => { const r = await git(["rev-parse", "HEAD"], root); return r.code === 0 ? r.stdout.trim() : ""; };
+    const beforeSha = await head();
+    const folder = await fastForwardFolder(root, base, git);
+    const afterSha = folder.updated ? await head() : "";
+    if (!afterSha || afterSha === beforeSha) return { said: folder.said, movedTo: "" };
+    if (beforeSha && this.deps.onLanded) {
+      try { this.deps.onLanded({ folder: root, beforeSha, afterSha }); } catch { /* Builds never block a landing. */ }
+    }
+    return { said: folder.said, movedTo: afterSha };
+  }
+
   private async landMergedTask(
     projectKey: string,
     key: string,
@@ -3267,18 +3287,12 @@ export class ProjectChat {
           error.message === "This task is already closing."
         );
       }
-      const head = async () => { const r = await git(["rev-parse", "HEAD"], row.root); return r.code === 0 ? r.stdout.trim() : ""; };
-      const beforeSha = pr.base ? await head() : "";
-      const folder = pr.base ? await fastForwardFolder(row.root, pr.base, git) : { updated: false, said: "" };
-      const afterSha = folder.updated ? await head() : "";
-      if (folder.updated && afterSha && afterSha !== beforeSha) {
+      const folder = pr.base ? await this.pullProjectFolder(row.root, pr.base, git) : { said: "", movedTo: "" };
+      if (folder.movedTo) {
         const current = this.loadStore().get(key);
         if (current?.pr && !current.pr.mergeCommitSha) {
-          current.pr = { ...current.pr, mergeCommitSha: afterSha };
+          current.pr = { ...current.pr, mergeCommitSha: folder.movedTo };
           this.trySave();
-        }
-        if (beforeSha && this.deps.onLanded) {
-          try { this.deps.onLanded({ folder: row.root, beforeSha, afterSha }); } catch { /* Builds never block a landing. */ }
         }
       }
       const now = this.loadStore().get(key);

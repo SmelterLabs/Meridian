@@ -8,6 +8,7 @@ import {
   type AppUpdateChannel,
   type AppUpdateStatus,
 } from "../transport/appUpdate";
+import { isDocumentVisible, onPageResume } from "../visibility";
 import { syncTabTitle } from "./runningVersion";
 
 export interface AppUpdateViewState {
@@ -51,6 +52,11 @@ const INITIAL_STATE: AppUpdateViewState = {
   appliedMessage: null,
 };
 
+/** How often an open page asks the Bridge to check again. */
+export const APP_UPDATE_POLL_MS = 5 * 60 * 1000;
+/** Coming back to the page (visible again, or focused) checks at once, but not within this long of the last check. */
+export const APP_UPDATE_RETURN_CHECK_MS = 60 * 1000;
+
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return "App update request failed.";
@@ -61,6 +67,8 @@ export class AppUpdateController {
   private readonly listeners = new Set<() => void>();
   private initialized = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private lastCheckAt = Number.NEGATIVE_INFINITY;
+  private stopListening: (() => void) | null = null;
 
   constructor(
     private readonly client: AppUpdateClient = defaultClient,
@@ -86,15 +94,22 @@ export class AppUpdateController {
     for (const listener of this.listeners) listener();
   }
 
-  startPolling(intervalMs = 30 * 60 * 1000): void {
+  startPolling(intervalMs = APP_UPDATE_POLL_MS): void {
     if (this.initialized) return;
     this.initialized = true;
     void this.loadInitial();
-    if (intervalMs > 0 && typeof window !== "undefined") {
+    if (typeof window === "undefined") return;
+    if (intervalMs > 0) {
       this.pollTimer = setInterval(() => {
         void this.check(true);
       }, intervalMs);
     }
+    const offResume = onPageResume(this.onPageReturn);
+    window.addEventListener("focus", this.onPageReturn);
+    this.stopListening = () => {
+      offResume();
+      window.removeEventListener("focus", this.onPageReturn);
+    };
   }
 
   stopPolling(): void {
@@ -102,7 +117,16 @@ export class AppUpdateController {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.stopListening?.();
+    this.stopListening = null;
   }
+
+  /** The page is in front again: an update merged meanwhile should show now, not at the next poll. */
+  private readonly onPageReturn = (): void => {
+    if (!isDocumentVisible()) return;
+    if (Date.now() - this.lastCheckAt < APP_UPDATE_RETURN_CHECK_MS) return;
+    void this.check(true);
+  };
 
   async loadInitial(): Promise<void> {
     if (this.state.loading) return;
@@ -120,6 +144,7 @@ export class AppUpdateController {
 
   async check(silent = false): Promise<void> {
     if (this.state.checking || this.state.applying) return;
+    this.lastCheckAt = Date.now();
     this.setState({ checking: true, ...(silent ? {} : { error: null, appliedMessage: null }) });
     try {
       const status = await this.client.check();

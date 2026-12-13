@@ -17,6 +17,7 @@ import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectChat as BaseProjectChat, projectChatBriefing, type ProjectChatDeps } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import { sameFolder } from "./post-merge-deploy.js";
 import { PreviewRunner, type PreviewChild } from "./project-chat/preview.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
@@ -3888,7 +3889,16 @@ it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution 
   };
 
   const landings: Array<{ folder: string; beforeSha: string; afterSha: string }> = [];
-  const chat = new ProjectChat(data, { spawnCli, gh, onLanded: (event) => landings.push(event) });
+  // The checkout the app is served from, once set; written as another program might spell the same folder.
+  let servedFolder: string | null = null;
+  let updateChecks = 0;
+  const chat = new ProjectChat(data, {
+    spawnCli, gh, onLanded: (event) => landings.push(event),
+    servedRepo: {
+      is: (folder) => servedFolder !== null && sameFolder(servedFolder, folder),
+      onMerged: () => { updateChecks++; },
+    },
+  });
   type Target = { key: string; folder: string; session?: string };
   const streams = new Map<string, string[]>();
   const watch = async (project: Target) => {
@@ -3911,7 +3921,7 @@ it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution 
   };
 
   try {
-    // 1. Clean revert PR flow.
+    // 1. Clean revert PR flow. Any project other than the served checkout is pulled and reported as landed.
     const cleanTask = await chat.createSession({ key: "undo", folder: repoDir }, { title: "Add feature file", model: "grok:grok-4.7" });
     const inClean = { key: "undo", folder: cleanTask.folder!, session: cleanTask.id };
     work = async (cwd) => { await writeFile(join(cwd, "feature.txt"), "hello\n"); };
@@ -3943,6 +3953,40 @@ it("reverts a merged PR cleanly via a revert PR and opens a conflict-resolution 
       status: 409,
       message: expect.stringContaining("already reverted"),
     });
+
+    expect(updateChecks).toBe(0);
+
+    // 1b. The same two landings when the project folder is the checkout the app is served from: the folder
+    // stays on the running commit, nothing is handed to the build queue, and the updater is asked to check.
+    servedFolder = process.platform === "win32" ? `${repoDir.replace(/\\/g, "/").toUpperCase()}/` : `${repoDir}/`;
+    const headOf = async (folder: string) => (await runGit(["rev-parse", "HEAD"], folder)).stdout.trim();
+    const servedHead = await headOf(repoDir);
+    const ownTask = await chat.createSession({ key: "undo", folder: repoDir }, { title: "Change the app itself", model: "grok:grok-4.7" });
+    const inOwn = { key: "undo", folder: ownTask.folder!, session: ownTask.id };
+    work = async (cwd) => { await writeFile(join(cwd, "own.txt"), "own\n"); };
+    await turn(inOwn, () => chat.send(inOwn, "change the app", []));
+    work = async () => {};
+    await turn(inOwn, () => chat.openPr(inOwn, { merge: false }));
+    await chat.openPr(inOwn, { merge: true });
+
+    const ownRow = (await chat.listSessions("undo")).find((r) => r.id === ownTask.id)!;
+    expect(ownRow.pr?.state).toBe("merged");
+    expect(ownRow.landed).toBe(true);
+    expect(await headOf(repoDir)).toBe(servedHead);
+    expect(existsSync(join(repoDir, "own.txt"))).toBe(false);
+    expect(landings.length).toBe(2);
+    expect(updateChecks).toBe(1);
+    const ownKey = `undo\u0000${ownTask.id}`;
+    expect((await readTranscript(data, ownKey)).at(-1)?.text).toContain("arrives through Meridian's updater");
+
+    const ownReverted = await chat.revertPr({ key: "undo", folder: repoDir, session: ownTask.id });
+    expect(ownReverted.status).toBe("reverted");
+    expect(ownReverted.revertPr?.state).toBe("merged");
+    expect(await headOf(repoDir)).toBe(servedHead);
+    expect(landings.length).toBe(2);
+    expect(updateChecks).toBe(2);
+    expect((await readTranscript(data, ownKey)).at(-1)?.text).toContain("arrives through Meridian's updater");
+    servedFolder = null;
 
     // 2. Conflicting revert opens a live conflict-resolution task on a revert/* branch.
     const conflictSource = await chat.createSession({ key: "undo", folder: repoDir }, { title: "Edit shared line", model: "grok:grok-4.7" });

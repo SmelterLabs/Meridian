@@ -121,7 +121,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Synchronize with the base and identify conflicts and remaining files.
 - Request conflict resolution and monitor verification and push progress.
 - Reconcile an externally completed merge with task state.
-- Advance a clean main checkout when possible; report partial landing or cleanup.
+- Advance a clean main checkout when possible; report partial landing or cleanup. Meridian's own served checkout is left for its updater.
 - Clean up merged working copies and branches while keeping read-only task history.
 - Recognize generated cache files, explain retained paths and retry cleanup after interruptions.
 - Close a task with checks for outstanding work, unique commits, processes and ignored files.
@@ -169,7 +169,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Prune eligible idle build caches and opt into additional directory names per project.
 - Opt into shared Rust compilation caching for supported child launches.
 - Select Stable or Main and compare checkout position against both channels.
-- Check for Meridian updates and inspect target, notes, restarts and work in flight.
+- Check for Meridian updates and inspect target, notes, restarts and work in flight. Checks run every 5 minutes, on returning to the page and when a task merges.
+- Receive merged changes to Meridian itself as **Update available**, never as a silent pull and rebuild; a checkout moved ahead of the running build is still offered. Verify with the [updater](apps/bridge/src/app-updater.test.ts) and [landing](apps/bridge/src/project-chat.test.ts) tests.
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.
 - Reload the UI, defer Bridge restart for active work or separately confirm Runtime replacement.
