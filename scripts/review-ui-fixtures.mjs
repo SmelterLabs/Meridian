@@ -319,7 +319,7 @@ export const SHOTS = [
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
       // Opened the way a person would from inside a task: the shortcut, which targets the active project.
-      await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "q", altKey: true, bubbles: true, cancelable: true }))`);
+      await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "q", ctrlKey: true, bubbles: true, cancelable: true }))`);
       await page.waitFor(".quick-task-popover .chat-model-trigger");
       await page.evaluate(`(() => {
         const box = document.querySelector(".quick-task-input");
