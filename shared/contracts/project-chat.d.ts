@@ -158,6 +158,8 @@ export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent
 export interface ProjectChatSessionSummary {
   /** Main chat only. The resolved project task model, when a task CLI or model is configured. */
   defaultTaskModel?: string;
+  /** Main chat only. The default for new chat tabs, independent of the open session. */
+  defaultProjectChatModel?: string;
   id: string;
   title: string;
   model: string;

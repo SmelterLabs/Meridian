@@ -96,13 +96,13 @@ async function flush(ticks = 6) {
   for (let i = 0; i < ticks; i++) await act(async () => { await Promise.resolve(); });
 }
 
-async function mount(groupBy?: string) {
+async function mount(groupBy?: string, defaultTaskModel?: string) {
   storageMap.clear();
   if (groupBy) storageMap.set(TASK_SIDEBAR_GROUP_BY_KEY, groupBy);
   // The page opens on a task in Project A: the composer must work from inside a task's tab.
   storageMap.set(SELECTED_TASK_KEY, JSON.stringify({ projectKey: PROJECT_A.key, sessionId: openTask.id }));
   ({ container } = installTestDom(storageMap));
-  sessions = { [PROJECT_A.key]: [summary({}), openTask], [PROJECT_B.key]: [summary({})] };
+  sessions = { [PROJECT_A.key]: [summary({}), openTask], [PROJECT_B.key]: [summary({ defaultTaskModel })] };
   settleCreate = [];
   vi.spyOn(chatClient, "listChatSessions").mockImplementation(async (project) => [...(sessions[project] ?? [])]);
   createSpy = vi.spyOn(chatClient, "createChatSession").mockImplementation(
@@ -175,6 +175,15 @@ function shortcut(target: TestNode = container, init: Record<string, unknown> = 
   act(() => { target.dispatchEvent(event); });
   return event;
 }
+
+it("starts a quick task with the target project's default instead of the open conversation model", async () => {
+  const projectModel = "claude:claude-opus-5-5";
+  await mount("status", projectModel);
+  click(quickButton("Project B"));
+  type("Check the cart");
+  press("Enter");
+  expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", projectModel, { prompt: "Check the cart", start: true, context: true });
+});
 
 describe("quick prompt in the workspace", () => {
   // Grouped by status, each project is a row under Project Chats.

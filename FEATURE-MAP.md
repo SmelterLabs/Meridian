@@ -49,7 +49,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Remove a project from the list without erasing its checkout.
 - Separately confirm deletion of a project and its verified linked worktrees.
 - Serialize project registry changes, back up the prior list and report invalid state.
-- Read, change or reset [project defaults](TECHNICAL-GUIDE.md#project-defaults) for tasks, Project Chat, review, accounts, base branch, commands and terminal shell through the [Bridge API](shared/contracts/project-settings.d.ts).
+- Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
 
 ## Chat and steer work
@@ -104,6 +104,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 ## Review and revise
 
 [Review engine](docs/chat.md) · [Review UI](apps/ui/src/chat/TaskReviewPanel.tsx) · [Decision rules](shared/review-recommendation.js)
+
+- Set global instructions in Settings → Review. Repository rules come from `AGENTS.md`. Under Settings → Projects → Review, append project instructions or override the global text.
 
 - Request a review of a committed task diff before or after opening a PR.
 - [Rank reviewers](TECHNICAL-GUIDE.md#browser-behavior) in Settings → Review by dragging tiles (mouse, touch or keyboard); the first available model reviews. Add or remove models, prefer a different provider, and override the model for a run ([section tests](apps/ui/src/settings/ReviewSettings.test.tsx), [placement tests](apps/ui/src/components/reorder.test.ts)).

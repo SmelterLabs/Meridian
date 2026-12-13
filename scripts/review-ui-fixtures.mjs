@@ -246,6 +246,35 @@ export function answerRequest(method, url) {
     case "/token-bootstrap": return { body: { token: "review-ui" } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
     case "/projects": return { body: PROJECTS };
+    case "/projects/settings": return { body: known ? {
+      reviewLane: "deep",
+      reviewInstructions: { mode: "append", text: "Check that cart totals include discounts and tax. Flag changes that could charge a customer twice." },
+      task: { cli: "codex", effort: "high" }, projectChat: { cli: "claude", model: MODELS[0].id },
+      baseBranch: "main", previewCommand: "pnpm dev --port {port}",
+    } : {} };
+    case "/models/inventory": {
+      const ids = ["claude", "codex", "grok", "antigravity", "opencode", "muse"];
+      const entries = ids.map(id => {
+        const model = MODELS.find(m => m.id.startsWith(id + ":"));
+        return [id, model ? [{ ...model, id: model.id.split(":")[1], efforts: ["medium", "high"] }] : []];
+      });
+      return { body: {
+        schema: "meridian-model-fleet/v1", refreshedAt: null, lastChanges: [],
+        harnesses: Object.fromEntries(entries.map(([id, models]) => [id, { models, source: "static", error: null }])),
+        defaults: Object.fromEntries(entries.map(([id, models]) => [id, { model: models[0]?.id ?? "default", effort: "high" }])),
+      } };
+    }
+    case "/accounts": {
+      const policies = ["claude", "codex"].map(provider => ({
+        provider, primary: provider + "_personal", automaticFallback: false, fallbackOrder: [],
+      }));
+      return { body: {
+        policy: { schemaVersion: 1, revision: 1, enabled: true, policies },
+        accounts: policies.map(({ provider, primary }) => ({
+          id: primary, provider, label: "Personal", state: "ready", checkedAt: null, resetAt: null, identityVerified: true,
+        })),
+      } };
+    }
     case "/pty/list_sessions": return { body: [] };
     case "/fleet/manifest": return { body: [] };
     case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };

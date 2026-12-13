@@ -3218,6 +3218,7 @@ export class ProjectChat {
     tasks.sort((a, b) => orderedAt(b).localeCompare(orderedAt(a)));
     const main = this.summary(projectKey, store.get(projectKey), MAIN_SESSION, fallback);
     if (settings.task?.cli || settings.task?.model) main.defaultTaskModel = projectModel(settings.task, models, fleet);
+    if (settings.projectChat?.cli || settings.projectChat?.model) main.defaultProjectChatModel = fallback;
     return [main, ...projectChats, ...tasks];
   }
 

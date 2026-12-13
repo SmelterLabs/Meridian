@@ -1,5 +1,11 @@
+import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
+
+export const SHELL_LABELS = {
+  cmd: "Command Prompt", powershell: "Windows PowerShell", pwsh: "PowerShell 7", bash: "Bash", wsl: "WSL",
+} satisfies Record<NonNullable<ProjectSettings["terminalShell"]>, string>;
 
 export interface Project {
+  project_settings?: ProjectSettings;
   /** Stable Phone Bridge registry key. Missing on legacy rows. */
   key?: string;
   name: string;

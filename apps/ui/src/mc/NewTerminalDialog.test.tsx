@@ -15,6 +15,7 @@ import {
   type NewTerminalLaunch,
 } from "./NewTerminalDialog";
 import type { RailProfile } from "./railLabel";
+import type { Project } from "./projectModel";
 
 const PROJECT = { key: "atlas", name: "Atlas", folder: "C:\\Projects\\Atlas" };
 const TASK_FOLDER = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
@@ -176,11 +177,11 @@ describe("NewTerminalDialog", () => {
   });
   const openButton = () => findOne(container, (node) => node.getAttribute("data-testid") === "mc-new-terminal-open");
 
-  async function mount(loadTasks: () => Promise<ChatSessionSummary[]> = async () => SESSIONS) {
+  async function mount(loadTasks: () => Promise<ChatSessionSummary[]> = async () => SESSIONS, project_settings?: Project["project_settings"]) {
     root = createRoot(container as unknown as Element);
     act(() => root!.render(
       <NewTerminalDialog
-        project={PROJECT}
+        project={{ ...PROJECT, project_settings }}
         profiles={PROFILES}
         accounts={ACCOUNTS}
         catalog={null}
@@ -220,6 +221,15 @@ describe("NewTerminalDialog", () => {
       opts: { effort: "max", profileId: "claude", accountId: "claude_personal", fast: false, terminalKind: "freeform" },
     }]);
     expect(closed).toBe(1);
+  });
+
+  it("prefills the project account and runs the configured program for Shell", async () => {
+    await mount(undefined, { accounts: { claude: "claude_work" }, terminalShell: "pwsh" });
+    expect(field("terminal-account").value).toBe("claude_work");
+    expect(optionLabels("terminal-program")).toContain("Shell · PowerShell 7");
+    choose("terminal-program", "cmd");
+    click(openButton());
+    expect(opened[0]).toMatchObject({ harness: "pwsh", model: "" });
   });
 
   it("opens the picked CLI, model and account in a task's copy and names the task", async () => {

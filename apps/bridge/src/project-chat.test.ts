@@ -650,7 +650,9 @@ describe("project settings", () => {
     const draft = await create({ draft: true });
     expect(draft.model).toBe("codex:gpt-6.2-sol");
     const main = async () => (await (await fetch(base + "/sessions?project=alpha", { headers })).json()).sessions[0];
-    expect(await main()).toMatchObject({ model: initial.projectChat.model, defaultTaskModel: draft.model });
+    expect(await main()).toMatchObject({
+      model: initial.projectChat.model, defaultTaskModel: draft.model, defaultProjectChatModel: initial.projectChat.model,
+    });
     const task = await create({ model: "grok:grok-4.7" });
     expect(task.model).toBe("grok:grok-4.7");
     expect((await runGit(["rev-parse", "HEAD"], task.folder)).stdout.trim()).toBe(original);
