@@ -1255,7 +1255,7 @@ a.task-review-posted-badge:hover {
   white-space: nowrap;
 }
 
-/* Visual proof: the task's screenshots, first thing in Review. */
+/* Visual proof: the task's screenshots, at the bottom of Review. */
 .visual-proof {
   display: flex;
   flex-direction: column;

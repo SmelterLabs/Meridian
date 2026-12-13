@@ -731,7 +731,7 @@ describe("recommended next action in the task rail", () => {
     expect(lines().map((node) => node.textContent).join("")).toContain("Recommended: Run Review.");
   });
 
-  it("on the Fast lane, screenshots of the current commit lead Review and the recommendation points at them", async () => {
+  it("on the Fast lane, screenshots of the current commit sit at the bottom of Review and the recommendation points at them", async () => {
     vi.mocked(visualProofTransport.fetchVisualProof).mockResolvedValue({
       eligible: true, skipReason: null, capturing: false,
       capture: {
@@ -746,9 +746,9 @@ describe("recommended next action in the task rail", () => {
     expect(lines().map((node) => node.textContent).join("")).toContain(
       "Recommended: Ship & Merge. Fast lane: check the screenshots in Review, then ship (review optional).",
     );
-    // The screenshots are the first thing in the Review panel, above every review control.
+    // The screenshots sit at the bottom of the Review panel, below the other review details.
     const panel = byTestId(container, "task-review-panel");
-    expect(panel.childNodes[0]?.getAttribute("data-testid")).toBe("visual-proof");
+    expect(panel.childNodes[panel.childNodes.length - 1]?.getAttribute("data-testid")).toBe("visual-proof");
     expect(byTestId(container, "visual-proof").getAttribute("data-state")).toBe("current");
     expect(byTestId(container, "visual-proof-fast-note").textContent).toContain("stand in for a review");
     expect(byTestId(container, "visual-proof-shot-0").textContent).toBe("Order summary");

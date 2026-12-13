@@ -1510,7 +1510,6 @@ export function TaskReviewPanel({
 
   return (
     <div className="task-review-panel" data-testid="task-review-panel">
-      <VisualProofStrip proof={visualProof} lane={effectiveLane} readOnly={isMerged} onOpenImage={openImage} />
       {showRecommendation && (
         <RecommendationLine
           recommendation={recommendation}
@@ -2419,6 +2418,8 @@ export function TaskReviewPanel({
           )}
         </section>
       )}
+
+      <VisualProofStrip proof={visualProof} lane={effectiveLane} readOnly={isMerged} onOpenImage={openImage} />
 
       <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </div>
