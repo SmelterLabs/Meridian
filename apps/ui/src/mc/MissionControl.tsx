@@ -20,6 +20,7 @@ import {
 } from "./workspaces";
 import {
   describeProjectsLoadError,
+  isListedProject,
   type ProjectsLoadError,
   Project,
   normPath,
@@ -116,7 +117,7 @@ function persistLastProjectWorkspace(folder: string): void {
   }
 }
 
-/** The rail always shows the full registry — Meridian is the projects surface. */
+/** Both views feed the same registry to useProjectActions, which owns list visibility. */
 export function railProjectsFor(_view: SurfaceView, projects: Project[]): Project[] {
   return projects;
 }
@@ -196,9 +197,7 @@ export function MissionControl({
     if (projects.length === 0) return;
     const known = new Set([normPath(HOME_BASE_FOLDER), ...projects.map((p) => normPath(p.folder))]);
     if (!known.has(normPath(workspaceState.activeFolder))) {
-      const fallback =
-        projects.find((p) => p.key !== "home-base" && normPath(p.folder) !== normPath(HOME_BASE_FOLDER))?.folder ??
-        HOME_BASE_FOLDER;
+      const fallback = projects.find(isListedProject)?.folder ?? HOME_BASE_FOLDER;
       setWorkspaceState((s) => openWorkspace(s, fallback));
     }
   }, [projects]);
@@ -545,7 +544,6 @@ export function MissionControl({
           loadError={projectsLoadError?.message ?? null}
           actionError={railError}
           onRefreshProjects={refreshProjects}
-          onCloseProject={handleCloseProject}
           onDeleteProject={handleDeleteProject}
         />} />,
         document.body,

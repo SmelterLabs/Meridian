@@ -45,9 +45,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Inspect or link a remote, or create one for an existing folder (API).
 - Select, pin, reorder, fold and reopen projects.
 - Copy a project path or jump to its settings or terminals.
-- Close a workspace and its terminals without deleting the folder.
-- Remove a project from the list without erasing its checkout.
-- Separately confirm deletion of a project and its verified linked worktrees.
+- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)).
+- Close a workspace and its terminals while keeping the project registered.
+- Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to unregister a project and leave all files on disk untouched.
+- Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
 - Serialize project registry changes, back up the prior list and report invalid state.
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
 

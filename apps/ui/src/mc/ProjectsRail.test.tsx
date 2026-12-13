@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McRail } from "./McRail";
 import { ProjectsRail } from "./ProjectsRail";
 import { ProjectsSettings } from "../settings/ProjectsSettings";
+import { HOME_BASE_FOLDER } from "./homeBase";
 import type { Project } from "./projectModel";
 import { HttpTransportError } from "../transport/types";
 import type { WorkspaceState } from "./workspaces";
@@ -447,7 +448,6 @@ function mountRail(initialProjects = baseProjects, withSettings = false) {
             projects={projects}
             activeFolder={workspaceState.activeFolder}
             onRefreshProjects={callbacks.onRefreshProjects}
-            onCloseProject={callbacks.onCloseProject}
             onDeleteProject={callbacks.onDeleteProject}
           />}
         </>,
@@ -483,6 +483,26 @@ beforeEach(() => {
 });
 
 describe("ProjectsRail production interactions", () => {
+  it("keeps hidden and retired entries out of both project lists and reorder writes", async () => {
+    const [alpha, beta, gamma] = baseProjects;
+    const live = mountRail([
+      ...baseProjects,
+      { ...alpha!, key: "home-base", folder: "D:/old-desk", name: "Moved desk", permanent: true },
+      { ...alpha!, folder: HOME_BASE_FOLDER.toLowerCase() + "/", name: "Legacy desk" },
+      { ...beta!, folder: "D:/hidden", name: "Hidden", hidden: true },
+      { ...gamma!, folder: "D:/retired", name: "Retired", retired: true },
+    ], true);
+    try {
+      await live.ready();
+      expect(projectNames(live.container)).toEqual(["Alpha", "Beta", "Gamma"]);
+      expect(settingsProjectNames(live.container)).toEqual(projectNames(live.container));
+      await dragDrop(live.container, 0, 1);
+      expect(callMock).toHaveBeenCalledWith("projects_set_order", { order: [beta!.folder, alpha!.folder, gamma!.folder] });
+    } finally {
+      await live.unmount();
+    }
+  });
+
   it("shares pending rail order and Settings pins through both writes and registry refreshes", async () => {
     const orderSave = deferred();
     const pinSave = deferred();
@@ -820,7 +840,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(menuItemLabels(menuScope(rail.container))).toEqual([
       "Close project — keeps its files",
-      "Delete project — erases its files",
+      "Delete repo from disk…",
     ]);
     // Only the row whose trigger was clicked opens a menu.
     expect(findAll(menuScope(rail.container), (el) => el.getAttribute("role") === "menu")).toHaveLength(1);
@@ -830,7 +850,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     await rail.unmount();
   });
 
-  it("Close project takes the project off the rail and deletes nothing", async () => {
+  it("Close project closes the workspace without unregistering or deleting it", async () => {
     const rail = mountRail();
     await rail.ready();
     await openAlphaMenu(rail.container);
@@ -847,7 +867,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     await rail.unmount();
   });
 
-  it("Delete project still arms a confirmation and still needs an explicit yes", async () => {
+  it("Delete repo from disk shows the full path and requires explicit confirmation", async () => {
     const rail = mountRail();
     await rail.ready();
     await openAlphaMenu(rail.container);
@@ -860,7 +880,8 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     expect(confirm).toBeTruthy();
     expect(confirm.getAttribute("role")).toBe("alertdialog");
     expect(confirm.textContent).toContain("Permanently delete");
-    expect(confirm.textContent).toContain("deletes its folders on disk");
+    expect(confirm.textContent).toContain("permanently delete the entire repository folder and all its linked Git worktrees from disk");
+    expect(byClass(confirm, "mc-project-delete-path")[0]?.textContent).toBe(baseProjects[0]!.folder);
     expect(confirm.textContent).toContain("cannot be undone");
 
     // Cancel leaves the project alone.
@@ -931,7 +952,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     await rail.unmount();
   });
 
-  it("withholds Delete project from explicitly permanent entries", async () => {
+  it("withholds Delete repo from disk from explicitly permanent entries", async () => {
     const rail = mountRail([
       ...baseProjects,
       {
@@ -950,7 +971,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     await openAlphaMenu(rail.container);
     expect(menuItemLabels(menuScope(rail.container))).toEqual([
       "Close project — keeps its files",
-      "Delete project — erases its files",
+      "Delete repo from disk…",
     ]);
     await rail.unmount();
   });
