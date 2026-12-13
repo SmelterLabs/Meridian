@@ -15,7 +15,7 @@ import {
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
 import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
-import { selectPlanStep, usePlanStepSelection } from "./planStepSelection";
+import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
   summarizeProjectChatAttention,
   type ProjectChatAttentionMap, type ProjectChatAttentionSummary, type TaskReadMap,
@@ -501,10 +501,17 @@ export function ProjectSidebar({
     };
   };
 
+  // Opening a row opens the task, chat or plan itself, never a step of it: a step is opened only from its own
+  // row. Clearing here is also what keeps a step picked earlier from reappearing when its plan is opened again.
+  const openRow = (projectKey: string, sessionId: string, projectFolder?: string) => {
+    clearPlanStepSelection();
+    onSelectTask(projectKey, sessionId, projectFolder);
+  };
+
   const menuHandlers: SidebarMenuHandlers = {
     onOpenQuickPrompt,
     onOpenNewTask,
-    onSelectTask,
+    onSelectTask: openRow,
     onOpenProjectTerminals,
     onToggleProjectPin,
     onMoveProjectBy,
@@ -642,52 +649,52 @@ export function ProjectSidebar({
     };
   });
 
-  const visibleProjectEntries = projectEntries.filter((entry) => entry.visible);
-  const visibleProjectChats = projectEntries.filter((entry) => entry.visibleMain !== null);
+  const visibleProjectEntries = projectEntries.filter((entry) => entry.visible);
+  const visibleProjectChats = projectEntries.filter((entry) => entry.visibleMain !== null);
   const allVisibleActiveTasks = projectEntries.flatMap((entry) => entry.visibleTasks);
   if (groupBy === "date" || groupBy === "none") allVisibleActiveTasks.sort(compareVisible);
-  const allVisibleCompletedTasks: TaskWithProject[] = projectEntries
-    .flatMap((entry) => entry.visibleCompleted.map((row) => ({
-      proj: entry.proj,
-      row,
-      projectChatTabCount: entry.projectChatTabCount,
-    })))
-    .sort((a, b) => compareFinishedTasks(a.row, b.row));
-
-  return (
-      <nav className="project-chat-sessions" aria-label="All project tasks" style={{ width: sidebarWidth }}>
-        <div
-          className="project-chat-sidebar-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize task sidebar"
-          onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
-          onPointerMove={(event) => {
-            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-            setSidebarWidth(Math.round(Math.min(Math.max(event.clientX, 210), 460)));
-          }}
-          onPointerUp={() => {
-            try { localStorage.setItem(TASK_SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch { /* ignore */ }
-          }}
-        />
-        <div className="project-chat-sessions-head">
-          <span>Projects</span>
-          <div className="project-chat-head-controls">
+  const allVisibleCompletedTasks: TaskWithProject[] = projectEntries
+    .flatMap((entry) => entry.visibleCompleted.map((row) => ({
+      proj: entry.proj,
+      row,
+      projectChatTabCount: entry.projectChatTabCount,
+    })))
+    .sort((a, b) => compareFinishedTasks(a.row, b.row));
+
+  return (
+      <nav className="project-chat-sessions" aria-label="All project tasks" style={{ width: sidebarWidth }}>
+        <div
+          className="project-chat-sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize task sidebar"
+          onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+          onPointerMove={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            setSidebarWidth(Math.round(Math.min(Math.max(event.clientX, 210), 460)));
+          }}
+          onPointerUp={() => {
+            try { localStorage.setItem(TASK_SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch { /* ignore */ }
+          }}
+        />
+        <div className="project-chat-sessions-head">
+          <span>Projects</span>
+          <div className="project-chat-head-controls">
             <SidebarViewMenu groupBy={groupBy} sortBy={sortBy} onGroupBy={changeGroupBy} onSortBy={changeSortBy} />
-            <button
-              type="button"
-              className="project-chat-icon-btn"
-              aria-label="New task"
-              title="New task"
-              aria-pressed={draftProjectKey !== null}
-              onClick={() => onOpenNewTask(activeProject?.key ?? projects[0]!.key)}
-            >
-              <IconPlus />
-            </button>
-          </div>
-        </div>
-        <div className="project-chat-sidebar-controls">
-          <div className="project-chat-filter-pills" role="group" aria-label="Filter tasks by status">
+            <button
+              type="button"
+              className="project-chat-icon-btn"
+              aria-label="New task"
+              title="New task"
+              aria-pressed={draftProjectKey !== null}
+              onClick={() => onOpenNewTask(activeProject?.key ?? projects[0]!.key)}
+            >
+              <IconPlus />
+            </button>
+          </div>
+        </div>
+        <div className="project-chat-sidebar-controls">
+          <div className="project-chat-filter-pills" role="group" aria-label="Filter tasks by status">
             <button
               type="button"
               className="project-chat-filter-pill"
@@ -708,110 +715,119 @@ export function ProjectSidebar({
                 <span className="project-chat-filter-count">{groups[state].length}</span>
               </button>
             ))}
-          </div>
-          <div className="project-chat-search-wrap">
-            <span className="project-chat-search-icon" aria-hidden="true"><IconSearch /></span>
-            <input
-              type="text"
-              className="project-chat-search-input"
-              aria-label="Filter projects or tasks"
-              placeholder="Filter projects or tasks…"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="project-chat-icon-btn project-chat-search-clear"
-                aria-label="Clear search"
-                title="Clear search"
-                onClick={() => setSearchQuery("")}
-              >
-                <IconClose />
-              </button>
-            )}
-          </div>
-        </div>
-        {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}
-        <div className="project-chat-groups" data-group-by={groupBy}>
-          {(() => {
-            const renderRow = (
-              proj: RegisteredProject,
-              row: ChatSessionSummary,
-              projectChatTabCount: number,
-              opts?: { showProjectBadge?: boolean; projectChatRow?: boolean },
-            ) => {
-              const isMain = row.id === MAIN_SESSION;
-              const isSelected = activeProject?.key === proj.key &&
-                (activeSessionId === row.id || (isMain && isViewingProjectChat));
-              const unread = !isMain && isRowUnread(proj.key, row);
-              const status = taskStatus(row, { unread });
-              const progress = taskProgress(row).label;
-              const checked = isTaskDone(row);
-              const checkable = !isMain;
-              const showPinBtn = Boolean(opts?.projectChatRow && !proj.protected);
-              const showProjectBadge = Boolean(opts?.showProjectBadge && !isMain);
-              const chatAttentionSummary = isMain
-                ? summarizeProjectChatAttention(chatAttention, proj.key, sessionsByProject[proj.key] ?? [], activeProjectChatKey)
-                : null;
-              const hasPr = !isMain && Boolean(row.pr && row.pr.state !== "closed");
-              const isConflicted = Boolean(row.pr?.state === "open" && row.pr.conflicted);
-              const standKind = status.kind === "merging" || status.kind === "reviewing"
-                ? status.kind
-                : isConflicted
-                  ? "conflict"
-                  : status.kind;
-              const standText = isMain
-                ? [
-                    row.running ? "Working" : "",
-                    projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : "",
-                  ].filter(Boolean).join(" · ")
-                : status.kind === "merging"
-                  ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
-                  : taskStatusText(status, progress);
+          </div>
+          <div className="project-chat-search-wrap">
+            <span className="project-chat-search-icon" aria-hidden="true"><IconSearch /></span>
+            <input
+              type="text"
+              className="project-chat-search-input"
+              aria-label="Filter projects or tasks"
+              placeholder="Filter projects or tasks…"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                className="project-chat-icon-btn project-chat-search-clear"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => setSearchQuery("")}
+              >
+                <IconClose />
+              </button>
+            )}
+          </div>
+        </div>
+        {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}
+        <div className="project-chat-groups" data-group-by={groupBy}>
+          {(() => {
+            const renderRow = (
+              proj: RegisteredProject,
+              row: ChatSessionSummary,
+              projectChatTabCount: number,
+              opts?: { showProjectBadge?: boolean; projectChatRow?: boolean },
+            ) => {
+              const isMain = row.id === MAIN_SESSION;
+              const isSelected = activeProject?.key === proj.key &&
+                (activeSessionId === row.id || (isMain && isViewingProjectChat));
+              const unread = !isMain && isRowUnread(proj.key, row);
+              const status = taskStatus(row, { unread });
+              const progress = taskProgress(row).label;
+              const checked = isTaskDone(row);
+              const checkable = !isMain;
+              const showPinBtn = Boolean(opts?.projectChatRow && !proj.protected);
+              const showProjectBadge = Boolean(opts?.showProjectBadge && !isMain);
+              const chatAttentionSummary = isMain
+                ? summarizeProjectChatAttention(chatAttention, proj.key, sessionsByProject[proj.key] ?? [], activeProjectChatKey)
+                : null;
+              const hasPr = !isMain && Boolean(row.pr && row.pr.state !== "closed");
+              const isConflicted = Boolean(row.pr?.state === "open" && row.pr.conflicted);
+              const standKind = status.kind === "merging" || status.kind === "reviewing"
+                ? status.kind
+                : isConflicted
+                  ? "conflict"
+                  : status.kind;
+              const standText = isMain
+                ? [
+                    row.running ? "Working" : "",
+                    projectChatTabCount > 1 ? `${projectChatTabCount} tabs` : "",
+                  ].filter(Boolean).join(" · ")
+                : status.kind === "merging"
+                  ? (row.pr && row.pr.state !== "closed" ? status.label : progress ? `${status.label} · ${progress}` : status.label)
+                  : taskStatusText(status, progress);
               const entry = seriesIndex.get(row);
               const displayTitle = entry ? `${entry.step.name}: ${entry.step.description}` : opts?.projectChatRow ? proj.name : row.title;
               const isDraft = !isMain && Boolean(row.draft);
               const plan = !isMain ? row.plan : undefined;
               const planKey = `${proj.key}:${row.id}`;
               const planExpanded = Boolean(plan && expandedPlans[planKey]);
+              // The step of this plan the pane shows, if any. Only while this task is the one on screen: the
+              // highlight says what the pane shows.
+              const openStepIndex = isSelected && plan && !isDraft
+                && openPlanStep?.project === proj.key && openPlanStep.session === row.id
+                && openPlanStep.stepIndex < plan.steps.length
+                ? openPlanStep.stepIndex
+                : null;
+              // One highlighted row: the open step's while its row is in view, otherwise the task's own.
+              const rowCurrent = isSelected && !(openStepIndex !== null && planExpanded);
               const startingDraft = isDraft && startingDrafts.has(draftStartBusyKey(proj.key, row.id));
-              const rowTooltip = opts?.projectChatRow
-                ? `${proj.name} — Project chat (works in the project folder)`
-                : row.draft
-                  ? "Draft task (not started yet)"
-                  : row.branch
-                    ? `Branch ${row.branch}`
-                    : "Works in the project folder";
-              return (
-                <li
-                  key={`${proj.key}:${row.id}`}
-                  className={`project-chat-task${isMain ? " project-chat-task-main" : ""}`}
-                  data-checkable={checkable ? "true" : undefined}
-                  data-draft={row.draft ? "true" : undefined}
-                  data-done={checked ? "true" : undefined}
-                  data-landed={row.landed ? "true" : undefined}
-                  data-pinned={showPinBtn && proj.pinned ? "true" : undefined}
-                  data-status={status.kind}
+              const rowTooltip = opts?.projectChatRow
+                ? `${proj.name} — Project chat (works in the project folder)`
+                : row.draft
+                  ? "Draft task (not started yet)"
+                  : row.branch
+                    ? `Branch ${row.branch}`
+                    : "Works in the project folder";
+              return (
+                <li
+                  key={`${proj.key}:${row.id}`}
+                  className={`project-chat-task${isMain ? " project-chat-task-main" : ""}`}
+                  data-checkable={checkable ? "true" : undefined}
+                  data-draft={row.draft ? "true" : undefined}
+                  data-done={checked ? "true" : undefined}
+                  data-landed={row.landed ? "true" : undefined}
+                  data-pinned={showPinBtn && proj.pinned ? "true" : undefined}
+                  data-status={status.kind}
                   data-attention={chatAttentionSummary?.kind ?? undefined}
-                  {...(opts?.projectChatRow && proj.pinned ? { ...pinnedDragSourceProps(proj), ...pinnedDropTargetProps(proj) } : {})}
-                  onContextMenu={(event) => openRowMenu(
-                    event,
-                    sidebarRowMenuItems(proj, row, { projects, busy: busy !== null, startingDraft }, menuHandlers),
-                    sidebarRowMenuLabel(proj, row),
-                  )}
-                >
-                  <div className="project-chat-session-row">
-                    <button
-                      type="button"
-                      className="project-chat-session"
-                      aria-current={isSelected ? "true" : undefined}
+                  {...(opts?.projectChatRow && proj.pinned ? { ...pinnedDragSourceProps(proj), ...pinnedDropTargetProps(proj) } : {})}
+                  onContextMenu={(event) => openRowMenu(
+                    event,
+                    sidebarRowMenuItems(proj, row, { projects, busy: busy !== null, startingDraft }, menuHandlers),
+                    sidebarRowMenuLabel(proj, row),
+                  )}
+                >
+                  <div className="project-chat-session-row">
+                    <button
+                      type="button"
+                      className="project-chat-session"
+                      aria-current={rowCurrent ? "true" : undefined}
                       data-attention={chatAttentionSummary?.kind ?? undefined}
-                      title={rowTooltip}
-                      onClick={() => { if (isClickSuppressed()) return; onSelectTask(proj.key, row.id, proj.folder); }}
-                      onDoubleClick={() => { if (!isMain) onRenameTask(proj, row); }}
-                    >
-                      <span className="project-chat-row-line1">
+                      title={rowTooltip}
+                      onClick={() => { if (isClickSuppressed()) return; openRow(proj.key, row.id, proj.folder); }}
+                      onDoubleClick={() => { if (!isMain) onRenameTask(proj, row); }}
+                    >
+                      <span className="project-chat-row-line1">
                         {isDraft
                           // The pencil is the start button below: a button cannot sit inside this one, so this keeps its place.
                           ? <span className="project-chat-task-status" aria-hidden="true" />
@@ -826,61 +842,61 @@ export function ProjectSidebar({
                           >
                             {planProgressLabel(plan)}
                           </span>
-                        )}
-                        {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
-                        {hasPr && row.pr && (
-                          <span
-                            className="project-chat-pr-pill"
-                            data-state={row.merging ? "merging" : isConflicted ? "conflict" : row.pr.state}
-                            title={`PR #${row.pr.number}`}
-                          >
-                            #{row.pr.number}
-                          </span>
-                        )}
-                        {isConflicted && row.pr && (
-                          <span
-                            className="project-chat-conflict-badge"
-                            role="img"
-                            aria-label={`Pull request #${row.pr.number} has merge conflicts`}
-                            title={`Pull request #${row.pr.number} has merge conflicts`}
-                          >!</span>
-                        )}
-                        {!isConflicted && row.cleanupError && (
-                          <span
-                            className="project-chat-conflict-badge"
-                            data-testid="sidebar-cleanup-error-badge"
-                            role="img"
+                        )}
+                        {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
+                        {hasPr && row.pr && (
+                          <span
+                            className="project-chat-pr-pill"
+                            data-state={row.merging ? "merging" : isConflicted ? "conflict" : row.pr.state}
+                            title={`PR #${row.pr.number}`}
+                          >
+                            #{row.pr.number}
+                          </span>
+                        )}
+                        {isConflicted && row.pr && (
+                          <span
+                            className="project-chat-conflict-badge"
+                            role="img"
+                            aria-label={`Pull request #${row.pr.number} has merge conflicts`}
+                            title={`Pull request #${row.pr.number} has merge conflicts`}
+                          >!</span>
+                        )}
+                        {!isConflicted && row.cleanupError && (
+                          <span
+                            className="project-chat-conflict-badge"
+                            data-testid="sidebar-cleanup-error-badge"
+                            role="img"
                             aria-label={cleanupNotice(row.cleanupError)}
                             title={cleanupNotice(row.cleanupError)}
-                          >!</span>
-                        )}
-                      </span>
+                          >!</span>
+                        )}
+                      </span>
                       {isDraft && row.draftDependency && (
                         <span className="project-chat-draft-dependency" title={row.draftDependency}>
                           {row.draftDependency}
                         </span>
                       )}
-                      <span className="project-chat-row-line2">
-                        {showProjectBadge && (
-                          <span className="project-chat-project-badge" title={proj.name}>{proj.name}</span>
-                        )}
-                        {row.model && (
-                          <>
-                            {showProjectBadge && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-session-meta" title={shortModel(row.model)}>
-                              <ProviderIcon model={row.model} size={12} />
-                              <span>{shortModel(row.model)}</span>
-                            </span>
-                          </>
-                        )}
-                        {standText && (
-                          <>
-                            {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" data-kind={standKind} data-review={isMain ? undefined : status.review}>{standText}</span>
-                          </>
-                        )}
-                      </span>
-                    </button>
+                      <span className="project-chat-row-line2">
+                        {showProjectBadge && (
+                          <span className="project-chat-project-badge" title={proj.name}>{proj.name}</span>
+                        )}
+                        {row.model && (
+                          <>
+                            {showProjectBadge && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
+                            <span className="project-chat-session-meta" title={shortModel(row.model)}>
+                              <ProviderIcon model={row.model} size={12} />
+                              <span>{shortModel(row.model)}</span>
+                            </span>
+                          </>
+                        )}
+                        {standText && (
+                          <>
+                            {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
+                            <span className="project-chat-task-stand" data-kind={standKind} data-review={isMain ? undefined : status.review}>{standText}</span>
+                          </>
+                        )}
+                      </span>
+                    </button>
                     {entry && (
                       <TaskStepChip
                         current={{ row, step: entry.step }}
@@ -903,51 +919,51 @@ export function ProjectSidebar({
                         {startingDraft ? <span className="project-chat-task-spinner" /> : <IconDraft />}
                       </button>
                     )}
-                    {/* The right end of the row: one slot in the row's layout, so its controls never share a spot.
-                        Controls that show only on hover or focus come first; the ones always on screen keep the outer edge. */}
-                    <div className="project-chat-row-end">
-                      {checkable && (
-                        <div
-                          className="project-chat-row-actions"
-                          data-checked={checked ? "true" : undefined}
-                          data-landed={row.landed ? "true" : undefined}
-                        >
-                          {!row.draft && (
-                            <input
-                              type="checkbox"
-                              className="project-chat-task-check"
-                              checked={checked}
-                              disabled={busy !== null || row.running || row.merging}
-                              aria-label={checked ? `Mark ${row.title} not done` : `Mark ${row.title} done`}
-                              title={checked ? "Mark not done" : "Mark done"}
-                              onChange={() => onToggleTaskDone(proj, row)}
-                            />
-                          )}
-                          <button
-                            type="button"
-                            className="project-chat-icon-btn project-chat-session-close"
-                            aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
-                            title={row.draft ? "Delete draft" : "Close task"}
-                            disabled={busy !== null || row.running || row.merging || startingDraft}
-                            onClick={() => onCloseTask(proj, row)}
-                          >
-                            <IconClose />
-                          </button>
-                        </div>
-                      )}
-                      {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
-                      {showPinBtn && (
-                        <button
-                          type="button"
-                          className="project-chat-icon-btn project-chat-row-pin"
-                          aria-pressed={Boolean(proj.pinned)}
-                          aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                          title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                          onClick={() => onToggleProjectPin(proj)}
-                        >
-                          <IconStar filled={Boolean(proj.pinned)} />
-                        </button>
-                      )}
+                    {/* The right end of the row: one slot in the row's layout, so its controls never share a spot.
+                        Controls that show only on hover or focus come first; the ones always on screen keep the outer edge. */}
+                    <div className="project-chat-row-end">
+                      {checkable && (
+                        <div
+                          className="project-chat-row-actions"
+                          data-checked={checked ? "true" : undefined}
+                          data-landed={row.landed ? "true" : undefined}
+                        >
+                          {!row.draft && (
+                            <input
+                              type="checkbox"
+                              className="project-chat-task-check"
+                              checked={checked}
+                              disabled={busy !== null || row.running || row.merging}
+                              aria-label={checked ? `Mark ${row.title} not done` : `Mark ${row.title} done`}
+                              title={checked ? "Mark not done" : "Mark done"}
+                              onChange={() => onToggleTaskDone(proj, row)}
+                            />
+                          )}
+                          <button
+                            type="button"
+                            className="project-chat-icon-btn project-chat-session-close"
+                            aria-label={row.draft ? `Delete draft ${row.title}` : `Close ${row.title}`}
+                            title={row.draft ? "Delete draft" : "Close task"}
+                            disabled={busy !== null || row.running || row.merging || startingDraft}
+                            onClick={() => onCloseTask(proj, row)}
+                          >
+                            <IconClose />
+                          </button>
+                        </div>
+                      )}
+                      {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
+                      {showPinBtn && (
+                        <button
+                          type="button"
+                          className="project-chat-icon-btn project-chat-row-pin"
+                          aria-pressed={Boolean(proj.pinned)}
+                          aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          onClick={() => onToggleProjectPin(proj)}
+                        >
+                          <IconStar filled={Boolean(proj.pinned)} />
+                        </button>
+                      )}
                       {plan && (
                         <button
                           type="button"
@@ -966,7 +982,7 @@ export function ProjectSidebar({
                           </span>
                         </button>
                       )}
-                    </div>
+                    </div>
                   </div>
                   {plan && planExpanded && (
                     <ol
@@ -988,8 +1004,7 @@ export function ProjectSidebar({
                             <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>{stepSummary}</li>
                           );
                         }
-                        // Marked only while this task is the one on screen: the highlight says what the pane shows.
-                        const stepOpen = isSelected && openPlanStep?.project === proj.key && openPlanStep.session === row.id && openPlanStep.stepIndex === idx;
+                        const stepOpen = openStepIndex === idx;
                         return (
                           <li key={step.id}>
                             {/* Opens the task and, in its pane, this step's own view. */}
@@ -1013,134 +1028,134 @@ export function ProjectSidebar({
                       })}
                     </ol>
                   )}
-                </li>
-              );
-            };
-
-            const isEmpty = groupBy === "project"
-              ? visibleProjectEntries.length === 0
-              : visibleProjectChats.length === 0
-                && allVisibleActiveTasks.length === 0
-                && allVisibleCompletedTasks.length === 0;
-
-            if (isEmpty) {
-              const emptyMessage = isSearching
-                ? "No matching projects or tasks."
+                </li>
+              );
+            };
+
+            const isEmpty = groupBy === "project"
+              ? visibleProjectEntries.length === 0
+              : visibleProjectChats.length === 0
+                && allVisibleActiveTasks.length === 0
+                && allVisibleCompletedTasks.length === 0;
+
+            if (isEmpty) {
+              const emptyMessage = isSearching
+                ? "No matching projects or tasks."
                 : selectedFilter?.empty ?? "No projects or tasks.";
-              return (
-                <div className="project-chat-filter-empty" role="status">
-                  <p>{emptyMessage}</p>
-                  {isSearching ? (
-                    <button
-                      type="button"
-                      className="project-chat-filter-empty-link"
-                      onClick={() => {
-                        setSearchQuery("");
-                        if (sidebarFilter !== "all") changeSidebarFilter("all");
-                      }}
-                    >
-                      {sidebarFilter !== "all" ? "Clear search & show all" : "Clear search"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="project-chat-filter-empty-link"
-                      onClick={() => changeSidebarFilter("all")}
-                    >
-                      Show all
-                    </button>
-                  )}
-                </div>
-              );
-            }
-
-            if (groupBy !== "project") {
-              const projectChatsFoldKey = "g:project-chats";
-              const projectChatsFolded = !isSearching && collapsed.has(projectChatsFoldKey);
+              return (
+                <div className="project-chat-filter-empty" role="status">
+                  <p>{emptyMessage}</p>
+                  {isSearching ? (
+                    <button
+                      type="button"
+                      className="project-chat-filter-empty-link"
+                      onClick={() => {
+                        setSearchQuery("");
+                        if (sidebarFilter !== "all") changeSidebarFilter("all");
+                      }}
+                    >
+                      {sidebarFilter !== "all" ? "Clear search & show all" : "Clear search"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="project-chat-filter-empty-link"
+                      onClick={() => changeSidebarFilter("all")}
+                    >
+                      Show all
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            if (groupBy !== "project") {
+              const projectChatsFoldKey = "g:project-chats";
+              const projectChatsFolded = !isSearching && collapsed.has(projectChatsFoldKey);
               const collapseUnpinnedChats = showAll && !isSearching && visibleProjectChats.length > 6;
-              const directProjectChats = collapseUnpinnedChats
-                ? visibleProjectChats.filter((entry) => entry.proj.pinned)
-                : visibleProjectChats;
-              const overflowProjectChats = collapseUnpinnedChats
-                ? visibleProjectChats.filter((entry) => !entry.proj.pinned)
-                : [];
-
-              const projectChatsSection = visibleProjectChats.length > 0 ? (
+              const directProjectChats = collapseUnpinnedChats
+                ? visibleProjectChats.filter((entry) => entry.proj.pinned)
+                : visibleProjectChats;
+              const overflowProjectChats = collapseUnpinnedChats
+                ? visibleProjectChats.filter((entry) => !entry.proj.pinned)
+                : [];
+
+              const projectChatsSection = visibleProjectChats.length > 0 ? (
                 <section key="project-chats" className="project-chat-group project-chat-section-chats" aria-label="Project Chats">
-                  <div className="project-chat-group-head">
-                    <button
-                      type="button"
-                      className="project-chat-group-toggle"
-                      aria-expanded={!projectChatsFolded}
-                      onClick={() => toggleCollapsed(projectChatsFoldKey)}
-                    >
-                      <IconChevron />
-                      <span className="project-chat-group-name">Project Chats</span>
-                      <span className="project-chat-group-count">{visibleProjectChats.length}</span>
-                    </button>
-                  </div>
-                  {!projectChatsFolded && (
-                    <>
-                      {directProjectChats.length > 0 && (
-                        <ul className="project-chat-session-list">
-                          {directProjectChats.map((entry) => renderRow(entry.proj, entry.visibleMain!, entry.projectChatTabCount, { projectChatRow: true }))}
-                        </ul>
-                      )}
-                      {overflowProjectChats.length > 0 && (
-                        <div className="project-chat-more-projects">
-                          <button
-                            type="button"
-                            className="project-chat-completed-toggle project-chat-more-projects-toggle"
-                            aria-expanded={moreProjectsOpen}
-                            onClick={() => setMoreProjectsOpen((open) => !open)}
-                          >
-                            <span>{moreProjectsOpen ? "▾" : "▸"} More projects ({overflowProjectChats.length})</span>
-                          </button>
-                          {moreProjectsOpen && (
-                            <ul className="project-chat-session-list">
-                              {overflowProjectChats.map((entry) => renderRow(entry.proj, entry.visibleMain!, entry.projectChatTabCount, { projectChatRow: true }))}
-                            </ul>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </section>
-              ) : null;
-
-              const renderBucketSection = (foldKey: string, label: string, items: TaskWithProject[], headerAction?: ReactNode) => {
-                if (items.length === 0) return null;
-                const folded = !isSearching && collapsed.has(foldKey);
-                return (
+                  <div className="project-chat-group-head">
+                    <button
+                      type="button"
+                      className="project-chat-group-toggle"
+                      aria-expanded={!projectChatsFolded}
+                      onClick={() => toggleCollapsed(projectChatsFoldKey)}
+                    >
+                      <IconChevron />
+                      <span className="project-chat-group-name">Project Chats</span>
+                      <span className="project-chat-group-count">{visibleProjectChats.length}</span>
+                    </button>
+                  </div>
+                  {!projectChatsFolded && (
+                    <>
+                      {directProjectChats.length > 0 && (
+                        <ul className="project-chat-session-list">
+                          {directProjectChats.map((entry) => renderRow(entry.proj, entry.visibleMain!, entry.projectChatTabCount, { projectChatRow: true }))}
+                        </ul>
+                      )}
+                      {overflowProjectChats.length > 0 && (
+                        <div className="project-chat-more-projects">
+                          <button
+                            type="button"
+                            className="project-chat-completed-toggle project-chat-more-projects-toggle"
+                            aria-expanded={moreProjectsOpen}
+                            onClick={() => setMoreProjectsOpen((open) => !open)}
+                          >
+                            <span>{moreProjectsOpen ? "▾" : "▸"} More projects ({overflowProjectChats.length})</span>
+                          </button>
+                          {moreProjectsOpen && (
+                            <ul className="project-chat-session-list">
+                              {overflowProjectChats.map((entry) => renderRow(entry.proj, entry.visibleMain!, entry.projectChatTabCount, { projectChatRow: true }))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
+              ) : null;
+
+              const renderBucketSection = (foldKey: string, label: string, items: TaskWithProject[], headerAction?: ReactNode) => {
+                if (items.length === 0) return null;
+                const folded = !isSearching && collapsed.has(foldKey);
+                return (
                   <section key={foldKey} className="project-chat-group project-chat-section-bucket" aria-label={label}>
-                    <div className="project-chat-group-head">
-                      <button
-                        type="button"
-                        className="project-chat-group-toggle"
-                        aria-expanded={!folded}
-                        onClick={() => { if (isClickSuppressed()) return; toggleCollapsed(foldKey); }}
-                      >
-                        <IconChevron />
-                        <span className="project-chat-group-name">{label}</span>
+                    <div className="project-chat-group-head">
+                      <button
+                        type="button"
+                        className="project-chat-group-toggle"
+                        aria-expanded={!folded}
+                        onClick={() => { if (isClickSuppressed()) return; toggleCollapsed(foldKey); }}
+                      >
+                        <IconChevron />
+                        <span className="project-chat-group-name">{label}</span>
                         <span className="project-chat-group-count">{items.length}</span>
                       </button>
                       {headerAction && (
                         <div className="project-chat-group-actions">
                           {headerAction}
                         </div>
-                      )}
-                    </div>
-                    {!folded && (
-                      <ul className="project-chat-session-list">
+                      )}
+                    </div>
+                    {!folded && (
+                      <ul className="project-chat-session-list">
                         {groupItems(items).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
-                      </ul>
-                    )}
-                  </section>
-                );
-              };
-
-              let taskSections: ReactNode = null;
-              if (groupBy === "status") {
+                      </ul>
+                    )}
+                  </section>
+                );
+              };
+
+              let taskSections: ReactNode = null;
+              if (groupBy === "status") {
                 const mergedTasks = showAll ? groups.Merged.sort((a, b) => compareFinishedTasks(a.row, b.row)) : [];
                 taskSections = (
                   <>
@@ -1165,198 +1180,198 @@ export function ProjectSidebar({
                       >
                         <IconCheck />
                       </button>,
-                    )}
-                  </>
-                );
-              } else if (groupBy === "date") {
-                const nowMs = Date.now();
-                const buckets = new Map<DateBucketId, TaskWithProject[]>(DATE_BUCKETS.map((b) => [b.id, []]));
-                for (const item of allVisibleActiveTasks) {
-                  buckets.get(dateBucketForTask(item.row, nowMs))!.push(item);
-                }
-                taskSections = DATE_BUCKETS.map((bucket) =>
-                  renderBucketSection(`d:${bucket.id}`, bucket.label, buckets.get(bucket.id)!),
-                );
-              } else {
-                taskSections = allVisibleActiveTasks.length > 0 ? (
-                  <section key="flat-tasks" className="project-chat-group project-chat-flat-group" aria-label="Tasks">
-                    <ul className="project-chat-session-list project-chat-flat-list">
+                    )}
+                  </>
+                );
+              } else if (groupBy === "date") {
+                const nowMs = Date.now();
+                const buckets = new Map<DateBucketId, TaskWithProject[]>(DATE_BUCKETS.map((b) => [b.id, []]));
+                for (const item of allVisibleActiveTasks) {
+                  buckets.get(dateBucketForTask(item.row, nowMs))!.push(item);
+                }
+                taskSections = DATE_BUCKETS.map((bucket) =>
+                  renderBucketSection(`d:${bucket.id}`, bucket.label, buckets.get(bucket.id)!),
+                );
+              } else {
+                taskSections = allVisibleActiveTasks.length > 0 ? (
+                  <section key="flat-tasks" className="project-chat-group project-chat-flat-group" aria-label="Tasks">
+                    <ul className="project-chat-session-list project-chat-flat-list">
                       {groupItems(allVisibleActiveTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
-                    </ul>
-                  </section>
-                ) : null;
-              }
-
-              const isAllCompletedOpen = Boolean(completedOpen["__all__"]) || (isSearching && allVisibleCompletedTasks.length > 0);
-              const doneSection = allVisibleCompletedTasks.length > 0 ? (
-                <div className="project-chat-completed project-chat-completed-flat">
-                  <button
-                    type="button"
-                    className="project-chat-completed-toggle"
-                    aria-expanded={isAllCompletedOpen}
-                    onClick={() => setCompletedOpen((prev) => ({ ...prev, __all__: !prev.__all__ }))}
-                  >
-                    <span>{isAllCompletedOpen ? "▾" : "▸"} Done ({allVisibleCompletedTasks.length})</span>
-                  </button>
-                  {isAllCompletedOpen && (
-                    <ul className="project-chat-session-list project-chat-session-list-completed">
+                    </ul>
+                  </section>
+                ) : null;
+              }
+
+              const isAllCompletedOpen = Boolean(completedOpen["__all__"]) || (isSearching && allVisibleCompletedTasks.length > 0);
+              const doneSection = allVisibleCompletedTasks.length > 0 ? (
+                <div className="project-chat-completed project-chat-completed-flat">
+                  <button
+                    type="button"
+                    className="project-chat-completed-toggle"
+                    aria-expanded={isAllCompletedOpen}
+                    onClick={() => setCompletedOpen((prev) => ({ ...prev, __all__: !prev.__all__ }))}
+                  >
+                    <span>{isAllCompletedOpen ? "▾" : "▸"} Done ({allVisibleCompletedTasks.length})</span>
+                  </button>
+                  {isAllCompletedOpen && (
+                    <ul className="project-chat-session-list project-chat-session-list-completed">
                       {groupItems(allVisibleCompletedTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
-                    </ul>
-                  )}
-                </div>
-              ) : null;
-
-              return (
-                <>
-                  {projectChatsSection}
-                  {taskSections}
-                  {doneSection}
-                </>
-              );
-            }
-
-            return visibleProjectEntries.map((entry) => {
-              const {
-                proj,
-                projectChatTabCount,
-                projChatAttention,
-                visiblePrimaryRows,
-                visibleCompleted,
-                mergingCount,
-                workingCount,
-                reviewingCount,
-                waitingCount,
-              } = entry;
-              const actionsLabel = `${proj.name} actions`;
-              const isCompletedOpen = Boolean(completedOpen[proj.key]) || (isSearching && visibleCompleted.length > 0);
-              const menuOpen = menu.isOpen && menuButtonKey === proj.key;
-              const foldKey = `p:${proj.key}`;
-              const folded = !isSearching && collapsed.has(foldKey);
-              return (
-                <section key={proj.key} className="project-chat-group" data-pinned={proj.pinned ? "true" : undefined} aria-label={proj.name} {...pinnedDropTargetProps(proj)}>
-                  <div
-                    className="project-chat-group-head"
-                    {...pinnedDragSourceProps(proj)}
-                    onContextMenu={(event) => openRowMenu(event, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel)}
-                  >
-                    <button
-                      type="button"
-                      className="project-chat-group-toggle"
-                      aria-expanded={!folded}
-                      title={proj.folder}
-                      onClick={() => { if (isClickSuppressed()) return; toggleCollapsed(foldKey); }}
-                    >
-                      <IconChevron />
-                      <span className="project-chat-group-name">{proj.name}</span>
+                    </ul>
+                  )}
+                </div>
+              ) : null;
+
+              return (
+                <>
+                  {projectChatsSection}
+                  {taskSections}
+                  {doneSection}
+                </>
+              );
+            }
+
+            return visibleProjectEntries.map((entry) => {
+              const {
+                proj,
+                projectChatTabCount,
+                projChatAttention,
+                visiblePrimaryRows,
+                visibleCompleted,
+                mergingCount,
+                workingCount,
+                reviewingCount,
+                waitingCount,
+              } = entry;
+              const actionsLabel = `${proj.name} actions`;
+              const isCompletedOpen = Boolean(completedOpen[proj.key]) || (isSearching && visibleCompleted.length > 0);
+              const menuOpen = menu.isOpen && menuButtonKey === proj.key;
+              const foldKey = `p:${proj.key}`;
+              const folded = !isSearching && collapsed.has(foldKey);
+              return (
+                <section key={proj.key} className="project-chat-group" data-pinned={proj.pinned ? "true" : undefined} aria-label={proj.name} {...pinnedDropTargetProps(proj)}>
+                  <div
+                    className="project-chat-group-head"
+                    {...pinnedDragSourceProps(proj)}
+                    onContextMenu={(event) => openRowMenu(event, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel)}
+                  >
+                    <button
+                      type="button"
+                      className="project-chat-group-toggle"
+                      aria-expanded={!folded}
+                      title={proj.folder}
+                      onClick={() => { if (isClickSuppressed()) return; toggleCollapsed(foldKey); }}
+                    >
+                      <IconChevron />
+                      <span className="project-chat-group-name">{proj.name}</span>
                       {folded && (mergingCount > 0 || workingCount > 0 || reviewingCount > 0 || waitingCount > 0 || (showAll && projChatAttention.totalCount > 0)) && (
-                        <span className="project-chat-group-summary">
+                        <span className="project-chat-group-summary">
                           {showAll && projChatAttention.totalCount > 0 && <ProjectChatAttentionBadges summary={projChatAttention} />}
-                          {mergingCount > 0 && (
-                            <span data-kind="merging" title={`${mergingCount} merging`} aria-label={`${mergingCount} merging`}>
-                              <IconMerge />{mergingCount}
-                            </span>
-                          )}
-                          {workingCount > 0 && (
-                            <span data-kind="working" title={`${workingCount} working`} aria-label={`${workingCount} working`}>
-                              <span className="project-chat-task-spinner" aria-hidden="true" />{workingCount}
-                            </span>
-                          )}
-                          {reviewingCount > 0 && (
-                            <span data-kind="reviewing" title={`${reviewingCount} reviewing`} aria-label={`${reviewingCount} reviewing`}>
-                              <IconReview />{reviewingCount}
-                            </span>
-                          )}
-                          {waitingCount > 0 && (
-                            <span data-kind="waiting" title={`${waitingCount} waiting on you`} aria-label={`${waitingCount} waiting on you`}>
-                              <IconWaiting />{waitingCount}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </button>
-                    <div className="project-chat-group-actions">
-                      {!proj.protected && (
-                        <button
-                          type="button"
-                          className="project-chat-icon-btn project-chat-group-pin"
-                          aria-pressed={Boolean(proj.pinned)}
-                          aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                          title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
-                          onClick={() => onToggleProjectPin(proj)}
-                        >
-                          <IconStar filled={Boolean(proj.pinned)} />
-                        </button>
-                      )}
-                      {quickPromptButton(proj, "project-chat-group-quick")}
-                      <button
-                        type="button"
-                        className="project-chat-icon-btn project-chat-group-add"
-                        aria-label={`New task in ${proj.name}`}
-                        title={`New task in ${proj.name}`}
-                        onClick={() => onOpenNewTask(proj.key)}
-                      >
-                        <IconPlus />
-                      </button>
-                      <button
-                        type="button"
-                        className="project-chat-icon-btn project-chat-group-add"
-                        aria-label={actionsLabel}
-                        title={actionsLabel}
-                        aria-haspopup="menu"
-                        aria-expanded={menuOpen}
-                        onClick={(event) => {
-                          // The same list a right-click on this row opens. A second click closes it.
-                          setMenuButtonKey(proj.key);
-                          menu.openAt(event.currentTarget, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel);
-                        }}
-                      >
-                        <IconMore />
-                      </button>
-                    </div>
-                  </div>
-                  {!folded && (
-                    <ul className="project-chat-session-list">
+                          {mergingCount > 0 && (
+                            <span data-kind="merging" title={`${mergingCount} merging`} aria-label={`${mergingCount} merging`}>
+                              <IconMerge />{mergingCount}
+                            </span>
+                          )}
+                          {workingCount > 0 && (
+                            <span data-kind="working" title={`${workingCount} working`} aria-label={`${workingCount} working`}>
+                              <span className="project-chat-task-spinner" aria-hidden="true" />{workingCount}
+                            </span>
+                          )}
+                          {reviewingCount > 0 && (
+                            <span data-kind="reviewing" title={`${reviewingCount} reviewing`} aria-label={`${reviewingCount} reviewing`}>
+                              <IconReview />{reviewingCount}
+                            </span>
+                          )}
+                          {waitingCount > 0 && (
+                            <span data-kind="waiting" title={`${waitingCount} waiting on you`} aria-label={`${waitingCount} waiting on you`}>
+                              <IconWaiting />{waitingCount}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </button>
+                    <div className="project-chat-group-actions">
+                      {!proj.protected && (
+                        <button
+                          type="button"
+                          className="project-chat-icon-btn project-chat-group-pin"
+                          aria-pressed={Boolean(proj.pinned)}
+                          aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
+                          onClick={() => onToggleProjectPin(proj)}
+                        >
+                          <IconStar filled={Boolean(proj.pinned)} />
+                        </button>
+                      )}
+                      {quickPromptButton(proj, "project-chat-group-quick")}
+                      <button
+                        type="button"
+                        className="project-chat-icon-btn project-chat-group-add"
+                        aria-label={`New task in ${proj.name}`}
+                        title={`New task in ${proj.name}`}
+                        onClick={() => onOpenNewTask(proj.key)}
+                      >
+                        <IconPlus />
+                      </button>
+                      <button
+                        type="button"
+                        className="project-chat-icon-btn project-chat-group-add"
+                        aria-label={actionsLabel}
+                        title={actionsLabel}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={(event) => {
+                          // The same list a right-click on this row opens. A second click closes it.
+                          setMenuButtonKey(proj.key);
+                          menu.openAt(event.currentTarget, projectMenuItems(proj, { projects }, menuHandlers), actionsLabel);
+                        }}
+                      >
+                        <IconMore />
+                      </button>
+                    </div>
+                  </div>
+                  {!folded && (
+                    <ul className="project-chat-session-list">
                       {groupRows(visiblePrimaryRows).map((row) => renderRow(proj, row, projectChatTabCount))}
-                    </ul>
-                  )}
-                  {!folded && visibleCompleted.length > 0 && (
-                    <div className="project-chat-completed">
-                      <button
-                        type="button"
-                        className="project-chat-completed-toggle"
-                        aria-expanded={isCompletedOpen}
-                        onClick={() => setCompletedOpen((prev) => ({ ...prev, [proj.key]: !prev[proj.key] }))}
-                      >
-                        <span>{isCompletedOpen ? "▾" : "▸"} Done ({visibleCompleted.length})</span>
-                      </button>
-                      {isCompletedOpen && (
-                        <ul className="project-chat-session-list project-chat-session-list-completed">
+                    </ul>
+                  )}
+                  {!folded && visibleCompleted.length > 0 && (
+                    <div className="project-chat-completed">
+                      <button
+                        type="button"
+                        className="project-chat-completed-toggle"
+                        aria-expanded={isCompletedOpen}
+                        onClick={() => setCompletedOpen((prev) => ({ ...prev, [proj.key]: !prev[proj.key] }))}
+                      >
+                        <span>{isCompletedOpen ? "▾" : "▸"} Done ({visibleCompleted.length})</span>
+                      </button>
+                      {isCompletedOpen && (
+                        <ul className="project-chat-session-list project-chat-session-list-completed">
                           {groupRows(visibleCompleted).map((row) => renderRow(proj, row, projectChatTabCount))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-                </section>
-              );
-            });
-          })()}
-        </div>
-        <div className="project-chat-sidebar-footer">
-          <UpdatesIndicator />
-          <button
-            type="button"
-            className="project-chat-add-project-btn"
-            aria-label="Add project"
-            title="Add project"
-            onClick={onAddProject}
-          >
-            <IconPlus />
-            <span>Project</span>
-          </button>
-        </div>
-        {menu.element}
-      </nav>
-  );
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            });
+          })()}
+        </div>
+        <div className="project-chat-sidebar-footer">
+          <UpdatesIndicator />
+          <button
+            type="button"
+            className="project-chat-add-project-btn"
+            aria-label="Add project"
+            title="Add project"
+            onClick={onAddProject}
+          >
+            <IconPlus />
+            <span>Project</span>
+          </button>
+        </div>
+        {menu.element}
+      </nav>
+  );
 }
 
 export function SessionList({ project, sessions, selected, projectChatAttention, models, defaultModel, onSelect, onCreated, onChanged, listFailed }: {

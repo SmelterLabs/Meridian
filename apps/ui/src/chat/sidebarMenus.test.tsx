@@ -442,6 +442,82 @@ describe("right-click in the sidebar", () => {
     act(() => clearPlanStepSelection());
   });
 
+  describe("a plan's own row", () => {
+    const plan = {
+      state: "failed", currentStepIndex: 1,
+      steps: [
+        { id: "step-1", title: "Build schema", prompt: "Create contract", status: "done" },
+        { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "failed", error: "It broke." },
+      ],
+    } as NonNullable<ChatSessionSummary["plan"]>;
+    // Titled as one of a series, so the row also carries the series' step chip.
+    const planned = session({ id: "plan-1", title: "Launch 1/2: Grouped feature", branch: "task/grouped", folder: "/tasks/grouped", plan });
+    const sibling = session({ id: "task-2", title: "Launch 2/2: Follow-up", branch: "task/follow-up", folder: "/tasks/follow-up" });
+    const sessions = [main, planned, sibling];
+    const labelled = (label: string) => all((n) => n.getAttribute("aria-label") === label)[0]!;
+    const stepRows = () => all(byClass("project-chat-plan-drawer-step"));
+    const current = (node: TestNode) => node.getAttribute("aria-current");
+    const planRow = () => rowButton("Launch: Grouped feature");
+
+    afterEach(() => act(() => clearPlanStepSelection()));
+
+    for (const groupBy of ["project", "status"] as const) {
+      it(`opens the plan itself, closing its open step, with tasks grouped by ${groupBy}`, () => {
+        mount(groupBy, { alphaSessions: sessions, activeTask: "plan-1" });
+        act(() => clearPlanStepSelection());
+        fire(labelled("Show plan steps for Launch 1/2: Grouped feature"), "click");
+        // The plan is open: its own row is the highlighted one.
+        expect(current(planRow())).toBe("true");
+        expect(stepRows().map(current)).toEqual([null, null]);
+
+        // A step is open: its row is the highlighted one, the plan's is not.
+        fire(stepRows()[1]!, "click");
+        expect(stepRows().map(current)).toEqual([null, "true"]);
+        expect(current(planRow())).toBeNull();
+
+        // The row's other controls keep their own jobs and leave the step open.
+        fire(labelled("Show steps for Launch, step 1/2"), "click");
+        fire(labelled("Show steps for Launch, step 1/2"), "click");
+        fire(labelled("Close Launch 1/2: Grouped feature"), "click");
+        expect(handlers.onCloseTask).toHaveBeenCalledWith(alpha, planned);
+        expect(stepRows().map(current)).toEqual([null, "true"]);
+        // Folding the steps away hides the open step's row, so the plan's row carries the highlight for it.
+        fire(labelled("Hide plan steps for Launch 1/2: Grouped feature"), "click");
+        expect(current(planRow())).toBe("true");
+        fire(labelled("Show plan steps for Launch 1/2: Grouped feature"), "click");
+        expect(stepRows().map(current)).toEqual([null, "true"]);
+        expect(current(planRow())).toBeNull();
+
+        // The row itself opens the plan: the step closes and the highlight moves back to the row.
+        handlers.onSelectTask.mockClear();
+        fire(planRow(), "click");
+        expect(handlers.onSelectTask).toHaveBeenCalledWith("alpha", "plan-1", "/projects/alpha");
+        expect(stepRows().map(current)).toEqual([null, null]);
+        expect(current(planRow())).toBe("true");
+      });
+    }
+
+    it("does not bring an old step back when another row was opened in between", () => {
+      mount("project", { alphaSessions: sessions, activeTask: "plan-1" });
+      act(() => clearPlanStepSelection());
+      fire(labelled("Show plan steps for Launch 1/2: Grouped feature"), "click");
+      fire(stepRows()[0]!, "click");
+      expect(stepRows().map(current)).toEqual(["true", null]);
+
+      // Another task, or another project's chat, is opened: the plan is no longer on a step.
+      fire(rowButton("Launch: Follow-up"), "click");
+      expect(handlers.onSelectTask).toHaveBeenLastCalledWith("alpha", "task-2", "/projects/alpha");
+      expect(stepRows().map(current)).toEqual([null, null]);
+
+      fire(stepRows()[0]!, "click");
+      rightClick(toggleOf("Beta"));
+      fire(menuItem("Open Project Chat"), "click");
+      expect(handlers.onSelectTask).toHaveBeenLastCalledWith("beta", MAIN_SESSION, "/projects/beta");
+      expect(stepRows().map(current)).toEqual([null, null]);
+      expect(current(planRow())).toBe("true");
+    });
+  });
+
   it("keeps a draft plan's steps as plain text: there is no step view to open before it starts", () => {
     const draftPlan = session({
       id: "draft-plan", title: "Planned later", draft: true,
