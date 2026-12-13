@@ -41,6 +41,7 @@ import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileD
 import { TaskDetailsDrawer } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
+import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
@@ -613,6 +614,16 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [openQuickPrompt, quickShortcutBlocked]);
 
+  // The right-click menu of the Tasks view. Quick Prompt is offered where Ctrl+Q would open it, and the Details
+  // panel where its header button is shown.
+  const sessionMenu = useSessionContextMenu({
+    onQuickPrompt: activeProjectKey && quickProjectKey === null && !quickShortcutBlocked
+      ? () => openQuickPrompt({ kind: "shortcut" })
+      : undefined,
+    onToggleDetails: draftProjectKey === null && activeProject ? toggleDetails : undefined,
+    detailsOpen,
+  });
+
   /** Go and Save as Draft from the Quick Prompt composer. Both are the one create call: `start` makes the Bridge
    *  send the prompt as the opening turn, `draft` parks it, and `context` has the Bridge add its project context
    *  brief. The new row is added to the sidebar and the view stays where it is. */
@@ -1084,7 +1095,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }
 
   return (
-    <div className="project-chat-workspace">
+    <div className="project-chat-workspace" onContextMenu={sessionMenu.onContextMenu}>
       <ProjectSidebar
         projects={projects}
         sessionsByProject={sessionsByProject}
@@ -1179,6 +1190,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onTitle={onTitle}
           composerInsert={composerInsert?.key === activeConversationKey ? composerInsert : undefined}
           onComposerInsertConsumed={handleComposerInsertConsumed}
+          onSessionContextMenu={sessionMenu.onContextMenu}
           headerTabs={isViewingProjectChat ? (
             <ProjectChatTabs
               tabs={projectChatTabs}
@@ -1240,6 +1252,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       )}
       {confirmDialog}
       {addProjectDialog}
+      {sessionMenu.element}
     </div>
   );
 }
@@ -1615,7 +1628,7 @@ function isScrollbarPointerDown(area: HTMLDivElement, event: PointerEvent<HTMLDi
   return event.clientX >= rect.left + area.clientWidth || event.clientX < rect.left;
 }
 
-function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, composerInsert, onComposerInsertConsumed, headerTabs, headerActions }: {
+function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, task, branch = null, firstMessage, onClose, onModels, pinned, onTogglePin, onActivity, onSubagents, onTitle, composerInsert, onComposerInsertConsumed, onSessionContextMenu, headerTabs, headerActions }: {
   project: { key: string; name: string };
   session?: string;
   taskTitle?: string | undefined;
@@ -1638,6 +1651,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   onTitle?: (title: string) => void;
   composerInsert?: { text: string; seq: number; reviewId?: string } | undefined;
   onComposerInsertConsumed?: ((seq: number) => void) | undefined;
+  /** Answers a right-click in this conversation; it is given the lookup for this conversation's messages. */
+  onSessionContextMenu?: SessionContextMenuHandler | undefined;
   headerTabs?: ReactNode;
   headerActions?: ReactNode;
 }) {
@@ -2121,10 +2136,16 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
 
   const hasDraft = Boolean(draft.trim() || files.length);
 
+  // What Copy message copies: the message's text, as its own Copy button does. A message still streaming has
+  // no Copy button yet and gets no item either.
+  const messageTextForMenu = (id: string) =>
+    state.streaming?.id === id ? null : state.messages.find((message) => message.id === id)?.text ?? null;
+
   return (
     <div
       className="project-chat-shell"
       data-dragging={dragging ? "true" : undefined}
+      onContextMenu={onSessionContextMenu ? (event) => onSessionContextMenu(event, messageTextForMenu) : undefined}
       {...dragHandlers}
     >
       <Header

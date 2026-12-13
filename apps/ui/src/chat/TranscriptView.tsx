@@ -473,7 +473,7 @@ export const MessageRow = memo(function MessageRow({
 
   if (role === "user") {
     return (
-      <article className="project-chat-message" data-role="user">
+      <article className="project-chat-message" data-role="user" data-message-id={message.id}>
         {reviewer && <strong>To reviewer</strong>}
         <UserAttachments images={images} files={files} openImage={openImage} />
         {text && <div className="project-chat-plain">{text}</div>}
@@ -485,7 +485,7 @@ export const MessageRow = memo(function MessageRow({
   }
 
   return (
-    <article className="project-chat-message" data-role="assistant" data-streaming={streaming ? "true" : undefined}>
+    <article className="project-chat-message" data-role="assistant" data-message-id={message.id} data-streaming={streaming ? "true" : undefined}>
       {(reviewer || showProvider || streaming) && (
         <div className="project-chat-assistant-head">
           <h4>{reviewer ? "Reviewer" : provider}</h4>

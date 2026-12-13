@@ -83,7 +83,7 @@ const TRANSCRIPTS = {
     { id: "ui-1", role: "user", text: "Add the order summary panel to checkout: line items, shipping, tax and the total, with the total always visible on a phone." },
     { id: "ui-2", role: "tool", title: "Edit src/checkout/OrderSummary.tsx", text: "+ export function OrderSummary({ cart }: { cart: Cart }) {\n+   return (\n+     <aside className=\"order-summary\" aria-label=\"Order summary\">", status: "completed" },
     { id: "ui-3", role: "tool", title: "pnpm test src/checkout", text: "Test Files  3 passed (3)\n     Tests  14 passed (14)", status: "completed" },
-    { id: "ui-4", role: "assistant", model: MODELS[0].id, text: "The order summary panel is in.\n\n- **Line items** come from the cart read, with quantity and line total.\n- **Shipping and tax** are separate rows; shipping reads \"Free\" over the threshold.\n- **The total** sticks to the bottom of the screen on a phone.\n\nTests pass. The screenshots in Review show the panel wide and narrow." },
+    { id: "ui-4", role: "assistant", model: MODELS[0].id, text: "The order summary panel is in.\n\n- **Line items** come from the cart read, with quantity and line total.\n- **Shipping and tax** are separate rows; shipping reads \"Free\" over the threshold.\n- **The total** sticks to the bottom of the screen on a phone.\n\nRun the checkout tests with:\n\n```sh\npnpm test src/checkout\n```\n\nTests pass. The screenshots in Review show the panel wide and narrow." },
     { id: "ui-5", role: "notice", text: "Committed 4 files." },
   ],
   [TASK_REVIEWED]: [
@@ -326,6 +326,15 @@ export const SHOTS = [
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "The order summary total wraps onto two lines on a narrow screen. Keep it on one.");
         box.dispatchEvent(new Event("input", { bubbles: true }));
       })()`);
+    },
+  },
+  {
+    file: "08-right-click-menu.png",
+    storage: { "meridian.theme": "night-circuit" },
+    async prepare(page) {
+      // A right-click on a code block in a reply: the themed menu, most specific item first.
+      await page.rightClick(".project-chat-codeblock pre");
+      await page.waitFor(".ctx-menu [role='menuitem']");
     },
   },
 ];

@@ -17,6 +17,22 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Navigate modal dialogs with focus containment, Escape and focus return.
 - Check build identity, stale page notices and the UTC and Central clocks.
 
+## Use right-click menus
+
+[Menu rules](TECHNICAL-GUIDE.md#browser-behavior) · [Menu component](apps/ui/src/components/ContextMenu.tsx) · [Sidebar lists](apps/ui/src/chat/sidebarMenus.ts) · [Session list](apps/ui/src/chat/sessionMenus.tsx) · [Everywhere else](apps/ui/src/components/AppContextMenu.tsx)
+
+A right-click opens a menu in Meridian's own theme. Every item is another way to reach an action a button or key already has. Tests: [component](apps/ui/src/components/ContextMenu.test.tsx), [sidebar](apps/ui/src/chat/sidebarMenus.test.tsx), [session window and other surfaces](apps/ui/src/chat/sessionMenus.test.tsx). Check by hand in each theme: right-click each place below, and confirm no white browser menu appears outside a text field.
+
+- **Sidebar, project** (its header, or its Project Chat row): Quick Prompt, New task, Open Project Chat, Open Terminals; Pin to top or Unpin, Move up, Move down; Copy folder path, Project settings; Remove from Meridian. The project's actions button opens the same list.
+- **Sidebar, task**: Rename, Preview, Copy branch name; Mark done or Reopen; Close task.
+- **Sidebar, draft**: Start draft, Edit; Discard draft.
+- **Session window** (Project Chat and a task's conversation): Copy selection, Copy link address, Copy code block, Copy tool output and Copy message for what is under the pointer, then Quick Prompt (hint Ctrl+Q) and Show or Hide Details panel. The rest of the Tasks view, the Details panel included, gets the same list without the message items.
+- **Title bar**: Open Terminals or Show Tasks & Chat, and Open or Close Settings.
+- **Everywhere else** (settings, the terminal rail, banners, dialogs, empty areas): Copy selection and Copy link address when they apply; otherwise no menu.
+- **Text fields** (the composer, rename, search, filter and settings fields) keep the browser's own menu for paste, spellcheck and undo.
+- **Terminals** keep their own right-click (copy a selection, otherwise paste), and a terminal tab keeps its tab menu.
+- **Shift+Right-click** opens the browser's own menu anywhere.
+
 ## Register and organize projects
 
 [Project lifecycle](apps/bridge/README.md#registry-and-project-lifecycle) · [Add project](apps/ui/src/chat/AddProjectDialog.tsx) · [GitHub](apps/bridge/src/github.ts)
@@ -46,7 +62,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
 - Stream replies, render formatted messages and expand grouped tool activity.
-- Copy text, code or tool output and enlarge conversation images.
+- Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
 - Steer a running turn with text and surface refused delivery.
 - Respond to exceptional permission requests; ordinary tool access may be automatic.

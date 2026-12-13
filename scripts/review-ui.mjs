@@ -254,6 +254,21 @@ async function openPage(port, appOrigin) {
       await page.waitFor(selector);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     },
+    /** A right-click from the mouse itself at the middle of the element, so the page gets the events a person's
+     *  click sends (the press, then `contextmenu`). `modifiers` is the DevTools bit field: 8 is Shift. */
+    async rightClick(selector, modifiers = 0) {
+      await page.waitFor(selector);
+      const at = await evaluate(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({ block: "center" });
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      const mouse = { x: at.x, y: at.y, button: "right", buttons: 2, clickCount: 1, modifiers };
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y, modifiers });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", ...mouse });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...mouse, buttons: 0 });
+    },
     async viewport(width, height) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     },
