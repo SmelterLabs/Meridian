@@ -18,7 +18,9 @@ Pin projects you use frequently. Drag to reorder where offered, or use the proje
 
 To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
 
-**To tidy the list without deleting files**, choose **Remove from Meridian…** in the Tasks project menu. In **Settings → Projects**, **Close project** ends that workspace's terminals but keeps its files. **Delete project…** is different: it can erase the checkout and its linked working copies, even copies outside the main folder. Preserve your work first. If an operation fails, check which folders and list entries remain before retrying.
+**To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. This only unregisters the project. All files on disk stay untouched.
+
+**Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
 
 ## Plan in Project Chat
 
@@ -150,7 +152,7 @@ Choose **Terminals** and select a project, or choose **Open Terminals** from the
 3. For Claude Code and Codex, check the account. **Fast** is remembered separately for each supported tool and can use more of your plan. Check the provider's terms before enabling it.
 4. Select **Open terminal**. Answer any folder trust prompt in the tile only if you trust the folder. The terminal does not create a branch. Multiple terminals in the same folder can edit the same files.
 
-Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. The project menu also offers **Close project — keeps its files** and **Delete project — erases its files**. Check the folder before confirming. Use **Apps** to open a supported installed desktop tool on the host. Choose **Arrange grid** to fit tiles side by side; they wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it; check that no one else is typing first.
+Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. **Close project — keeps its files** closes the workspace and its terminals while keeping the project registered. **Delete repo from disk…** also erases the repository and linked Git worktrees after confirmation. Use **Apps** to open a supported installed desktop tool on the host. Choose **Arrange grid** to fit tiles side by side. They wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it. Check that no one else is typing first.
 
 ### Find and copy terminal output
 

@@ -1,6 +1,5 @@
 import { type Project, normPath, orderProjects } from "./projectModel";
 import { type WorkspaceState, isActive } from "./workspaces";
-import { HOME_BASE_FOLDER } from "./homeBase";
 
 /** One live session under a project row. Identity is painted at render from
  *  harness/model + the live roster — `label` is a last-resort
@@ -91,9 +90,4 @@ export function buildProjectRows(
       })),
     };
   });
-}
-
-export function projectRowsOnly(rows: ProjectRow[]): ProjectRow[] {
-  const homeNorm = normPath(HOME_BASE_FOLDER);
-  return rows.filter((row) => normPath(row.folder) !== homeNorm);
 }

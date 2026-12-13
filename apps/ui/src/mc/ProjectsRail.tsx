@@ -6,7 +6,6 @@ import { getTransport } from "../transport";
 import { useProjectActions } from "./projectActions";
 import {
   buildProjectRows,
-  projectRowsOnly,
   type ProjectRow,
   type ProjectSessionRow,
 } from "./projectRows";
@@ -136,8 +135,7 @@ export function ProjectsRail({
     setPendingDelete, deleteConfirmation } = useProjectActions(
     projects, Boolean(projectsLoadError), onRefreshProjects, onSwitch, onDeleteProject,
   );
-  const rows = buildProjectRows(visibleProjects, sessionsByWorkspace, workspaceState);
-  const projectRows = projectRowsOnly(rows);
+  const projectRows = buildProjectRows(visibleProjects, sessionsByWorkspace, workspaceState);
   const currentProject = projectRows.find((row) => row.isActive);
 
   useEffect(
@@ -213,7 +211,7 @@ export function ProjectsRail({
       {
         key: "close-project",
         label: "Close project — keeps its files",
-        hint: `Closes ${row.name}'s terminals and takes it off the rail. Nothing on disk is deleted, and you can open it again.`,
+        hint: `Closes the workspace and terminals for ${row.name}. The project stays registered and all files stay on disk.`,
         onSelect: () => onCloseProject(row.folder),
       },
     ];
@@ -223,8 +221,8 @@ export function ProjectsRail({
     if (!isProtectedProject(project)) {
       actions.push({
         key: "delete-project",
-        label: "Delete project — erases its files",
-        hint: `Permanently removes ${row.name} from PROJECTS and deletes its folders on disk. This cannot be undone.`,
+        label: "Delete repo from disk…",
+        hint: `Permanently deletes the entire repository folder for ${row.name} and all its linked Git worktrees from disk.`,
         danger: true,
         onSelect: () => setPendingDelete(row.folder),
       });

@@ -6,7 +6,6 @@ import {
   type TaskDiskProjectEntry,
 } from "../transport/diagnostics";
 import { describeSweep, useTaskDisk } from "../diagnostics/TaskDiskPanel";
-import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { isProtectedProject, normPath, orderProjects, type Project } from "../mc/projectModel";
 import { useProjectActions } from "../mc/projectActions";
 import { notifyProjectsChanged } from "../mc/workspaceStorage";
@@ -21,7 +20,6 @@ type Props = {
   loadError?: string | null;
   actionError?: string | null;
   onRefreshProjects: () => unknown;
-  onCloseProject: (folder: string) => void;
   onDeleteProject: (folder: string) => void;
 };
 
@@ -39,7 +37,7 @@ function ProjectPin({ project, onToggle }: { project: Project; onToggle: () => v
 }
 
 export function ProjectsSettings({
-  projects, activeFolder, loadError, actionError, onRefreshProjects, onCloseProject, onDeleteProject,
+  projects, activeFolder, loadError, actionError, onRefreshProjects, onDeleteProject,
 }: Props) {
   const [selectedFolder, setSelectedFolder] = useState(activeFolder);
   const [addMode, setAddMode] = useState<"menu" | "create" | null>(null);
@@ -115,9 +113,7 @@ export function ProjectsSettings({
     }
   };
   const actions = useProjectActions(projects, !!loadError, onRefreshProjects, setSelectedFolder, onDeleteProject);
-  const ordered = orderProjects(actions.visibleProjects).filter((project) =>
-    normPath(project.folder) !== normPath(HOME_BASE_FOLDER),
-  );
+  const ordered = orderProjects(actions.visibleProjects);
   const selected = ordered.find((project) => normPath(project.folder) === normPath(selectedFolder))
     ?? ordered.find((project) => normPath(project.folder) === normPath(activeFolder))
     ?? ordered[0];
@@ -298,17 +294,18 @@ export function ProjectsSettings({
                 </form>
               );
             })()}
-            <footer className="settings-project-footer">
-              <div className="settings-project-actions">
-                <button type="button" className="settings-project-button" onClick={() => onCloseProject(selected.folder)}>Close project</button>
-                {!isProtectedProject(selected) && (
+            {!isProtectedProject(selected) && (
+              <footer className="settings-project-footer">
+                <div className="settings-project-actions">
+                  <button type="button" className="settings-project-button"
+                    onClick={() => void actions.removeProject(selected)}>Remove from Meridian</button>
                   <button type="button" className="settings-project-button settings-project-danger"
-                    onClick={() => actions.setPendingDelete(selected.folder)}>Delete project…</button>
-                )}
-              </div>
-              <p className="settings-note">{isProtectedProject(selected) ? "Closing keeps the files." : "Closing keeps the files. Deleting erases them."}</p>
-              {actions.deleteConfirmation(selected.folder)}
-            </footer>
+                    onClick={() => actions.setPendingDelete(selected.folder)}>Delete repo from disk…</button>
+                </div>
+                <p className="settings-note">Remove from Meridian only unregisters the project. All files on disk stay untouched.</p>
+                {actions.deleteConfirmation(selected.folder)}
+              </footer>
+            )}
           </>
         ) : <p className="settings-note">No projects yet.</p>}
       </div>
