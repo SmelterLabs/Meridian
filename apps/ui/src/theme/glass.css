@@ -443,6 +443,28 @@
   background: transparent;
 }
 
+/* The right-click menu (components/contextMenu.css) floats on the same glass. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .ctx-menu {
+  padding: 5px;
+  border-color: var(--glass-hairline-strong);
+  border-radius: 12px;
+  background: var(--glass-float);
+  box-shadow: var(--g-float-shadow);
+  backdrop-filter: var(--g-blur-float);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .ctx-menu-item {
+  border-radius: 7px;
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .ctx-menu-item:is(:focus, [data-active="true"]):not([aria-disabled="true"], [data-danger="true"]) {
+  background: var(--glass-active);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .ctx-menu-divider {
+  background: var(--glass-hairline-strong);
+}
+
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-kill-modal,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-insight-panel {
   border-color: var(--panel-border);
