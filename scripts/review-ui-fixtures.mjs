@@ -175,13 +175,11 @@ const PROOF_SHOTS = [
 ];
 
 function visualProof(id) {
-  if (id !== TASK_UI) {
-    return { ok: true, eligible: false, skipReason: id === TASK_REVIEWED ? "no-ui-files" : "no-commits", capturing: false, capture: null };
-  }
+  if (id !== TASK_UI) return { ok: true, capture: null };
   return {
-    ok: true, eligible: true, skipReason: null, capturing: false,
+    ok: true,
     capture: {
-      commitSha: UI_HEAD, capturedAt: ago(5), ok: true, stale: false, detail: null, log: "",
+      commitSha: UI_HEAD, capturedAt: ago(5), stale: false,
       shots: PROOF_SHOTS.map(({ name, caption }) => ({ name, caption, bytes: 24_000 })),
     },
   };
@@ -389,8 +387,8 @@ async function checkSidebarRows(page) {
 /**
  * The cockpit states captured, in order. `prepare` drives the page to the state and returns once
  * what the screenshot is for is on screen. A state marked `checkOnly` is driven and measured the same
- * way but leaves a picture only when it fails, which keeps the run inside the eight files a
- * `review:ui` script may write.
+ * way but leaves a picture only when it fails, which keeps the run to eight
+ * pictures.
  */
 export const SHOTS = [
   {

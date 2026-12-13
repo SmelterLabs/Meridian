@@ -63,9 +63,9 @@ export const PREVIEW_PATHS = [
   "/project-chat/preview/status", "/project-chat/preview/start", "/project-chat/preview/stop",
 ] as const;
 
-/** A task's visual proof: the status read, one screenshot by name, and the click that captures again. */
+/** A task's visual proof: the status read and one screenshot by name. */
 export const VISUAL_PROOF_PATHS = [
-  "/project-chat/visual-proof", "/project-chat/visual-proof/image", "/project-chat/visual-proof/capture",
+  "/project-chat/visual-proof", "/project-chat/visual-proof/image",
 ] as const;
 
 export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
@@ -109,7 +109,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/project-chat/review/send-back", methods: ["POST"] },
   { path: "/project-chat/review/lane", methods: ["POST"] },
   ...PREVIEW_PATHS.map((path) => ({ path, methods: [path === "/project-chat/preview/status" ? "GET" : "POST"] })),
-  ...VISUAL_PROOF_PATHS.map((path) => ({ path, methods: [path === "/project-chat/visual-proof/capture" ? "POST" : "GET"] })),
+  ...VISUAL_PROOF_PATHS.map((path) => ({ path, methods: ["GET"] })),
 ] as const;
 
 /**

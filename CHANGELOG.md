@@ -4,6 +4,14 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Visual proof shows the actual change:** screenshots in a task's **Review** section are now taken by the task's own session, one to three focused pictures of what it changed (a dialog, a hover state, a narrow layout), instead of the same fixed set of views from the project's `review:ui` script after every UI commit. They appear once the turn ends, and **Older commit** still marks screenshots the task has since moved past. A task without screenshots no longer shows an empty Visual proof section.
+
+### Removed
+
+- **Automatic `review:ui` runs and the Capture button:** Meridian no longer starts a preview server and runs a project's `review:ui` script after UI commits, so **Capture** / **Capture again**, the **Capturing…** state and **Output of review:ui** are gone. `pnpm review:ui` still works when run by hand.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

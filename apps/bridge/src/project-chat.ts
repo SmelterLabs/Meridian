@@ -54,6 +54,7 @@ import {
   type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
   type TaskPlace, type TaskPullRequest, type TaskStand,
 } from "./sessions/worktree.js";
+import { ensureVisualProofDropDir, VISUAL_PROOF_DIR_ENV } from "./project-chat/visual-proof.js";
 
 /** One chat: `session` names the task inside the project; `folder` is where its CLI works. */
 type Project = { key: string; folder: string; session?: string | undefined };
@@ -272,7 +273,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
  *  uncommitted, which is where a project's instructions and work list often are; and instructions that tell
  *  an agent its role from the folder it is in do not know this folder. So the note names the role, and the
  *  files by their full path in the project's own folder. */
-function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): string {
+function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace, proofDir: string | null): string {
   const guides = existingGuides(root, BRIEFING_FILES);
   return [
     `[Meridian] You are a task session in the project "${projectKey}".`,
@@ -282,6 +283,9 @@ function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace): 
       : "",
     "Where the project's instructions tell you your role from the folder you are in, yours is this one: a task session, doing the one task below. Leave routine commits to Meridian (it commits your work on your branch after each reply). Do not push or merge on your own; when the user asks you to open a pull request or merge, push your branch, open the pull request with product-only text, and merge it with `gh pr merge --squash` (omit `--delete-branch`; Meridian cleans up the worktree and branches). Do not work in any other copy.",
     "Do not end a turn just to post an interim \"still running\" status update while background subagents or commands are still in flight — wait for them to finish before replying unless a user decision is genuinely needed.",
+    proofDir
+      ? `If this task changes the UI, capture 1–3 focused PNG screenshots of the actual change (the changed control, dialog, state or layout, not generic full-app views) and save them to ${proofDir} (also in ${VISUAL_PROOF_DIR_ENV}), not in your copy. Use plain file names such as 01-sidebar-hover.png (letters, digits, ".", "_", "-"); Meridian shows them in the task's Review section, captioned from the file name.`
+      : "",
     "The task follows.",
   ].filter(Boolean).join("\n") + "\n\n";
 }
@@ -1545,6 +1549,12 @@ export class ProjectChat {
     return { env: cliChildEnvironment(), accountId: undefined };
   }
 
+  /** A task's CLI process is told where its screenshots go: the task's drop folder, outside its copy. */
+  private withVisualProofDir(env: NodeJS.ProcessEnv, projectKey: string, session: string): NodeJS.ProcessEnv {
+    const dir = session ? ensureVisualProofDropDir(this.dataDir, projectKey, session) : null;
+    return dir ? { ...env, [VISUAL_PROOF_DIR_ENV]: dir } : env;
+  }
+
   private async resolveActiveAccountId(provider: ChatProvider): Promise<AccountId | undefined> {
     if ((provider !== "claude" && provider !== "codex") || !this.deps.accountManager || !this.deps.accountBindings) {
       return undefined;
@@ -1659,7 +1669,12 @@ export class ProjectChat {
           // conversation resumes, before falling back to the default.
           : (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
       const parsed = parseProviderModel(chosenModel)!;
-      const { env, accountId } = await this.resolveAccountEnv(parsed.provider, project.folder);
+      const account = await this.resolveAccountEnv(parsed.provider, project.folder);
+      const { accountId } = account;
+      const isTaskSession = Boolean(
+        project.session && project.session !== MAIN_SESSION && !this.projectChatRow(project.key, project.session),
+      );
+      const env = isTaskSession ? this.withVisualProofDir(account.env, project.key, project.session!) : account.env;
       const previousAccountId =
         state.conversation?.provider === parsed.provider
           ? state.conversation.accountId
@@ -1733,9 +1748,6 @@ export class ProjectChat {
             // A running CLI that renames its session (Claude can, on a resume) is the same session, briefing
             // and all. A new id that arrives while the driver is still being made is a session this one did
             // not resume: it has been told nothing, and the old mark goes.
-            const isTaskSession = Boolean(
-              project.session && project.session !== MAIN_SESSION && !this.projectChatRow(project.key, project.session),
-            );
             const mark = (id: string) => isTaskSession ? told(id) : toldProject(id);
             if (sid !== conversation.id) {
               conversation.briefed = conversation.driver && conversation.briefed === mark(conversation.id) ? mark(sid) : undefined;
@@ -1994,7 +2006,11 @@ export class ProjectChat {
           ? await this.gatherTaskHandoffContext(project.key, project.session, before.task)
           : undefined;
         const handoff = live.needsHandoff ? conversationHandoff(live.messages.filter(({ id }) => id !== message.id), handoffContext) : "";
-        const opening = brief ? (before ? taskBriefing(project.key, before.task) : projectChatBriefing(project.key, project.folder)) : "";
+        const opening = brief
+          ? (before
+            ? taskBriefing(project.key, before.task, project.session ? ensureVisualProofDropDir(this.dataDir, project.key, project.session) : null)
+            : projectChatBriefing(project.key, project.folder))
+          : "";
         const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
         const ended = await live.driver.send(prefix + asked, prepared);
         this.flushPendingAutoTitle(state, live, turn);
@@ -4395,7 +4411,7 @@ export class ProjectChat {
         });
       }
       const beforeStand = await taskStand(subFolder, this.deps.git);
-      const { env } = await this.resolveAccountEnv(parsed.provider, subFolder);
+      const env = this.withVisualProofDir((await this.resolveAccountEnv(parsed.provider, subFolder)).env, project.key, project.session ?? "");
       const spawnTracked: ChatSpawnFn = (req) => {
         const child = this.spawnCli(req);
         this.trackChild(key, child);

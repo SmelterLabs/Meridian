@@ -1266,10 +1266,6 @@ a.task-review-posted-badge:hover {
   background: var(--panel-subtle);
 }
 
-.visual-proof[data-state="failed"] {
-  border-color: color-mix(in srgb, var(--err) 42%, var(--panel-border));
-}
-
 .visual-proof-head {
   display: flex;
   flex-wrap: wrap;
@@ -1303,21 +1299,12 @@ a.task-review-posted-badge:hover {
   color: var(--text-dim);
 }
 
-.visual-proof-capture {
-  margin-left: auto;
-}
-
-.visual-proof-note,
-.visual-proof-detail {
+.visual-proof-note {
   margin: 0;
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--text-dim);
   overflow-wrap: anywhere;
-}
-
-.visual-proof[data-state="failed"] .visual-proof-detail {
-  color: var(--err-text);
 }
 
 .visual-proof-grid {

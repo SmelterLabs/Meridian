@@ -1,43 +1,33 @@
 import { readFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import type { TaskVisualProofSkipReason, TaskVisualProofStatus } from "../../../../shared/contracts/visual-proof.js";
-import { readBodyBuffer, sendJson } from "../http-util.js";
-import { defaultProjectRegistryPath, projectPreviewCommand, readProjectRegistryRows, type ProjectRegistryRow } from "../project-registry.js";
+import type { TaskVisualProofStatus } from "../../../../shared/contracts/visual-proof.js";
+import { sendJson } from "../http-util.js";
+import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { MAIN_SESSION, ProjectChatError, type ProjectChat } from "../project-chat.js";
-import { fields, limitedString } from "../project-chat/acp.js";
-import { resolvePreviewCommand, type PreviewRunner } from "../project-chat/preview.js";
-import { shouldAutoCaptureUi, type TaskReviewRunner } from "../project-chat/review.js";
-import { VisualProofRunner } from "../project-chat/visual-proof.js";
+import { limitedString } from "../project-chat/acp.js";
+import type { TaskReviewRunner } from "../project-chat/review.js";
+import { VisualProofStore } from "../project-chat/visual-proof.js";
 import { allowedMethodsFor } from "../routes-table.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 /**
  * `/project-chat/visual-proof*`: screenshots of a task's UI work, taken by the
- * project's own `review:ui` script.
+ * task's own session and saved to the task's drop folder.
  *
- * A capture starts by itself when a task's turn ends on a new commit, the
- * project has the script and the task's changes touch UI files; nothing else
- * is needed, and no setting takes part. It gates nothing: a failed capture
- * leaves every button as it was.
+ * The Bridge runs nothing to get them. When a task's turn is over and its work
+ * is committed, whatever the session dropped is taken in and stamped with the
+ * commit the task is on. It gates nothing: a task without screenshots has every
+ * button as it was.
  */
 export function createVisualProofFeature(
   { config, options, requireAuth, isClosing, log }: FeatureContext,
-  chat: ProjectChat,
+  chat: Pick<ProjectChat, "setTaskTurnSettledHandler" | "setTaskClosedProofCleanup">,
   review: { readonly runner: Pick<TaskReviewRunner, "visualProofInputs"> },
-  preview: {
-    readonly runner: PreviewRunner;
-    readonly previewKey: (projectKey: string, sessionId: string) => string;
-    readonly onTaskStop: (hook: (projectKey: string, sessionId: string) => Promise<void>) => void;
-  },
 ) {
-  const runner = new VisualProofRunner(config.appDataDir, { log, ...options.visualProofDeps, preview: preview.runner });
+  const store = new VisualProofStore(config.appDataDir, { log, ...options.visualProofDeps });
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
-  // A task's capture and the preview a person starts for it share one key, so a capture uses a
-  // preview that is already up instead of starting a second server in the same copy.
-  const taskKey = preview.previewKey;
 
-  async function projectRow(projectKey: string): Promise<ProjectRegistryRow> {
+  async function requireProject(projectKey: string): Promise<void> {
     const rows = await readProjectRegistryRows(registryPath).catch(() => {
       throw new ProjectChatError(503, "Project registry is unavailable.");
     });
@@ -46,87 +36,34 @@ export function createVisualProofFeature(
     if (matches.length !== 1 || typeof folder !== "string" || !isAbsolute(folder) || folder.includes("\0")) {
       throw new ProjectChatError(400, "Unknown project registry key.");
     }
-    return matches[0]!;
   }
 
-  async function read(projectKey: string, sessionId: string) {
+  /**
+   * Takes in what the task's session dropped, then reports what is kept. `turnOver` is the call made
+   * as a turn ends. Any other call leaves the drop folder alone while the task is working: a file may
+   * be half written, and the commit the turn ends on is not made yet.
+   */
+  async function sync(projectKey: string, sessionId: string, turnOver: boolean): Promise<TaskVisualProofStatus> {
     const inputs = await review.runner.visualProofInputs(projectKey, sessionId);
     if (!inputs) throw new ProjectChatError(404, "No such task.");
-    const eligible = shouldAutoCaptureUi(inputs) && inputs.headSha !== null && inputs.commitCount > 0;
-    const skipReason: TaskVisualProofSkipReason | null = eligible
-      ? null
-      : inputs.headSha === null || inputs.commitCount <= 0
-        ? "no-commits"
-        : !inputs.harnessCommand ? "no-script" : "no-ui-files";
-    return { inputs, eligible, skipReason };
-  }
-
-  function status(key: string, state: Awaited<ReturnType<typeof read>>): TaskVisualProofStatus {
-    const stored = runner.read(key);
+    if (inputs.headSha && !inputs.landed && (turnOver || !inputs.running) && store.hasDropped(projectKey, sessionId)) {
+      store.ingest(projectKey, sessionId, inputs.headSha);
+    }
+    const stored = store.read(projectKey, sessionId);
     return {
-      eligible: state.eligible,
-      skipReason: state.skipReason,
-      capturing: runner.isCapturing(key),
       capture: stored
-        ? { ...stored, stale: state.inputs.headSha !== null && state.inputs.headSha !== stored.commitSha }
+        ? { ...stored, stale: inputs.headSha !== null && inputs.headSha !== stored.commitSha }
         : null,
     };
   }
 
-  /** Queues a capture of the task's current commit. `force` captures a commit that already has one. */
-  async function capture(projectKey: string, sessionId: string, force: boolean): Promise<TaskVisualProofStatus> {
-    const row = await projectRow(projectKey);
-    const state = await read(projectKey, sessionId);
-    const key = taskKey(projectKey, sessionId);
-    const { inputs } = state;
-    if (!state.eligible || !inputs.headSha || !inputs.harnessCommand) {
-      if (force) {
-        throw new ProjectChatError(409, state.skipReason === "no-script"
-          ? "This project has no review:ui script to take screenshots with."
-          : state.skipReason === "no-ui-files"
-            ? "This task's changes touch no UI files."
-            : "This task has no committed work to capture.");
-      }
-      return status(key, state);
-    }
-    if (!existsSync(inputs.folder)) {
-      if (force) throw new ProjectChatError(409, "The task's copy cannot be reached right now.");
-      return status(key, state);
-    }
-    // Once per commit: neither a commit already captured nor one being captured is queued again, so a
-    // turn that ends without a new commit while its capture still runs does not start a second one.
-    if (!force && (runner.read(key)?.commitSha === inputs.headSha || runner.isCapturingCommit(key, inputs.headSha))) {
-      return status(key, state);
-    }
-    // The reads above took a moment. A task that began closing or merging meanwhile has already had
-    // its capture cancelled, and one queued now would run in a copy that is being removed. Checked and
-    // queued without a pause between, so a close that starts after this still finds it to cancel.
-    try {
-      chat.taskPreviewFolder(projectKey, sessionId);
-    } catch (error) {
-      if (force) throw error;
-      return status(key, state);
-    }
-    runner.request(key, {
-      folder: inputs.folder,
-      commitSha: inputs.headSha,
-      harnessCommand: inputs.harnessCommand,
-      preview: resolvePreviewCommand(projectPreviewCommand(row), inputs.folder),
-    });
-    return status(key, state);
-  }
-
   chat.setTaskTurnSettledHandler((projectKey, sessionId) => {
     if (isClosing()) return;
-    void capture(projectKey, sessionId, false).catch((error: unknown) => {
-      log(`[visual-proof] no capture after the turn: ${error instanceof Error ? error.message : String(error)}`);
+    void sync(projectKey, sessionId, true).catch((error: unknown) => {
+      log(`[visual-proof] screenshots not taken in after the turn: ${error instanceof Error ? error.message : String(error)}`);
     });
   });
-  // A harness running in the copy would hold it open, like a preview server does.
-  preview.onTaskStop((projectKey, sessionId) => runner.cancel(taskKey(projectKey, sessionId)));
-  chat.setTaskClosedProofCleanup((projectKey, sessionId) => {
-    void runner.remove(taskKey(projectKey, sessionId));
-  });
+  chat.setTaskClosedProofCleanup((projectKey, sessionId) => store.remove(projectKey, sessionId));
 
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
@@ -138,37 +75,22 @@ export function createVisualProofFeature(
     }
 
     try {
-      let body: Record<string, unknown> | undefined;
-      if (method === "POST") {
-        const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, 8192));
-        if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
-        try { body = fields(JSON.parse(raw.toString("utf8"))); } catch {
-          throw new ProjectChatError(400, "Invalid JSON body.");
-        }
-        if (!body) throw new ProjectChatError(400, "Expected a JSON object.");
-      }
-      const projectKey = body ? body.project : url.searchParams.get("project");
-      const sessionId = body ? body.session : url.searchParams.get("session");
+      const projectKey = url.searchParams.get("project");
+      const sessionId = url.searchParams.get("session");
       if (!limitedString(projectKey, 256)) throw new ProjectChatError(400, "A project registry key is required.");
       if (!limitedString(sessionId, 64) || sessionId === MAIN_SESSION) {
         throw new ProjectChatError(400, "A valid task session id is required.");
       }
       if (isClosing() || res.destroyed) throw new ProjectChatError(503, "Visual proof is unavailable.");
-      const key = taskKey(projectKey, sessionId);
+      await requireProject(projectKey);
 
       if (path === "/project-chat/visual-proof") {
-        await projectRow(projectKey);
-        sendJson(res, 200, { ok: true, ...status(key, await read(projectKey, sessionId)) });
-        return true;
-      }
-      if (path === "/project-chat/visual-proof/capture") {
-        sendJson(res, 200, { ok: true, ...await capture(projectKey, sessionId, true) });
+        sendJson(res, 200, { ok: true, ...await sync(projectKey, sessionId, false) });
         return true;
       }
       if (path === "/project-chat/visual-proof/image") {
-        await projectRow(projectKey);
         const name = url.searchParams.get("name");
-        const file = typeof name === "string" ? runner.imagePath(key, name) : null;
+        const file = typeof name === "string" ? store.imagePath(projectKey, sessionId, name) : null;
         if (!file) throw new ProjectChatError(404, "No such screenshot.");
         const data = await readFile(file).catch(() => {
           throw new ProjectChatError(404, "No such screenshot.");
@@ -194,5 +116,5 @@ export function createVisualProofFeature(
     return true;
   };
 
-  return { handle, runner, stop: () => runner.dispose() };
+  return { handle, store };
 }

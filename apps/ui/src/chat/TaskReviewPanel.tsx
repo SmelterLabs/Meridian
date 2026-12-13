@@ -2419,7 +2419,7 @@ export function TaskReviewPanel({
         </section>
       )}
 
-      <VisualProofStrip proof={visualProof} lane={effectiveLane} readOnly={isMerged} onOpenImage={openImage} />
+      <VisualProofStrip proof={visualProof} lane={effectiveLane} onOpenImage={openImage} />
 
       <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </div>

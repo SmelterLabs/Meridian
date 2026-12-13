@@ -7,25 +7,16 @@ function proofUrl(path = ""): string {
 
 async function readStatus(response: Response): Promise<TaskVisualProofStatus> {
   const body: unknown = await response.json();
-  if (body === null || typeof body !== "object" || typeof (body as { capturing?: unknown }).capturing !== "boolean") {
+  if (body === null || typeof body !== "object" || typeof (body as { capture?: unknown }).capture !== "object") {
     throw new Error("Invalid visual proof response");
   }
   return body as TaskVisualProofStatus;
 }
 
-/** The task's kept screenshots, and whether a capture is running. */
+/** The task's kept screenshots. */
 export async function fetchVisualProof(project: string, session: string, signal?: AbortSignal): Promise<TaskVisualProofStatus> {
   const params = new URLSearchParams({ project, session });
   return readStatus(await requestBridge(`${proofUrl()}?${params}`, signal ? { signal } : {}));
-}
-
-/** Runs the project's `review:ui` script on the task's current commit again. */
-export async function captureVisualProof(project: string, session: string): Promise<TaskVisualProofStatus> {
-  return readStatus(await requestBridge(proofUrl("/capture"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project, session }),
-  }));
 }
 
 /**
