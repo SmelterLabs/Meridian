@@ -401,6 +401,7 @@ describe("termhost-proxy: auth", () => {
       "/projects/pinned",
       "/projects/order",
       "/projects/touch",
+      "/projects/preview-command",
       "/projects/fleet",
       "/projects/upsert",
     ];

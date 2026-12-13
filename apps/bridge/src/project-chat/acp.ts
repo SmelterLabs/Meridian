@@ -1,6 +1,7 @@
 import { ChildProcess, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { killProcessTreeAndWait } from "../bounded-spawn.js";
 
 export type RpcId = number | string;
 
@@ -87,7 +88,6 @@ function firstExisting(candidates: readonly (string | null | undefined)[]): stri
 
 const DETACHED_NON_WINDOWS = process.platform !== "win32";
 export const DEFAULT_TERMINATE_GRACE_MS = 300;
-const TASKKILL_TIMEOUT_MS = 5_000;
 const CLOSE_SETTLE_TIMEOUT_MS = 2_000;
 
 const terminationPromises = new WeakMap<ChildProcessWithoutNullStreams, Promise<void>>();
@@ -100,38 +100,6 @@ function destroyStdio(child: ChildProcessWithoutNullStreams): void {
 
 function isProcessExited(child: ChildProcessWithoutNullStreams): boolean {
   return typeof child.exitCode === "number" || typeof child.signalCode === "string";
-}
-
-function runWindowsTaskkill(pid: number): Promise<void> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    try {
-      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      const timer = setTimeout(() => {
-        try { killer.kill(); } catch { /* ignore */ }
-        finish();
-      }, TASKKILL_TIMEOUT_MS);
-      timer.unref();
-      killer.once("error", () => {
-        clearTimeout(timer);
-        finish();
-      });
-      killer.once("close", () => {
-        clearTimeout(timer);
-        finish();
-      });
-    } catch {
-      finish();
-    }
-  });
 }
 
 function signalPosixGroup(child: ChildProcessWithoutNullStreams, pid: number, signal: NodeJS.Signals): void {
@@ -205,11 +173,11 @@ export function terminateChildProcess(
     try { child.stderr.resume(); } catch { /* ignore */ }
 
     if (process.platform === "win32") {
-      // Run taskkill /T /F *before* closing stdin so a parent CLI that exits immediately
+      // Run the resolved System32 taskkill /T /F *before* closing stdin so a parent CLI that exits immediately
       // on stdin EOF cannot sever the parent-child link and orphan its helper subprocesses
       // before taskkill walks the process tree.
       if (!isProcessExited(child)) {
-        await runWindowsTaskkill(pid);
+        await killProcessTreeAndWait(pid);
       }
       try { child.stdin.end(); } catch { /* ignore */ }
       destroyStdio(child);

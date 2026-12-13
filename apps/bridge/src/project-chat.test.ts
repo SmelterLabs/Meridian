@@ -17,6 +17,7 @@ import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectChat as BaseProjectChat, projectChatBriefing, type ProjectChatDeps } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import { PreviewRunner, type PreviewChild } from "./project-chat/preview.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
 import { ARCHIVE_TRIM_SUFFIX, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
@@ -2629,10 +2630,27 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
   };
 
   const chat = new ProjectChat(data, { spawnCli, gh });
+  // A live preview of the task: the merge must end its process tree.
+  const previewChild = Object.assign(new EventEmitter(), { pid: 9_100, stdout: new EventEmitter(), stderr: new EventEmitter() });
+  const previewKills: number[] = [];
+  const previewStops: string[] = [];
+  const previews = new PreviewRunner({
+    spawn: () => previewChild as unknown as PreviewChild,
+    killTree: async (pid) => { previewKills.push(pid); previewChild.emit("exit", null); },
+    pickPort: async () => 43_000,
+    probe: async () => previewKills.length === 0,
+    pollMs: 5,
+  });
+  chat.setTaskPreviewStopper(async (projectKey, sessionId, reason) => {
+    previewStops.push(reason);
+    await previews.stop(`${projectKey}\u0000${sessionId}`, reason);
+  });
   const findRow = async (sessionId: string) => (await chat.listSessions("alpha")).find(({ id }) => id === sessionId);
   try {
     const task = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Merge indicator", model: "grok:grok-4.7" });
     const inTask = { key: "alpha", folder: task.folder!, session: task.id };
+    await previews.start(`alpha\u0000${task.id}`, { cwd: task.folder!, command: "serve", source: "settings" });
+    expect(previews.activePids()).toEqual([9_100]);
     await writeFile(join(task.folder!, "feature.txt"), "done");
     await runGit(["add", "-A"], task.folder!);
     await runGit(["commit", "-q", "-m", "add feature"], task.folder!);
@@ -2647,6 +2665,8 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
     expect(whileMerging?.merging).toBe(true);
     expect(whileMerging?.running).toBe(true);
     expect(whileMerging?.pr).toMatchObject({ number: 42, url: "https://example.test/o/r/pull/42", state: "open" });
+    // Until GitHub has merged it, the preview keeps running.
+    expect(previewKills).toEqual([]);
 
     // Let the merge and landing finish; once landed, merging is cleared.
     releaseMerge();
@@ -2658,6 +2678,9 @@ it("reports merging: true in listSessions while a Ship & Merge is in flight and 
     const afterLanded = await findRow(task.id);
     expect(afterLanded).toMatchObject({ landed: true, running: false });
     expect(afterLanded?.merging).toBeUndefined();
+    expect(previewStops).toContain("merge");
+    expect(previewKills).toEqual([9_100]);
+    expect(previews.activePids()).toEqual([]);
   } finally {
     await chat.dispose();
   }

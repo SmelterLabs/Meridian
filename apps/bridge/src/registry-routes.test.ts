@@ -165,6 +165,18 @@ describe("Bridge-owned project mutations", () => {
     expect(await rows()).toMatchObject([{ pinned: true, order: 1 }, { order: 0 }]);
   });
 
+  it("saves, trims and clears a project's preview command, and refuses one that is not a single bounded line", async () => {
+    expect((await post("preview-command", { folder, preview_command: "  pnpm dev --port {port} " })).jsonBody).toEqual({ ok: true });
+    expect((await rows())[0]!.preview_command).toBe("pnpm dev --port {port}");
+    for (const bad of [7, "a\nb", "x".repeat(501)]) {
+      expect((await post("preview-command", { folder, preview_command: bad })).status).toBe(400);
+    }
+    expect((await post("preview-command", { preview_command: "pnpm dev" })).status).toBe(400);
+    expect((await rows())[0]!.preview_command).toBe("pnpm dev --port {port}");
+    expect((await post("preview-command", { folder, preview_command: "" })).jsonBody).toEqual({ ok: true });
+    expect(Object.hasOwn((await rows())[0]!, "preview_command")).toBe(false);
+  });
+
   it("preserves registry bytes if atomic replacement fails", async () => {
     const before = await readFile(registryPath);
     const failure = new RegistryWriter(registryPath, { rename: async () => { throw Error("replace denied"); } });

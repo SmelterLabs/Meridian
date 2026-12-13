@@ -16,6 +16,8 @@ For GitHub actions open **Settings → GitHub**, verify the signed-in account an
 
 Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
+To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
+
 **To tidy the list without deleting files**, choose **Remove from Meridian…** in the Tasks project menu. In **Settings → Projects**, **Close project** ends that workspace's terminals but keeps its files. **Delete project…** is different: it can erase the checkout and its linked working copies, even copies outside the main folder. Preserve your work first. If an operation fails, check which folders and list entries remain before retrying.
 
 ## Plan in Project Chat
@@ -62,6 +64,7 @@ Open **Details** and expand the sections you need. **Refresh details** rechecks 
 
 - **Subagents** shows detected delegated work, not every process running on the computer. Check the parent reply for the final result.
 - **Pull Request** shows the task's branch, copy, commits and changes. Copy the path when you need to open the exact working copy. Expand **Commits**, **Changed files** or **Uncommitted in copy** to inspect them. Lists longer than eight entries start folded; your choices are remembered separately for each task.
+- **Preview** (in **Pull Request**, on a task that has not merged) runs the project's web app from that task's copy so you can click through the change before shipping. The pill shows **Starting on port …**, then the address; click it to open the app in a new tab. **Stop preview** ends it. Closing or merging the task, or restarting Meridian, ends it too. If it fails, read the reason and expand **Output**. The address opens only in a browser on the computer that runs Meridian. A preview shows the web page only; an app that needs its own backend still needs it running.
 - The project section shows the main folder and branch, outstanding changes and stray task folders. A clean task does not imply a clean main folder.
 - A recommendation suggests a next step from the current review, commits and conflicts. It is advice, not an action. It may disappear while work runs or there is nothing to decide.
 

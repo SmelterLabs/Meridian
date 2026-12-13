@@ -9,6 +9,11 @@ import { describeSweep, useTaskDisk } from "../diagnostics/TaskDiskPanel";
 import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { isProtectedProject, normPath, orderProjects, type Project } from "../mc/projectModel";
 import { useProjectActions } from "../mc/projectActions";
+import { notifyProjectsChanged } from "../mc/workspaceStorage";
+import { getTransport } from "../transport";
+
+/** Matches the Bridge's limit on a saved preview command. */
+const MAX_PREVIEW_COMMAND_LENGTH = 500;
 
 type Props = {
   projects: Project[];
@@ -45,6 +50,35 @@ export function ProjectsSettings({
   const [sweepingDisk, setSweepingDisk] = useState(false);
   const [diskSweepStatus, setDiskSweepStatus] = useState<{ projectKey: string; tone: "ok" | "error"; text: string } | null>(null);
   const dragSource = useRef<string | null>(null);
+  const [previewDraft, setPreviewDraft] = useState<{ folder: string; value: string } | null>(null);
+  const [previewSaving, setPreviewSaving] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState<{ folder: string; tone: "ok" | "error"; text: string } | null>(null);
+
+  const savePreviewCommand = async (project: Project, value: string) => {
+    if (previewSaving) return;
+    const command = value.trim();
+    setPreviewSaving(true);
+    setPreviewStatus(null);
+    try {
+      await getTransport().call("projects_set_preview_command", { folder: project.folder, previewCommand: command });
+      setPreviewDraft(null);
+      setPreviewStatus({
+        folder: project.folder,
+        tone: "ok",
+        text: command ? "Saved. The next Preview on a task uses it." : "Cleared. Preview goes back to the project’s package.json.",
+      });
+      onRefreshProjects();
+      notifyProjectsChanged();
+    } catch (failure) {
+      setPreviewStatus({
+        folder: project.folder,
+        tone: "error",
+        text: failure instanceof Error && failure.message ? failure.message : "Couldn’t save the preview command.",
+      });
+    } finally {
+      setPreviewSaving(false);
+    }
+  };
 
   const diskEntryFor = (project: Project): TaskDiskProjectEntry | undefined => {
     if (!taskDisk || !project.key) return undefined;
@@ -226,6 +260,44 @@ export function ProjectsSettings({
                 );
               })()}
             </header>
+            {(() => {
+              const saved = selected.preview_command ?? "";
+              const value = previewDraft?.folder === selected.folder ? previewDraft.value : saved;
+              const status = previewStatus?.folder === selected.folder ? previewStatus : null;
+              return (
+                <form className="settings-project-preview" data-testid="settings-project-preview"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void savePreviewCommand(selected, value);
+                  }}>
+                  <label htmlFor="settings-project-preview-command">Preview command</label>
+                  <div className="settings-project-preview-row">
+                    <input id="settings-project-preview-command" type="text" spellCheck={false} autoComplete="off"
+                      maxLength={MAX_PREVIEW_COMMAND_LENGTH} placeholder="Detected from package.json (dev, start or preview)"
+                      value={value}
+                      onChange={(event) => {
+                        setPreviewStatus(null);
+                        setPreviewDraft({ folder: selected.folder, value: event.currentTarget.value });
+                      }} />
+                    <button type="submit" className="settings-project-button"
+                      disabled={previewSaving || value.trim() === saved.trim()}>
+                      {previewSaving ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                  <p className="settings-note">
+                    What a task’s Preview button runs in that task’s copy to start the web app. Write {"{port}"} where
+                    the free port Meridian picks should go (it is also set as PORT), for example{" "}
+                    <code>pnpm dev --port {"{port}"}</code>. Leave it empty to use the project’s package.json.
+                  </p>
+                  {status ? (
+                    <p className={status.tone === "error" ? "settings-project-error" : "settings-note"}
+                      role={status.tone === "error" ? "alert" : "status"} data-testid="settings-project-preview-status">
+                      {status.text}
+                    </p>
+                  ) : null}
+                </form>
+              );
+            })()}
             <footer className="settings-project-footer">
               <div className="settings-project-actions">
                 <button type="button" className="settings-project-button" onClick={() => onCloseProject(selected.folder)}>Close project</button>

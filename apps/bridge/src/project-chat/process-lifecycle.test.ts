@@ -5,6 +5,7 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { killProcessTree } from "../bounded-spawn.js";
 import { ProjectChat } from "../project-chat.js";
 import { ReviewSettingsStore } from "../review-settings.js";
 import type { GitRunner } from "../sessions/worktree.js";
@@ -224,7 +225,7 @@ afterEach(() => {
     if (isPidAlive(pid)) {
       try {
         if (process.platform === "win32") {
-          spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+          killProcessTree(pid);
         } else {
           process.kill(pid, "SIGKILL");
         }

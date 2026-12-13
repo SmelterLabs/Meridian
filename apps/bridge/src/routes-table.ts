@@ -17,6 +17,7 @@ export interface BridgeRouteSpec {
 
 export const PROJECT_MUTATION_PATHS = [
   "/projects/scaffold", "/projects/pinned", "/projects/order", "/projects/delete", "/projects/touch",
+  "/projects/preview-command",
 ] as const;
 
 export const PROJECT_CHAT_PATHS = [
@@ -53,6 +54,11 @@ export const REVIEW_PATHS = [
   "/project-chat/review/post-pr",
   "/project-chat/review/send-back",
   "/project-chat/review/lane",
+] as const;
+
+/** A task's live web-app preview: one status read and the two clicks that start and stop it. */
+export const PREVIEW_PATHS = [
+  "/project-chat/preview/status", "/project-chat/preview/start", "/project-chat/preview/stop",
 ] as const;
 
 export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
@@ -95,6 +101,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/project-chat/review/post-pr", methods: ["POST"] },
   { path: "/project-chat/review/send-back", methods: ["POST"] },
   { path: "/project-chat/review/lane", methods: ["POST"] },
+  ...PREVIEW_PATHS.map((path) => ({ path, methods: [path === "/project-chat/preview/status" ? "GET" : "POST"] })),
 ] as const;
 
 /**

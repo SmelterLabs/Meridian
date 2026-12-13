@@ -11,6 +11,8 @@ export interface Project {
   order?: number;
   /** "sibling" (`folder-suffix`) or "nested" (`folder/suffix`). Missing → sibling. */
   layout?: string;
+  /** The command a task's Preview runs, as the registry row holds it. Missing → detected from `package.json`. */
+  preview_command?: string;
 }
 
 /**

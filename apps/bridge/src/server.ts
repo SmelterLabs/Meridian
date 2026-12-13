@@ -28,6 +28,7 @@ import { createProfiles } from "./features/profiles.js";
 import { createProjects } from "./features/projects.js";
 import { createProjectChatFeature } from "./features/project-chat.js";
 import { createReviewFeature } from "./features/review.js";
+import { createPreviewFeature } from "./features/preview.js";
 import { createDeployFeature } from "./features/deploy.js";
 import { createAppUpdateFeature } from "./features/app-update.js";
 import { createGitHubFeature } from "./features/github.js";
@@ -69,6 +70,8 @@ export interface BridgeServerOptions {
   readonly findProcessesInFolder?: import("./sessions/worktree.js").ProcessFinder;
   /** Run startup/periodic task worktree reconciliation sweep in tests when explicitly enabled. */
   readonly taskSweepOnStart?: boolean;
+  /** Preview process hooks; tests inject fakes instead of starting a real dev server. */
+  readonly previewDeps?: import("./project-chat/preview.js").PreviewRunnerDeps;
   /** Optional task-disk monitor override for `/diagnostics/task-disk` (tests). */
   readonly taskDiskMonitor?: import("./task-disk.js").TaskDiskMonitor;
 }
@@ -137,6 +140,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     () => diagnostics.invalidateTaskDisk(),
   );
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
+  const preview = createPreviewFeature(context, projectChat.chat);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
   const taskSweeper = new TaskWorktreeSweeper({
     projectChat: projectChat.chat,
@@ -195,6 +199,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["projects", projects.handle],
     ["projectChat", projectChat.handle],
     ["review", review.handle],
+    ["preview", preview.handle],
     ["deploy", deploy.handle],
     ["appUpdate", appUpdate.handle],
     ["github", github.handle],
@@ -315,7 +320,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       wsHandler.dispose();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
-      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
+      return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));
       }));

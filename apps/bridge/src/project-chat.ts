@@ -707,6 +707,8 @@ export class ProjectChat {
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
   private onTaskClosedCleanup: ((projectKey: string, sessionId: string) => void) | undefined;
+  private stopTaskPreviewHandler:
+    ((projectKey: string, sessionId: string, reason: "task-close" | "merge") => Promise<void>) | undefined;
 
   private prepareHandoff?: (project: string, session: string, reviewId: string, text: string, head: string) => (id: string) => void;
 
@@ -785,6 +787,22 @@ export class ProjectChat {
     this.onTaskClosedCleanup = cleanup;
   }
 
+  /** Registers what stops a task's live preview when the task is closed or its pull request merges. */
+  setTaskPreviewStopper(
+    stop: ((projectKey: string, sessionId: string, reason: "task-close" | "merge") => Promise<void>) | undefined,
+  ): void {
+    this.stopTaskPreviewHandler = stop;
+  }
+
+  /** Kills the task's preview process tree before its copy is checked or removed. Never throws. */
+  private async stopTaskPreview(projectKey: string, sessionId: string, reason: "task-close" | "merge"): Promise<void> {
+    try {
+      await this.stopTaskPreviewHandler?.(projectKey, sessionId, reason);
+    } catch (error) {
+      this.deps.log?.(`[project-chat] preview stop failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   getTaskForReview(projectKey: string, sessionId: string): {
     root: string;
     folder: string;
@@ -831,6 +849,17 @@ export class ProjectChat {
       running: Boolean(live?.turn),
       ...(row.reviewLane ? { reviewLane: row.reviewLane } : {}),
     };
+  }
+
+  /** The copy a task's preview runs in. Refuses a task that has no copy to run, or is on its way out. */
+  taskPreviewFolder(projectKey: string, sessionId: string): string {
+    const key = storeKey(projectKey, sessionId);
+    const row = this.loadStore().get(key);
+    if (!this.isTask(key, row, projectKey)) throw new ProjectChatError(404, "No such task.");
+    if (row.landed) throw new ProjectChatError(409, "This task is merged, so its copy is gone and there is nothing to preview.");
+    if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
+    if (this.merging.has(key)) throw new ProjectChatError(409, "This task is merging.");
+    return row.folder;
   }
 
   getAvailableModels(): Promise<ProjectChatModel[]> {
@@ -3214,6 +3243,8 @@ export class ProjectChat {
     try {
       row.pr = withMergeTime({ ...pr, state: "merged" }, row.pr);
       this.trySave();
+      // The merge ends the preview even when the cleanup below has to wait for a busy task.
+      await this.stopTaskPreview(projectKey, row.session!, "merge");
       const git = this.deps.git ?? runGit;
       let closeError: string | null = null;
       let transientBusy = false;
@@ -4056,6 +4087,8 @@ export class ProjectChat {
     if (busy(this.projects.get(key))) throw new ProjectChatError(409, "Stop the task's reply before closing it.");
     this.closing.add(key);
     try {
+      // Before anything reads the copy: a preview server running in it would count as a process in use.
+      await this.stopTaskPreview(project.key, session, opts.landing ? "merge" : "task-close");
       // A refused close leaves the task as it was: its next message resumes the saved conversation.
       this.cancelIdleDriverTimer(key);
       const live = this.projects.get(key);

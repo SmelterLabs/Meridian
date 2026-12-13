@@ -1,4 +1,4 @@
-import { APP_UPDATE_PATHS, BRIDGE_NATIVE_ROUTES, DEPLOY_PATHS, GITHUB_PATHS, PROJECT_CHAT_PATHS, PROJECT_MUTATION_PATHS, REVIEW_PATHS, type BridgeRouteSpec } from "../routes-table.js";
+import { APP_UPDATE_PATHS, BRIDGE_NATIVE_ROUTES, DEPLOY_PATHS, GITHUB_PATHS, PREVIEW_PATHS, PROJECT_CHAT_PATHS, PROJECT_MUTATION_PATHS, REVIEW_PATHS, type BridgeRouteSpec } from "../routes-table.js";
 
 const claims = {
   admission: ["/health", "/token-bootstrap"],
@@ -10,6 +10,7 @@ const claims = {
   cliUpdates: ["/cli-updates", "/cli-updates/refresh", "/cli-updates/run"],
   projectChat: PROJECT_CHAT_PATHS,
   review: REVIEW_PATHS,
+  preview: PREVIEW_PATHS,
   deploy: DEPLOY_PATHS,
   appUpdate: APP_UPDATE_PATHS,
   github: GITHUB_PATHS,

@@ -93,6 +93,7 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   // Project-registry mutations: every rail button needs one of these.
   projects_set_pinned: { method: "POST", path: "/projects/pinned", void: true },
   projects_set_order: { method: "POST", path: "/projects/order", void: true },
+  projects_set_preview_command: { method: "POST", path: "/projects/preview-command", void: true },
   // Mission Control rail app-launcher buttons — the daemon launches the local app.
   open_external_app: { method: "POST", path: "/external-apps/open", void: true },
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
