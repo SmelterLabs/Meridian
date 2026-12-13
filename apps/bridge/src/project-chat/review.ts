@@ -2287,8 +2287,6 @@ export class TaskReviewRunner {
     } catch (error) {
       this.deps.log?.(`[review] failed to save review history for ${key}: ${error instanceof Error ? error.message : String(error)}`);
       return false;
-    } finally {
-      rmSync(temp, { force: true });
     }
   }
 

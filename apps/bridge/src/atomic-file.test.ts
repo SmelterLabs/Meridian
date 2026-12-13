@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,5 +79,27 @@ describe("replacing a state file", () => {
     expect(waits).toEqual(RENAME_SYNC_RETRY_DELAYS_MS);
     expect(await readFile(live, "utf8")).toBe("one");
     expect(await readdir(dir)).toEqual(["state.json"]);
+  });
+
+  it("still reports the file in use when the temp file cannot be removed either", async () => {
+    const live = join(dir, "state.json");
+    await writeFile(live, "one", "utf8");
+    // A folder with something in it stands in for a temp file that another program holds:
+    // the write to it fails as busy on Windows and its removal fails everywhere.
+    const tmpPath = join(dir, "held.tmp");
+    await mkdir(join(tmpPath, "inner"), { recursive: true });
+
+    const failure = (() => {
+      try {
+        replaceFileAtomicSync(live, "two", { tmpPath, sleep: () => {} });
+      } catch (error) {
+        return error as NodeJS.ErrnoException;
+      }
+      return undefined;
+    })();
+
+    expect(failure?.syscall).not.toBe("rm");
+    expect(failure?.syscall).not.toBe("rmdir");
+    expect(await readFile(live, "utf8")).toBe("one");
   });
 });

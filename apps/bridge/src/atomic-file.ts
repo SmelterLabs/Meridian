@@ -150,7 +150,8 @@ export function replaceFileAtomicSync(targetPath: string, content: string, optio
     writeFileSync(tmpPath, content, { encoding: "utf8", ...options.write });
     renameSyncWithRetry(tmpPath, targetPath, options);
   } catch (error) {
-    rmSync(tmpPath, { force: true });
+    // A program still holding the temp file would make this throw and hide the real failure.
+    try { rmSync(tmpPath, { force: true }); } catch { /* left for the holder to release */ }
     throw error;
   }
 }
