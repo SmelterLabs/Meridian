@@ -1,4 +1,4 @@
-import type { ContextMenuAction, ContextMenuItem } from "../components/ContextMenu";
+import { menuSections as sections, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, isTaskDone, isTaskMerged, type ChatSessionSummary } from "./chatClient";
 import type { RegisteredProject } from "./chatShared";
 import { QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
@@ -39,18 +39,6 @@ export type SidebarMenuState = {
   /** This draft is being started. */
   startingDraft?: boolean;
 };
-
-/** Sections joined by dividers. An empty section leaves no divider behind. */
-function sections(...groups: Array<Array<ContextMenuAction | false | null | undefined>>): ContextMenuItem[] {
-  const items: ContextMenuItem[] = [];
-  groups.forEach((group, index) => {
-    const actions = group.filter((item): item is ContextMenuAction => Boolean(item));
-    if (actions.length === 0) return;
-    if (items.length > 0) items.push({ divider: true, key: `divider-${index}` });
-    items.push(...actions);
-  });
-  return items;
-}
 
 export function projectMenuItems(
   proj: RegisteredProject,

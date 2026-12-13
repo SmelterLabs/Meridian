@@ -58,6 +58,19 @@ export function isContextMenuDivider(item: ContextMenuItem): item is ContextMenu
   return (item as ContextMenuDivider).divider === true;
 }
 
+/** A list built from sections, joined by dividers. A missing item is skipped and an empty section leaves no
+ *  divider behind, so a caller can write `condition && item` for an action that is not always there. */
+export function menuSections(...groups: Array<Array<ContextMenuAction | false | null | undefined>>): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [];
+  groups.forEach((group, index) => {
+    const actions = group.filter((item): item is ContextMenuAction => Boolean(item));
+    if (actions.length === 0) return;
+    if (items.length > 0) items.push({ divider: true, key: `divider-${index}` });
+    items.push(...actions);
+  });
+  return items;
+}
+
 /* ---------- Pass-through: themed menu or the browser's own ---------- */
 
 type PassThroughEvent = {

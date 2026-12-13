@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Titlebar } from "./Titlebar";
+import { TITLEBAR_CLASS, Titlebar, titlebarMenuActions } from "./Titlebar";
 import { TermhostDegradeBanner } from "./TermhostDegradeBanner";
 import { DeployBanner } from "./DeployBanner";
 import { DiskWarningBanner } from "./DiskWarningBanner";
 import { MissionControl } from "./mc/MissionControl";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { AppContextMenu } from "./components/AppContextMenu";
 import { ProjectChat } from "./chat/ProjectChat";
 import { storageOrNull } from "./mc/workspaceStorage";
 import { isSmallOrTouchScreen } from "./smallScreen";
@@ -40,6 +41,14 @@ export function Shell() {
       {terminalsMounted ? <TermhostDegradeBanner /> : null}
       <DeployBanner />
       <DiskWarningBanner />
+      {/* A right-click on any surface without a menu of its own; the title bar adds its two controls. */}
+      <AppContextMenu
+        surfaces={[{
+          className: TITLEBAR_CLASS,
+          label: "Title bar actions",
+          actions: () => titlebarMenuActions({ terminalsOpen, onToggleTerminals: () => showTerminals(!terminalsOpen) }),
+        }]}
+      />
       <div className="surface-container" style={{ position: "relative", flex: 1, minHeight: 0, display: "flex" }}>
         {/* Keep MissionControl mounted so any open terminal PTYs stay alive when toggling back to Tasks.
             It also hosts the Settings window, so it mounts even while its terminals are held back. */}

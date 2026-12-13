@@ -62,12 +62,32 @@ When a task moves into **Needs you**, Meridian plays one short, quiet ding, whic
 
 Under **View options**, group by **Project**, **Status**, **Date** or **None** and order by **Recent**, **Status**, **Project**, **Title** or **Created**. **Reset to defaults** restores the starting view. Recent follows turn starts and finishes, not every line of output. Done and Merged show the latest finishes first. Expand a folded project to see individual rows.
 
+### Right-click menus
+
+Right-clicking in Meridian opens a menu in Meridian's own style. Everything in it can also be done with a button or a key; the menu is a shorter way there. Move through it with the arrow keys, choose with Enter, and close it with Escape or by clicking elsewhere.
+
+| Where you right-click | What the menu offers |
+| --- | --- |
+| A project in the sidebar | **Quick Prompt**, **New task**, **Open Project Chat**, **Open Terminals**, **Pin to top** or **Unpin**, **Move up**, **Move down**, **Copy folder path**, **Project settings…** and **Remove from Meridian…**. The project's actions button opens the same menu. |
+| A task in the sidebar | **Rename**, **Preview** (when the project has a preview command saved), **Copy branch name**, **Mark done** or **Reopen**, and **Close task**. |
+| A draft in the sidebar | **Start draft**, **Edit** and **Discard draft**. |
+| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Prompt** and **Show Details panel** or **Hide Details panel**. |
+| Elsewhere in the Tasks view, including the Details panel | **Copy selection** and **Copy link address** when they apply, **Quick Prompt** and the Details panel item. |
+| The title bar | **Open Terminals** or **Show Tasks & Chat**, and **Open Settings** or **Close Settings**. |
+| Settings, dialogs and other areas | **Copy selection** and **Copy link address** when they apply. Where there is nothing to offer, no menu opens. |
+
+- **Quick Prompt** in a menu shows **Ctrl+Q** beside it: the same composer, for the project you are in, that the key opens.
+- An item that cannot be used right now is greyed out or left out, for example **Close task** while the task is working.
+- In a box you type in (the message box, a rename box, search, filter and settings fields) the browser's own menu opens, so paste, spellcheck and undo work as usual.
+- In a terminal, right-click still copies a selection or pastes, and a terminal tab keeps its own menu.
+- Hold **Shift** while right-clicking to get the browser's own menu anywhere, for example to inspect the page or save an image.
+
 ## Send, interrupt and recover
 
 - **Enter** sends; **Shift+Enter** adds a line. Use **Attach files**, paste images or drop files into the composer. The limit is six files and 4 MB total. Inspect an image preview or remove a file before sending.
 - Send plain text during a turn to steer it when supported. If the tool says **Not delivered**, send the correction again when idle. Wait for the turn to finish to send files or review findings. A pending attachment is not a delivery receipt.
 - **Stop** or Escape in the message box interrupts the turn. This is not an undo: files or commands may already have changed something. If an approval appears, read the requested action before deciding.
-- Expand grouped tool calls for details. Copy a message, code block or tool output with its copy control. Select an image to enlarge it; Escape closes it. Scroll up to read without chasing new text, then use **Jump to latest message**.
+- Expand grouped tool calls for details. Copy a message, code block or tool output with its copy control, or right-click it. Select an image to enlarge it; Escape closes it. Scroll up to read without chasing new text, then use **Jump to latest message**.
 - Change the model between turns. A different provider or account may start a fresh tool session with previous conversation context handed over. The visible transcript is not a promise that the new model remembers every step. If the saved model is unavailable, choose an available one.
 - Let **Reconnecting…** settle. **Reconnect** reopens the connection and can retire a failed tool session. It does not replay your last request. Check the last message, branch and outstanding work before retrying. **Resume** on an interrupted conversation asks the model to continue. If a provider reports a sign-in or usage problem, resolve it first.
 

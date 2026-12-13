@@ -3,6 +3,7 @@ import { buildIdentityMismatch, parseBridgeBuildIdentity, readBuildInfo, readSou
 import { resolveBridgeUrl } from "./settings/bridgeClient";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
+import type { ContextMenuAction } from "./components/ContextMenu";
 import "./components/dismissiblePanel.css";
 
 // ---------------------------------------------------------------------------
@@ -141,6 +142,30 @@ export function SettingsEntry() {
   );
 }
 
+/** The class of the bar's element: a right-click inside it gets `titlebarMenuActions`. */
+export const TITLEBAR_CLASS = "atlas-titlebar";
+
+/** The bar's right-click items: the two controls it already has. The app-wide menu (Shell) opens them, so
+ *  the bar itself stays free of state. */
+export function titlebarMenuActions({ terminalsOpen, onToggleTerminals }: {
+  terminalsOpen: boolean;
+  onToggleTerminals?: (() => void) | undefined;
+}): Array<ContextMenuAction | false> {
+  const settingsOpen = getSettingsState().open;
+  return [
+    onToggleTerminals !== undefined && {
+      key: "terminals",
+      label: terminalsOpen ? "Show Tasks & Chat" : "Open Terminals",
+      onSelect: onToggleTerminals,
+    },
+    {
+      key: "settings",
+      label: settingsOpen ? "Close Settings" : "Open Settings",
+      onSelect: () => (settingsOpen ? closeSettings() : openSettings()),
+    },
+  ];
+}
+
 export function Titlebar({
   buildInfo = readBuildInfo(), sourceShas = readSourceShas(), terminalsOpen = false, onToggleTerminals,
 }: {
@@ -157,7 +182,7 @@ export function Titlebar({
   const minuteDate = new Date(minute * 60_000);
 
   return (
-    <div className="atlas-titlebar">
+    <div className={TITLEBAR_CLASS}>
       <div className="atlas-titlebar-brand">
         <span className="atlas-brand-mark">MERIDIAN</span>
         {daemonSha && buildIdentityMismatch(sourceShas, bridgeIdentity) &&
