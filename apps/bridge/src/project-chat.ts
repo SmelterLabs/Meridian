@@ -3174,9 +3174,14 @@ export class ProjectChat {
     let changed = now.commits !== commits;
     now.commits = commits;
     if (head && plan) {
+      if (commits === 0) {
+        // The base is not a task commit, even if a previous recount saved it as one.
+        delete now.lastCommitSha;
+        return changed || lastCommitSha !== undefined;
+      }
       changed ||= now.lastCommitSha !== head;
       now.lastCommitSha = head;
-      const author = commits && !now.lastCommitModel && this.savedPlanAuthor(key, plan, head);
+      const author = !now.lastCommitModel && this.savedPlanAuthor(key, plan, head);
       if (author) {
         now.lastCommitModel = author;
         changed = true;

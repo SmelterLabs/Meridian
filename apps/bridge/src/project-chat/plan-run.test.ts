@@ -273,12 +273,24 @@ describe("ProjectChat grouped plan runs", () => {
     expect(saved.getMessages(`alpha\0${task.id}`).filter(m => m.text.includes("finished and merged"))).toHaveLength(3);
   });
 
-  it("keeps empty parallel steps at zero without crediting a model for the base", async () => {
+  it("keeps an empty parallel plan at zero without treating the base as a task commit", async () => {
     edits = false;
     const project = { key: "alpha", folder: repo };
     const task = await chat.createSession(project, { title: "No changes", planSteps: parallelSteps });
     chat.startPlan(project, task.id);
     expect(await waitForPlanState(task.id, "completed")).toMatchObject({ commits: 0, lastCommitModel: null });
+    const key = `alpha\0${task.id}`;
+    const store = new ProjectChatStore(root);
+    const saved = store.load().get(key)!;
+    expect(saved.lastCommitSha).toBeUndefined();
+    await chat.dispose();
+
+    // An older Bridge saved the base even though the count was already zero.
+    saved.lastCommitSha = saved.base!;
+    expect(store.trySaveIndex()).toBe(true);
+    chat = openChat();
+    expect(await waitForPlanState(task.id, "completed")).toMatchObject({ commits: 0, lastCommitModel: null });
+    expect(new ProjectChatStore(root).load().get(key)?.lastCommitSha).toBeUndefined();
     const runner = fakeReviewer();
     try {
       await expect(runner.start("alpha", task.id, review)).rejects.toThrow("no commits to review");
