@@ -14,6 +14,7 @@ import {
   parsePlanStepsInput,
   planStepCommitMessage,
   readPersistedPlanRun,
+  readyPlanStepIndices,
 } from "./plan-run.js";
 import { ProjectChatStore } from "./store.js";
 
@@ -188,5 +189,49 @@ describe("ProjectChat grouped plan runs", () => {
     chat.retryPlanStep({ key: "alpha", folder: repo }, created.id, 0);
     const afterRetry = await waitForPlanState(created.id, "completed");
     expect(afterRetry.plan?.steps.map((s) => s.status)).toEqual(["done", "done"]);
+  });
+
+  it("parses dependsOn DAGs, rejects cycles, and computes parallel ready waves", () => {
+    const parsed = parsePlanStepsInput([
+      { id: "1a", title: "Part A", prompt: "Do A", dependsOn: [] },
+      { id: "1b", title: "Part B", prompt: "Do B", dependsOn: [] },
+      { id: "2", title: "Combine", prompt: "Combine A and B", dependsOn: ["1a", "1b"] },
+    ]);
+    expect(parsed).toHaveLength(3);
+    const plan = createPlanRun(parsed!);
+    expect(readyPlanStepIndices(plan)).toEqual([0, 1]);
+    plan.steps[0]!.status = "done";
+    expect(readyPlanStepIndices(plan)).toEqual([1]);
+    plan.steps[1]!.status = "done";
+    expect(readyPlanStepIndices(plan)).toEqual([2]);
+
+    // Cyclic dependency is rejected.
+    expect(parsePlanStepsInput([
+      { id: "a", title: "A", prompt: "A", dependsOn: ["b"] },
+      { id: "b", title: "B", prompt: "B", dependsOn: ["a"] },
+    ])).toBeNull();
+
+    // Unknown dependency is rejected.
+    expect(parsePlanStepsInput([
+      { id: "a", title: "A", prompt: "A", dependsOn: ["missing"] },
+      { id: "b", title: "B", prompt: "B", dependsOn: [] },
+    ])).toBeNull();
+  });
+
+  it("runs independent parallel wave steps concurrently in sub-worktrees, merges them, then runs dependent step", async () => {
+    const created = await chat.createSession({ key: "alpha", folder: repo }, {
+      title: "Parallel feature",
+      planSteps: [
+        { id: "1a", title: "Create file A", prompt: "Write a.txt", dependsOn: [] },
+        { id: "1b", title: "Create file B", prompt: "Write b.txt", dependsOn: [] },
+        { id: "2", title: "Finalize", prompt: "Combine A and B", dependsOn: ["1a", "1b"] },
+      ],
+    });
+    expect(created.plan?.state).toBe("idle");
+    chat.startPlan({ key: "alpha", folder: repo }, created.id);
+
+    const completed = await waitForPlanState(created.id, "completed");
+    expect(completed.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "done"]);
+    expect(completed.plan?.currentStepIndex).toBe(3);
   });
 });

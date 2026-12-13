@@ -11,43 +11,124 @@ export const MIN_PLAN_STEPS = 2;
 export const MAX_PLAN_STEPS = 24;
 export const MAX_PLAN_STEP_TITLE = 120;
 export const MAX_PLAN_STEP_PROMPT = 32_768;
+export const MAX_PARALLEL_PLAN_STEPS = 4;
 
 const VALID_STATES = new Set<TaskPlanState>(["idle", "running", "paused", "completed", "failed"]);
 const VALID_STATUSES = new Set<TaskPlanStepStatus>(["pending", "running", "done", "failed", "skipped"]);
+const VALID_STEP_ID = /^[a-zA-Z0-9._-]{1,48}$/;
 
-/** Validates incoming `planSteps` for task creation. Returns null if malformed. */
+function hasCycle(ids: readonly string[], depsById: ReadonlyMap<string, readonly string[]>): boolean {
+  const state = new Map<string, 0 | 1 | 2>();
+  const visit = (id: string): boolean => {
+    const s = state.get(id) ?? 0;
+    if (s === 1) return true;
+    if (s === 2) return false;
+    state.set(id, 1);
+    for (const dep of depsById.get(id) ?? []) {
+      if (visit(dep)) return true;
+    }
+    state.set(id, 2);
+    return false;
+  };
+  for (const id of ids) {
+    if (visit(id)) return true;
+  }
+  return false;
+}
+
+/** Validates incoming `planSteps` for task creation. Returns null if malformed or cyclic. */
 export function parsePlanStepsInput(raw: unknown): TaskPlanStepInput[] | null {
   if (!Array.isArray(raw) || raw.length < MIN_PLAN_STEPS || raw.length > MAX_PLAN_STEPS) return null;
-  const steps: TaskPlanStepInput[] = [];
-  for (const item of raw) {
-    const obj = fields(item);
+  const seenIds = new Set<string>();
+  const parsed: Array<{ id: string; title: string; prompt: string; rawDeps: string[] | undefined }> = [];
+  let hasAnyDeps = false;
+
+  for (let i = 0; i < raw.length; i++) {
+    const obj = fields(raw[i]);
     if (!obj) return null;
     if (typeof obj.title !== "string" || typeof obj.prompt !== "string") return null;
     const title = obj.title.trim().slice(0, MAX_PLAN_STEP_TITLE);
     const prompt = obj.prompt.trim().slice(0, MAX_PLAN_STEP_PROMPT);
     if (!title || !prompt) return null;
-    steps.push({ title, prompt });
+
+    let id = `step-${i + 1}`;
+    if (obj.id !== undefined) {
+      if (typeof obj.id !== "string") return null;
+      const trimmedId = obj.id.trim();
+      if (!VALID_STEP_ID.test(trimmedId)) return null;
+      id = trimmedId;
+    }
+    if (seenIds.has(id)) return null;
+    seenIds.add(id);
+
+    let rawDeps: string[] | undefined;
+    if (obj.dependsOn !== undefined) {
+      if (!Array.isArray(obj.dependsOn)) return null;
+      rawDeps = [];
+      for (const entry of obj.dependsOn) {
+        if (typeof entry !== "string" && typeof entry !== "number") return null;
+        const dep = String(entry).trim();
+        if (!dep) return null;
+        rawDeps.push(dep);
+      }
+      hasAnyDeps = true;
+    }
+
+    parsed.push({ id, title, prompt, rawDeps });
   }
+
+  if (!hasAnyDeps) {
+    return parsed.map(({ id, title, prompt }) => (
+      id.startsWith("step-") ? { title, prompt } : { id, title, prompt }
+    ));
+  }
+
+  // Resolve dependency IDs (supporting 1-based numeric aliases when not an exact ID) and verify acyclicity.
+  const idSet = new Set(parsed.map((s) => s.id));
+  const depsById = new Map<string, string[]>();
+  const steps: TaskPlanStepInput[] = [];
+  for (const item of parsed) {
+    const resolved: string[] = [];
+    const seen = new Set<string>();
+    for (const rawDep of item.rawDeps ?? []) {
+      let target = rawDep;
+      if (!idSet.has(target) && /^\d+$/.test(target)) {
+        const idx = Number.parseInt(target, 10) - 1;
+        if (idx >= 0 && idx < parsed.length) target = parsed[idx]!.id;
+      }
+      if (!idSet.has(target) || target === item.id) return null;
+      if (!seen.has(target)) {
+        seen.add(target);
+        resolved.push(target);
+      }
+    }
+    depsById.set(item.id, resolved);
+    steps.push({ id: item.id, title: item.title, prompt: item.prompt, dependsOn: resolved });
+  }
+
+  if (hasCycle(parsed.map((s) => s.id), depsById)) return null;
   return steps;
 }
 
 /** Builds a fresh Grouped Plan Run starting in `idle` state at step 0. */
 export function createPlanRun(inputs: readonly TaskPlanStepInput[]): TaskPlanRun {
+  const hasAnyDeps = inputs.some((input) => Array.isArray(input.dependsOn));
   return {
     state: "idle",
     currentStepIndex: 0,
     steps: inputs.map((input, index) => ({
-      id: `step-${index + 1}`,
+      id: input.id && VALID_STEP_ID.test(input.id.trim()) ? input.id.trim() : `step-${index + 1}`,
       title: input.title.trim().slice(0, MAX_PLAN_STEP_TITLE),
       prompt: input.prompt.trim().slice(0, MAX_PLAN_STEP_PROMPT),
       status: "pending",
+      ...(hasAnyDeps ? { dependsOn: [...(input.dependsOn ?? [])] } : {}),
     })),
   };
 }
 
 /** Reads and validates a persisted `TaskPlanRun` from `project-chat.json`.
  *  Any plan that was actively running when the Bridge stopped is recovered to `paused`
- *  (and its in-flight step back to `pending`) so a restart never auto-runs behind the user's back. */
+ *  (and any in-flight steps back to `pending`) so a restart never auto-runs behind the user's back. */
 export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
   const obj = fields(raw);
   if (!obj || !Array.isArray(obj.steps) || obj.steps.length < MIN_PLAN_STEPS || obj.steps.length > MAX_PLAN_STEPS) {
@@ -72,6 +153,11 @@ export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
       recoveredStatus = "pending";
     }
     const step: TaskPlanStep = { id, title, prompt, status: recoveredStatus };
+    if (Array.isArray(item.dependsOn)) {
+      step.dependsOn = item.dependsOn
+        .filter((d): d is string => typeof d === "string" && VALID_STEP_ID.test(d.trim()))
+        .map((d) => d.trim());
+    }
     if (limitedString(item.commitSha, 128)) step.commitSha = item.commitSha;
     if (limitedString(item.error, 1024)) step.error = item.error;
     steps.push(step);
@@ -91,8 +177,61 @@ export function clonePlanRun(plan: TaskPlanRun): TaskPlanRun {
   return {
     state: plan.state,
     currentStepIndex: plan.currentStepIndex,
-    steps: plan.steps.map((step) => ({ ...step })),
+    steps: plan.steps.map((step) => ({
+      ...step,
+      ...(step.dependsOn ? { dependsOn: [...step.dependsOn] } : {}),
+    })),
   };
+}
+
+/** Whether this plan declares explicit `dependsOn` edges enabling parallel waves. */
+export function isParallelPlan(plan: TaskPlanRun): boolean {
+  return plan.steps.some((step) => Array.isArray(step.dependsOn));
+}
+
+/** Returns indices of all currently running steps. */
+export function runningPlanStepIndices(plan: TaskPlanRun): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < plan.steps.length; i++) {
+    if (plan.steps[i]!.status === "running") out.push(i);
+  }
+  return out;
+}
+
+/** Returns indices of pending steps whose prerequisites are satisfied and can start right now. */
+export function readyPlanStepIndices(plan: TaskPlanRun): number[] {
+  if (!isParallelPlan(plan)) {
+    if (runningPlanStepIndices(plan).length > 0) return [];
+    const idx = nextPendingStepIndex(plan, 0);
+    return idx === -1 ? [] : [idx];
+  }
+  const statusById = new Map<string, TaskPlanStepStatus>();
+  for (const step of plan.steps) statusById.set(step.id, step.status);
+  const ready: number[] = [];
+  for (let i = 0; i < plan.steps.length; i++) {
+    const step = plan.steps[i]!;
+    if (step.status !== "pending") continue;
+    const deps = step.dependsOn ?? [];
+    const satisfied = deps.every((depId) => {
+      const st = statusById.get(depId);
+      return st === "done" || st === "skipped";
+    });
+    if (satisfied) ready.push(i);
+  }
+  return ready;
+}
+
+/** Returns the index of the first failed step, or -1 if none. */
+export function firstFailedPlanStepIndex(plan: TaskPlanRun): number {
+  for (let i = 0; i < plan.steps.length; i++) {
+    if (plan.steps[i]!.status === "failed") return i;
+  }
+  return -1;
+}
+
+/** True when every step is either `done` or `skipped`. */
+export function isPlanAllFinished(plan: TaskPlanRun): boolean {
+  return plan.steps.every((step) => step.status === "done" || step.status === "skipped");
 }
 
 /** Returns the index of the next pending step at or after `fromIndex`, or -1 if none remain. */
@@ -104,13 +243,20 @@ export function nextPendingStepIndex(plan: TaskPlanRun, fromIndex = 0): number {
 }
 
 /** Builds the framed prompt sent to the task's CLI for a single plan step. */
-export function formatPlanStepPrompt(plan: TaskPlanRun, stepIndex: number): string {
+export function formatPlanStepPrompt(
+  plan: TaskPlanRun,
+  stepIndex: number,
+  opts: { parallel?: boolean } = {},
+): string {
   const step = plan.steps[stepIndex];
   if (!step) return "";
   const total = plan.steps.length;
+  const guidance = opts.parallel
+    ? "This step is running in parallel with sibling steps in an isolated sub-worktree and will be merged automatically into the shared plan branch when it finishes. Stay focused on this step's files to avoid merge conflicts, and do not open or merge a pull request."
+    : "Work on this step on the current shared branch. Do not open or merge a pull request yet — Meridian handles PRs after all plan steps finish.";
   return [
     `[Plan Step ${stepIndex + 1}/${total}: ${step.title}]`,
-    "Work on this step on the current shared branch. Do not open or merge a pull request yet — Meridian handles PRs after all plan steps finish.",
+    guidance,
     "",
     step.prompt,
   ].join("\n");

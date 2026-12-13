@@ -196,4 +196,34 @@ describe("PlanProgressTrack", () => {
     expect(host.textContent).toContain("All 3 steps finished");
     expect(findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Start plan")).toHaveLength(0);
   });
+
+  it("shows parallel wave progress, Pause after wave, and pending dependency hints", () => {
+    const parallelPlan = makePlan({
+      state: "running",
+      currentStepIndex: 1,
+      steps: [
+        { id: "0", title: "Prep", prompt: "Prep", status: "done", dependsOn: [] },
+        { id: "1a", title: "Part A", prompt: "A", status: "running", dependsOn: ["0"] },
+        { id: "1b", title: "Part B", prompt: "B", status: "running", dependsOn: ["0"] },
+        { id: "2", title: "Combine", prompt: "Combine", status: "pending", dependsOn: ["1a", "1b"] },
+      ],
+    });
+    expect(chatClient.planProgressLabel(parallelPlan)).toBe("2\u2225 \u00b7 1/4");
+
+    act(() => {
+      root.render(
+        <PlanProgressTrack
+          projectKey="meridian"
+          sessionId="plan-1"
+          plan={parallelPlan}
+          runningTurn={true}
+        />,
+      );
+    });
+
+    expect(host.textContent).toContain("Running 2 in parallel ");
+    expect(host.textContent).toContain("1/4 done");
+    const pauseBtn = findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Pause after wave")[0];
+    expect(pauseBtn).toBeTruthy();
+  });
 });

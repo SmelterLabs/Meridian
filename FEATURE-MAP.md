@@ -82,7 +82,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Edit a draft's title, prompt and model with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
-- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially on one shared branch and worktree from a single collapsible sidebar row and in-session progress track (Start, Pause after step, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).
+- [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture): run a 2–24 step plan sequentially or in parallel waves (`dependsOn` sub-worktrees auto-merged back into the shared plan branch) from a single collapsible sidebar row and in-session progress track (Start, Pause after step/wave, Resume, Retry step, Skip step), with one final Preview, Review, and Ship & Merge ([Bridge tests](apps/bridge/src/project-chat/plan-run.test.ts), [UI tests](apps/ui/src/chat/PlanProgressTrack.test.tsx)).
 - Display prerequisite waits, ambiguous checks and confirmed merges without auto-starting.
 - Group numbered steps and jump between siblings, including hidden ones.
 - Preserve supplied titles, name untitled tasks and recover verifiable numbered titles.

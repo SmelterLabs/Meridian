@@ -51,6 +51,9 @@ export function PlanProgressTrack({
 
   const progress = planProgressLabel(plan);
   const stateLabel = isDraft ? "Draft plan" : STATE_LABELS[plan.state];
+  const runningSteps = plan.steps.filter((s) => s.status === "running");
+  const completedCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  const parallelWaveActive = plan.state === "running" && runningSteps.length > 1;
   const activeStep = plan.steps[plan.currentStepIndex] ?? null;
   const controlsLocked = busy !== null || readOnly || isDraft;
 
@@ -87,7 +90,12 @@ export function PlanProgressTrack({
           </span>
           <span className="plan-track-pill" data-state={plan.state}>{progress}</span>
           <span className="plan-track-state" data-state={plan.state}>{stateLabel}</span>
-          {activeStep && plan.state !== "completed" && (
+          {parallelWaveActive && (
+            <span className="plan-track-current">
+              Running {runningSteps.length} in parallel · {completedCount}/{plan.steps.length} done
+            </span>
+          )}
+          {!parallelWaveActive && activeStep && plan.state !== "completed" && (
             <span className="plan-track-current" title={activeStep.title}>
               Step {plan.currentStepIndex + 1}/{plan.steps.length}: {activeStep.title}
             </span>
@@ -116,10 +124,12 @@ export function PlanProgressTrack({
                 type="button"
                 className="plan-track-btn"
                 disabled={busy !== null}
-                title="Let the active step finish, then pause before the next step"
+                title={parallelWaveActive
+                  ? "Let the active parallel wave finish, then pause before the next wave"
+                  : "Let the active step finish, then pause before the next step"}
                 onClick={() => void runAction("pause", () => pausePlanRun(projectKey, sessionId))}
               >
-                {busy === "pause" ? "Pausing…" : "Pause after step"}
+                {busy === "pause" ? "Pausing…" : (parallelWaveActive ? "Pause after wave" : "Pause after step")}
               </button>
             )}
             {plan.state === "paused" && (
@@ -173,7 +183,8 @@ export function PlanProgressTrack({
       {expanded && (
         <ol className="plan-track-steps" data-testid="plan-progress-steps">
           {plan.steps.map((step, index) => {
-            const isCurrent = plan.state !== "completed" && index === plan.currentStepIndex;
+            const isCurrent = plan.state !== "completed" && (step.status === "running" || (!parallelWaveActive && index === plan.currentStepIndex));
+            const depsHint = step.dependsOn && step.dependsOn.length > 0 ? `after ${step.dependsOn.join(", ")}` : null;
             return (
               <li
                 key={step.id}
@@ -185,7 +196,12 @@ export function PlanProgressTrack({
                 </span>
                 <span className="plan-track-step-num">{index + 1}/{plan.steps.length}</span>
                 <span className="plan-track-step-body">
-                  <span className="plan-track-step-title">{step.title}</span>
+                  <span className="plan-track-step-title">
+                    {step.title}
+                    {depsHint && step.status === "pending" && (
+                      <span className="plan-track-step-deps"> ({depsHint})</span>
+                    )}
+                  </span>
                   {step.error && <span className="plan-track-step-error">{step.error}</span>}
                 </span>
                 {!readOnly && !isDraft && !runningTurn && (step.status === "failed" || step.status === "done") && (

@@ -58,7 +58,7 @@ Read **Waiting for…**, **Check:** and **Ready to start** before starting. Mark
 
 When multi-step work belongs on one shared branch and one final pull request, Project Chat can create a **Grouped Plan Run** instead of separate draft rows.
 
-- In the sidebar, a Grouped Plan Run appears as **one row** with a step pill (`2/4`). Click its chevron to expand or collapse the ordered step list inline.
+- In the sidebar, a Grouped Plan Run appears as **one row** with a step pill (`2/4`, or `4∥ · 0/7` while parallel steps run). Click its chevron to expand or collapse the ordered step list inline. Independent steps marked with `dependsOn` automatically run concurrently in isolated sub-worktrees and merge back into the shared plan branch.
 - Inside the task, the **Plan progress track** above the conversation shows every step's status and gives you **Start plan**, **Pause after step** (finishes the active step cleanly, then stops), **Resume**, **Retry step**, and **Skip step**.
 - You can steer in the chat at any time while paused or after a failure, then resume. Once all steps finish, preview, review, and **Ship & Merge** run once for the whole branch.
 

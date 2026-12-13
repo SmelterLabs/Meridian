@@ -80,20 +80,27 @@ export type ProjectChatSessionKind = "task" | "project-chat";
 export type TaskPlanStepStatus = "pending" | "running" | "done" | "failed" | "skipped";
 export type TaskPlanState = "idle" | "running" | "paused" | "completed" | "failed";
 export interface TaskPlanStepInput {
+  /** Optional stable step id (e.g. "1a", "1b", "2"); defaults to "step-1", "step-2", ... */
+  id?: string;
   title: string;
   prompt: string;
+  /** Optional step IDs that must finish (done or skipped) before this step can start.
+   *  When any step specifies `dependsOn`, steps with satisfied dependencies run in parallel waves. */
+  dependsOn?: string[];
 }
 export interface TaskPlanStep {
   id: string;
   title: string;
   prompt: string;
   status: TaskPlanStepStatus;
+  /** Step IDs that must finish before this step can start (undefined = legacy sequential order). */
+  dependsOn?: string[];
   /** Commit SHA after this step completed, when it produced commits. */
   commitSha?: string;
   /** Failure reason when status is "failed". */
   error?: string;
 }
-/** Ordered multi-step plan executed sequentially on one task's shared branch and worktree. */
+/** Ordered multi-step plan (with optional parallel waves via `dependsOn`) executed on one task's shared branch. */
 export interface TaskPlanRun {
   state: TaskPlanState;
   /** 0-based index of the active or next step, or `steps.length` when completed. */
