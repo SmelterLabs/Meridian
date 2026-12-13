@@ -245,7 +245,7 @@ describe("right-click in the sidebar", () => {
     onResizeWidth: vi.fn(), onMarkTasksDone: vi.fn(), onReorderPinnedProject: vi.fn(), onAddProject: vi.fn(),
   };
 
-  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[]; alphaSessions?: ChatSessionSummary[] } = {}) {
+  function mount(groupBy: "project" | "status", over: { busy?: string | null; projects?: RegisteredProject[]; alphaSessions?: ChatSessionSummary[]; activeTask?: string } = {}) {
     const mounted = installTestDom(new Map([[TASK_SIDEBAR_GROUP_BY_KEY, groupBy]]));
     doc = mounted.doc;
     handlers = makeHandlers();
@@ -255,9 +255,9 @@ describe("right-click in the sidebar", () => {
       <ProjectSidebar
         projects={list}
         sessionsByProject={{ alpha: over.alphaSessions ?? [main, task, draft], beta: [main] }}
-        activeProject={list[1]!}
-        activeSessionId={MAIN_SESSION}
-        isViewingProjectChat
+        activeProject={over.activeTask ? list[0]! : list[1]!}
+        activeSessionId={over.activeTask ?? MAIN_SESSION}
+        isViewingProjectChat={!over.activeTask}
         activeProjectChatKey={null}
         draftProjectKey={null}
         busy={over.busy ?? null}
@@ -417,9 +417,10 @@ describe("right-click in the sidebar", () => {
         ],
       },
     });
-    mount("project", { alphaSessions: [main, planned] });
+    const showSteps = () => fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Grouped feature")[0]!, "click");
+    mount("project", { alphaSessions: [main, planned], activeTask: "plan-1" });
     act(() => clearPlanStepSelection());
-    fire(all((n) => n.getAttribute("aria-label") === "Show plan steps for Grouped feature")[0]!, "click");
+    showSteps();
     const steps = all(byClass("project-chat-plan-drawer-step"));
     expect(steps.map((n) => n.tagName)).toEqual(["BUTTON", "BUTTON"]);
     expect(steps.map((n) => n.getAttribute("aria-label"))).toEqual([
@@ -432,6 +433,12 @@ describe("right-click in the sidebar", () => {
     const after = all(byClass("project-chat-plan-drawer-step"));
     expect(after.map((n) => n.getAttribute("aria-current"))).toEqual([null, "true"]);
     expect((after[1]!.getAttribute("class") ?? "")).toContain("is-selected");
+
+    // With another chat on screen the step is not marked: the highlight says what the pane shows.
+    act(() => root?.unmount());
+    mount("project", { alphaSessions: [main, planned] });
+    showSteps();
+    expect(all(byClass("project-chat-plan-drawer-step")).map((n) => n.getAttribute("aria-current"))).toEqual([null, null]);
     act(() => clearPlanStepSelection());
   });
 

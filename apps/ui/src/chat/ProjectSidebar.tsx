@@ -988,7 +988,8 @@ export function ProjectSidebar({
                             <li key={step.id} className="project-chat-plan-drawer-step" data-status={step.status}>{stepSummary}</li>
                           );
                         }
-                        const stepOpen = openPlanStep?.project === proj.key && openPlanStep.session === row.id && openPlanStep.stepIndex === idx;
+                        // Marked only while this task is the one on screen: the highlight says what the pane shows.
+                        const stepOpen = isSelected && openPlanStep?.project === proj.key && openPlanStep.session === row.id && openPlanStep.stepIndex === idx;
                         return (
                           <li key={step.id}>
                             {/* Opens the task and, in its pane, this step's own view. */}

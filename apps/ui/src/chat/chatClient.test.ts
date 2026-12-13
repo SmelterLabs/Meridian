@@ -1045,6 +1045,12 @@ describe("plan step events on a task's stream", () => {
     });
     expect(session.getState().planSteps[0]!.live).toBe(true);
 
+    // A step that ends with a tool call still running shows that call as interrupted, as its saved log does.
+    const { messages: _rows, ...failed } = step({ stepIndex: 0, stepId: "1a", title: "Part A", status: "failed", live: false, outcome: "failed" });
+    wire.event({ type: "plan-step-settled", step: failed });
+    await vi.waitFor(() => expect(session.getState().planSteps[0]?.live).toBe(false));
+    expect(session.getState().planSteps[0]!.messages).toEqual([{ id: "a1", role: "tool", text: "$ ls", title: "Bash", status: "interrupted" }]);
+
     // A new snapshot starts over: the Bridge sends every step still running again after it.
     wire.event(snapshot);
     await vi.waitFor(() => expect(session.getState().planSteps).toEqual({}));

@@ -360,7 +360,11 @@ export class ChatSession {
           const { [event.step.stepIndex]: _gone, ...rest } = state.planSteps;
           return { planSteps: rest };
         }
-        return { planSteps: { ...state.planSteps, [event.step.stepIndex]: { ...event.step, messages: held.messages } } };
+        // Nothing of an ended attempt is still running: the Bridge marks such tool calls the same way in the
+        // saved log, and the rows held here must not go on showing them as running.
+        const messages = held.messages.map((row) =>
+          row.role === "tool" && (row.status === "running" || row.status === "pending") ? { ...row, status: "interrupted" } : row);
+        return { planSteps: { ...state.planSteps, [event.step.stepIndex]: { ...event.step, messages } } };
       }
       case "snapshot": {
         this.cancelAttempt = undefined;
