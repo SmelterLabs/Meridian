@@ -1,4 +1,4 @@
-import { parseTaskStep } from "../../../../shared/task-preview.js";
+import { DRAFT_READY, parseTaskStep } from "../../../../shared/task-preview.js";
 import type { PersistedSessionMeta as Row } from "./store.js";
 import { fields, limitedString } from "./acp.js";
 
@@ -188,5 +188,5 @@ export function draftDependency(index: Index, draft: Row): string | undefined {
   if (parsed?.check && parsed.check !== condition) notes.push("Check: " + parsed.check);
   if (parsed?.labels.some(label => !links.some(link => link.label.toLowerCase() === label)) ||
       (parsed?.independent && after)) notes.push("Check draft prerequisites");
-  return notes.join(" · ") || (links.length || parsed?.independent ? "Ready to start" : "Check draft prerequisites");
+  return notes.join(" · ") || (links.length || parsed?.independent ? DRAFT_READY : "Check draft prerequisites");
 }
