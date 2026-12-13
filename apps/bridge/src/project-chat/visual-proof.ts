@@ -99,6 +99,7 @@ const spawnHarness: PreviewSpawn = ({ command, cwd, env }) => {
 };
 
 interface Active {
+  readonly commitSha: string;
   readonly abort: AbortController;
   readonly done: Promise<void>;
 }
@@ -123,6 +124,11 @@ export class VisualProofRunner {
 
   isCapturing(key: string): boolean {
     return this.pending.has(key) || this.active.has(key);
+  }
+
+  /** True when a capture of exactly this commit is running or waiting for the task. */
+  isCapturingCommit(key: string, commitSha: string): boolean {
+    return this.pending.get(key)?.commitSha === commitSha || this.active.get(key)?.commitSha === commitSha;
   }
 
   /** The latest finished capture, or null when there is none or its manifest cannot be read. */
@@ -202,7 +208,7 @@ export class VisualProofRunner {
     if (!request || this.disposed) return;
     const abort = new AbortController();
     let finish: () => void = () => {};
-    this.active.set(key, { abort, done: new Promise<void>((resolve) => { finish = resolve; }) });
+    this.active.set(key, { commitSha: request.commitSha, abort, done: new Promise<void>((resolve) => { finish = resolve; }) });
     // Waiting ends once the capture is the running one, so a request made from here on queues another.
     this.pending.delete(key);
     try {

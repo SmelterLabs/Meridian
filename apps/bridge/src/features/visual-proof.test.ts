@@ -10,7 +10,7 @@ import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import { ModelsCatalog } from "../models-catalog.js";
 import { ProfilesStore } from "../profiles.js";
-import type { ProjectChat } from "../project-chat.js";
+import { ProjectChatError, type ProjectChat } from "../project-chat.js";
 import type { PreviewChild, PreviewRunner } from "../project-chat/preview.js";
 import { PROOF_ENV } from "../project-chat/visual-proof.js";
 import { createBridgeServer, type BridgeServer } from "../server.js";
@@ -225,7 +225,11 @@ it("closing the task kills a capture in flight and deletes its kept screenshots"
 });
 
 /** The feature alone, with the turn-end hook in hand: what a finished turn does and does not capture. */
-function standalone(inputs: { harnessCommand: string | undefined; uiFilesTouched: boolean; headSha: string | null }) {
+function standalone(
+  inputs: { harnessCommand: string | undefined; uiFilesTouched: boolean; headSha: string | null },
+  behaviour: { holdHarness?: boolean; closing?: () => boolean } = {},
+) {
+  let finishHarness: (() => void) | undefined;
   let settledTurn: ((projectKey: string, sessionId: string) => void) | undefined;
   const requests: { command: string; cwd: string }[] = [];
   // A project with no preview command and no package.json: the harness is left to serve the copy.
@@ -239,7 +243,10 @@ function standalone(inputs: { harnessCommand: string | undefined; uiFilesTouched
         spawn: ({ command, cwd, env }: { command: string; cwd: string; env: NodeJS.ProcessEnv }) => {
           const child = new FakeChild(1);
           requests.push({ command, cwd });
-          void writeFile(join(env[PROOF_ENV.screenshotDir]!, "01-state.png"), PNG).then(() => child.emit("exit", 0));
+          const finish = () => {
+            void writeFile(join(env[PROOF_ENV.screenshotDir]!, "01-state.png"), PNG).then(() => child.emit("exit", 0));
+          };
+          if (behaviour.holdHarness) finishHarness = finish; else finish();
           return child as unknown as PreviewChild;
         },
       },
@@ -251,6 +258,10 @@ function standalone(inputs: { harnessCommand: string | undefined; uiFilesTouched
   const chat = {
     setTaskTurnSettledHandler: (handler: typeof settledTurn) => { settledTurn = handler; },
     setTaskClosedProofCleanup: () => {},
+    taskPreviewFolder: () => {
+      if (behaviour.closing?.()) throw new ProjectChatError(409, "This task is closing.");
+      return root;
+    },
   } as unknown as ProjectChat;
   const stoppedPreview = { state: "stopped", url: null, port: null, command: null, commandSource: null, startedAt: null, detail: null, log: "" } as const;
   const feature = createVisualProofFeature(
@@ -266,6 +277,13 @@ function standalone(inputs: { harnessCommand: string | undefined; uiFilesTouched
   );
   return {
     requests,
+    runner: feature.runner,
+    finishHarness: () => finishHarness?.(),
+    /** A turn ends; resolves once the hook has read the task and decided, without waiting for a capture. */
+    turnEndsQuietly: async () => {
+      settledTurn?.("alpha", "task-1");
+      for (let attempt = 0; attempt < 20; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
+    },
     turnEnds: async () => {
       settledTurn?.("alpha", "task-1");
       // The hook is fire-and-forget: let it read the task, queue, and run.
@@ -286,6 +304,29 @@ it("a finished turn captures by itself when the script is present and UI files a
   feature.requests.length = 0;
   await feature.turnEnds();
   expect(feature.requests).toEqual([]);
+});
+
+it("a turn that ends without a new commit while that commit is still being captured queues no second capture", async () => {
+  const feature = standalone({ harnessCommand: "pnpm run review:ui", uiFilesTouched: true, headSha: "c1" }, { holdHarness: true });
+  await feature.turnEndsQuietly();
+  expect(feature.requests).toHaveLength(1);
+  expect(feature.runner.isCapturingCommit("alpha\u0000task-1", "c1")).toBe(true);
+  // The capture of c1 is still running when the next turn ends on the same commit.
+  await feature.turnEndsQuietly();
+  feature.finishHarness();
+  await feature.runner.idle();
+  expect(feature.requests).toHaveLength(1);
+  expect(feature.runner.isCapturingCommit("alpha\u0000task-1", "c1")).toBe(false);
+});
+
+it("a turn-end capture is not queued for a task that began closing while the task was being read", async () => {
+  let closing = false;
+  const feature = standalone({ harnessCommand: "pnpm run review:ui", uiFilesTouched: true, headSha: "c1" }, { closing: () => closing });
+  closing = true;
+  await feature.turnEndsQuietly();
+  await feature.runner.idle();
+  expect(feature.requests).toEqual([]);
+  expect(feature.runner.isCapturingCommit("alpha\u0000task-1", "c1")).toBe(false);
 });
 
 it("a finished turn captures nothing with neither, or with one and not the other", async () => {

@@ -93,7 +93,20 @@ export function createVisualProofFeature(
       if (force) throw new ProjectChatError(409, "The task's copy cannot be reached right now.");
       return status(key, state);
     }
-    if (!force && (runner.read(key)?.commitSha === inputs.headSha)) return status(key, state);
+    // Once per commit: neither a commit already captured nor one being captured is queued again, so a
+    // turn that ends without a new commit while its capture still runs does not start a second one.
+    if (!force && (runner.read(key)?.commitSha === inputs.headSha || runner.isCapturingCommit(key, inputs.headSha))) {
+      return status(key, state);
+    }
+    // The reads above took a moment. A task that began closing or merging meanwhile has already had
+    // its capture cancelled, and one queued now would run in a copy that is being removed. Checked and
+    // queued without a pause between, so a close that starts after this still finds it to cancel.
+    try {
+      chat.taskPreviewFolder(projectKey, sessionId);
+    } catch (error) {
+      if (force) throw error;
+      return status(key, state);
+    }
     runner.request(key, {
       folder: inputs.folder,
       commitSha: inputs.headSha,
