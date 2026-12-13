@@ -238,7 +238,7 @@ function bodyText(): string {
 
 function snapshot(): CliUpdatesSnapshot {
   return { schema: "meridian-cli-updates/v1", checkedAt: null, running: false, jobId: null, startedAt: null, finishedAt: null, error: null,
-    rows: CLI_IDS.map((id) => ({ id, name: id, version: "1.2", previousVersion: null, installation: `C:/very/long/path/${id}`, state: "ready", detail: "Available", canUpdate: true, activeSessions: 0 })) };
+    rows: CLI_IDS.map((id) => ({ id, name: id, version: "1.2", latestVersion: "1.3", updateAvailable: true, previousVersion: null, installation: `C:/very/long/path/${id}`, state: "ready", detail: "Ready to update", canUpdate: true, activeSessions: 0 })) };
 }
 
 describe("CLI updates panel", () => {
@@ -261,7 +261,7 @@ describe("CLI updates panel", () => {
     const opener = await open();
     expect(findAll(document.body as unknown as FakeNode, (el) => el.getAttribute("role") === "dialog")).toHaveLength(1);
     for (const id of CLI_IDS) { expect(bodyText()).toContain(`C:/very/long/path/${id}`); expect(buttonNamed(`Update ${id}`).disabled).toBe(false); }
-    expect(bodyText()).toContain("Applies to all projects on this host"); expect(bodyText()).toContain("Active tiles: 0");
+    expect(bodyText()).toContain("Updates apply to all projects on this host"); expect(bodyText()).toContain("Active tiles: 0");
     await fire(buttonNamed("Refresh versions"), "click"); await settle(); expect(client.refresh).toHaveBeenCalledTimes(1);
     await fire(document.activeElement as unknown as FakeElement, "keydown", { key: "Escape" }); expect(controller.getSnapshot().open).toBe(false); expect(document.activeElement).toBe(opener);
   });
@@ -272,11 +272,37 @@ describe("CLI updates panel", () => {
     expect(buttonNamed("Update all").disabled).toBe(true); expect(buttonNamed("Refresh versions").disabled).toBe(true);
     expect(client.run).toHaveBeenCalledExactlyOnceWith(["codex"], expect.any(AbortSignal));
     await act(async () => resolve(snapshot())); await settle();
-    await fire(buttonNamed("Update all"), "click"); await settle(); expect(client.run.mock.calls[1]).toEqual([undefined, expect.any(AbortSignal)]);
+    await fire(buttonNamed("Update all"), "click"); await settle(); expect(client.run.mock.calls[1]).toEqual([CLI_IDS, expect.any(AbortSignal)]);
+  });
+  it("disables current and unverified rows even when an older Bridge says ready", async () => {
+    const data = snapshot();
+    client.get.mockResolvedValue({ ...data, rows: data.rows.map((row, i) => ({
+      ...row, updateAvailable: i === 0 ? undefined : false, latestVersion: i === 0 ? null : row.version,
+    })) });
+    await open();
+    expect(bodyText()).toContain("Latest version unknown");
+    expect(bodyText()).toContain("v1.2Up to date");
+    expect(bodyText()).not.toContain("Ready to update");
+    expect(bodyText()).not.toContain("→");
+    for (const id of CLI_IDS) expect(buttonNamed(`Update ${id}`).disabled).toBe(true);
+    expect(buttonNamed("Update all").disabled).toBe(true);
+  });
+  it("sends only confirmed, safe updates in a mixed batch", async () => {
+    const data = snapshot();
+    client.get.mockResolvedValue({ ...data, rows: data.rows.map((row) => ({
+      ...row, version: "v1.2", updateAvailable: row.id === "codex" || row.id === "claude",
+      canUpdate: row.id !== "claude",
+    })) });
+    await open();
+    expect(bodyText()).toContain("v1.2 → v1.3");
+    expect(buttonNamed("Update codex").disabled).toBe(false);
+    expect(buttonNamed("Update claude").disabled).toBe(true);
+    await fire(buttonNamed("Update all"), "click");
+    expect(client.run).toHaveBeenCalledExactlyOnceWith(["codex"], expect.any(AbortSignal));
   });
   it("retains partial failures, Unknown versions and honest no-change labels with retry", async () => {
     const data = snapshot(); client.run.mockResolvedValue({ ...data, rows: data.rows.map((row, index) => ({ ...row,
-      state: index === 0 ? "failed" : index === 1 ? "current" : "updated", detail: index === 0 ? "Locked binary" : "Updater exited successfully", version: index === 0 ? null : row.version })) });
+      state: index === 0 ? "failed" : index === 1 ? "current" : "updated", detail: index === 0 ? "Locked binary" : "Updater exited successfully", version: index === 0 ? null : row.version, updateAvailable: index === 0 ? true : undefined })) });
     await open(); await fire(buttonNamed("Update all"), "click"); await settle();
     expect(bodyText()).toContain("Failed"); expect(bodyText()).toContain("Locked binary"); expect(bodyText()).toContain("Unknown"); expect(bodyText()).toContain("No version change"); expect(bodyText()).toContain("Updated");
     expect(bodyText()).not.toContain("Latest"); expect(buttonNamed("Retry claude").disabled).toBe(false);

@@ -94,6 +94,8 @@ Model changes operate on profiles alone. A fresh profile store uses the baseline
 - [Chat, tasks and review](docs/chat.md): drivers and permissions, store migration, draft prerequisites, worktrees, review evidence, merge and recovery.
 - [Terminals](docs/terminals.md): launch identity, terminal ownership and streaming, layout, reconnect and manual restart.
 - [Accounts, models and CLI updates](docs/providers.md): identity and usage sources, provider differences, model changes and CLI updates.
+  - [Update CLIs](apps/ui/src/cliUpdates/CliUpdatesPanel.tsx) requires both a confirmed newer version and a safe installation. The [Bridge](apps/bridge/src/cli-updates.ts) recalculates eligibility after discovery, registry cache expiry and update completion. A failed lookup keeps the last known version when available. Without a comparison the latest version is unknown. Update all sends explicit eligible IDs because omitting IDs targets every CLI.
+  - [Models](apps/ui/src/fleet/FleetPanel.tsx) shows the last refresh in relative and local time. An available CLI update triggers a warning even for a busy installation because live inventories depend on the installed CLI. Refresh remains available. The Defaults table groups model and effort by CLI and saves each change immediately.
 - [Bridge and project registry](apps/bridge/README.md): route ownership, origin and credential boundaries, project creation, clone, removal and service diagnostics.
 
 For specific contracts see [CLI updates](docs/specs/2026-10-11-cli-updates.md), [model defaults](docs/specs/2026-11-18-fleet-model-defaults.md) and [OpenCode compatibility](docs/specs/2026-11-21-opencode-2.md). For performance work see the [renderer measurement notes](apps/ui/tools/rendererCpu/FINDINGS.md).

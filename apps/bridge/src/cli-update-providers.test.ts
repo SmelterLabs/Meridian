@@ -285,6 +285,7 @@ describe("cli-update-providers", () => {
         env: { LOCALAPPDATA: localappdata },
         fs: createMockFs(v1Files),
         runner,
+        fetchLatestVersion: async (pkg) => pkg === "@opencode/cli" ? "2.3.2" : null,
         termhostOrigin: "fixture",
         token: "fixture",
         externalProcessScanner: async () => [],
@@ -293,7 +294,7 @@ describe("cli-update-providers", () => {
       try {
         const initial = (await manager.refresh()).rows.find((row) => row.id === "opencode");
         if (failure !== "busy") {
-          expect(initial).toMatchObject({ canUpdate: true, detail: "OpenCode 2 (2.3.2)" });
+          expect(initial).toMatchObject({ updateAvailable: true, canUpdate: true, detail: "OpenCode 2 (2.3.2)" });
         }
         const completed = new Promise<void>((resolve) => manager.onRunComplete(resolve));
         expect(manager.startUpdate(["opencode"]).ok).toBe(true);
@@ -302,7 +303,9 @@ describe("cli-update-providers", () => {
         expect(commands).toEqual(expected);
         expect(row?.state).toBe(state);
         expect(JSON.stringify(row)).not.toContain("fixture-secret-value");
-        if (state === "updated") expect(row).toMatchObject({ previousVersion: "1.19.6", version: "2.3.2", installation: v2Bin });
+        if (state === "updated") expect(row).toMatchObject({
+          previousVersion: "1.19.6", version: "2.3.2", installation: v2Bin, updateAvailable: false, canUpdate: false,
+        });
         if (state === "failed") expect(row?.version).toBe("1.19.6");
       } finally {
         await manager.close();
