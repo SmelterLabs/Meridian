@@ -63,6 +63,9 @@ export function CliUpdatesBody({ controller = cliUpdatesController }: { controll
                   </button>
                 </div>
                 {row.detail && row.detail !== label && row.detail !== labels.ready ? <p>{row.detail}</p> : null}
+                {row.state === "failed" && row.installation && row.updateAvailable === undefined && (
+                  <p className="cli-updates-secondary">Choose Refresh versions to check for a newer version before retrying.</p>
+                )}
                 <p className="cli-updates-secondary">{row.installation ?? "Installation path unknown"}</p>
                 {row.activeSessions !== null ? <p className="cli-updates-secondary">Active tiles: {row.activeSessions}</p> : null}
               </li>

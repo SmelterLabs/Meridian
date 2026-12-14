@@ -287,6 +287,20 @@ describe("CLI updates panel", () => {
     for (const id of CLI_IDS) expect(buttonNamed(`Update ${id}`).disabled).toBe(true);
     expect(buttonNamed("Update all").disabled).toBe(true);
   });
+  it("explains an unverified retry and enables it after a confirmed refresh", async () => {
+    const data = snapshot();
+    const failed = { ...data.rows[0]!, state: "failed" as const, detail: "Update failed" };
+    client.get.mockResolvedValue({ ...data, rows: [{ ...failed, latestVersion: null, updateAvailable: undefined, canUpdate: false }] });
+    client.refresh.mockResolvedValue({ ...data, rows: [failed] });
+    await open();
+    expect(bodyText()).toContain("Choose Refresh versions");
+    expect(buttonNamed("Retry claude").disabled).toBe(true);
+    expect(buttonNamed("Update all").disabled).toBe(true);
+    await fire(buttonNamed("Refresh versions"), "click");
+    await settle();
+    expect(bodyText()).not.toContain("Choose Refresh versions");
+    expect(buttonNamed("Retry claude").disabled).toBe(false);
+  });
   it("sends only confirmed, safe updates in a mixed batch", async () => {
     const data = snapshot();
     client.get.mockResolvedValue({ ...data, rows: data.rows.map((row) => ({

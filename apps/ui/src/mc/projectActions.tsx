@@ -230,11 +230,12 @@ export function useProjectActions(
     });
   }
 
-  async function removeProject(project: Project) {
+  async function removeProject(project: Project, closeProject: (folder: string) => Promise<boolean>) {
     if (isProtectedProject(project)) return;
     setPendingDelete(null);
     setError(null);
     try {
+      if (!await closeProject(project.folder)) return;
       await transport.call("projects_delete", { folder: project.folder, deleteFiles: false });
       notifyProjectsChanged();
     } catch (err) {

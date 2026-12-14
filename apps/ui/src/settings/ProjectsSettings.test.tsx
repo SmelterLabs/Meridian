@@ -27,6 +27,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../transport", () => ({ getTransport: () => ({ call: hooks.call }) }));
 
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProjectDefaults } from "./ProjectDefaults";
 
@@ -44,6 +45,7 @@ function fixture() {
     projects: [bolt, atlas],
     activeFolder: atlas.folder,
     onRefreshProjects: vi.fn(),
+    onCloseProject: vi.fn().mockResolvedValue(true),
     onDeleteProject: vi.fn(),
   };
   function render() {
@@ -51,6 +53,7 @@ function fixture() {
     const tree = ProjectsSettings(props);
     return {
       tree,
+      confirmation: all(tree, node => node.type === ConfirmDialog)[0]?.props,
       rows: all(tree, (node) => node.props.className === "settings-project-row"),
       picks: all(tree, (node) => node.props.className === "settings-project-pick"),
       heading: all(tree, (node) => node.type === "h3")[0],
@@ -193,16 +196,47 @@ it("offers neither removal nor disk deletion for permanent projects", () => {
   expect(view.button("Delete repo from disk…")).toBeUndefined();
 });
 
-it("unregisters only the picked project and notifies other views without deleting files", async () => {
+it("cancels removal without closing terminals or changing the registry", () => {
+  const { render, props } = fixture();
+  render().button("Remove from Meridian").props.onClick();
+  const dialog = render().confirmation;
+  expect(dialog.title).toContain(atlas.name);
+  expect(dialog.path).toBe(atlas.folder);
+  expect(dialog.detail).toContain("terminals");
+  expect(dialog.tone).toBe("danger");
+  dialog.onCancel();
+  expect(render().confirmation).toBeUndefined();
+  expect(props.onCloseProject).not.toHaveBeenCalled();
+  expect(hooks.call).not.toHaveBeenCalled();
+});
+
+it("keeps the project registered if a terminal refuses to close", async () => {
+  const { render, props } = fixture();
+  vi.mocked(props.onCloseProject).mockResolvedValueOnce(false);
+  render().button("Remove from Meridian").props.onClick();
+  await render().confirmation.onConfirm();
+  expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(atlas.folder);
+  expect(hooks.call).not.toHaveBeenCalled();
+  expect(render().button("Remove from Meridian").props.disabled).toBe(false);
+});
+
+it("waits for the picked workspace to close before unregistering without deleting files", async () => {
   const { render, props } = fixture();
   const dispatchEvent = vi.fn();
   vi.stubGlobal("window", { dispatchEvent });
   try {
     render().picks[1].props.onClick();
     const view = render();
-    expect(all(view.tree, (node) => node.type === "p" && node.props.children ===
-      "Remove from Meridian only unregisters the project. All files on disk stay untouched.")).toHaveLength(1);
+    let finish!: (closed: boolean) => void;
+    vi.mocked(props.onCloseProject).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     view.button("Remove from Meridian").props.onClick();
+    expect(props.onCloseProject).not.toHaveBeenCalled();
+    const pending = render().confirmation.onConfirm();
+    expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(bolt.folder);
+    expect(render().button("Remove from Meridian").props.disabled).toBe(true);
+    expect(hooks.call).not.toHaveBeenCalled();
+    finish(true);
+    await pending;
     expect(hooks.call).toHaveBeenCalledExactlyOnceWith("projects_delete", { folder: bolt.folder, deleteFiles: false });
     await vi.waitFor(() => expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: PROJECTS_CHANGED_EVENT })));
     expect(props.onDeleteProject).not.toHaveBeenCalled();
@@ -215,6 +249,7 @@ it("reports a refused removal and leaves the project selected", async () => {
   const { render } = fixture();
   hooks.call.mockRejectedValueOnce(new Error("Registry busy"));
   render().button("Remove from Meridian").props.onClick();
+  await render().confirmation.onConfirm();
   await vi.waitFor(() => expect(all(render().tree, (node) => node.props.role === "alert")[0]?.props.children).toBe("Registry busy"));
   expect(render().path.props.children).toBe(atlas.folder);
 });

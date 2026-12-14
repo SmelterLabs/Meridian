@@ -674,7 +674,7 @@ describe("MissionControl workspace refresh seam", () => {
       expect(visiblePanel.api.setActive).not.toHaveBeenCalled();
     });
 
-    it("waits to delete a hidden project, and a refused close keeps that workspace", async () => {
+    it.each(["onCloseProject", "onDeleteProject"] as const)("%s keeps a hidden workspace when a terminal refuses to close", async (action) => {
       updateProjects(ELEVEN_PROJECTS);
       localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
       const proj3 = `${PROJ_BASE}3`;
@@ -724,7 +724,7 @@ describe("MissionControl workspace refresh seam", () => {
         return Promise.resolve({});
       });
 
-      const pending = railProps(tree).onDeleteProject(MERIDIAN_FOLDER);
+      const pending = railProps(tree)[action](MERIDIAN_FOLDER);
       await Promise.resolve();
       await Promise.resolve();
       expect(commands).toContain("pty_close");
@@ -741,7 +741,8 @@ describe("MissionControl workspace refresh seam", () => {
       expect(railProps(tree).workspaceState.activeFolder).toBe(proj3);
 
       rejectClose(new Error("runtime refused close"));
-      await pending;
+      const result = await pending;
+      if (action === "onCloseProject") expect(result).toBe(false);
       expect(commands).not.toContain("projects_delete");
       expect(hiddenPanel.api.close).not.toHaveBeenCalled();
       tree = renderWithStages({
@@ -1114,7 +1115,8 @@ describe("MissionControl workspace refresh seam", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
         openSettings();
         let portal: any;
-        walk(renderWithStages({}), (node) => {
+        const tree = renderWithStages({});
+        walk(tree, (node) => {
           if (node.children?.type === SettingsWindow) portal = node;
         });
         expect(portal?.containerInfo).toBe(body);
@@ -1122,6 +1124,7 @@ describe("MissionControl workspace refresh seam", () => {
         expect(portal?.children.props.projects.props.projects).toEqual(PROJECTS);
         expect(portal?.children.props.projects.props.activeFolder).toBe(MERIDIAN_FOLDER);
 
+        expect(portal.children.props.projects.props.onCloseProject).toBe(railProps(tree).onCloseProject);
         const settingsTree = SettingsWindow(portal.children.props);
         let first: string | undefined;
         let current: string | undefined;

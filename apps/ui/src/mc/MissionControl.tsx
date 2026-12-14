@@ -452,28 +452,23 @@ export function MissionControl({
     });
   }
 
-  const handleCloseProject = async (folder: string) => {
-    const sessionsToClose = workspaceSessionsRef.current.get(normPath(folder)) ?? [];
-    if (sessionsToClose.length > 0) {
+  async function closeProjectWorkspace(folder: string, failurePrefix = "") {
+    setRailError(null);
+    if (workspaceSessionsRef.current.get(normPath(folder))?.length) {
       const error = await closeFolderSessions(folder);
       if (error) {
-        setRailError(error);
-        return;
+        setRailError(failurePrefix + error);
+        return false;
       }
     }
     dropClosedWorkspace(folder);
-  };
+    return true;
+  }
+
+  const handleCloseProject = (folder: string) => closeProjectWorkspace(folder);
 
   const handleDeleteProject = async (folder: string) => {
-    const sessionsToClose = workspaceSessionsRef.current.get(normPath(folder)) ?? [];
-    if (sessionsToClose.length > 0) {
-      const error = await closeFolderSessions(folder);
-      if (error) {
-        setRailError(`Could not delete this project because a terminal is still running: ${error}`);
-        return;
-      }
-    }
-    dropClosedWorkspace(folder);
+    if (!await closeProjectWorkspace(folder, "Could not delete this project because a terminal is still running: ")) return;
     try {
       await transport.call("projects_delete", { folder, deleteFiles: true });
       notifyProjectsChanged();
@@ -544,6 +539,7 @@ export function MissionControl({
           loadError={projectsLoadError?.message ?? null}
           actionError={railError}
           onRefreshProjects={refreshProjects}
+          onCloseProject={handleCloseProject}
           onDeleteProject={handleDeleteProject}
         />} />,
         document.body,

@@ -18,7 +18,7 @@ Pin projects you use frequently. Drag to reorder where offered, or use the proje
 
 To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
 
-**To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. This only unregisters the project. All files on disk stay untouched.
+**To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. In Settings, check the path and confirm **Remove project**. Meridian closes the project’s terminals first. If a terminal cannot close, the project stays listed. Both removal options keep your files on disk.
 
 **Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
 

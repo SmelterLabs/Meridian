@@ -10,6 +10,7 @@ import { isProtectedProject, normPath, orderProjects, type Project } from "../mc
 import { useProjectActions } from "../mc/projectActions";
 import { notifyProjectsChanged } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectDefaults } from "./ProjectDefaults";
 import type { SettingsLeaveGuard } from "./settingsStore";
 
@@ -22,6 +23,7 @@ type Props = {
   loadError?: string | null;
   actionError?: string | null;
   onRefreshProjects: () => unknown;
+  onCloseProject: (folder: string) => Promise<boolean>;
   onDeleteProject: (folder: string) => void;
 };
 
@@ -39,9 +41,11 @@ function ProjectPin({ project, onToggle }: { project: Project; onToggle: () => v
 }
 
 export function ProjectsSettings({
-  projects, activeFolder, loadError, actionError, onRefreshProjects, onDeleteProject,
+  projects, activeFolder, loadError, actionError, onRefreshProjects, onCloseProject, onDeleteProject,
 }: Props) {
   const [selectedFolder, setSelectedFolder] = useState(activeFolder);
+  const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const leaveGuard = useRef<SettingsLeaveGuard | null>(null);
   function afterEdits(proceed: () => void) {
     if (!leaveGuard.current || leaveGuard.current(proceed)) proceed();
@@ -313,11 +317,32 @@ export function ProjectsSettings({
               <footer className="settings-project-footer">
                 <div className="settings-project-actions">
                   <button type="button" className="settings-project-button"
-                    onClick={() => void actions.removeProject(selected)}>Remove from Meridian</button>
-                  <button type="button" className="settings-project-button settings-project-danger"
+                    disabled={removing} onClick={() => afterEdits(() => {
+                      actions.setPendingDelete(null);
+                      setPendingRemoval(selected.folder);
+                    })}>Remove from Meridian</button>
+                  <button type="button" className="settings-project-button settings-project-danger" disabled={removing}
                     onClick={() => actions.setPendingDelete(selected.folder)}>Delete repo from disk…</button>
                 </div>
-                <p className="settings-note">Remove from Meridian only unregisters the project. All files on disk stay untouched.</p>
+                <p className="settings-note">Removing a project closes its terminals and keeps its files on disk.</p>
+                {pendingRemoval === selected.folder && <ConfirmDialog
+                  open
+                  title={`Remove “${selected.name}” from Meridian?`}
+                  detail="Meridian will close this project’s terminals and remove it from the project list. All files stay on disk."
+                  path={selected.folder}
+                  confirmLabel="Remove project"
+                  tone="danger"
+                  onCancel={() => setPendingRemoval(null)}
+                  onConfirm={async () => {
+                    setPendingRemoval(null);
+                    setRemoving(true);
+                    try {
+                      await actions.removeProject(selected, onCloseProject);
+                    } finally {
+                      setRemoving(false);
+                    }
+                  }}
+                />}
                 {actions.deleteConfirmation(selected.folder)}
               </footer>
             )}

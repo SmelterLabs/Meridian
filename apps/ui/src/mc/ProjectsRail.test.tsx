@@ -448,6 +448,7 @@ function mountRail(initialProjects = baseProjects, withSettings = false) {
             projects={projects}
             activeFolder={workspaceState.activeFolder}
             onRefreshProjects={callbacks.onRefreshProjects}
+            onCloseProject={callbacks.onCloseProject}
             onDeleteProject={callbacks.onDeleteProject}
           />}
         </>,

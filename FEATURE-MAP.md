@@ -49,7 +49,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Copy a project path or jump to its settings or terminals.
 - See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)).
 - Close a workspace and its terminals while keeping the project registered.
-- Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to unregister a project and leave all files on disk untouched.
+- Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to confirm removal, close the project’s terminals and unregister it without deleting files.
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
 - Serialize project registry changes, back up the prior list and report invalid state.
 - Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
@@ -187,7 +187,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
 - See when models were last refreshed and whether any installed CLI has an update before refreshing.
 - Reconcile superseded models and inspect recent changes.
-- Check installed CLI versions, update one or all eligible CLIs with a newer version and reconcile uncertain results.
+- Check installed CLI versions, update one or all eligible CLIs with a newer version and reconcile uncertain results. After a failed update with an unknown latest version, use **Refresh versions** to check whether you can retry.
 - Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
 
 ## Diagnose, maintain and update
