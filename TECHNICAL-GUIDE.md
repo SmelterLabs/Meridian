@@ -298,6 +298,8 @@ Verify with the [transition tests](apps/ui/src/chat/needsYou.test.ts) and the [s
 
 ### Sidebar status vocabulary
 
+Task buttons use the full displayed task name as their native tooltip so truncated labels remain readable. The task header shows the branch.
+
 [Task status](apps/ui/src/chat/chatClient.ts) supplies one label and one tone to both lists. The icon, line, step number, plan count and PR number share that tone. The five theme roles are `--ok-text` (green), `--warn-text` (amber), `--err-text` (red), `--indigo` (blue/violet activity, including on themes with a gold primary accent) and `--text-dim` (grey). The compact list uses a dot in place of the main icon. An open PR prefixes a resting review label with **PR #n ·** and uses the PR icon. A completed plan follows the same rules as one task. A Project Chat row adds its tab count for multiple tabs.
 
 | Condition | Row words | Colour | Icon | Matching Details or conversation state |

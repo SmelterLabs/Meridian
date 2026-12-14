@@ -80,6 +80,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Task lifecycle](docs/chat.md) · [Sidebar](apps/ui/src/chat/ProjectSidebar.tsx) · [Task helper](scripts/pm/spawn_task.py)
 
 - Create a task with its own branch and Git working copy.
+- Hover over a sidebar task to read its full name.
 - [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
 - Save a lightweight draft without a checkout. Quick Task suggests a title and preserves manual edits across reload and launch. Files saved from Quick Task or New task survive reload and edits. Remove individual files in the draft editor or send them on start.
 - Paste screenshots, choose or drop multiple files, preview and remove them in Quick Task. Send text, files or both in the [opening turn](apps/bridge/src/project-chat-quick-task.test.ts).
