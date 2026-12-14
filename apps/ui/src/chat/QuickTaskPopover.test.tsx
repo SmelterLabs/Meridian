@@ -189,6 +189,70 @@ describe("quick prompt in the workspace", () => {
   // Grouped by status, each project is a row under Project Chats.
   beforeEach(() => mount("status"));
 
+  function pointer(node: TestNode, name: string, x: number, y: number, pointerId = 1) {
+    const event = Object.assign(new Event(name, { bubbles: true, cancelable: true }), {
+      clientX: x, clientY: y, pointerId, isPrimary: true, button: 0,
+    });
+    act(() => { node.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+
+  function openMovablePrompt() {
+    click(quickButton("Project B"));
+    const card = composer("Project B")!;
+    const head = findOne(card, (node) => node.getAttribute("class") === "quick-task-head");
+    Object.assign(head, { hasPointerCapture: () => true });
+    return { card, head };
+  }
+
+  it.each(["pointerup", "pointercancel", "lostpointercapture"])("moves only the captured pointer until %s", (end) => {
+    const { card, head } = openMovablePrompt();
+    const capture = vi.spyOn(head, "setPointerCapture");
+    const release = vi.spyOn(head, "releasePointerCapture");
+    type("Keep this");
+    expect(pointer(head, "pointerdown", 20, 10)).toBe(true);
+    expect(capture).toHaveBeenCalledWith(1);
+    pointer(head, "pointermove", 320, 210);
+    expect(card.style).toMatchObject({ left: "300px", top: "200px" });
+    pointer(head, "pointermove", 90, 80, 2);
+    pointer(head, end, 320, 210);
+    expect(release).toHaveBeenCalledWith(1);
+    pointer(head, "pointermove", 560, 330);
+    expect(card.style).toMatchObject({ left: "300px", top: "200px" });
+    expect(promptBox().value).toBe("Keep this");
+  });
+
+  it("keeps the whole card reachable at edges, on resize and after growth", () => {
+    const { card, head } = openMovablePrompt();
+    pointer(head, "pointerdown", 20, 10);
+    pointer(head, "pointermove", -30, -20);
+    expect(card.style).toMatchObject({ left: "0px", top: "0px" });
+    pointer(head, "pointermove", 2000, 2000);
+    pointer(head, "pointerup", 2000, 2000);
+    expect(card.style).toMatchObject({ left: "1100px", top: "660px" });
+    Object.assign(window, { innerWidth: 600, innerHeight: 500 });
+    window.dispatchEvent(new Event("resize"));
+    expect(card.style).toMatchObject({ left: "300px", top: "260px" });
+    card.rectHeight = 380;
+    window.dispatchEvent(new Event("meridian:zoom"));
+    expect(card.style.top).toBe("120px");
+    Object.assign(window, { innerWidth: 1400, innerHeight: 900 });
+    card.rectHeight = 240;
+    window.dispatchEvent(new Event("resize"));
+    expect(card.style).toMatchObject({ left: "1100px", top: "660px" });
+  });
+
+  it("leaves the project picker, close button and input alone", () => {
+    const { card, head } = openMovablePrompt();
+    const capture = vi.spyOn(head, "setPointerCapture");
+    for (const node of [findOne(card, labelled("Target project")), findOne(card, labelled("Close quick prompt")), promptBox()]) {
+      expect(pointer(node, "pointerdown", 10, 10)).toBe(false);
+    }
+    expect(capture).not.toHaveBeenCalled();
+    click(findOne(card, labelled("Close quick prompt")));
+    expect(anyComposer()).toBeUndefined();
+  });
+
   it("opens for the row's project from the row button, without leaving the open task", () => {
     expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
     click(quickButton("Project B"));

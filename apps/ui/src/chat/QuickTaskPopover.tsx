@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import { composerViewport, watchComposerBounds } from "./composerViewport";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { IconClose, IconSend, type RegisteredProject } from "./chatShared";
 
@@ -52,6 +53,77 @@ export function clearQuickPrompt(projectKey: string) {
   unsent.delete(projectKey);
 }
 
+/** Keep the preferred position for this opening only. A temporary loss of space
+ * (keyboard, zoom, taller prompt) shouldn't permanently move the composer. */
+function useQuickPosition() {
+  const root = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const card = root.current!;
+    const handle = header.current!;
+    let preferred: { left: number; top: number } | undefined;
+    let drag: { id: number; dx: number; dy: number } | undefined;
+
+    function place(point = preferred) {
+      const view = composerViewport();
+      const { width, height } = card.getBoundingClientRect();
+      const x = point?.left ?? view.left + (view.width - width) / 2;
+      const y = point?.top ?? view.top + Math.min(view.height * 0.18, 140);
+      const left = Math.max(view.left, Math.min(x, view.left + view.width - width));
+      const top = Math.max(view.top, Math.min(y, view.top + view.height - height));
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+      return { left, top };
+    }
+
+    function fit() {
+      const { width, height } = composerViewport();
+      card.style.maxWidth = `${Math.max(0, width - 24)}px`;
+      card.style.maxHeight = `${height}px`;
+      place();
+    }
+
+    function start(event: PointerEvent) {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      const target = event.target as Element;
+      if (target !== handle && !target.closest?.(".quick-task-label, .project-chat-project-badge")) return;
+      const rect = card.getBoundingClientRect();
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top };
+      handle.setAttribute("data-dragging", "true");
+      event.preventDefault(); // Keep the textarea focus and selection.
+    }
+
+    function move(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      preferred = place({ left: event.clientX - drag.dx, top: event.clientY - drag.dy });
+    }
+
+    function finish(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      drag = undefined;
+      handle.removeAttribute("data-dragging");
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    }
+
+    fit();
+    const unwatch = watchComposerBounds(card, fit);
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    handle.addEventListener("pointerdown", start, options);
+    handle.addEventListener("pointermove", move, options);
+    handle.addEventListener("pointerup", finish, options);
+    handle.addEventListener("pointercancel", finish, options);
+    handle.addEventListener("lostpointercapture", finish, options);
+    return () => {
+      unwatch();
+      listeners.abort();
+    };
+  }, []);
+  return { root, header };
+}
+
 /** A compact composer that floats over the current tab: one prompt, one model, one project. It does not
  *  create anything itself; Go and Save as Draft hand the prompt to the workspace, which makes the one create call. */
 export function QuickTaskPopover({ project, projects, models, model, effort, busy, error, onSelectProject, onSelectModel, onGo, onSaveDraft, onClose }: {
@@ -68,7 +140,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   onSaveDraft: (prompt: string) => void;
   onClose: () => void;
 }) {
-  const root = useRef<HTMLDivElement>(null);
+  const { root, header } = useQuickPosition();
   const box = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
   const [text, setText] = useState(() => unsent.get(project.key) ?? "");
@@ -161,8 +233,13 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         onClose();
       }}
     >
-      <div className="quick-task-head">
-        <span className="quick-task-label"><IconQuickPrompt /> Quick prompt</span>
+      <div className="quick-task-head" ref={header} title="Drag to move quick prompt">
+        <span className="quick-task-label">
+          <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+            <path d="M1 1h3v3H1zM6 1h3v3H6zM1 6.5h3v3H1zM6 6.5h3v3H6zM1 12h3v3H1zM6 12h3v3H6z" />
+          </svg>
+          Quick prompt
+        </span>
         {projects.length > 1 ? (
           <select
             className="project-chat-project-select quick-task-project quick-task-project-select"
