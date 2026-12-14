@@ -557,8 +557,7 @@
   backdrop-filter: var(--g-blur-pane);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions-head,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-head {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions-head {
   border-bottom-color: var(--glass-hairline);
 }
 
@@ -626,32 +625,35 @@
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details {
-  border-left-color: var(--glass-hairline);
+  border-left-color: transparent;
   background: transparent;
   box-shadow: none;
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-details-head {
-  margin: 10px 10px 0;
-  padding: 8px 8px 8px 13px;
-  border: 1px solid var(--glass-edge);
-  border-radius: 14px;
-  background: var(--glass-panel);
-  box-shadow: var(--g-pill-shadow);
-  backdrop-filter: var(--g-blur-pane);
+  margin: 6px 12px 0;
+  padding: 6px 4px 2px 6px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section {
-  border-color: var(--glass-edge);
+  border-color: transparent;
   border-radius: 15px;
   background: var(--glass-card);
-  box-shadow: var(--g-pane);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    inset 0 1px 0 var(--glass-sheen),
+    0 18px 38px -16px var(--glass-shadow),
+    0 4px 12px -4px color-mix(in srgb, var(--glass-shadow) 50%, transparent);
   backdrop-filter: var(--g-blur-pane);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section[data-highlighted="true"] {
   border-color: var(--glass-selected-edge);
-  box-shadow: var(--g-pane), 0 0 0 2px var(--glass-selected);
+  outline: 2px solid var(--glass-selected);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section-toggle:hover {
