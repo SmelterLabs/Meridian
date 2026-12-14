@@ -50,16 +50,17 @@ Double-click a task row to rename it. A supplied title is kept; a task started w
 
 When you spot something while reading another task, use Quick Prompt instead of **New task**. Select the lightning button on a project's row in the sidebar, or press **Ctrl+Q** for the project you are in. A small composer opens over the current tab; nothing underneath moves. Selecting a project's name still does what it always did.
 
-- Check or change the target project in the header dropdown and pick the model, then describe the change.
+- Drag the header grip to move the composer. Choose the target project, model and effort. Changing the dropdown moves your prompt and files together. If the destination already has an unsent prompt, open that project separately and resolve it first.
+- Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
 - **Go** (Enter) creates the task in its own working copy and starts it at once. Its row appears in the sidebar as working; select the row when you want to open it.
-- **Save as Draft** (Shift+Enter) parks the prompt under Drafts. No working copy is made and no tool starts until you start the draft.
-- Press **Ctrl+Enter** or **Alt+Enter** for a new line. Press **Escape**, or select anywhere else, to close; what you typed is still there when you reopen the composer for that project, until the page is reloaded.
+- **Save as Draft** (Shift+Enter) keeps the prompt and files under Drafts. No working copy is made and no tool starts until you start the draft.
+- Press **Ctrl+Enter** or **Alt+Enter** for a new line. Press **Escape**, or select anywhere else, to close; your text and files are still there when you reopen the composer for that project, until the page is reloaded.
 
-Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. Quick Prompt takes text only; use **New task** to attach files. Ctrl+Q works in the Tasks view (outside terminals).
+Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. If a file cannot be read or the request fails, check the error, remove or replace the problem file if needed, and retry. Ctrl+Q works in the Tasks view (outside terminals).
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief, model and effort without starting a tool or creating a branch. Save text, not files: keep attachments separately. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the brief, model and effort without starting a tool or creating a branch. Quick Prompt and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
@@ -214,4 +215,4 @@ Use **Refresh models** to rediscover models. Check **Defaults** and **Last chang
 
 Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. If the layout is cramped, close Details or rotate the device.
 
-When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Attachments must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.
+When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.

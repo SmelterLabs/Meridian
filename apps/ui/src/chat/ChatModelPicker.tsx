@@ -1,3 +1,4 @@
+import { composerViewport, watchComposerBounds } from "./composerViewport";
 import { createPortal } from "react-dom";
 import { chatEffort } from "../../../../shared/chat-effort.js";
 import { levelName, matchingRows, modelRows, pickerPosition, rowChoice, type ModelRow } from "./modelPicker";
@@ -170,10 +171,12 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
 
   useLayoutEffect(() => {
     if (!open) return;
-    function place(event?: Event) {
-      if (event?.target instanceof Node && panel.current?.contains(event.target)) return;
+    function place() {
       if (trigger.current) setPosition(pickerPosition(trigger.current.getBoundingClientRect(),
-        placement === "up", window.innerWidth, window.innerHeight));
+        placement === "up", composerViewport(), window.innerHeight));
+    }
+    function scroll(event: Event) {
+      if (!(event.target instanceof Node && panel.current?.contains(event.target))) place();
     }
     function outside(event: PointerEvent) {
       if (!panel.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setVisible(false);
@@ -191,14 +194,14 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
     });
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("keydown", escape, true);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    const unwatch = watchComposerBounds(trigger.current?.closest?.(".project-chat-composer-card") ?? null, place);
+    window.addEventListener("scroll", scroll, true);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("keydown", escape, true);
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      unwatch();
+      window.removeEventListener("scroll", scroll, true);
     };
   }, [open, placement]);
 

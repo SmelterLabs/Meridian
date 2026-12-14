@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
@@ -24,7 +24,7 @@ import { projectEffort, projectModel } from "./project-settings.js";
 import { chatEffort } from "../../../shared/chat-effort.js";
 import { effortOptionsForModel, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
-import { ChatBackendError, ChatExitError, fields, sanitizeCliDiagnostic } from "./project-chat/acp.js";
+import { ChatBackendError, ChatExitError, fields, limitedString, sanitizeCliDiagnostic } from "./project-chat/acp.js";
 import {
   BRIEFING_FILES, compactExcerpt, existingGuides, handoffMessages, projectContextBrief, recentWithinBudget,
   speakerLabel, withProjectContext,
@@ -567,6 +567,36 @@ async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: G
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
   constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
+}
+
+const FILE_LIMIT = 4 * 1024 * 1024;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const MEDIA_TYPE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+export function parseChatAttachments(raw: unknown): ProjectChatAttachment[] {
+  if (!Array.isArray(raw) || raw.length > 6) throw new ProjectChatError(400, "Attach up to six files.");
+  const attachments: ProjectChatAttachment[] = [];
+  let totalBytes = 0;
+  for (const value of raw) {
+    const attachment = fields(value);
+    const { name, mediaType, base64 } = attachment ?? {};
+    if (!limitedString(name, 200) || !name.trim() || /[\\/:\x00-\x1f\x7f]/.test(name) ||
+        name === "." || name === ".." || !limitedString(mediaType, 128) || !MEDIA_TYPE.test(mediaType) ||
+        (mediaType.startsWith("image/") && !IMAGE_TYPES.has(mediaType)) ||
+        typeof base64 !== "string" || base64.length % 4 !== 0 ||
+        (base64 !== "" && !BASE64.test(base64))) {
+      throw new ProjectChatError(400, "Invalid attachment. Check the filename and use PNG, JPEG, GIF or WebP for images.");
+    }
+    const bytes = Buffer.from(base64, "base64");
+    if (bytes.toString("base64") !== base64 || (!bytes.length && mediaType.startsWith("image/"))) {
+      throw new ProjectChatError(400, "Invalid attachment encoding.");
+    }
+    totalBytes += bytes.length;
+    if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
+    attachments.push({ name, mediaType, base64 });
+  }
+  return attachments;
 }
 
 /** Why a turn or a chat's start failed, as one sentence fit to show: what the CLI said or how it ended,
@@ -3093,6 +3123,7 @@ export class ProjectChat {
       ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
       ...(row?.draft ? {
         draft: true, draftPrompt: row.draftPrompt ?? "",
+        ...(row.draftFiles?.length ? { draftFiles: row.draftFiles } : {}),
         ...(row.draftContext ? { draftContext: row.draftContext } : {}),
         draftDependency: draftDependency(this.loadStore(), row),
       } : {}),
@@ -3981,6 +4012,8 @@ export class ProjectChat {
       after?: string[] | undefined;
       condition?: string | undefined;
       prompt?: string | undefined;
+      attachments?: unknown;
+      requestId?: string | undefined;
       context?: boolean | undefined;
       start?: boolean | undefined;
       planSteps?: TaskPlanStepInput[] | undefined;
@@ -3988,8 +4021,27 @@ export class ProjectChat {
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     const hasPlan = Boolean(opts.planSteps && opts.planSteps.length > 0);
+    const attachments = opts.attachments === undefined ? [] : parseChatAttachments(opts.attachments);
+    if (attachments.length && (hasPlan || opts.projectChat || !(opts.draft || opts.start))) {
+      throw new ProjectChatError(400, "Attachments require a single task started now or saved as a draft.");
+    }
+    if (opts.requestId !== undefined && (!attachments.length || typeof opts.requestId !== "string" ||
+        !/^[a-f0-9]{32}$/.test(opts.requestId))) throw new ProjectChatError(400, "Invalid attachment request id.");
+    const createRequest = opts.requestId ? createHash("sha256").update(JSON.stringify([
+      opts.requestId, opts.title, opts.model, opts.effort, opts.prompt, opts.draft, opts.start, opts.context, attachments,
+    ])).digest("hex") : undefined;
+    const existing = () => {
+      if (!createRequest) return;
+      for (const [key, row] of this.loadStore()) {
+        if (row.project !== project.key || !row.session || row.createRequest !== createRequest) continue;
+        if (row.creating || row.closing) throw new ProjectChatError(409, "Task creation is still settling. Check the task list before retrying.");
+        return this.summary(key, row, row.session, row.model);
+      }
+    };
+    const prior = existing();
+    if (prior) return prior;
     const opening = opts.start ? (opts.prompt ?? "").trim().slice(0, 32_768) : "";
-    if (opts.start && (opts.draft || opts.projectChat || (!opening && !hasPlan))) {
+    if (opts.start && (opts.draft || opts.projectChat || (!opening && !hasPlan && !attachments.length))) {
       throw new ProjectChatError(400, "Starting at once needs a task prompt.");
     }
     if (opts.context && (opts.projectChat || !(opts.draft || opts.start))) {
@@ -4039,6 +4091,8 @@ export class ProjectChat {
     const context = opts.context ? this.projectContext(project) : "";
 
     if (opts.draft) {
+      const duplicate = existing();
+      if (duplicate) return duplicate;
       const store = this.loadStore();
       this.requireOpenTaskSlot(store, project.key);
       const id = `draft-${randomUUID().slice(0, 8)}`;
@@ -4059,6 +4113,7 @@ export class ProjectChat {
         draft: true,
         titleProtected: true,
         draftPrompt,
+        ...(createRequest ? { createRequest } : {}),
         ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
         ...(context ? { draftContext: context } : {}),
         ...(opts.after || opts.condition ? { draftWait: {
@@ -4070,9 +4125,18 @@ export class ProjectChat {
         updatedAt: now,
         lastTurnAt: now,
       };
+      if (attachments.length) {
+        row.draftFiles = attachments.map(({ name, mediaType }, slot) => ({ name, mediaType, slot }));
+        try {
+          row.draftDigest = this.chatStore.saveDraftFiles(key, attachments);
+        } catch {
+          throw new ProjectChatError(507, "Could not save draft files. Check disk space and try again.");
+        }
+      }
       store.set(key, row);
       if (!this.trySave()) {
         store.delete(key);
+        if (attachments.length) this.chatStore.deleteDraftFiles(key);
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
       }
       return this.summary(key, row, id, model);
@@ -4085,6 +4149,8 @@ export class ProjectChat {
     const { id, ...names } = await reserveSessionNames(project.folder, join(this.taskHome, project.key), worktreeTitle, this.deps.git).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not name the task.");
     });
+    const duplicate = existing();
+    if (duplicate) return duplicate;
     // Nothing awaits between here and the row going into the store, so creates in flight are counted, and
     // one of them cannot have taken the same name.
     const store = this.loadStore();
@@ -4098,6 +4164,7 @@ export class ProjectChat {
       project: project.key, session: id, title, autoTitled: Boolean(suppliedTitle), titleProtected: true,
       createdAt: now, updatedAt: now, lastTurnAt: now,
       ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
+      ...(createRequest ? { createRequest } : {}),
       ...place, creating: true,
     };
     store.set(key, row);
@@ -4122,8 +4189,8 @@ export class ProjectChat {
     // The task exists from here on, whatever becomes of its opening turn.
     if (opts.start && row.plan) {
       this.dispatchPlanStep({ key: project.key, folder: place.folder, session: id }, key, 0, context);
-    } else if (opening) {
-      this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), []);
+    } else if (opening || attachments.length) {
+      this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), attachments);
     }
     return this.summary(key, row, id, model);
   }
@@ -4132,7 +4199,7 @@ export class ProjectChat {
   async updateDraft(
     project: { key: string },
     session: string,
-    opts: { title?: string | undefined; prompt?: string | undefined; model?: string | undefined; effort?: string | undefined },
+    opts: { removeAttachment?: number | undefined; title?: string | undefined; prompt?: string | undefined; model?: string | undefined; effort?: string | undefined },
   ): Promise<ChatSessionSummary> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!session || session === MAIN_SESSION) throw new ProjectChatError(409, "This session is not a draft task.");
@@ -4165,16 +4232,28 @@ export class ProjectChat {
     }
     if (this.closing.has(key)) throw new ProjectChatError(409, "This task is closing.");
 
+    if (opts.removeAttachment !== undefined && !row.draftFiles?.some(file => file.slot === opts.removeAttachment)) {
+      throw new ProjectChatError(409, "That attachment is no longer in the draft. Reopen it to refresh.");
+    }
     const before = {
       title: row.title,
       draftWait: row.draftWait,
       draftPrompt: row.draftPrompt,
+      draftFiles: row.draftFiles,
+      draftDigest: row.draftDigest,
       model: row.model,
       effort: row.effort,
       provider: row.provider,
       updatedAt: row.updatedAt,
     };
     if (opts.title !== undefined) row.title = opts.title.trim().slice(0, 120) || "Draft task";
+    if (opts.removeAttachment !== undefined && row.draftFiles) {
+      row.draftFiles = row.draftFiles.filter(file => file.slot !== opts.removeAttachment);
+      if (!row.draftFiles.length) {
+        delete row.draftFiles;
+        delete row.draftDigest;
+      }
+    }
     if (opts.prompt !== undefined) row.draftPrompt = opts.prompt.slice(0, 32_768);
     row.model = nextModel;
     row.effort = nextEffort;
@@ -4185,6 +4264,8 @@ export class ProjectChat {
     } catch (error) {
       if (before.title === undefined) delete row.title; else row.title = before.title;
       if (before.draftWait === undefined) delete row.draftWait; else row.draftWait = before.draftWait;
+      if (before.draftFiles) row.draftFiles = before.draftFiles;
+      if (before.draftDigest) row.draftDigest = before.draftDigest;
       if (before.draftPrompt === undefined) delete row.draftPrompt; else row.draftPrompt = before.draftPrompt;
       row.model = before.model;
       row.effort = before.effort;
@@ -4192,6 +4273,7 @@ export class ProjectChat {
       if (before.updatedAt === undefined) delete row.updatedAt; else row.updatedAt = before.updatedAt;
       throw error;
     }
+    if (before.draftDigest && !row.draftDigest) this.chatStore.deleteDraftFiles(key);
     return this.summary(key, row, session, row.model);
   }
 
@@ -4249,6 +4331,20 @@ export class ProjectChat {
       throw new ProjectChatError(409, "Could not name the task. Try again.");
     }
 
+    let attachments: ProjectChatAttachment[] = [];
+    if (row.draftDigest || row.draftFiles) {
+      try {
+        const saved = parseChatAttachments(this.chatStore.readDraftFiles(key, row.draftDigest));
+        if (!row.draftFiles?.length || row.plan) throw new Error();
+        attachments = row.draftFiles.map(({ slot, name, mediaType }) => {
+          const file = saved[slot];
+          if (!file || file.name !== name || file.mediaType !== mediaType) throw new Error();
+          return file;
+        });
+      } catch {
+        throw new ProjectChatError(409, "Draft files are missing or damaged. Restore them or remove them from the draft before starting.");
+      }
+    }
     const before = {
       title: row.title,
       autoTitled: row.autoTitled,
@@ -4256,6 +4352,8 @@ export class ProjectChat {
       draftWait: row.draftWait,
       draft: row.draft,
       draftPrompt: row.draftPrompt,
+      draftFiles: row.draftFiles,
+      draftDigest: row.draftDigest,
       draftContext: row.draftContext,
       model: row.model,
       effort: row.effort,
@@ -4289,6 +4387,8 @@ export class ProjectChat {
       await this.createTaskCopy(row, place, parsed.provider, settings.baseBranch);
       delete row.draft;
       delete row.draftPrompt;
+      delete row.draftFiles;
+      delete row.draftDigest;
       delete row.draftContext;
       delete row.draftWait;
       delete row.creating;
@@ -4314,8 +4414,9 @@ export class ProjectChat {
 
     if (row.plan) {
       this.dispatchPlanWave({ key: project.key, folder: place.folder, session }, key, before.draftContext);
-    } else if (finalPrompt.trim()) {
-      this.send({ key: project.key, folder: place.folder, session }, withProjectContext(finalPrompt.trim(), before.draftContext), []);
+    } else if (finalPrompt.trim() || attachments.length) {
+      this.send({ key: project.key, folder: place.folder, session }, withProjectContext(finalPrompt.trim(), before.draftContext), attachments);
+      if (attachments.length) this.chatStore.deleteDraftFiles(key);
     }
     return this.summary(key, row, session, model);
   }

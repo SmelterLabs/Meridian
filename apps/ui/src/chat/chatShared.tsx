@@ -15,6 +15,15 @@ import type { ProjectChatAttentionSummary, ProjectChatTabAttention } from "./pro
 
 export const MAX_FILES = 6;
 export const MAX_BYTES = 4 * 1024 * 1024;
+export function attachmentError(files: File[]): string | null {
+  if (files.length > MAX_FILES || files.reduce((bytes, file) => bytes + file.size, 0) > MAX_BYTES) {
+    return `Attach up to ${MAX_FILES} files, 4 MB total.`;
+  }
+  const invalid = files.find(file => file.type.startsWith("image/") &&
+    (!file.size || !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type)));
+  return invalid ? `Cannot attach ${invalid.name}. Choose a nonempty PNG, JPEG, GIF or WebP image.` : null;
+}
+
 export const WIDTH_KEY = "meridian.chatWidth";
 export const WIDE_KEY = "meridian.chatWide";
 export const SESSIONS_OPEN_KEY = "meridian.chatSessionsOpen";

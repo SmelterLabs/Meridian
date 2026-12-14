@@ -140,12 +140,12 @@ const labelled = (label: string) => (node: TestNode) => node.getAttribute("aria-
 const quickButton = (name: string) => findOne(container, labelled(`Quick prompt for ${name}`));
 const composer = (name: string) => findOptional(container, (node) =>
   node.getAttribute("role") === "dialog" && node.getAttribute("aria-label") === `Quick prompt for ${name}`);
-const anyComposer = () => findOptional(container, (node) => node.getAttribute("class") === "quick-task-popover");
+const anyComposer = () => findOptional(container, (node) => node.getAttribute("class")?.split(" ").includes("quick-task-popover") ?? false);
 const promptBox = () => findOne(container, (node) => node.getAttribute("class") === "quick-task-input");
 const selectedRows = () => findAll(container, (node) => node.getAttribute("aria-current") === "true").map((node) => node.textContent);
 const click = (node: TestNode) => act(() => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
 
-type ReactProps = { value?: string } & Record<"onChange" | "onKeyDown", (event: Record<string, unknown>) => void>;
+type ReactProps = { value?: string } & Record<"onChange" | "onKeyDown" | "onPaste" | "onDrop", (event: Record<string, unknown>) => void>;
 function reactProps(node: TestNode): ReactProps {
   const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"))!;
   return (node as unknown as Record<string, ReactProps>)[key]!;
@@ -188,6 +188,154 @@ it("starts a quick task with the target project's default instead of the open co
 describe("quick prompt in the workspace", () => {
   // Grouped by status, each project is a row under Project Chats.
   beforeEach(() => mount("status"));
+
+  function pointer(node: TestNode, name: string, x: number, y: number, pointerId = 1) {
+    const event = Object.assign(new Event(name, { bubbles: true, cancelable: true }), {
+      clientX: x, clientY: y, pointerId, isPrimary: true, button: 0,
+    });
+    act(() => { node.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+
+  function openMovablePrompt() {
+    click(quickButton("Project B"));
+    const card = composer("Project B")!;
+    const head = findOne(card, (node) => node.getAttribute("class") === "quick-task-head");
+    Object.assign(head, { hasPointerCapture: () => true });
+    return { card, head };
+  }
+
+  it.each(["pointerup", "pointercancel", "lostpointercapture"])("moves only the captured pointer until %s", (end) => {
+    const { card, head } = openMovablePrompt();
+    const capture = vi.spyOn(head, "setPointerCapture");
+    const release = vi.spyOn(head, "releasePointerCapture");
+    type("Keep this");
+    expect(pointer(head, "pointerdown", 20, 10)).toBe(true);
+    expect(capture).toHaveBeenCalledWith(1);
+    pointer(head, "pointermove", 320, 210);
+    expect(card.style).toMatchObject({ left: "300px", top: "200px" });
+    pointer(head, "pointermove", 90, 80, 2);
+    pointer(head, end, 320, 210);
+    expect(release).toHaveBeenCalledWith(1);
+    pointer(head, "pointermove", 560, 330);
+    expect(card.style).toMatchObject({ left: "300px", top: "200px" });
+    expect(promptBox().value).toBe("Keep this");
+  });
+
+  it("keeps the whole card reachable at edges, on resize and after growth", () => {
+    const { card, head } = openMovablePrompt();
+    pointer(head, "pointerdown", 20, 10);
+    pointer(head, "pointermove", -30, -20);
+    expect(card.style).toMatchObject({ left: "0px", top: "0px" });
+    pointer(head, "pointermove", 2000, 2000);
+    pointer(head, "pointerup", 2000, 2000);
+    expect(card.style).toMatchObject({ left: "1100px", top: "660px" });
+    Object.assign(window, { innerWidth: 600, innerHeight: 500 });
+    window.dispatchEvent(new Event("resize"));
+    expect(card.style).toMatchObject({ left: "300px", top: "260px" });
+    card.rectHeight = 380;
+    window.dispatchEvent(new Event("meridian:zoom"));
+    expect(card.style.top).toBe("120px");
+    Object.assign(window, { innerWidth: 1400, innerHeight: 900 });
+    card.rectHeight = 240;
+    window.dispatchEvent(new Event("resize"));
+    expect(card.style).toMatchObject({ left: "1100px", top: "660px" });
+  });
+
+  it("leaves the project picker, close button and input alone", () => {
+    const { card, head } = openMovablePrompt();
+    const capture = vi.spyOn(head, "setPointerCapture");
+    for (const node of [findOne(card, labelled("Target project")), findOne(card, labelled("Close quick prompt")), promptBox()]) {
+      expect(pointer(node, "pointerdown", 10, 10)).toBe(false);
+    }
+    expect(capture).not.toHaveBeenCalled();
+    click(findOne(card, labelled("Close quick prompt")));
+    expect(anyComposer()).toBeUndefined();
+  });
+
+  function paste(files: File[]) {
+    const preventDefault = vi.fn();
+    act(() => reactProps(promptBox()).onPaste({ clipboardData: { files }, preventDefault }));
+    return preventDefault.mock.calls.length > 0;
+  }
+
+  function pick(files: File[]) {
+    const input = findOne(anyComposer()!, node => node.tagName === "INPUT");
+    const currentTarget = { files, value: "chosen" };
+    act(() => reactProps(input).onChange({ currentTarget }));
+    expect(currentTarget.value).toBe("");
+  }
+
+  const png = new File(["png"], "shot.png", { type: "image/png" });
+  const note = new File(["note"], "note.txt", { type: "text/plain" });
+
+  it("keeps ordinary paste native and sends pasted, picked and dropped files only to the chosen project", async () => {
+    shortcut();
+    expect(paste([])).toBe(false);
+    expect(paste([png])).toBe(true);
+    pick([note, new File(["remove"], "remove.txt")]);
+    const card = anyComposer()!;
+    act(() => reactProps(card).onDrop({ preventDefault() {}, dataTransfer: { files: [new File(["data"], "data.bin")] } }));
+    click(findOne(card, labelled("Remove remove.txt")));
+    const picker = findOne(card, labelled("Target project"));
+    picker.value = PROJECT_B.key;
+    act(() => reactProps(picker).onChange({ target: picker }));
+    press("Escape");
+    shortcut();
+    expect(findOptional(anyComposer()!, labelled("Remove shot.png"))).toBeUndefined();
+    press("Escape");
+    click(quickButton("Project B"));
+    press("Enter");
+    press("Enter");
+    await flush();
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, {
+      start: true, context: true, prompt: "", requestId: expect.any(String), attachments: [
+        { name: "shot.png", mediaType: "image/png", base64: btoa("png") },
+        { name: "note.txt", mediaType: "text/plain", base64: btoa("note") },
+        { name: "data.bin", mediaType: "application/octet-stream", base64: btoa("data") },
+      ],
+    });
+  });
+
+  it("rejects oversized, excess and unsupported files without replacing the current selection", () => {
+    shortcut();
+    pick([note]);
+    pick(Array(6).fill(png));
+    expect(anyComposer()!.textContent).toContain("up to 6");
+    pick([new File([new Uint8Array(4 * 1024 * 1024)], "large.bin")]);
+    expect(anyComposer()!.textContent).toContain("4 MB");
+    paste([new File(["no"], "photo.bmp", { type: "image/bmp" })]);
+    expect(anyComposer()!.textContent).toContain("photo.bmp");
+    expect(findAll(anyComposer()!, node => node.getAttribute("aria-label")?.startsWith("Remove ") ?? false)).toHaveLength(1);
+    expect(findOne(anyComposer()!, labelled("Remove note.txt"))).toBeDefined();
+  });
+
+  it("retains a failed read and a refused draft, retries once and clears only after success", async () => {
+    shortcut();
+    type("Inspect");
+    const file = new File(["image"], "retry.png", { type: "image/png" });
+    vi.spyOn(file, "arrayBuffer").mockRejectedValueOnce(new Error("offline"));
+    paste([file]);
+    press("Enter", { shiftKey: true });
+    await flush();
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(anyComposer()!.textContent).toContain("Couldn’t read");
+    press("Enter", { shiftKey: true });
+    await flush();
+    await act(async () => settleCreate[0]!.reject(new Error("No space")));
+    expect(anyComposer()!.textContent).toContain("No space");
+    expect(findOne(anyComposer()!, labelled("Remove retry.png"))).toBeDefined();
+    press("Enter", { shiftKey: true });
+    await flush();
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(createSpy.mock.calls[1]).toEqual(createSpy.mock.calls[0]);
+    expect(createSpy.mock.calls[1]![3]).toMatchObject({ draft: true, prompt: "Inspect",
+      attachments: [{ name: "retry.png", base64: btoa("image") }] });
+    await act(async () => settleCreate[1]!.resolve(quickDraft));
+    shortcut();
+    expect(findOptional(anyComposer()!, labelled("Remove retry.png"))).toBeUndefined();
+  });
 
   it("opens for the row's project from the row button, without leaving the open task", () => {
     expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
@@ -238,7 +386,9 @@ describe("quick prompt in the workspace", () => {
   it("shows both actions as labelled buttons with their keys, and says how to break a line", () => {
     click(quickButton("Project B"));
     const dialog = composer("Project B")!;
-    const buttons = findAll(dialog, (node) => node.tagName === "BUTTON").map((node) => node.textContent);
+    const bar = findOne(dialog, (node) => node.getAttribute("class") === "project-chat-composer-bar");
+    expect(findOne(bar, (node) => node.getAttribute("class") === "chat-model-trigger")).toBeDefined();
+    const buttons = findAll(bar, (node) => node.tagName === "BUTTON").map((node) => node.textContent);
     expect(buttons).toContain("GoEnter");
     expect(buttons).toContain("Save as DraftShift+Enter");
     expect(findOne(dialog, (node) => node.getAttribute("class") === "quick-task-hint").textContent)

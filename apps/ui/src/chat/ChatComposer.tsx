@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from "react";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
 import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
@@ -12,17 +12,24 @@ import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
   IconClose, IconFile, IconPaperclip, IconSend, IconStop,
-  MAX_BYTES, MAX_FILES, extractPastedImages, formatBytes, readAttachments,
+  attachmentError, extractPastedImages, formatBytes, readAttachments,
   draftDependencyState, draftStartConfirmation, drafts, type RegisteredProject, type ShownImage,
 } from "./chatShared";
 import { NEW_TASK_DRAFT_KEY } from "./draftStore";
 
 export function useImagePreviews(files: File[]): Map<File, string> {
   // Pasted and attached images preview from object URLs, released when the list changes or the composer unmounts.
-  const previews = useMemo(() => new Map(typeof URL.createObjectURL !== "function" ? [] : files
-    .filter((file) => file.type.startsWith("image/"))
-    .map((file) => [file, URL.createObjectURL(file)] as const)), [files]);
-  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  const [previews, setPreviews] = useState(() => new Map<File, string>());
+  useLayoutEffect(() => {
+    const urls = new Map<File, string>();
+    if (typeof URL.createObjectURL === "function") {
+      for (const file of files) {
+        if (file.type.startsWith("image/") && !urls.has(file)) urls.set(file, URL.createObjectURL(file));
+      }
+    }
+    setPreviews(urls);
+    return () => urls.forEach(url => URL.revokeObjectURL(url));
+  }, [files]);
   return previews;
 }
 
@@ -56,6 +63,34 @@ export function useFileDrop(onFiles: (files: File[]) => void) {
     },
   };
   return { dragging, dragHandlers };
+}
+
+export function pasteImages(count: number, onAdd: (files: File[]) => void) {
+  return (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const images = extractPastedImages(event.clipboardData, count);
+    if (!images.length) return;
+    event.preventDefault();
+    onAdd(images);
+  };
+}
+
+export function AttachmentPicker({ input, disabled, onAdd }: {
+  input: RefObject<HTMLInputElement | null>;
+  disabled: boolean;
+  onAdd: (files: File[]) => void;
+}) {
+  return (
+    <>
+      <button type="button" className="project-chat-icon-btn" aria-label="Attach files"
+        title="Attach files or paste screenshot" disabled={disabled} onClick={() => input.current?.click()}>
+        <IconPaperclip />
+      </button>
+      <input ref={input} type="file" multiple hidden disabled={disabled} onChange={(event) => {
+        onAdd(Array.from(event.currentTarget.files ?? []));
+        event.currentTarget.value = "";
+      }} />
+    </>
+  );
 }
 
 export function ComposerAttachments({
@@ -147,7 +182,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
   onSelectModel: (model: string, effort?: string) => void;
   onCancel: () => void;
   onSubmit: (text: string, attachments: ProjectChatAttachment[]) => void;
-  onSaveDraft?: ((text: string) => void) | undefined;
+  onSaveDraft?: ((text: string, attachments: ProjectChatAttachment[]) => void) | undefined;
 }) {
   // Kept in the draft store, so a new task being written survives a reload or a cold start like any message.
   const [draft, setDraft] = useState(() => drafts.get(NEW_TASK_DRAFT_KEY) ?? "");
@@ -172,10 +207,11 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
   }, []);
 
   function addFiles(incoming: File[]) {
-    if (!incoming.length) return;
+    if (busy || reading || !incoming.length) return;
     const all = [...files, ...incoming];
-    if (all.length > MAX_FILES || all.reduce((bytes, file) => bytes + file.size, 0) > MAX_BYTES) {
-      setFileError(`Attach up to ${MAX_FILES} files, 4 MB total.`);
+    const issue = attachmentError(all);
+    if (issue) {
+      setFileError(issue);
       return;
     }
     setFiles(all);
@@ -200,7 +236,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
 
   const canSend = Boolean((draft.trim() || files.length > 0) && model && !busy && !reading);
 
-  async function handleSend() {
+  async function handleSend(save = false) {
     if (!canSend) return;
     const text = draft;
     const selectedFiles = files;
@@ -219,6 +255,10 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
       }
       if (!mounted.current) return;
       setReading(false);
+    }
+    if (save && onSaveDraft) {
+      onSaveDraft(text, attachments);
+      return;
     }
     setSubmitted({ text, files: selectedFiles, attachments });
     setDraft("");
@@ -306,35 +346,11 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
                 event.preventDefault();
                 void handleSend();
               }}
-              onPaste={(event) => {
-                const images = extractPastedImages(event.clipboardData, files.length);
-                if (!images.length) return;
-                event.preventDefault();
-                addFiles(images);
-              }}
+              onPaste={pasteImages(files.length, addFiles)}
             />
             <div className="project-chat-composer-bar">
               <div className="project-chat-composer-left">
-                <button
-                  type="button"
-                  className="project-chat-icon-btn"
-                  aria-label="Attach files"
-                  title="Attach files or paste screenshot"
-                  disabled={busy || reading}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <IconPaperclip />
-                </button>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(event) => {
-                    addFiles(Array.from(event.currentTarget.files ?? []));
-                    event.currentTarget.value = "";
-                  }}
-                />
+                <AttachmentPicker input={fileInput} disabled={busy || reading} onAdd={addFiles} />
                 {model && (
                   <ChatModelPicker
                     models={models}
@@ -352,8 +368,8 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
                     type="button"
                     className="project-chat-pill-btn project-chat-save-draft-btn"
                     title="Save as draft without starting a worktree or CLI"
-                    disabled={!draft.trim() || !model || busy || reading}
-                    onClick={() => onSaveDraft(draft)}
+                    disabled={!canSend}
+                    onClick={() => void handleSend(true)}
                   >
                     Save as draft
                   </button>
@@ -463,6 +479,7 @@ export function DraftTaskEditor({
     nextPrompt: string,
     nextModel: string,
     nextEffort?: string,
+    removeAttachment?: number,
   ): Promise<{ ok: true } | { ok: false; error: string }> => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
@@ -470,7 +487,7 @@ export function DraftTaskEditor({
     }
     const prev = savedRef.current;
     const trimmedTitle = nextTitle.trim() || "Draft task";
-    if (!inFlightSaveRef.current && trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model && nextEffort === prev.effort) {
+    if (removeAttachment === undefined && !inFlightSaveRef.current && trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model && nextEffort === prev.effort) {
       return { ok: true };
     }
     setSaving(true);
@@ -481,6 +498,7 @@ export function DraftTaskEditor({
         if (inFlightSaveRef.current) await inFlightSaveRef.current;
         const updated = await updateDraftSession(project.key, task.id, {
           title: trimmedTitle,
+          ...(removeAttachment !== undefined ? { removeAttachment } : {}),
           prompt: nextPrompt,
           effort: nextEffort,
           ...(nextModel ? { model: nextModel } : {}),
@@ -671,6 +689,19 @@ export function DraftTaskEditor({
               }}
             />
           </label>
+          {task.draftFiles?.length ? (
+            <div className="project-chat-attachments" role="group" aria-label="Saved attachments">
+              {task.draftFiles.map(({ slot, name }) => (
+                <span className="project-chat-composer-file" key={slot} title={name}>
+                  <IconFile />
+                  <span className="project-chat-composer-file-name">{name}</span>
+                  <button type="button" className="project-chat-composer-file-remove"
+                    aria-label={`Remove ${name}`} disabled={busy || saving}
+                    onClick={() => void flushSave(title, prompt, model, effort, slot)}>×</button>
+                </span>
+              ))}
+            </div>
+          ) : null}
           {task.draftDependency && (
             <div className="project-chat-draft-banner" data-state={draftDependencyState(task.draftDependency)} role="status">
               {task.draftDependency}
@@ -817,36 +848,12 @@ export function ChatComposer({
             event.preventDefault();
             onSend();
           }}
-          onPaste={(event) => {
-            const images = extractPastedImages(event.clipboardData, files.length);
-            if (!images.length) return;
-            event.preventDefault();
-            onAddFiles(images);
-          }}
+          onPaste={pasteImages(files.length, onAddFiles)}
         />
 
         <div className="project-chat-composer-bar">
           <div className="project-chat-composer-left">
-            <button
-              type="button"
-              className="project-chat-icon-btn"
-              aria-label="Attach files"
-              title="Attach files or paste screenshot"
-              disabled={reading || pendingSend}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <IconPaperclip />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              hidden
-              onChange={(event) => {
-                onAddFiles(Array.from(event.currentTarget.files ?? []));
-                event.currentTarget.value = "";
-              }}
-            />
+            <AttachmentPicker input={fileInputRef} disabled={reading || pendingSend} onAdd={onAddFiles} />
             {model && !readOnly && (
               <ChatModelPicker
                 models={models}

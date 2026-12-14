@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import { composerViewport, watchComposerBounds } from "./composerViewport";
 import { ChatModelPicker } from "./ChatModelPicker";
-import { IconClose, type RegisteredProject } from "./chatShared";
+import { AttachmentPicker, ComposerAttachments, DropOverlay, pasteImages, useFileDrop, useImagePreviews } from "./ChatComposer";
+import { ImageLightbox } from "./TranscriptView";
+import { attachmentError, IconClose, IconSend, type RegisteredProject, type ShownImage } from "./chatShared";
 
 /** The keys of a keyboard event that the Quick Prompt rules read. */
 export type QuickKeyEvent = {
@@ -46,10 +49,83 @@ export function quickPromptTarget(
 
 /** What was typed for each project and not yet sent, kept for the life of the page so that Escape, or a click
  *  elsewhere, never costs the person their words. Cleared when the task or draft is created. */
-const unsent = new Map<string, string>();
+type QuickContent = { text: string; files: File[] };
+const empty: QuickContent = { text: "", files: [] };
+const unsent = new Map<string, QuickContent>();
 
 export function clearQuickPrompt(projectKey: string) {
   unsent.delete(projectKey);
+}
+
+/** Keep the preferred position for this opening only. A temporary loss of space
+ * (keyboard, zoom, taller prompt) shouldn't permanently move the composer. */
+function useQuickPosition() {
+  const root = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const card = root.current!;
+    const handle = header.current!;
+    let preferred: { left: number; top: number } | undefined;
+    let drag: { id: number; dx: number; dy: number } | undefined;
+
+    function place(point = preferred) {
+      const view = composerViewport();
+      const { width, height } = card.getBoundingClientRect();
+      const x = point?.left ?? view.left + (view.width - width) / 2;
+      const y = point?.top ?? view.top + Math.min(view.height * 0.18, 140);
+      const left = Math.max(view.left, Math.min(x, view.left + view.width - width));
+      const top = Math.max(view.top, Math.min(y, view.top + view.height - height));
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+      return { left, top };
+    }
+
+    function fit() {
+      const { width, height } = composerViewport();
+      card.style.maxWidth = `${Math.max(0, width - 24)}px`;
+      card.style.maxHeight = `${height}px`;
+      place();
+    }
+
+    function start(event: PointerEvent) {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      const target = event.target as Element;
+      if (target !== handle && !target.closest?.(".quick-task-label, .project-chat-project-badge")) return;
+      const rect = card.getBoundingClientRect();
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, dx: event.clientX - rect.left, dy: event.clientY - rect.top };
+      handle.setAttribute("data-dragging", "true");
+      event.preventDefault(); // Keep the textarea focus and selection.
+    }
+
+    function move(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      preferred = place({ left: event.clientX - drag.dx, top: event.clientY - drag.dy });
+    }
+
+    function finish(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      drag = undefined;
+      handle.removeAttribute("data-dragging");
+      if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    }
+
+    fit();
+    const unwatch = watchComposerBounds(card, fit);
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    handle.addEventListener("pointerdown", start, options);
+    handle.addEventListener("pointermove", move, options);
+    handle.addEventListener("pointerup", finish, options);
+    handle.addEventListener("pointercancel", finish, options);
+    handle.addEventListener("lostpointercapture", finish, options);
+    return () => {
+      unwatch();
+      listeners.abort();
+    };
+  }, []);
+  return { root, header };
 }
 
 /** A compact composer that floats over the current tab: one prompt, one model, one project. It does not
@@ -64,31 +140,54 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   error: string | null;
   onSelectProject: (projectKey: string) => void;
   onSelectModel: (model: string, effort?: string) => void;
-  onGo: (prompt: string) => void;
-  onSaveDraft: (prompt: string) => void;
+  onGo: (prompt: string, files: File[]) => void;
+  onSaveDraft: (prompt: string, files: File[]) => void;
   onClose: () => void;
 }) {
-  const root = useRef<HTMLDivElement>(null);
+  const { root, header } = useQuickPosition();
   const box = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
-  const [text, setText] = useState(() => unsent.get(project.key) ?? "");
-  const ready = Boolean(text.trim()) && Boolean(model) && busy === null;
+  const input = useRef<HTMLInputElement>(null);
+  const [lightbox, setLightbox] = useState<ShownImage | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [content, setContent] = useState(() => unsent.get(project.key) ?? empty);
+  const { text, files } = content;
+  const previews = useImagePreviews(files);
+  const ready = Boolean(text.trim() || files.length) && Boolean(model) && busy === null;
 
-  useEffect(() => {
-    setText(unsent.get(project.key) ?? "");
+  useLayoutEffect(() => {
+    setContent(unsent.get(project.key) ?? empty);
+    setFileError(null);
+    setLightbox(null);
   }, [project.key]);
 
-  function change(next: string) {
-    setText(next);
-    if (next) unsent.set(project.key, next);
+  function change(next: string, selected = files) {
+    const value = { text: next, files: selected };
+    setContent(value);
+    if (next || selected.length) unsent.set(project.key, value);
     else unsent.delete(project.key);
   }
 
+  function addFiles(incoming: File[]) {
+    if (busy || !incoming.length) return;
+    const next = [...files, ...incoming];
+    const issue = attachmentError(next);
+    setFileError(issue);
+    if (!issue) change(text, next);
+    box.current?.focus();
+  }
+
+  const { dragging, dragHandlers } = useFileDrop(addFiles);
+
   function switchProject(nextKey: string) {
-    if (!nextKey || nextKey === project.key) return;
-    if (text.trim()) {
+    if (busy || !nextKey || nextKey === project.key) return;
+    if (text.trim() || files.length) {
+      if (unsent.has(nextKey)) {
+        setFileError("That project already has an unsent prompt. Close this one and open the other project’s Quick Prompt first.");
+        return;
+      }
       unsent.delete(project.key);
-      unsent.set(nextKey, text);
+      unsent.set(nextKey, content);
     }
     onSelectProject(nextKey);
     box.current?.focus();
@@ -106,12 +205,12 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   // A click anywhere else puts the composer away; what was typed is kept.
   useEffect(() => {
     const outside = (event: Event) => {
-      if (busy !== null) return;
+      if (busy !== null || lightbox) return;
       if (!root.current?.contains(event.target as Node) && !(event.target as Element)?.closest?.(".chat-model-popover")) onClose();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [busy, onClose]);
+  }, [busy, lightbox, onClose]);
 
   // After a line break is inserted by hand, the caret goes after it.
   useEffect(() => {
@@ -133,8 +232,9 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
+    if (busy !== null) return;
     if (action === "close") {
-      if (busy === null) onClose();
+      onClose();
     } else if (action === "newline") {
       const el = event.currentTarget;
       const start = el.selectionStart ?? text.length;
@@ -142,27 +242,33 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
       caret.current = start + 1;
       change(`${text.slice(0, start)}\n${text.slice(end)}`);
     } else if (ready) {
-      if (action === "go") onGo(text);
-      else onSaveDraft(text);
+      if (action === "go") onGo(text, files);
+      else onSaveDraft(text, files);
     }
   }
 
   return (
     <div
-      className="quick-task-popover"
+      className="project-chat-composer-card quick-task-popover"
       role="dialog"
       aria-label={`Quick prompt for ${project.name}`}
       ref={root}
+      {...dragHandlers}
       onKeyDown={(event) => {
         // Escape from a button in the composer; the model list closes itself first when it is open.
-        if (event.key !== "Escape" || event.defaultPrevented || busy !== null) return;
+        if (event.key !== "Escape" || event.defaultPrevented || busy !== null || lightbox) return;
         if (root.current?.querySelector?.(".chat-model-popover")) return;
         event.preventDefault();
         onClose();
       }}
     >
-      <div className="quick-task-head">
-        <span className="quick-task-label">Quick prompt</span>
+      <div className="quick-task-head" ref={header} title="Drag to move quick prompt">
+        <span className="quick-task-label">
+          <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+            <path d="M1 1h3v3H1zM6 1h3v3H6zM1 6.5h3v3H1zM6 6.5h3v3H6zM1 12h3v3H1zM6 12h3v3H6z" />
+          </svg>
+          Quick prompt
+        </span>
         {projects.length > 1 ? (
           <select
             className="project-chat-project-select quick-task-project quick-task-project-select"
@@ -179,9 +285,6 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         ) : (
           <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
         )}
-        {model && (
-          <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
-        )}
         <button
           type="button"
           className="project-chat-icon-btn quick-task-close"
@@ -193,6 +296,14 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
           <IconClose />
         </button>
       </div>
+      <ComposerAttachments files={files} previews={previews} disabled={busy !== null}
+        onRemove={(index) => {
+          change(text, files.filter((_, i) => i !== index));
+          setFileError(null);
+          box.current?.focus();
+        }}
+        onOpenImage={setLightbox}
+      />
       <textarea
         ref={box}
         className="quick-task-input"
@@ -203,36 +314,47 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         value={text}
         readOnly={busy !== null}
         onChange={(event) => change(event.target.value)}
+        onPaste={pasteImages(files.length, addFiles)}
         onKeyDown={onKeyDown}
       />
+      {fileError && <p className="project-chat-field-error quick-task-error" role="alert">{fileError}</p>}
       {error && <p className="project-chat-sessions-error quick-task-error" role="alert">{error}</p>}
-      <div className="quick-task-foot">
-        <p className="quick-task-hint">
-          Ctrl+Enter or Alt+Enter for a new line · Esc to close
-        </p>
-        <div className="quick-task-actions">
+      <div className="project-chat-composer-bar">
+        <div className="project-chat-composer-left">
+          <AttachmentPicker input={input} disabled={busy !== null} onAdd={addFiles} />
+          {model && (
+            <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
+          )}
+        </div>
+        <div className="project-chat-actions quick-task-actions">
           <button
             type="button"
-            className="project-chat-pill-btn"
+            className="project-chat-pill-btn project-chat-save-draft-btn"
             title="Save as a draft with this project’s context brief: no worktree and no CLI until you start it"
             disabled={!ready}
-            onClick={() => onSaveDraft(text)}
+            onClick={() => onSaveDraft(text, files)}
           >
             <span>{busy === "draft" ? "Saving…" : "Save as Draft"}</span>
             <kbd>Shift+Enter</kbd>
           </button>
           <button
             type="button"
-            className="project-chat-new-btn"
+            className="project-chat-send-btn"
             title="Create the task with this project’s context brief and start it now"
             disabled={!ready}
-            onClick={() => onGo(text)}
+            onClick={() => onGo(text, files)}
           >
+            <IconSend />
             <span>{busy === "go" ? "Starting…" : "Go"}</span>
             <kbd>Enter</kbd>
           </button>
         </div>
       </div>
+      <p className="quick-task-hint">
+        Ctrl+Enter or Alt+Enter for a new line · Esc to close
+      </p>
+      {dragging && <DropOverlay />}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </div>
   );
 }

@@ -72,6 +72,9 @@ export interface PersistedSessionMeta {
   draft?: boolean;
   /** Saved prompt for a draft task, sent automatically when started. */
   draftPrompt?: string;
+  draftFiles?: (ProjectChatFileRef & { slot: number })[];
+  draftDigest?: string;
+  createRequest?: string;
   /** The project context brief saved with a draft (at most `PROJECT_CONTEXT_MAX_BYTES`), sent with its prompt
    *  when it is started and dropped from the row then. */
   draftContext?: string;
@@ -332,6 +335,28 @@ export class ProjectChatStore {
     return join(this.transcriptsDir, transcriptFileName(key));
   }
 
+  private draftFilePath(key: string) {
+    return join(this.dataDir, "project-chat-draft-files", transcriptFileName(key));
+  }
+
+  saveDraftFiles(key: string, attachments: ProjectChatAttachment[]): string {
+    const json = JSON.stringify(attachments);
+    atomicWriteFile(this.draftFilePath(key), json);
+    return createHash("sha256").update(json).digest("hex");
+  }
+
+  readDraftFiles(key: string, digest: string | undefined): unknown {
+    const path = this.draftFilePath(key);
+    if (statSync(path).size > 8 * 1024 * 1024) throw new Error("Oversized draft files.");
+    const json = readFileSync(path, "utf8");
+    if (createHash("sha256").update(json).digest("hex") !== digest) throw new Error("Damaged draft files.");
+    return JSON.parse(json);
+  }
+
+  deleteDraftFiles(key: string): void {
+    try { rmSync(this.draftFilePath(key), { force: true }); } catch { /* Best effort after commit. */ }
+  }
+
   get lastImageOrder(): number {
     return this.maxImageOrder;
   }
@@ -409,7 +434,7 @@ export class ProjectChatStore {
               };
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
-                "project", "session", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
+                "project", "session", "createRequest", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
                 "root", "folder", "branch", "base", "baseBranch", "briefed", "lastCommitModel", "lastCommitSha", "cleanupError",
               ] as const) {
                 const value = obj[field];
@@ -438,6 +463,22 @@ export class ProjectChatStore {
               if (typeof obj.done === "boolean") row.done = obj.done;
               if (obj.draft === true) {
                 row.draft = true;
+                if (obj.draftFiles !== undefined || obj.draftDigest !== undefined) {
+                  // Invalid metadata must block launch rather than silently omit a file.
+                  row.draftFiles = [];
+                  if (Array.isArray(obj.draftFiles) && obj.draftFiles.length <= 6) {
+                    for (const value of obj.draftFiles) {
+                      const { name, mediaType, slot } = fields(value) ?? {};
+                      if (!limitedString(name, 200) || !limitedString(mediaType, 128) ||
+                          typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot > 5 ||
+                          row.draftFiles.some(file => file.slot === slot)) break;
+                      row.draftFiles.push({ name, mediaType, slot });
+                    }
+                    if (row.draftFiles.length === obj.draftFiles.length && limitedString(obj.draftDigest, 64)) {
+                      row.draftDigest = obj.draftDigest;
+                    }
+                  }
+                }
                 if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
                 if (typeof obj.draftContext === "string" && obj.draftContext) {
                   row.draftContext = clampUtf8(obj.draftContext, PROJECT_CONTEXT_MAX_BYTES);
@@ -622,6 +663,7 @@ export class ProjectChatStore {
   /** Deletes the per-session transcript file, its cache entry and the session's plan step logs (ignoring ENOENT). */
   deleteTranscriptFile(key: string): void {
     this.transcriptCache.delete(key);
+    this.deleteDraftFiles(key);
     try {
       rmSync(this.transcriptPath(key), { force: true });
     } catch {

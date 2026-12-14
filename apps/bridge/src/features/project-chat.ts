@@ -1,10 +1,9 @@
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { ProjectChatAttachment } from "../../../../shared/contracts/project-chat.js";
 import type { AccountPolicyDocument } from "../account-types.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { readProjectSettings } from "../project-settings.js";
-import { MAIN_SESSION, ProjectChat, ProjectChatError, type ProjectChatDeps } from "../project-chat.js";
+import { MAIN_SESSION, ProjectChat, ProjectChatError, parseChatAttachments, type ProjectChatDeps } from "../project-chat.js";
 import { validPrerequisites } from "../project-chat/draft-dependencies.js";
 import { fields, limitedString } from "../project-chat/acp.js";
 import { PROJECT_CONTEXT_MAX_BYTES } from "../project-chat/context-brief.js";
@@ -14,11 +13,7 @@ import { prepareTask } from "../sessions/prepare-task.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const SEND_LIMIT = 8 * 1024 * 1024;
-const FILE_LIMIT = 4 * 1024 * 1024;
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const STAMP = /^[0-9a-f]{64}$/;
-const MEDIA_TYPE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/;
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 export function createProjectChatFeature(
   { config, options, requireAuth, isClosing, log }: FeatureContext,
@@ -55,13 +50,11 @@ export function createProjectChatFeature(
     try {
       let body: Record<string, unknown> | undefined;
       if (method === "POST") {
-        const bodyLimit = path === "/project-chat/send"
+        const bodyLimit = path === "/project-chat/send" || path === "/project-chat/session/create"
           ? SEND_LIMIT
-          : path === "/project-chat/session/create"
-            ? Math.min(config.maxBodyBytes, 262_144)
-            : (path === "/project-chat/session/draft" || path === "/project-chat/session/start")
-              ? Math.min(config.maxBodyBytes, 65_536)
-              : Math.min(config.maxBodyBytes, 8192);
+          : (path === "/project-chat/session/draft" || path === "/project-chat/session/start")
+            ? Math.min(config.maxBodyBytes, 65_536)
+            : Math.min(config.maxBodyBytes, 8192);
         const raw = await readBodyBuffer(req, bodyLimit);
         if (!Buffer.isBuffer(raw)) throw new ProjectChatError(raw.status, raw.message);
         try { body = fields(JSON.parse(raw.toString("utf8"))); } catch {
@@ -173,6 +166,8 @@ export function createProjectChatFeature(
           prompt: body?.prompt as string | undefined,
           context: body?.context === true,
           start: body?.start === true,
+          attachments: body?.attachments,
+          requestId: body?.requestId as string | undefined,
           ...(planSteps ? { planSteps } : {}),
         });
         sendJson(res, 200, { ok: true, session });
@@ -205,7 +200,11 @@ export function createProjectChatFeature(
           if (body.model !== undefined && !limitedString(body.model, 512)) {
             throw new ProjectChatError(400, "A model id is required.");
           }
+          if (body.removeAttachment !== undefined && !Number.isInteger(body.removeAttachment)) {
+            throw new ProjectChatError(400, "Choose a draft attachment to remove.");
+          }
           const updated = await chat.updateDraft(root, session, {
+            removeAttachment: body.removeAttachment as number | undefined,
             title: body.title as string | undefined,
             prompt: body.prompt as string | undefined,
             model: body.model as string | undefined,
@@ -276,26 +275,7 @@ export function createProjectChatFeature(
               (!body.text.trim() && !body.attachments.length)) {
             throw new ProjectChatError(400, "Send text or up to six attachments.");
           }
-          const attachments: ProjectChatAttachment[] = [];
-          let totalBytes = 0;
-          for (const value of body.attachments) {
-            const attachment = fields(value);
-            const { name, mediaType, base64 } = attachment ?? {};
-            if (!limitedString(name, 200) || !name.trim() || /[\\/:\x00-\x1f\x7f]/.test(name) ||
-                name === "." || name === ".." || !limitedString(mediaType, 128) || !MEDIA_TYPE.test(mediaType) ||
-                (mediaType.startsWith("image/") && !IMAGE_TYPES.has(mediaType)) ||
-                typeof base64 !== "string" || base64.length % 4 !== 0 ||
-                (base64 !== "" && !BASE64.test(base64))) {
-              throw new ProjectChatError(400, "Invalid attachment.");
-            }
-            const bytes = Buffer.from(base64, "base64");
-            if (bytes.toString("base64") !== base64 || (!bytes.length && mediaType.startsWith("image/"))) {
-              throw new ProjectChatError(400, "Invalid attachment encoding.");
-            }
-            totalBytes += bytes.length;
-            if (totalBytes > FILE_LIMIT) throw new ProjectChatError(413, "Attachments exceed 4 MiB in total.");
-            attachments.push({ name, mediaType, base64 });
-          }
+          const attachments = parseChatAttachments(body.attachments);
           if (body.reviewId !== undefined) {
             if (!limitedString(body.reviewId, 128) || !body.reviewId || session === MAIN_SESSION) {
               throw new ProjectChatError(400, "A task review id is required.");

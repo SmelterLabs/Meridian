@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +42,7 @@ function initGitRepo(dir: string): void {
 }
 
 /** A Claude CLI stand-in: answers every prompt at once and records the text it was given. */
-function recordingSpawn(received: string[]): ChatSpawnFn {
+function recordingSpawn(received: string[], delivered?: string[]): ChatSpawnFn {
   return () => {
     const child = new EventEmitter() as ReturnType<ChatSpawnFn>;
     const stdin = new PassThrough();
@@ -61,10 +61,18 @@ function recordingSpawn(received: string[]): ChatSpawnFn {
       const lines = buf.split("\n");
       buf = lines.pop() ?? "";
       for (const line of lines) {
-        let parsed: { type?: string; message?: { content?: string | Array<{ text?: string }> } };
+        let parsed: { type?: string; message?: { content?: string | Array<{ text?: string; source?: { data: string } }> } };
         try { parsed = JSON.parse(line) as typeof parsed; } catch { continue; }
         if (parsed.type !== "user") continue;
         const content = parsed.message?.content;
+        if (delivered && Array.isArray(content)) {
+          for (const part of content) {
+            if (part.source) delivered.push(part.source.data);
+            if (part.text?.startsWith("Attached file ")) {
+              delivered.push(readFileSync(part.text.slice(part.text.indexOf("): ") + 3)).toString("base64"));
+            }
+          }
+        }
         received.push(typeof content === "string" ? content : (content ?? []).map((part) => part.text ?? "").join(""));
         stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "cli-sess-1" }) + "\n");
         stdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "The export button lives in the toolbar." }] } }) + "\n");
@@ -165,6 +173,58 @@ describe("project context brief", () => {
 });
 
 describe("quick task create", () => {
+  const image = { name: "issue.png", mediaType: "image/png", base64: "iVBORw0KGgo=" };
+  const file = { name: "notes.txt", mediaType: "text/plain", base64: "bm90ZXM=" };
+
+  it.each([false, true])("delivers the image and actual file bytes once, including after reload (draft %s)", async (draft) => {
+    const data = tempDir("quick-files-");
+    const project = { key: "shop", folder: tempDir("quick-repo-") };
+    initGitRepo(project.folder);
+    const received: string[] = [];
+    const delivered: string[] = [];
+    const deps = { taskHome: tempDir("quick-home-"), spawnCli: recordingSpawn(received, delivered),
+      prepare: async () => ({ copied: [], linked: [] }) };
+    let chat = new ProjectChat(data, deps);
+    try {
+      const request = {
+        title: "Inspect", draft, start: !draft, context: true, requestId: "a".repeat(32),
+        attachments: draft ? [image, { ...file, name: "remove.txt" }, file] : [image, file],
+      };
+      const task = await chat.createSession(project, request);
+      expect((await chat.createSession(project, request)).id).toBe(task.id);
+      if (draft) {
+        expect(delivered).toEqual([]);
+        expect(JSON.stringify(task)).not.toContain(image.base64);
+        expect(readFileSync(join(data, "project-chat.json"), "utf8")).not.toContain(file.base64);
+        await chat.dispose();
+        chat = new ProjectChat(data, deps);
+        const edited = await chat.updateDraft(project, task.id, { prompt: "Inspect both", removeAttachment: 1 });
+        expect(edited.draftFiles?.map(item => item.name)).toEqual([image.name, file.name]);
+        await chat.dispose();
+        chat = new ProjectChat(data, deps);
+        await expect(chat.startDraft({ ...project, key: "other" }, task.id)).rejects.toThrow();
+        const folder = join(data, "project-chat-draft-files");
+        const path = join(folder, readdirSync(folder)[0]!);
+        const bytes = readFileSync(path);
+        writeFileSync(path, "[]");
+        await expect(chat.startDraft(project, task.id)).rejects.toThrow(/missing or damaged/);
+        expect(received).toEqual([]);
+        writeFileSync(path, bytes);
+        const started = await chat.startDraft(project, task.id);
+        expect(started.draftFiles).toBeUndefined();
+        await expect(chat.startDraft(project, task.id)).rejects.toThrow();
+        expect(existsSync(path)).toBe(false);
+      }
+      await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
+      expect(received).toHaveLength(1);
+      expect(received[0]).toContain(CONTEXT_MARK);
+      if (draft) expect(received[0]).toContain("Inspect both");
+      expect(delivered).toEqual([image.base64, file.base64]);
+    } finally {
+      await chat.dispose();
+    }
+  }, 15000);
+
   it("Go creates the worktree task and starts its opening turn with the bounded brief, in one call", async () => {
     const dataDir = tempDir("meridian-quick-data-");
     const taskHome = tempDir("meridian-quick-home-");
@@ -420,12 +480,20 @@ describe("quick task routes", () => {
     for (const bad of [
       { context: "yes", draft: true }, { start: 1, prompt: "p" }, { start: true }, { start: true, prompt: "p", draft: true },
       { context: true, prompt: "p" },
+      { draft: true, attachments: [{ name: "../x", mediaType: "text/plain", base64: "" }] },
+      { start: true, attachments: [{ name: "empty.png", mediaType: "image/png", base64: "" }] },
+      { draft: true, attachments: Array(7).fill({ name: "x", mediaType: "text/plain", base64: "" }) },
+      { attachments: [{ name: "x", mediaType: "text/plain", base64: "eA==" }] },
     ]) {
       expect((await post("session/create", { title: "Bad", model: "grok:grok-4.7", ...bad })).status).toBe(400);
     }
     expect(await sessions()).toHaveLength(1);
 
-    const go = await post("session/create", { model: "grok:grok-4.7", prompt: "Make the export button blue.", context: true, start: true });
+    const attachment = { name: "notes.txt", mediaType: "text/plain", base64: Buffer.alloc(300_000).toString("base64") };
+    expect((await post("session/create", { draft: true, attachments: [
+      { ...attachment, base64: Buffer.alloc(4 * 1024 * 1024 + 1).toString("base64") },
+    ] })).status).toBe(413);
+    const go = await post("session/create", { attachments: [attachment], model: "grok:grok-4.7", prompt: "Make the export button blue.", context: true, start: true });
     expect(go.status).toBe(200);
     const { session } = await go.json() as { session: { id: string; running: boolean; folder: string } };
     expect(session.running).toBe(true);
@@ -442,6 +510,7 @@ describe("quick task routes", () => {
     await reader.cancel();
     const snapshot = JSON.parse(text.slice(0, text.indexOf("\n"))) as { messages: ProjectChatMessage[] };
     const opening = snapshot.messages.find(({ role }) => role === "user")!;
+    expect(opening.files).toEqual([{ name: attachment.name, mediaType: attachment.mediaType }]);
     expect(opening.text.startsWith("Make the export button blue.\n\n" + CONTEXT_MARK)).toBe(true);
     expect(opening.text).toContain(join(alpha, "TECHNICAL-GUIDE.md"));
 

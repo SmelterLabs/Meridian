@@ -58,8 +58,15 @@ it("shows the effective effort on the trigger, with unavailable controls disable
   expect(renderToStaticMarkup(<ChatModelPicker models={[]} model="" disabled={false} onSelect={vi.fn()} />)).toContain("disabled");
 });
 
+it("anchors in the visible part of a zoomed viewport", () => {
+  const position = pickerPosition({ left: 340, bottom: 745, top: 710 } as DOMRect, false,
+    { left: 100, top: 200, width: 360, height: 600 }, 900);
+  expect(position).toMatchObject({ width: 344, left: 108, bottom: 196, maxHeight: 496 });
+});
+
 it("flips and clamps the popover on narrow windows", () => {
-  const position = pickerPosition({ left: 240, bottom: 545, top: 510 } as DOMRect, false, 360, 600);
+  const position = pickerPosition({ left: 240, bottom: 545, top: 510 } as DOMRect, false,
+    { left: 0, top: 0, width: 360, height: 600 }, 600);
   expect(position).toMatchObject({ width: 344, left: 8, bottom: 96, maxHeight: 496 });
 });
 

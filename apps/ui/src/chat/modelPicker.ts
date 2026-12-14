@@ -55,18 +55,20 @@ export function matchingRows(rows: ModelRow[], query: string, favorites: string[
   return matches.sort((a, b) => Number(favorites.includes(b.key)) - Number(favorites.includes(a.key)));
 }
 
-export function pickerPosition(rect: DOMRect, up: boolean, width: number, height: number) {
-  const above = rect.top - 14;
-  const below = height - rect.bottom - 14;
+export function pickerPosition(rect: DOMRect, up: boolean, view: { left: number; top: number; width: number; height: number },
+  layoutHeight: number) {
+  const { left: x, top: y, width, height } = view;
+  const above = rect.top - y - 14;
+  const below = y + height - rect.bottom - 14;
   const flip = (up ? above : below) < 320 && (up ? below > above : above > below);
   const topSide = flip ? !up : up;
   const panelWidth = Math.min(448, width - 16);
-  const offset = Math.max(8, Math.min(height - 168, topSide ? height - rect.top + 6 : rect.bottom + 6));
+  const offset = Math.max(8, Math.min(height - 168, topSide ? y + height - rect.top + 6 : rect.bottom - y + 6));
   return {
     width: panelWidth,
-    left: Math.max(8, Math.min(rect.left, width - panelWidth - 8)),
-    top: topSide ? undefined : offset,
-    bottom: topSide ? offset : undefined,
+    left: Math.max(x + 8, Math.min(rect.left, x + width - panelWidth - 8)),
+    top: topSide ? undefined : y + offset,
+    bottom: topSide ? layoutHeight - y - height + offset : undefined,
     maxHeight: Math.min(560, height - offset - 8),
   };
 }

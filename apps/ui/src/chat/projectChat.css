@@ -2690,54 +2690,49 @@ a.project-chat-pill-btn { text-decoration: none; }
 /* The Quick Prompt composer floats over whatever tab is showing and moves nothing underneath it. */
 .quick-task-popover {
   position: fixed;
-  top: min(18vh, 140px);
-  left: 50%;
-  transform: translateX(-50%);
   z-index: var(--layer-modal, 10000);
   box-sizing: border-box;
   width: min(580px, calc(100vw - 24px));
-  max-height: calc(100vh - 48px);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
+  overflow: auto;
   color: var(--text);
   font-family: var(--font);
 }
 
 .quick-task-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  padding: 8px 8px 6px 14px;
+  border-bottom: 1px solid var(--line);
 }
+
+.quick-task-head[data-dragging] { cursor: grabbing; }
+.quick-task-head select { cursor: pointer; }
 
 .quick-task-label {
-  flex: 0 0 auto;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--text-dim);
 }
 
-.quick-task-project {
-  max-width: 180px;
-  height: 18px;
-  font-size: 11px;
-}
+.quick-task-label svg { color: var(--accent); }
 
-.quick-task-project-select {
-  height: 24px;
-  min-height: 24px;
-  max-width: 200px;
-  padding: 0 6px;
-  font-size: 11.5px;
-  cursor: pointer;
+.quick-task-head .quick-task-project {
+  min-width: 0;
+  max-width: 55%;
+  text-overflow: ellipsis;
+  font-size: 12px;
 }
 
 .quick-task-project-select option {
@@ -2745,70 +2740,37 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--text);
 }
 
-.quick-task-head .chat-model-picker {
-  min-width: 0;
-  margin-left: auto;
-}
-
-@media (max-width: 590px) {
-  .quick-task-head { flex-wrap: wrap; }
-  .quick-task-head .chat-model-picker { order: 1; width: 100%; margin-left: 0; }
-  .quick-task-head .quick-task-close { margin-left: auto; }
-  .quick-task-head .quick-task-project { max-width: 42%; }
-}
-
 .quick-task-close {
-  flex: 0 0 auto;
-}
-
-.quick-task-head .quick-task-project + .quick-task-close {
+  flex: none;
   margin-left: auto;
 }
 
-.quick-task-input {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 84px;
+.quick-task-popover textarea {
+  min-height: 64px;
   max-height: 40vh;
-  padding: 8px 10px;
-  border: 1px solid var(--panel-border);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.45;
   resize: vertical;
 }
 
-.quick-task-input:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
-  outline-offset: -1px;
+.quick-task-popover .project-chat-attachments {
+  flex: none;
+  max-height: min(160px, 28dvh);
+  overflow: auto;
 }
+
+.quick-task-popover .project-chat-composer-file { max-width: 100%; }
+.quick-task-popover .project-chat-composer-left .chat-model-picker { max-width: calc(100% - 48px); }
 
 .quick-task-error {
-  margin: 0;
-}
-
-.quick-task-foot {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
+  margin: 0 14px;
+  overflow-wrap: anywhere;
 }
 
 .quick-task-hint {
   margin: 0;
-  min-width: 0;
+  padding: 0 14px 10px;
   font-size: 11px;
   line-height: 1.4;
   color: var(--text-dim);
-}
-
-.quick-task-actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
 }
 
 .quick-task-actions button {
@@ -2816,6 +2778,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+.quick-task-actions .project-chat-send-btn {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .quick-task-actions kbd {
@@ -2828,15 +2799,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   opacity: 0.8;
 }
 
-@media (max-width: 560px) {
-  .quick-task-foot {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .quick-task-actions {
-    justify-content: flex-end;
-  }
+@media (max-width: 480px) {
+  .quick-task-actions { flex-wrap: wrap; justify-content: flex-end; flex-shrink: 1; }
 }
 
 /* A draft row's pencil starts the draft. It sits over the row's status-icon slot, beside the row button and not in it. */
