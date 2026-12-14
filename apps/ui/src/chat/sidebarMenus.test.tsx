@@ -37,7 +37,7 @@ type MockHandlers = { [K in keyof SidebarMenuHandlers]: ReturnType<typeof vi.fn<
 
 function makeHandlers(): MockHandlers {
   return {
-    onOpenQuickPrompt: vi.fn(), onOpenNewTask: vi.fn(), onSelectTask: vi.fn(), onOpenProjectTerminals: vi.fn(),
+    onOpenQuickTask: vi.fn(), onOpenNewTask: vi.fn(), onSelectTask: vi.fn(), onOpenProjectTerminals: vi.fn(),
     onToggleProjectPin: vi.fn(), onMoveProjectBy: vi.fn(), onCopyProjectPath: vi.fn(), onOpenProjectSettings: vi.fn(),
     onRemoveProject: vi.fn(), onRenameTask: vi.fn(), onPreviewTask: vi.fn(), onCopyTaskBranch: vi.fn(),
     onToggleTaskDone: vi.fn(), onCloseTask: vi.fn(), onStartDraft: vi.fn(),
@@ -64,15 +64,15 @@ function expectTidyDividers(items: ContextMenuItem[]) {
 }
 
 describe("project row items", () => {
-  it("lists the project's actions, with the Quick Prompt shortcut as a hint", () => {
+  it("lists the project's actions, with the Quick Task shortcut as a hint", () => {
     const items = projectMenuItems(beta, { projects }, makeHandlers());
     expect(labels(items)).toEqual([
-      "Quick Prompt", "New task", "Open Project Chat", "Open Terminals",
+      "Quick Task", "New task", "Open Project Chat", "Open Terminals",
       "Pin to top", "Move up", "Move down",
       "Copy folder path", "Project settings…",
       "Remove from Meridian…",
     ]);
-    expect(pick(items, "Quick Prompt").shortcut).toBe("Ctrl+Q");
+    expect(pick(items, "Quick Task").shortcut).toBe("Ctrl+Q");
     expect(actions(items).filter((item) => item.danger).map((item) => item.label)).toEqual(["Remove from Meridian…"]);
     expect(actions(items).some((item) => item.disabled)).toBe(false);
     expectTidyDividers(items);
@@ -87,7 +87,7 @@ describe("project row items", () => {
       expect(called(handlers)).toEqual([name]);
       expect(handlers[name]).toHaveBeenCalledWith(...args);
     };
-    expectOnly("Quick Prompt", "onOpenQuickPrompt", "beta");
+    expectOnly("Quick Task", "onOpenQuickTask", "beta");
     expectOnly("New task", "onOpenNewTask", "beta");
     expectOnly("Open Project Chat", "onSelectTask", "beta", MAIN_SESSION, "/projects/beta");
     expectOnly("Open Terminals", "onOpenProjectTerminals", beta);
@@ -116,11 +116,24 @@ describe("project row items", () => {
     expect(only).not.toContain("Move down");
   });
 
+  it("offers moves only within each pin group, including unpinned projects without a pin flag", () => {
+    const first = { ...alpha, pinned: true };
+    const last = { ...beta, pinned: true };
+    const next = { key: "delta", name: "Delta", folder: "/projects/delta", pinned: false };
+    const moves = (project: RegisteredProject, list: RegisteredProject[]) =>
+      labels(projectMenuItems(project, { projects: list }, makeHandlers())).filter(label => label.startsWith("Move "));
+    const list = [first, last, gamma, next];
+    expect(moves(last, list)).toEqual(["Move up"]);
+    expect(moves(gamma, list)).toEqual(["Move down"]);
+    expect(moves(first, [first, gamma])).toEqual([]);
+    expect(moves(gamma, [first, gamma])).toEqual([]);
+  });
+
   it("leaves out pinning and removal for a protected project", () => {
     const fixed = { ...alpha, protected: true };
     const items = projectMenuItems(fixed, { projects: [fixed] }, makeHandlers());
     expect(labels(items)).toEqual([
-      "Quick Prompt", "New task", "Open Project Chat", "Open Terminals", "Copy folder path", "Project settings…",
+      "Quick Task", "New task", "Open Project Chat", "Open Terminals", "Copy folder path", "Project settings…",
     ]);
     expectTidyDividers(items);
   });
@@ -320,15 +333,15 @@ describe("right-click in the sidebar", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(menu()!.getAttribute("aria-label")).toBe("Alpha actions");
     expect(menuLabels()).toEqual([
-      "Quick Prompt", "New task", "Open Project Chat", "Open Terminals", "Pin to top", "Move down",
+      "Quick Task", "New task", "Open Project Chat", "Open Terminals", "Pin to top", "Move down",
       "Copy folder path", "Project settings…", "Remove from Meridian…",
     ]);
     expect(toggleOf("Alpha").getAttribute("aria-expanded")).toBe("true");
     expect(called(handlers)).toEqual([]);
 
-    fire(menuItem("Quick Prompt"), "click");
-    expect(called(handlers)).toEqual(["onOpenQuickPrompt"]);
-    expect(handlers.onOpenQuickPrompt).toHaveBeenCalledWith("alpha");
+    fire(menuItem("Quick Task"), "click");
+    expect(called(handlers)).toEqual(["onOpenQuickTask"]);
+    expect(handlers.onOpenQuickTask).toHaveBeenCalledWith("alpha");
     expect(menu()).toBeUndefined();
     // Choosing an item is not a click on the row underneath.
     expect(toggleOf("Alpha").getAttribute("aria-expanded")).toBe("true");
@@ -399,7 +412,7 @@ describe("right-click in the sidebar", () => {
     mount("status");
     rightClick(rowButton("Alpha"));
     expect(menu()!.getAttribute("aria-label")).toBe("Alpha actions");
-    expect(menuLabels()).toContain("Quick Prompt");
+    expect(menuLabels()).toContain("Quick Task");
     expect(menuLabels()).toContain("Open Project Chat");
     expect(called(handlers)).toEqual([]);
     fire(menuItem("Open Project Chat"), "click");

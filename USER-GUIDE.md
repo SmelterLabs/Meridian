@@ -14,7 +14,7 @@ On an empty list choose **Project**. Otherwise choose **Add project** under **Pr
 
 For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
 
-Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
+Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. These commands only appear when you can move within the pinned or unpinned group. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
 To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
 
@@ -35,7 +35,7 @@ The button beside the message box shows the model and effort for the next turn. 
 - Type part of a model or provider name to search. Star a model to pin it in this browser. Favorites appear first in search results.
 - Use ↑ and ↓ to move through rows, ← and → to move through effort levels, and Enter to choose. Enter in a nonempty search picks the first result. Escape closes the picker.
 - A compatible choice carries over. Otherwise Meridian requests **Medium** when available. **Default** leaves the level to the provider. The picker explains when there is no adjustment. **900K** and **1M** identify context windows.
-- Project Chat, tasks, drafts and Quick Prompt use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
+- Project Chat, tasks, drafts and Quick Task use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
 
 ## Start or save a task
 
@@ -46,21 +46,26 @@ The button beside the message box shows the model and effort for the next turn. 
 
 Double-click a task row to rename it. A supplied title is kept; a task started without one can be named from its conversation. Each project accepts up to 64 open tasks, including drafts. Finished tasks and project chats do not consume that allowance.
 
-### Quick Prompt: hand off a task without leaving the tab
+### Quick Task
 
-When you spot something while reading another task, use Quick Prompt instead of **New task**. Select the lightning button on a project's row in the sidebar, or press **Ctrl+Q** for the project you are in. A small composer opens over the current tab; nothing underneath moves. Selecting a project's name still does what it always did.
+Use **Quick Task** above **Project Chats** to start work without switching tabs. Check **To** before sending. The project you choose stays selected even when you read another conversation. Pinned projects appear first in sidebar order, followed by the remaining projects in their usual order.
 
-- Drag the header grip to move the composer. Choose the target project, model and effort. Changing the dropdown moves your prompt and files together. If the destination already has an unsent prompt, open that project separately and resolve it first.
+- Type a prompt and select a model and effort. Changing **To** moves your prompt and files together. If the destination already has unsent work, use its sidebar lightning button to reopen that work separately.
+- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a small screen, scroll the left pane to reach the list below.
+- **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
+- **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
-- **Go** (Enter) creates the task in its own working copy and starts it at once. Its row appears in the sidebar as working; select the row when you want to open it.
-- **Save as Draft** (Shift+Enter) keeps the prompt and files under Drafts. Quick Task shows a preview immediately. With Claude or Codex selected, it asks the model to name the draft from the full text. You can edit the title at any time. If naming is unavailable, the preview stays. Only **Start task** begins work and creates a working copy.
-- Press **Ctrl+Enter** or **Alt+Enter** for a new line. Press **Escape**, or select anywhere else, to close; your text and files are still there when you reopen the composer for that project, until the page is reloaded.
+- **Start** (Enter), called **Go** in the floating composer, creates the task in its own working copy. Select its row when you want to open it.
+- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. Quick Task shows a preview immediately. With Claude or Codex selected, it asks the model to name the draft from the full text. You can edit the title at any time. If naming is unavailable, the preview stays. Only **Start task** begins work and creates a working copy.
+- Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
-Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. If a file cannot be read or the request fails, check the error, remove or replace the problem file if needed, and retry. Ctrl+Q works in the Tasks view (outside terminals).
+After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
+
+Each task gets a short brief with the location of the project guides and recent Project Chat messages. You will see it after your prompt in the task's first message. Ctrl+Q works in the Tasks view (outside terminals).
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief, model and effort without starting the task or creating a branch. Quick Prompt and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the brief, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
@@ -94,15 +99,15 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 
 | Where you right-click | What the menu offers |
 | --- | --- |
-| A project in the sidebar | **Quick Prompt**, **New task**, **Open Project Chat**, **Open Terminals**, **Pin to top** or **Unpin**, **Move up**, **Move down**, **Copy folder path**, **Project settings…** and **Remove from Meridian…**. The project's actions button opens the same menu. |
+| A project in the sidebar | **Quick Task**, **New task**, **Open Project Chat**, **Open Terminals**, **Pin to top** or **Unpin**, **Move up**, **Move down**, **Copy folder path**, **Project settings…** and **Remove from Meridian…**. The project's actions button opens the same menu. |
 | A task in the sidebar | **Rename**, **Preview** (when the project has a preview command saved), **Copy branch name**, **Mark done** or **Reopen**, and **Close task**. |
 | A draft in the sidebar | **Start draft**, **Edit** and **Discard draft**. |
-| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Prompt** and **Show Details panel** or **Hide Details panel**. |
-| Elsewhere in the Tasks view, including the Details panel | **Copy selection** and **Copy link address** when they apply, **Quick Prompt** and the Details panel item. |
+| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Task** and **Show Details panel** or **Hide Details panel**. |
+| Elsewhere in the Tasks view, including the Details panel | **Copy selection** and **Copy link address** when they apply, **Quick Task** and the Details panel item. |
 | The title bar | **Open Terminals** or **Show Tasks & Chat**, and **Open Settings** or **Close Settings**. |
 | Settings, dialogs and other areas | **Copy selection** and **Copy link address** when they apply. Where there is nothing to offer, no menu opens. |
 
-- **Quick Prompt** in a menu shows **Ctrl+Q** beside it: the same composer, for the project you are in, that the key opens.
+- **Quick Task** in a project menu targets that project. In a conversation menu it targets the active project, just like **Ctrl+Q**.
 - An item that cannot be used right now is greyed out or left out, for example **Close task** while the task is working.
 - In a box you type in (the message box, a rename box, search, filter and settings fields) the browser's own menu opens, so paste, spellcheck and undo work as usual.
 - In a terminal, right-click still copies a selection or pastes, and a terminal tab keeps its own menu.

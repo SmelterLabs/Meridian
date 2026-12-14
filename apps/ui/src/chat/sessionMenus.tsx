@@ -4,14 +4,14 @@ import {
   answerContextMenu, copyMenuActions, copyText, findWithin, hasClass, readContextTarget, selectedText,
   type ContextNode, type ContextTarget,
 } from "../components/contextTarget";
-import { QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
+import { QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 
 /**
  * The right-click menu of the session window (Project Chat and a task's conversation) and of the rest of the
  * Tasks view around it.
  *
  * The most specific item comes first: the highlighted text, the link, the code block or tool output, the
- * message. The general items (Quick Prompt, the Details panel) follow a divider. Every item calls something a
+ * message. The general items (Quick Task, the Details panel) follow a divider. Every item calls something a
  * button or a key already does; the menu adds no action of its own.
  */
 
@@ -49,8 +49,8 @@ export type SessionMenuActions = {
   /** The text Copy message copies for a message id: what the message's own Copy button copies. Null when the
    *  message has no text to copy yet (it is still streaming) or is not in this conversation. */
   messageText?: ((id: string) => string | null) | undefined;
-  /** Opens Quick Prompt for the active project, as Ctrl+Q does. Absent when it cannot open now. */
-  onQuickPrompt?: (() => void) | undefined;
+  /** Opens Quick Task for the active project, as Ctrl+Q does. Absent when it cannot open now. */
+  onQuickTask?: (() => void) | undefined;
   /** Shows or hides the Details panel, as the header's button does. Absent where there is no panel. */
   onToggleDetails?: (() => void) | undefined;
   detailsOpen?: boolean | undefined;
@@ -83,11 +83,11 @@ export function sessionMenuItems(target: ContextTarget, actions: SessionMenuActi
       },
     ],
     [
-      general && actions.onQuickPrompt && {
-        key: "quick-prompt",
-        label: "Quick Prompt",
-        shortcut: QUICK_PROMPT_SHORTCUT_LABEL,
-        onSelect: actions.onQuickPrompt,
+      general && actions.onQuickTask && {
+        key: "quick-task",
+        label: "Quick Task",
+        shortcut: QUICK_TASK_SHORTCUT_LABEL,
+        onSelect: actions.onQuickTask,
       },
       general && actions.onToggleDetails && {
         key: "details",

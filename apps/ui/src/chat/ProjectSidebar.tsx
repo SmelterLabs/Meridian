@@ -25,7 +25,7 @@ import {
   DEFAULT_SIDEBAR_GROUP_BY, DEFAULT_SIDEBAR_SORT_BY, SIDEBAR_GROUP_OPTIONS, SIDEBAR_SORT_OPTIONS, SidebarViewMenu,
   type SidebarGroupBy, type SidebarSortBy,
 } from "./SidebarViewMenu";
-import { IconQuickPrompt, QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
+import { IconQuickTask, QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 import { projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, type SidebarMenuHandlers } from "./sidebarMenus";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
@@ -301,6 +301,7 @@ function TaskStepChip({ current, series, stateOf, onSelect }: {
 }
 
 export function ProjectSidebar({
+  quickDockRef,
   projects,
   sessionsByProject,
   activeProject,
@@ -317,7 +318,7 @@ export function ProjectSidebar({
   onResizeWidth,
   onSelectTask,
   onOpenNewTask,
-  onOpenQuickPrompt,
+  onOpenQuickTask,
   onRenameTask,
   onPreviewTask,
   onCopyTaskBranch,
@@ -333,6 +334,7 @@ export function ProjectSidebar({
   onCopyProjectPath,
   onAddProject,
 }: {
+  quickDockRef?: (node: HTMLDivElement | null) => void;
   projects: RegisteredProject[];
   sessionsByProject: Record<string, ChatSessionSummary[]>;
   activeProject: RegisteredProject | null;
@@ -349,8 +351,8 @@ export function ProjectSidebar({
   onResizeWidth: (width: number) => void;
   onSelectTask: (projectKey: string, sessionId: string, projectFolder?: string) => void;
   onOpenNewTask: (projectKey: string) => void;
-  /** Opens the Quick Prompt composer for that project, over whatever tab is showing. */
-  onOpenQuickPrompt: (projectKey: string) => void;
+  /** Opens the Quick Task composer for that project, over whatever tab is showing. */
+  onOpenQuickTask: (projectKey: string) => void;
   onRenameTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
   /** Starts the task's preview, as the Preview button in the task's Pull Request section does. */
   onPreviewTask: (proj: RegisteredProject, row: ChatSessionSummary) => void;
@@ -508,7 +510,7 @@ export function ProjectSidebar({
   };
 
   const menuHandlers: SidebarMenuHandlers = {
-    onOpenQuickPrompt,
+    onOpenQuickTask,
     onOpenNewTask,
     onSelectTask: openRow,
     onOpenProjectTerminals,
@@ -561,20 +563,20 @@ export function ProjectSidebar({
   const isSearching = normalizedQuery.length > 0;
   const selectedFilter = TASK_FILTERS.find(({ id }) => id === sidebarFilter);
   const showAll = !selectedFilter;
-  /** The Quick Prompt button of a project row. It is a button of its own beside the project's name, never inside
+  /** The Quick Task button of a project row. It is a button of its own beside the project's name, never inside
    *  the name's button, so the name keeps selecting or folding the project. */
-  const quickPromptButton = (proj: RegisteredProject, className: string) => {
-    const label = `Quick prompt for ${proj.name}`;
+  const quickTaskButton = (proj: RegisteredProject, className: string) => {
+    const label = `Quick Task for ${proj.name}`;
     return (
       <button
         type="button"
         className={`project-chat-icon-btn ${className}`}
         aria-label={label}
-        title={activeProject?.key === proj.key ? `${label} (${QUICK_PROMPT_SHORTCUT_LABEL})` : label}
-        onClick={(event) => { event.stopPropagation(); onOpenQuickPrompt(proj.key); }}
+        title={activeProject?.key === proj.key ? `${label} (${QUICK_TASK_SHORTCUT_LABEL})` : label}
+        onClick={(event) => { event.stopPropagation(); onOpenQuickTask(proj.key); }}
         onDoubleClick={(event) => event.stopPropagation()}
       >
-        <IconQuickPrompt />
+        <IconQuickTask />
       </button>
     );
   };
@@ -739,6 +741,7 @@ export function ProjectSidebar({
           </div>
         </div>
         {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}
+        <div className="quick-task-slot" ref={quickDockRef} />
         <div className="project-chat-groups" data-group-by={groupBy}>
           {(() => {
             const renderRow = (
@@ -945,11 +948,12 @@ export function ProjectSidebar({
                           </button>
                         </div>
                       )}
-                      {opts?.projectChatRow && quickPromptButton(proj, "project-chat-row-quick")}
+                      {opts?.projectChatRow && quickTaskButton(proj, "project-chat-row-quick")}
                       {showPinBtn && (
                         <button
                           type="button"
                           className="project-chat-icon-btn project-chat-row-pin"
+                          data-project-order-control=""
                           aria-pressed={Boolean(proj.pinned)}
                           aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
                           title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
@@ -1288,6 +1292,7 @@ export function ProjectSidebar({
                         <button
                           type="button"
                           className="project-chat-icon-btn project-chat-group-pin"
+                          data-project-order-control=""
                           aria-pressed={Boolean(proj.pinned)}
                           aria-label={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
                           title={proj.pinned ? `Unpin ${proj.name}` : `Pin ${proj.name}`}
@@ -1296,7 +1301,7 @@ export function ProjectSidebar({
                           <IconStar filled={Boolean(proj.pinned)} />
                         </button>
                       )}
-                      {quickPromptButton(proj, "project-chat-group-quick")}
+                      {quickTaskButton(proj, "project-chat-group-quick")}
                       <button
                         type="button"
                         className="project-chat-icon-btn project-chat-group-add"
@@ -1310,6 +1315,7 @@ export function ProjectSidebar({
                         type="button"
                         className="project-chat-icon-btn project-chat-group-add"
                         aria-label={actionsLabel}
+                        data-project-order-control=""
                         title={actionsLabel}
                         aria-haspopup="menu"
                         aria-expanded={menuOpen}

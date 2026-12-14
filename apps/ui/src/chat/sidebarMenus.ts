@@ -1,7 +1,7 @@
 import { menuSections as sections, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, isTaskDone, isTaskMerged, type ChatSessionSummary } from "./chatClient";
-import type { RegisteredProject } from "./chatShared";
-import { QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
+import { canMoveProjectBy, type RegisteredProject } from "./chatShared";
+import { QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 
 /**
  * The item lists of the sidebar's menus: one list per kind of row (project, task, draft).
@@ -13,7 +13,7 @@ import { QUICK_PROMPT_SHORTCUT_LABEL } from "./QuickTaskPopover";
 
 /** The sidebar's existing actions, as the menus call them. */
 export type SidebarMenuHandlers = {
-  onOpenQuickPrompt: (projectKey: string) => void;
+  onOpenQuickTask: (projectKey: string) => void;
   onOpenNewTask: (projectKey: string) => void;
   onSelectTask: (projectKey: string, sessionId: string, projectFolder?: string) => void;
   onOpenProjectTerminals: (proj: RegisteredProject) => void;
@@ -49,10 +49,10 @@ export function projectMenuItems(
   return sections(
     [
       {
-        key: "quick-prompt",
-        label: "Quick Prompt",
-        shortcut: QUICK_PROMPT_SHORTCUT_LABEL,
-        onSelect: () => handlers.onOpenQuickPrompt(proj.key),
+        key: "quick-task",
+        label: "Quick Task",
+        shortcut: QUICK_TASK_SHORTCUT_LABEL,
+        onSelect: () => handlers.onOpenQuickTask(proj.key),
       },
       { key: "new-task", label: "New task", onSelect: () => handlers.onOpenNewTask(proj.key) },
       {
@@ -68,8 +68,12 @@ export function projectMenuItems(
         label: proj.pinned ? "Unpin" : "Pin to top",
         onSelect: () => handlers.onToggleProjectPin(proj),
       },
-      index > 0 && { key: "move-up", label: "Move up", onSelect: () => handlers.onMoveProjectBy(proj, -1) },
-      index >= 0 && index < state.projects.length - 1 && {
+      canMoveProjectBy(state.projects, index, -1) && {
+        key: "move-up",
+        label: "Move up",
+        onSelect: () => handlers.onMoveProjectBy(proj, -1),
+      },
+      canMoveProjectBy(state.projects, index, 1) && {
         key: "move-down",
         label: "Move down",
         onSelect: () => handlers.onMoveProjectBy(proj, 1),

@@ -26,10 +26,10 @@ Each entry describes one capability. Follow the links under a heading to trace t
 
 A right-click opens a menu in Meridian's own theme. Every item is another way to reach an action a button or key already has. Tests: [component](apps/ui/src/components/ContextMenu.test.tsx), [sidebar](apps/ui/src/chat/sidebarMenus.test.tsx), [session window and other surfaces](apps/ui/src/chat/sessionMenus.test.tsx). Check by hand in each theme: right-click each place below, and confirm no white browser menu appears outside a text field.
 
-- **Sidebar, project** (its header, or its Project Chat row): Quick Prompt, New task, Open Project Chat, Open Terminals; Pin to top or Unpin, Move up, Move down; Copy folder path, Project settings; Remove from Meridian. The project's actions button opens the same list.
+- **Sidebar, project** (its header, or its Project Chat row): Quick Task, New task, Open Project Chat, Open Terminals; Pin to top or Unpin, Move up or down within the same pin group; Copy folder path, Project settings; Remove from Meridian. The project's actions button opens the same list.
 - **Sidebar, task**: Rename, Preview, Copy branch name; Mark done or Reopen; Close task.
 - **Sidebar, draft**: Start draft, Edit; Discard draft.
-- **Session window** (Project Chat and a task's conversation): Copy selection, Copy link address, Copy code block, Copy tool output and Copy message for what is under the pointer, then Quick Prompt (hint Ctrl+Q) and Show or Hide Details panel. The rest of the Tasks view, the Details panel included, gets the same list without the message items.
+- **Session window** (Project Chat and a task's conversation): Copy selection, Copy link address, Copy code block, Copy tool output and Copy message for what is under the pointer, then Quick Task (hint Ctrl+Q) and Show or Hide Details panel. The rest of the Tasks view, the Details panel included, gets the same list without the message items.
 - **Title bar**: Open Terminals or Show Tasks & Chat, and Open or Close Settings.
 - **Everywhere else** (settings, the terminal rail, banners, dialogs, empty areas): Copy selection and Copy link address when they apply; otherwise no menu.
 - **Text fields** (the composer, rename, search, filter and settings fields) keep the browser's own menu for paste, spellcheck and undo.
@@ -81,11 +81,11 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Create a task with its own branch and Git working copy.
 - [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
-- Save a lightweight draft without a checkout. Quick Task can suggest a title from the full request before start. Edit it or keep it through reload and launch. Files saved from Quick Prompt or New task survive reload and edits. Remove individual files in the draft editor or send them on start.
-- Paste screenshots, choose or drop multiple files, preview and remove them in Quick Prompt. Send text, files or both in the [opening turn](apps/bridge/src/project-chat-quick-task.test.ts).
-- [Quick Prompt](TECHNICAL-GUIDE.md#architecture): open a floating composer over the current tab from a project row's button or Ctrl+Q, with Project Chat’s model and effort toolbar. Drag the header freely with mouse, pen or touch. The composer stays in view as the window changes size. Enter starts a task with the project context brief, Shift+Enter saves it as a draft, Ctrl+Enter or Alt+Enter breaks the line ([tests](apps/ui/src/chat/QuickTaskPopover.test.tsx)).
+- Save a lightweight draft without a checkout. Quick Task can suggest a title from the full request before start. Edit it or keep it through reload and launch. Files saved from Quick Task or New task survive reload and edits. Remove individual files in the draft editor or send them on start.
+- Paste screenshots, choose or drop multiple files, preview and remove them in Quick Task. Send text, files or both in the [opening turn](apps/bridge/src/project-chat-quick-task.test.ts).
+- [Quick Task](TECHNICAL-GUIDE.md#architecture) starts or saves consecutive tasks above Project Chats. Pick a target with sidebar pins first, attach files and set model and effort. Collapse independently, pop out, drag and dock without losing work. Ctrl+Q and project-row buttons open the same composer. [Tests](apps/ui/src/chat/QuickTaskPopover.test.tsx) cover shortcuts, targeting, focus and retries.
 - Give a quick task a bounded brief (guide pointers and the tail of Project Chat, 4 KiB) built by the Bridge ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
-- Inherit the model and compatible effort in new tasks and Quick Prompt. Edit a draft's title, prompt, model and effort with autosave.
+- Inherit the model and compatible effort in new tasks and Quick Task. Quick Task restores project defaults after a successful start or draft save. Edit a draft's title, prompt, model and effort with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).
 - [Grouped Plan Runs](TECHNICAL-GUIDE.md#architecture) run 2–24 steps sequentially or in parallel waves on one task branch. Start, pause, resume, retry or skip from the [progress track](apps/ui/src/chat/PlanProgressTrack.test.tsx). Preview, review and ship the combined branch. The [session list](apps/bridge/src/project-chat/plan-run.test.ts) recovers saved parallel plans so the [sidebar and Details](apps/ui/src/chat/ProjectChat.test.tsx) agree on reviewable commits.

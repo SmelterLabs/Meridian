@@ -693,6 +693,7 @@ it("re-engages auto-scroll when clicking the down arrow or manually scrolling ba
   expect(chat.find(byLabel("Jump to latest message"))).toBeUndefined();
 });
 
+const mainTextarea = (node: TestNode) => node.nodeName === "TEXTAREA" && node.attributes.get("class") !== "quick-task-input";
 const byClass = (name: string) => (node: TestNode) => node.attributes.get("class") === name;
 const byLabel = (label: string) => (node: TestNode) => node.attributes.get("aria-label") === label;
 const byRole = (role: string) => (node: TestNode) => node.attributes.get("role") === role;
@@ -1228,8 +1229,8 @@ async function mountMainWorkspace(opts: {
     click: (node: TestNode) => fire(node, "onClick"),
     submit: (node: TestNode) => fire(node, "onSubmit"),
     changeInput: (node: TestNode, value: string) => fire(node, "onChange", { target: { value } }),
-    paste: (file: File) => fire(find((node) => node.nodeName === "TEXTAREA")!, "onPaste", { clipboardData: { files: [file] } }),
-    changeTextarea: (value: string) => fire(find((node) => node.nodeName === "TEXTAREA")!, "onChange", { target: { value } }),
+    paste: (file: File) => fire(find(mainTextarea)!, "onPaste", { clipboardData: { files: [file] } }),
+    changeTextarea: (value: string) => fire(find(mainTextarea)!, "onChange", { target: { value } }),
     escape: () => act(() => { document.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" })); }),
     dialog: () => document.body.find((node) => node.attributes.get("role") === "dialog"),
     text: () => container.textContent,
@@ -1708,7 +1709,7 @@ it("filters projects and tasks by search query (project name, task title, branch
   });
 
   const searchInput = () => chat.find(byLabel("Filter projects or tasks"))!;
-  const sidebar = () => chat.find(byClass("project-chat-sessions"))!;
+  const sidebar = () => chat.find(byClass("project-chat-groups"))!;
 
   // Initially both projects are folded so their tasks are hidden.
   expect(sidebar().textContent).not.toContain("Fix auth redirect");
@@ -3416,7 +3417,7 @@ it("hides the composer and renders the read-only footer on landed tasks, and omi
 
   // 1. Landed task with PR URL: hides composer and shows read-only footer with external PR link.
   const landedPr = await mountWithSelected("t-landed-pr", baseSessions);
-  const landedPrComposer = landedPr.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-composer"))!;
+  const landedPrComposer = landedPr.find(byClass("project-chat-composer"))!;
   expect(landedPrComposer.attributes.has("hidden")).toBe(true);
   const landedPrFooter = landedPr.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-landed-footer"))!;
   expect(landedPrFooter).toBeDefined();
@@ -3438,7 +3439,7 @@ it("hides the composer and renders the read-only footer on landed tasks, and omi
 
   // 3. Non-landed active task: keeps composer visible and omits the read-only footer.
   const active = await mountWithSelected("t-active", baseSessions);
-  const activeComposer = active.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-composer"))!;
+  const activeComposer = active.find(byClass("project-chat-composer"))!;
   expect(activeComposer.attributes.has("hidden")).toBe(false);
   expect(active.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-landed-footer"))).toBeUndefined();
 });
@@ -4740,7 +4741,7 @@ it("disables the Merged check-mark button while in flight, ignores rapid double-
 it("reconnects quietly: the transcript and the message being typed stay, and the bar waits about 15 seconds", async () => {
   const chat = await mountChat();
   await chat.emit({ ...snapshot, turnId: null, messages: [{ id: "earlier", role: "assistant", text: "An earlier answer" }] });
-  const textarea = () => chat.find((node) => node.nodeName === "TEXTAREA") as unknown as { value?: string };
+  const textarea = () => chat.find(mainTextarea) as unknown as { value?: string };
   await chat.fire(textarea() as unknown as TestNode, "onChange", { target: { value: "half-written reply" } });
   const bar = () => chat.find((node) => Boolean(node.attributes.get("class")?.includes("project-chat-status-error")));
   const label = () => chat.find(byClass("project-chat-conn-label"));
@@ -4799,7 +4800,7 @@ it("reopens on the project, the task and the unsent message that a discarded pag
   // Not the first project's chat, and not an empty composer.
   expect(after.find((node) => node.nodeName === "H2" && node.textContent === "Keep chat connected")).toBeDefined();
   expect(row(after)?.attributes.get("aria-current")).toBe("true");
-  expect((after.find((node) => node.nodeName === "TEXTAREA") as unknown as { value?: string }).value).toBe("half-written reply");
+  expect((after.find(mainTextarea) as unknown as { value?: string }).value).toBe("half-written reply");
   expect(after.storage.get("meridian.activeWorkspace")).toBe("C:/Projects/Beta");
   drafts.clear();
 });
@@ -4828,6 +4829,12 @@ it("brings back a new task that was being written when the page was discarded", 
   const button = (text: string) => after.find((node) => node.nodeName === "BUTTON" && node.textContent === text);
   expect(button("Save as draft")?.attributes.has("disabled")).toBe(false);
   expect(after.find(byLabel("Start task"))?.attributes.has("disabled")).toBe(false);
+  const dock = after.find(byClass("quick-task-dock"))!;
+  expect(dock.find(byLabel("Model"))).toBeDefined();
+  await after.changeInput(dock.find(byClass("quick-task-input"))!, "Review spacing");
+  expect(dock.find((node) => node.attributes.get("aria-keyshortcuts") === "Enter")?.attributes.has("disabled")).toBe(false);
+  expect(prompt?.value).toBe("Add a dark mode toggle");
+  await after.changeInput(dock.find(byClass("quick-task-input"))!, "");
 
   // Cancel throws the text away, as it always did: the next New task starts empty.
   await after.click(after.find((node) => node.nodeName === "BUTTON" && node.textContent === "Cancel")!);
