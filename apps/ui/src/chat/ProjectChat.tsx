@@ -701,7 +701,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         throw new Error("Couldn’t read an attachment. Remove it or try again.");
       }) : [];
       const created = await createChatSession(projectKey,
-        kind === "go" ? "" : taskPreview(trimmed, attachments[0]?.name ?? "Draft task"), chosen, {
+        "", chosen, {
           effort, prompt: trimmed, context: true,
           ...(kind === "go" ? { start: true } : { draft: true }),
           ...(attachments.length ? {

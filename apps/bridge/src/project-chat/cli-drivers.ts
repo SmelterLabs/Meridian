@@ -134,7 +134,7 @@ function cleanCodexShellCommand(command: string): string {
 const CODEX_900K_WINDOW = 872_000;
 
 /** Meridian's `-900k` Codex suffix is a launch config flag, never a provider model id (see runtime/src/harness/codex.rs). */
-function resolveCodexModel(modelId: string): { model: string; extended: boolean } {
+export function resolveCodexModel(modelId: string): { model: string; extended: boolean } {
   const extended = /-900k$/i.test(modelId);
   return { model: extended ? modelId.replace(/-900k$/i, "") : modelId, extended };
 }

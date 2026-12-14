@@ -330,7 +330,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
           <button
             type="button"
             className="project-chat-pill-btn project-chat-save-draft-btn"
-            title="Save as a draft with this project’s context brief: no worktree and no CLI until you start it"
+            title="Save Quick Task with the project brief and suggest a title without starting the task"
             disabled={!ready}
             onClick={() => onSaveDraft(text, files)}
           >

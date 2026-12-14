@@ -235,26 +235,32 @@ export function spawnClaude(
   readOnly?: boolean,
   effort?: string,
 ): ChildProcessWithoutNullStreams {
-  const appData = env.APPDATA || process.env.APPDATA || "";
-  const exe = firstExisting([
-    appData ? join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe") : null,
-  ]) ?? "claude";
+  const exe = claudeExecutable(env);
   const args = claudeArgs(modelId, resumeId, readOnly, effort);
   return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
+export function claudeExecutable(env: NodeJS.ProcessEnv): string {
+  const appData = env.APPDATA || process.env.APPDATA || "";
+  return firstExisting([
+    appData ? join(appData, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe") : null,
+  ]) ?? "claude";
 }
 
 /** Every Codex launch (chat, PR review, model probe) uses the npm install: the one the terminal tiles launch
  *  and the CLI updater keeps current. A second copy elsewhere on the PC (a user's own, updated on its own
  *  schedule) is never used, so the models Meridian lists are always the models the running CLI accepts. */
 export function spawnCodex(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  const [exe, ...args] = codexCommand(env);
+  return spawn(exe, [...args, "app-server", "--stdio"], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
+export function codexCommand(env: NodeJS.ProcessEnv): [string, ...string[]] {
   const appData = env.APPDATA || process.env.APPDATA || "";
   const script = firstExisting([
     appData ? join(appData, "npm", "node_modules", "@openai", "codex", "bin", "codex.js") : null,
   ]);
-  const options = { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" } as const;
-  return script
-    ? spawn(process.execPath, [script, "app-server", "--stdio"], options)
-    : spawn("codex", ["app-server", "--stdio"], options);
+  return script ? [process.execPath, script] : ["codex"];
 }
 
 /** Newest `muse-bin-<version>.exe` beside the launcher shim (the shim itself is a PowerShell script). */

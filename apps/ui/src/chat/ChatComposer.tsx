@@ -397,7 +397,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
 }
 
 export type OpenDraftStartResult =
-  | { ok: true; fields: { title: string; prompt: string; model?: string; effort?: string | undefined } }
+  | { ok: true; fields: { title?: string; prompt: string; model?: string; effort?: string | undefined } }
   | { ok: false; error: string };
 
 export type OpenDraftStartHandle = {
@@ -423,7 +423,7 @@ export function DraftTaskEditor({
   onUpdated: (updated: ChatSessionSummary) => void;
   onStarted: (started: ChatSessionSummary, sentPrompt: string) => void;
   /** Sends the start request. A host that can also start this draft from elsewhere passes its own, so both share one guard. */
-  startRequest?: (fields: { title: string; prompt: string; model?: string; effort?: string | undefined }) => Promise<ChatSessionSummary | null>;
+  startRequest?: (fields: { title?: string; prompt: string; model?: string; effort?: string | undefined }) => Promise<ChatSessionSummary | null>;
   /** True while the host is starting this draft from outside the editor. */
   startingElsewhere?: boolean;
   /** Registers a handle while open so a sidebar start can await any in-flight save and use current edits. */
@@ -432,7 +432,11 @@ export function DraftTaskEditor({
   onClose?: (() => void) | undefined;
   headerActions?: ReactNode;
 }) {
-  const [title, setTitle] = useState(task.title);
+  // Follow the persisted title until the user takes ownership. Never echo a stale
+  // preview back to the Bridge on an unrelated autosave or start.
+  const [editedTitle, setTitle] = useState<string | null>(null);
+  const title = editedTitle ?? task.title;
+  const titleEdited = useRef(false);
   const [prompt, setPrompt] = useState(task.draftPrompt ?? "");
   const [model, setModel] = useState(task.model);
   const [draftModels, setDraftModels] = useState<ProjectChatModel[]>([]);
@@ -445,6 +449,9 @@ export function DraftTaskEditor({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const savedRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model, effort: task.effort });
+  useEffect(() => {
+    if (!titleEdited.current) savedRef.current.title = task.title;
+  }, [task.title]);
   const fieldsRef = useRef({ title: task.title, prompt: task.draftPrompt ?? "", model: task.model, effort: task.effort });
   fieldsRef.current = { title, prompt, model, effort };
   const inFlightSaveRef = useRef<Promise<{ ok: true } | { ok: false; error: string }> | null>(null);
@@ -490,6 +497,7 @@ export function DraftTaskEditor({
     if (removeAttachment === undefined && !inFlightSaveRef.current && trimmedTitle === prev.title && nextPrompt === prev.prompt && nextModel === prev.model && nextEffort === prev.effort) {
       return { ok: true };
     }
+    const titlePatch = titleEdited.current ? { title: trimmedTitle } : {};
     setSaving(true);
     setError(null);
     let promise!: Promise<{ ok: true } | { ok: false; error: string }>;
@@ -497,7 +505,7 @@ export function DraftTaskEditor({
       try {
         if (inFlightSaveRef.current) await inFlightSaveRef.current;
         const updated = await updateDraftSession(project.key, task.id, {
-          title: trimmedTitle,
+          ...titlePatch,
           ...(removeAttachment !== undefined ? { removeAttachment } : {}),
           prompt: nextPrompt,
           effort: nextEffort,
@@ -532,7 +540,7 @@ export function DraftTaskEditor({
       return {
         ok: true,
         fields: {
-          title: trimmedTitle,
+          ...(titleEdited.current ? { title: trimmedTitle } : {}),
           prompt: current.prompt,
           effort: current.effort,
           ...(current.model ? { model: current.model } : {}),
@@ -577,7 +585,7 @@ export function DraftTaskEditor({
     setError(null);
     try {
       const trimmedTitle = title.trim() || task.title || "New task";
-      const fields = { title: trimmedTitle, prompt, effort, ...(model ? { model } : {}) };
+      const fields = { ...(titleEdited.current ? { title: trimmedTitle } : {}), prompt, effort, ...(model ? { model } : {}) };
       const started = await (startRequest ? startRequest(fields) : startDraftSession(project.key, task.id, fields));
       if (!mountedRef.current) return;
       if (!started) {
@@ -634,7 +642,7 @@ export function DraftTaskEditor({
       <div className="project-chat-transcript" role="region" aria-label="Draft task editor">
         <div className="project-chat-draft-editor">
           <p className="project-chat-draft-intro">
-            Saved as a lightweight placeholder in <strong>{project.name}</strong>. No git worktree, branch, or CLI process is created until you click <strong>Start task</strong>.
+            Saved in <strong>{project.name}</strong>. You can edit the title and prompt before <strong>Start task</strong> creates a branch and working copy.
           </p>
           {error && <div className="project-chat-status project-chat-status-error" role="alert"><span>{error}</span></div>}
           {task.plan && (
@@ -658,6 +666,7 @@ export function DraftTaskEditor({
               disabled={busy}
               onChange={(event) => {
                 const next = event.target.value;
+                titleEdited.current = true;
                 fieldsRef.current = { title: next, prompt, model, effort };
                 setTitle(next);
                 scheduleSave(next, prompt, model);

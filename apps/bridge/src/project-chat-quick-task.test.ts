@@ -13,6 +13,7 @@ import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectChat, conversationHandoff } from "./project-chat.js";
+import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import {
   PROJECT_CONTEXT_MAX_BYTES, clampUtf8, projectContextBrief, withProjectContext,
@@ -175,6 +176,85 @@ describe("project context brief", () => {
 describe("quick task create", () => {
   const image = { name: "issue.png", mediaType: "image/png", base64: "iVBORw0KGgo=" };
   const file = { name: "notes.txt", mediaType: "text/plain", base64: "bm90ZXM=" };
+
+  const named = { exitCode: 0, signal: null, stdout: '[TITLE: "Add CSV export to reports."]', stderr: "", timedOut: false, aborted: false };
+  const prompt = "While reviewing the current design, I noticed a few things about reporting.\nAdd CSV export to reports.";
+  const quick = { title: "", context: true, draft: true, prompt };
+
+  it("names the whole draft without a task turn, then reloads and starts with that title", async () => {
+    const data = tempDir("quick-title-");
+    const project = { key: "shop", folder: tempDir("quick-project-") };
+    initGitRepo(project.folder);
+    const received: string[] = [];
+    const delivered: string[] = [];
+    const runner = vi.fn<ProcessRunner>(async () => named);
+    const deps = { taskHome: tempDir("quick-home-"), draftTitleRunner: runner,
+      spawnCli: recordingSpawn(received, delivered), prepare: async () => ({ copied: [], linked: [] }) };
+    let chat = new ProjectChat(data, deps);
+    try {
+      const saved = await chat.createSession(project, { ...quick, attachments: [file] });
+      const read = async () => (await chat.listSessions(project.key)).find(row => row.id === saved.id);
+      const expected = { title: "Add CSV export to reports", draft: true, draftPrompt: prompt, model: saved.model,
+        draftFiles: saved.draftFiles, folder: null, branch: null, running: false, messageCount: 0 };
+      await vi.waitFor(async () => expect(await read()).toMatchObject(expected));
+      expect(received).toEqual([]);
+      expect(readdirSync(deps.taskHome)).toEqual([]);
+      const [, args, options] = runner.mock.calls[0]!;
+      expect(args).toEqual(expect.arrayContaining(["--tools", "", "--strict-mcp-config"]));
+      expect(options?.cwd).not.toBe(project.folder);
+      expect(options?.stdin).toContain(JSON.stringify(prompt));
+      expect(options?.stdin).not.toContain(file.base64);
+      await chat.dispose();
+      chat = new ProjectChat(data, deps);
+      expect(await read()).toMatchObject(expected);
+      expect((await chat.startDraft(project, saved.id)).title).toBe(expected.title);
+      await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
+      expect(received).toHaveLength(1);
+      expect(received[0]).toContain(prompt);
+      expect(delivered).toEqual([file.base64]);
+      expect((await read())?.title).toBe(expected.title);
+    } finally {
+      await chat.dispose();
+    }
+  }, 15000);
+
+  it.each(["failure", "invalid", "edit", "rename", "delete", "prompt"])("keeps the saved draft authoritative on %s", async (action) => {
+    const project = { key: "shop", folder: tempDir("quick-project-") };
+    let finish!: () => void;
+    const delayed = new Promise<void>(resolve => { finish = resolve; });
+    const runner = vi.fn<ProcessRunner>(async () => {
+      await delayed;
+      if (action === "failure") throw new Error("unavailable");
+      return action === "invalid" ? { ...named, stdout: "Not a title" } : named;
+    });
+    const git = refuseGit();
+    const spawnCli = refuseSpawn();
+    const chat = new ProjectChat(tempDir("quick-title-"), { git, spawnCli, draftTitleRunner: runner });
+    try {
+      await chat.createSession(project, { ...quick, title: "Explicit" });
+      const saved = await chat.createSession(project, quick);
+      await vi.waitFor(() => expect(runner).toHaveBeenCalledTimes(1));
+      if (action === "edit") await chat.updateDraft(project, saved.id, { title: "Manual" });
+      if (action === "rename") chat.renameSession(project, saved.id, "Manual");
+      if (action === "delete") await chat.closeSession(project, saved.id);
+      if (action === "prompt") await chat.updateDraft(project, saved.id, { prompt: "New request" });
+      finish();
+      await vi.waitFor(() => expect(existsSync(runner.mock.calls[0]![2]!.cwd!)).toBe(false));
+      const rows = await chat.listSessions(project.key);
+      expect(rows.some(row => row.title === "Explicit")).toBe(true);
+      const row = rows.find(item => item.id === saved.id);
+      if (action === "delete") expect(row).toBeUndefined();
+      else {
+        expect(row?.title).toBe(["edit", "rename"].includes(action) ? "Manual" : saved.title);
+        expect((await chat.updateDraft(project, saved.id, { title: "Still usable" })).title).toBe("Still usable");
+      }
+      expect(git).not.toHaveBeenCalled();
+      expect(spawnCli).not.toHaveBeenCalled();
+    } finally {
+      finish();
+      await chat.dispose();
+    }
+  });
 
   it.each([false, true])("delivers the image and actual file bytes once, including after reload (draft %s)", async (draft) => {
     const data = tempDir("quick-files-");
