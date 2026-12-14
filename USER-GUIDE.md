@@ -59,7 +59,7 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 - **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. Quick Task shows a preview immediately. With Claude or Codex selected, it asks the model to name the draft from the full text. You can edit the title at any time. If naming is unavailable, the preview stays. Only **Start task** begins work and creates a working copy.
 - Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
-After a successful start or save, the dock clears the prompt and files for the next task. If a request fails, edit the prompt or files and retry.
+After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
 
 Each task gets a short brief with the location of the project guides and recent Project Chat messages. You will see it after your prompt in the task's first message. Ctrl+Q works in the Tasks view (outside terminals).
 

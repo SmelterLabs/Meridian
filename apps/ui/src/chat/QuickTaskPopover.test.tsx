@@ -117,7 +117,7 @@ async function mount(groupBy?: string, defaultTaskModel?: string, defaultTaskEff
       // Each conversation stream says which models exist and then stays silent.
       : new Response(new ReadableStream<Uint8Array>({
           start: (controller) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify({
-            type: "snapshot", messages: [], models: [{ id: MODEL, label: "Codex · GPT" }], model: MODEL,
+            type: "snapshot", messages: [], models: [{ id: MODEL, label: "Codex · GPT", efforts: ["low", "high"] }], model: MODEL,
             turnId: null, interrupting: false, permission: null,
           })}\n`)),
         }))
@@ -186,6 +186,32 @@ it("starts a quick task with the target project's default instead of the open co
   type("Check the cart");
   press("Enter");
   expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", projectModel, { effort: "high", prompt: "Check the cart", start: true, context: true });
+});
+
+it.each(["start", "draft"])("keeps the model on failure and restores project defaults after a successful %s", async (kind) => {
+  const key = "meridian.composerModel.quick";
+  const saved = JSON.stringify({ project: PROJECT_B.key, model: MODEL, effort: "low" });
+  const tab = new Map([[key, saved]]);
+  vi.stubGlobal("sessionStorage", {
+    getItem: (name: string) => tab.get(name) ?? null,
+    removeItem: (name: string) => tab.delete(name),
+  });
+  const projectModel = "claude:claude-opus-5-5";
+  await mount("status", projectModel, "high");
+  click(quickButton("Project B"));
+  if (kind === "start") click(findOne(container, labelled("Dock Quick Task")));
+  type("First task");
+  const submit = () => press("Enter", { shiftKey: kind === "draft" });
+  submit();
+  await act(async () => settleCreate[0]!.reject(new Error("Try again")));
+  expect(tab.get(key)).toBe(saved);
+  submit();
+  expect(createSpy.mock.calls[1]).toMatchObject([PROJECT_B.key, "", MODEL, { effort: "low", [kind]: true }]);
+  await act(async () => settleCreate[1]!.resolve(kind === "draft" ? quickDraft : quickTask));
+  type("Next task");
+  press("Enter");
+  expect(createSpy.mock.calls[2]).toMatchObject([PROJECT_B.key, "", projectModel, { effort: "high", prompt: "Next task" }]);
+  expect(tab.has(key)).toBe(false);
 });
 
 describe("Quick Task in the workspace", () => {

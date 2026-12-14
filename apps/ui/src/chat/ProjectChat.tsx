@@ -724,6 +724,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       });
       if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments });
       clearQuickTask(projectKey);
+      quickChoice.select();
       setQuickSubmitted(n => n + 1);
       setQuickFloating(false);
       if (projects) void refreshAll(projects);
