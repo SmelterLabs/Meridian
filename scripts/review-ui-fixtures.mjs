@@ -421,6 +421,28 @@ async function checkSidebarRows(page) {
   await page.mouseTo(at.x, at.y);
   await measure("open, under the pointer");
   if (faults.length) throw new Error([...new Set(faults)].join("; "));
+
+  // At short and phone sizes the entire pane scrolls. Both the actions and the
+  // first chat must still be reachable, without scrolling sideways.
+  for (const [width, height] of [[1440, 900], [980, 540], [390, 780]]) {
+    await page.viewport(width, height);
+    await page.settle();
+    const clipped = await page.evaluate(`(() => {
+      const pane = document.querySelector(".project-chat-sessions").getBoundingClientRect();
+      const card = document.querySelector(".quick-task-docked");
+      if (card.scrollWidth > card.clientWidth) return "composer";
+      for (const selector of [".quick-task-project", ".quick-task-input", ".quick-task-docked .chat-model-trigger",
+        ".quick-task-actions .project-chat-save-draft-btn", ".quick-task-actions .project-chat-send-btn",
+        ".project-chat-section-chats .project-chat-group-toggle"]) {
+        const control = document.querySelector(selector);
+        control.scrollIntoView({block: "center"});
+        const rect = control.getBoundingClientRect();
+        if (!rect.width || rect.left < pane.left || rect.right > pane.right || rect.top < pane.top || rect.bottom > pane.bottom
+          || !control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) return selector;
+      }
+    })()`);
+    if (clipped) throw new Error(`${width}×${height} clipped ${clipped}`);
+  }
 }
 
 /**
@@ -533,6 +555,13 @@ export const SHOTS = [
       await page.mouseTo(row.left + 20, row.top + 10);
       await page.click('.model-row:has(.model-main[title^="Codex"]) [data-level="high"]');
       await verify('document.activeElement.matches(".quick-task-popover .chat-model-trigger") && document.activeElement.textContent.includes("High")');
+      await page.click('[aria-label="Dock Quick Task"]');
+      await verify('document.activeElement.matches(".quick-task-docked textarea")');
+      await page.click(".quick-task-toggle");
+      await page.click(".quick-task-toggle");
+      await verify('document.querySelector(".quick-task-docked .chat-model-trigger").textContent.includes("High")');
+      await page.click('[aria-label="Pop out Quick Task"]');
+      await verify('document.querySelectorAll(".quick-task-input").length === 1 && document.activeElement.matches(".quick-task-popover textarea")');
       await page.click(trigger);
       await page.click('.model-row[data-current=true] .model-star');
       await verify('document.querySelector("[aria-label=Favorites] .model-main").ariaPressed === "true"');

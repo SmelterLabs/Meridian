@@ -263,7 +263,7 @@ describe("Quick Task in the workspace", () => {
   }
 
   function pick(files: File[]) {
-    const input = findOne(anyComposer()!, node => node.tagName === "INPUT");
+    const input = findOne(anyComposer() ?? findOne(container, labelled("Quick Task")), node => node.tagName === "INPUT");
     const currentTarget = { files, value: "chosen" };
     act(() => reactProps(input).onChange({ currentTarget }));
     expect(currentTarget.value).toBe("");
@@ -271,6 +271,114 @@ describe("Quick Task in the workspace", () => {
 
   const png = new File(["png"], "shot.png", { type: "image/png" });
   const note = new File(["note"], "note.txt", { type: "text/plain" });
+
+  const foldButton = () => findOne(container, node => node.getAttribute("class") === "quick-task-toggle");
+  const target = () => findOne(container, labelled("Target project"));
+  const chooseB = () => act(() => reactProps(target()).onChange({ target: { value: PROJECT_B.key } }));
+
+  it("starts expanded without stealing focus and remembers its fold independently of Project Chats", async () => {
+    const chats = findOne(findOne(container, labelled("Project Chats")), node => node.hasAttribute("aria-expanded"));
+    expect(foldButton().getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).not.toBe(promptBox());
+    click(chats);
+    expect(chats.getAttribute("aria-expanded")).toBe("false");
+    expect(foldButton().getAttribute("aria-expanded")).toBe("true");
+    click(foldButton());
+    expect(storageMap.get("meridian.quickTaskCollapsed")).toBe("1");
+    expect(chats.getAttribute("aria-expanded")).toBe("false");
+    click(chats);
+    expect(foldButton().getAttribute("aria-expanded")).toBe("false");
+    act(() => root!.render(null));
+    act(() => root!.render(<ProjectChat mode="main" onClose={() => {}} />));
+    await flush();
+    expect(foldButton().getAttribute("aria-expanded")).toBe("false");
+    shortcut();
+    expect(document.activeElement).toBe(promptBox());
+    press("Escape");
+    expect(foldButton().getAttribute("aria-expanded")).toBe("false");
+    click(foldButton());
+    expect(document.activeElement).toBe(promptBox());
+    expect(press("Escape")).toBe(true);
+    expect(document.activeElement).toBe(foldButton());
+  });
+
+  it("moves one targeted prompt and its files through collapse, pop-out and docking", () => {
+    chooseB();
+    type("Check the order");
+    pick([note]);
+    click(foldButton());
+    expect(foldButton().textContent).toContain("Unsent");
+    click(findOne(container, labelled("Pop out Quick Task")));
+    expect(composer("Project B")).toBeDefined();
+    expect(shortcut().defaultPrevented).toBe(false);
+    const verify = () => {
+      expect(findAll(container, labelled("Target project"))).toHaveLength(1);
+      expect(reactProps(target()).value).toBe(PROJECT_B.key);
+      expect(document.activeElement).toBe(promptBox());
+      expect(reactProps(promptBox()).value).toBe("Check the order");
+      expect(findOne(container, labelled("Remove note.txt"))).toBeDefined();
+    };
+    verify();
+    click(findOne(container, labelled("Dock Quick Task")));
+    expect(anyComposer()).toBeUndefined();
+    verify();
+    click(foldButton());
+    click(foldButton());
+    verify();
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("keeps unfinished dock work on its own project when a shortcut opens another target", () => {
+    chooseB();
+    type("Only B");
+    pick([note]);
+    shortcut();
+    expect(composer("Project A")).toBeDefined();
+    expect(promptBox().value).toBe("");
+    expect(target().textContent).toContain("Project B (unsent)");
+    type("Only A");
+    chooseB();
+    expect(promptBox().value).toBe("Only A");
+    expect(reactProps(target()).value).toBe(PROJECT_A.key);
+    press("Escape");
+    click(quickButton("Project B"));
+    expect(reactProps(promptBox()).value).toBe("Only B");
+    expect(findOne(container, labelled("Remove note.txt"))).toBeDefined();
+  });
+
+  it("starts and saves consecutive docked tasks for the same target, clearing only successful work", async () => {
+    chooseB();
+    type("First");
+    pick([note]);
+    const action = (key: string) => findOne(container, node => node.getAttribute("aria-keyshortcuts") === key);
+    expect(action("Enter").textContent).toContain("Start");
+    expect(action("Shift+Enter").textContent).toContain("Save Draft");
+    click(action("Enter"));
+    press("Enter");
+    await flush();
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(promptBox().value).toBe("First");
+    await act(async () => settleCreate[0]!.reject(new Error("Busy project")));
+    expect(container.textContent).toContain("Busy project");
+    expect(findOne(container, labelled("Remove note.txt"))).toBeDefined();
+    type("First edited");
+    press("Enter");
+    await flush();
+    expect(createSpy.mock.calls[1]).toMatchObject([PROJECT_B.key, "", MODEL,
+      { start: true, prompt: "First edited", attachments: [{ name: "note.txt" }] }]);
+    await act(async () => settleCreate[1]!.resolve(quickTask));
+    expect(promptBox().value).toBe("");
+    expect(document.activeElement).toBe(promptBox());
+    expect(findOptional(container, labelled("Remove note.txt"))).toBeUndefined();
+    type("Second");
+    press("Enter", { shiftKey: true });
+    expect(createSpy.mock.calls[2]).toEqual([PROJECT_B.key, "Second", MODEL,
+      { draft: true, prompt: "Second", context: true }]);
+    await act(async () => settleCreate[2]!.resolve(quickDraft));
+    expect(promptBox().value).toBe("");
+    expect(reactProps(target()).value).toBe(PROJECT_B.key);
+    expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
 
   it("keeps ordinary paste native and sends pasted, picked and dropped files only to the chosen project", async () => {
     shortcut();
@@ -514,7 +622,9 @@ describe("Quick Task in the workspace", () => {
     expect(reactProps(promptBox()).value).toBe("Tighten the header");
   });
 
-  it("leaves a click on the project's name doing what it did: it selects the project and opens no composer", async () => {
+  it("browses another project without retargeting dock work or stealing focus on completion", async () => {
+    type("Stay on A");
+    press("Enter");
     const quick = quickButton("Project B");
     const row = findOne(container, (node) => node.tagName === "LI" && node.contains(quick));
     const name = findOne(row, (node) => node.getAttribute("class") === "project-chat-session");
@@ -522,6 +632,12 @@ describe("Quick Task in the workspace", () => {
     expect(name.contains(quick)).toBe(false);
     click(name);
     await flush();
+    name.focus();
+    expect(reactProps(target()).value).toBe(PROJECT_A.key);
+    expect(reactProps(promptBox()).value).toBe("Stay on A");
+    await act(async () => settleCreate[0]!.resolve(quickTask));
+    expect(document.activeElement).toBe(name);
+    expect(reactProps(target()).value).toBe(PROJECT_A.key);
     expect(anyComposer()).toBeUndefined();
     expect(selectedRows()).toEqual([expect.stringContaining("Project B")]);
   });

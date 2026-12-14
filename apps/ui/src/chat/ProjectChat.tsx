@@ -216,6 +216,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The Quick Task composer: which project it targets while it is open, and its own model, busy and error state,
   // so that it never disturbs the tab underneath it.
   const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
+  const [quickDock, setQuickDock] = useState<HTMLDivElement | null>(null);
+  const [quickFloating, setQuickFloating] = useState(false);
+  const [quickSubmitted, setQuickSubmitted] = useState(0);
   const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
   const [quickError, setQuickError] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
@@ -378,7 +381,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // Pick an initial project/task once the registry loads if nothing valid is selected.
   useEffect(() => {
     if (!projects?.length) return;
-    if (selected && projects.some((p) => p.key === selected.projectKey)) return;
+    const validSelection = selected && projects.some((p) => p.key === selected.projectKey);
+    if (validSelection) {
+      setQuickProjectKey((key) => projects.some(p => p.key === key) ? key : selected.projectKey);
+      return;
+    }
     const activeFolder = normPath(readStoredActiveWorkspace() ?? "");
     const match = projects.find((p) => normPath(p.folder) === activeFolder) ?? projects[0]!;
     selectTask(match.key, MAIN_SESSION, match.folder);
@@ -508,7 +515,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // before any conversation has opened, so it reads that project's chat just long enough to learn the models;
   // without them it could neither start nor save what was written.
   // The same holds for a Quick Task composer opened before any conversation has.
-  const modelsProjectKey = draftProjectKey ?? quickProjectKey;
+  const modelsProjectKey = draftProjectKey ?? (quickFloating || currentTask?.draft ? quickProjectKey : null);
   const needsModels = modelsProjectKey !== null && models.length === 0;
   useEffect(() => {
     if (!needsModels || !modelsProjectKey) return;
@@ -653,15 +660,15 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     if (!target) return;
     setQuickError(null);
     setQuickProjectKey(target);
+    setQuickFloating(true);
   }, [activeProjectKey]);
   const closeQuickTask = useCallback(() => {
-    setQuickProjectKey(null);
-    setQuickError(null);
+    setQuickFloating(false);
   }, []);
 
   // Ctrl+Q opens the Quick Task composer for the active project. It is not taken from a terminal, which may
   // give the chord its own meaning, nor from under a dialog; while a quick task is being created it does nothing.
-  const quickShortcutBlocked = quickBusy !== null || quickProjectKey !== null || addProjectOpen;
+  const quickShortcutBlocked = quickBusy !== null || quickFloating || addProjectOpen;
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || !isQuickTaskShortcut(event) || quickShortcutBlocked) return;
@@ -678,7 +685,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The right-click menu of the Tasks view. Quick Task is offered where Ctrl+Q would open it, and the Details
   // panel where its header button is shown.
   const sessionMenu = useSessionContextMenu({
-    onQuickTask: activeProjectKey && quickProjectKey === null && !quickShortcutBlocked
+    onQuickTask: activeProjectKey && !quickShortcutBlocked
       ? () => openQuickTask({ kind: "shortcut" })
       : undefined,
     onToggleDetails: draftProjectKey === null && activeProject ? toggleDetails : undefined,
@@ -717,8 +724,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       });
       if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments });
       clearQuickTask(projectKey);
-      setQuickProjectKey(null);
-      quickChoice.select();
+      setQuickSubmitted(n => n + 1);
+      setQuickFloating(false);
       if (projects) void refreshAll(projects);
     } catch (failure) {
       setQuickError(failure instanceof Error
@@ -1172,6 +1179,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   return (
     <div className="project-chat-workspace" onContextMenu={sessionMenu.onContextMenu}>
       <ProjectSidebar
+        quickDockRef={setQuickDock}
         projects={projects}
         sessionsByProject={sessionsByProject}
         activeProject={activeProject}
@@ -1309,8 +1317,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onClose={toggleDetails}
         />
       )}
-      {quickProject && (
+      {quickProject && quickDock && (
         <QuickTaskPopover
+          dock={quickDock}
+          floating={quickFloating}
+          submitted={quickSubmitted}
+          onPopOut={() => setQuickFloating(true)}
           project={quickProject}
           projects={projects ?? [quickProject]}
           models={models}

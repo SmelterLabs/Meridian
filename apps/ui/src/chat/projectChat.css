@@ -2687,7 +2687,108 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--accent);
 }
 
-/* The Quick Task composer floats over whatever tab is showing and moves nothing underneath it. */
+/* Keep the dock outside the scrolling project list. */
+.quick-task-slot {
+  container-type: inline-size;
+  flex: none;
+}
+
+.quick-task-dock {
+  padding: 4px 8px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.quick-task-dock-head, .quick-task-toggle, .quick-task-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-task-toggle {
+  flex: 1;
+  padding: 6px 2px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.quick-task-toggle:hover { background: var(--control-hover); }
+.quick-task-toggle svg { color: var(--accent); }
+.quick-task-unsent { font-size: 10px; color: var(--text-dim); }
+
+.quick-task-docked {
+  position: relative;
+  margin-top: 3px;
+  max-height: min(38dvh, 300px);
+  overflow: auto;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.quick-task-docked > * { flex: none; }
+.quick-task-target {
+  padding: 5px 7px 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.quick-task-target .quick-task-project {
+  min-width: 0;
+  flex: 1;
+  color: var(--text);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.quick-task-docked textarea { padding: 7px 9px 3px; }
+.quick-task-docked .project-chat-attachments { max-height: 86px; overflow: auto; padding: 6px 8px; }
+.quick-task-docked .project-chat-composer-file { box-sizing: border-box; max-width: 100%; }
+.quick-task-docked .project-chat-drop-overlay { padding: 6px; }
+.quick-task-docked .project-chat-drop-card { padding: 8px; font-size: 12px; }
+.quick-task-docked .project-chat-composer-bar { padding: 4px 6px 6px; gap: 5px; }
+.quick-task-docked .project-chat-composer-left { flex: 1 1 160px; }
+.quick-task-docked .chat-model-picker { min-width: 0; max-width: calc(100% - 36px); }
+.quick-task-docked .quick-task-actions { flex-wrap: wrap; justify-content: flex-end; }
+.quick-task-docked .quick-task-actions button { padding: 0 8px; gap: 4px; }
+.quick-task-return { margin-left: auto; }
+.quick-task-return + .quick-task-close { margin-left: 0; }
+
+@container (width < 305px) {
+  .quick-task-docked .quick-task-actions kbd { display: none; }
+}
+@container (width < 235px) {
+  .quick-task-docked .quick-task-actions button { padding: 0 6px; }
+  .quick-task-docked .chat-model-trigger { gap: 3px; padding: 0 4px; }
+}
+
+/* When a separate scroll area would squeeze the list to a few pixels, let
+   the whole pane scroll together, with the dock header still in reach. */
+@media (max-height: 600px), (max-width: 600px) {
+  .project-chat-sessions { overflow: hidden auto; scroll-padding-top: 36px; }
+  .project-chat-sessions .project-chat-groups { flex: none; overflow: clip; }
+  .quick-task-slot, .quick-task-dock { display: contents; }
+  .quick-task-dock-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    flex: none;
+    padding: 3px 8px;
+    background: var(--panel);
+  }
+  .quick-task-docked { flex: none; margin: 0 8px 6px; max-height: none; }
+  .quick-task-docked .quick-task-actions kbd { display: none; }
+  .quick-task-docked .quick-task-actions button { padding: 0 6px; }
+}
+@media (max-width: 600px) {
+  .project-chat .project-chat-workspace > .project-chat-sessions:has(.quick-task-docked) {
+    height: min(42dvh, 330px);
+  }
+}
+
 .quick-task-popover {
   position: fixed;
   z-index: var(--layer-modal, 10000);

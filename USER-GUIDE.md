@@ -46,17 +46,22 @@ The button beside the message box shows the model and effort for the next turn. 
 
 Double-click a task row to rename it. A supplied title is kept; a task started without one can be named from its conversation. Each project accepts up to 64 open tasks, including drafts. Finished tasks and project chats do not consume that allowance.
 
-### Quick Task: hand off a task without leaving the tab
+### Quick Task
 
-When you spot something while reading another task, use Quick Task instead of **New task**. Select the lightning button on a project's row in the sidebar, or press **Ctrl+Q** for the project you are in. A small composer opens over the current tab; nothing underneath moves. Selecting a project's name still does what it always did.
+Use **Quick Task** above **Project Chats** to start work without switching tabs. Check **To** before sending. The project you choose stays selected even when you read another conversation. Pinned projects appear first in sidebar order, followed by the remaining projects in their usual order.
 
-- Drag the header grip to move the composer. Choose the target project, model and effort. Pinned projects appear first in sidebar order. The rest keep their usual order. Changing the dropdown moves your prompt and files together. If the destination already has an unsent prompt, open that project separately and resolve it first.
+- Type a prompt and select a model and effort. Changing **To** moves your prompt and files together. If the destination already has unsent work, use its sidebar lightning button to reopen that work separately.
+- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a small screen, scroll the left pane to reach the list below.
+- **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
+- **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
-- **Go** (Enter) creates the task in its own working copy and starts it at once. Its row appears in the sidebar as working; select the row when you want to open it.
-- **Save as Draft** (Shift+Enter) keeps the prompt and files under Drafts. No working copy is made and no tool starts until you start the draft.
-- Press **Ctrl+Enter** or **Alt+Enter** for a new line. Pin, unpin or reorder projects in the sidebar without closing Quick Task or changing its target. Press **Escape** or click elsewhere to close. Your text and files are still there when you reopen the composer for that project, until the page is reloaded.
+- **Start** (Enter), called **Go** in the floating composer, creates the task in its own working copy. Select its row when you want to open it.
+- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. No working copy is made and no tool starts until you start the draft.
+- Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
-Either way the task is given a short brief: where the project's guides are and the last few messages of its Project Chat. You will see it after your prompt in the task's first message. If a file cannot be read or the request fails, check the error, remove or replace the problem file if needed, and retry. Ctrl+Q works in the Tasks view (outside terminals).
+After a successful start or save, the dock clears the prompt and files for the next task. If a request fails, edit the prompt or files and retry.
+
+Each task gets a short brief with the location of the project guides and recent Project Chat messages. You will see it after your prompt in the task's first message. Ctrl+Q works in the Tasks view (outside terminals).
 
 ### Drafts and dependent steps
 
@@ -102,7 +107,7 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 | The title bar | **Open Terminals** or **Show Tasks & Chat**, and **Open Settings** or **Close Settings**. |
 | Settings, dialogs and other areas | **Copy selection** and **Copy link address** when they apply. Where there is nothing to offer, no menu opens. |
 
-- **Quick Task** in a menu shows **Ctrl+Q** beside it: the same composer, for the project you are in, that the key opens.
+- **Quick Task** in a project menu targets that project. In a conversation menu it targets the active project, just like **Ctrl+Q**.
 - An item that cannot be used right now is greyed out or left out, for example **Close task** while the task is working.
 - In a box you type in (the message box, a rename box, search, filter and settings fields) the browser's own menu opens, so paste, spellcheck and undo work as usual.
 - In a terminal, right-click still copies a selection or pastes, and a terminal tab keeps its own menu.

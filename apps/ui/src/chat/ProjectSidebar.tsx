@@ -301,6 +301,7 @@ function TaskStepChip({ current, series, stateOf, onSelect }: {
 }
 
 export function ProjectSidebar({
+  quickDockRef,
   projects,
   sessionsByProject,
   activeProject,
@@ -333,6 +334,7 @@ export function ProjectSidebar({
   onCopyProjectPath,
   onAddProject,
 }: {
+  quickDockRef?: (node: HTMLDivElement | null) => void;
   projects: RegisteredProject[];
   sessionsByProject: Record<string, ChatSessionSummary[]>;
   activeProject: RegisteredProject | null;
@@ -739,6 +741,7 @@ export function ProjectSidebar({
           </div>
         </div>
         {error && draftProjectKey === null && <p className="project-chat-sessions-error" role="alert">{error}</p>}
+        <div className="quick-task-slot" ref={quickDockRef} />
         <div className="project-chat-groups" data-group-by={groupBy}>
           {(() => {
             const renderRow = (
