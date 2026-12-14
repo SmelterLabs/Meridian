@@ -67,11 +67,11 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 
 After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
 
-Each task gets a short brief with the location of the project guides and recent Project Chat messages. You will see it after your prompt in the task's first message. Ctrl+Q works in the Tasks view (outside terminals).
+Quick Task looks for relevant decisions across Project Chat tabs, earlier task results and current project files. Matches appear after your request in the opening message. A follow-up can refer to the last task. Drafts look up context when you start them. Ctrl+Q works in the Tasks view (outside terminals).
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the request, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 

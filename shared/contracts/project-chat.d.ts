@@ -198,8 +198,7 @@ export interface ProjectChatSessionSummary {
   draftPrompt?: string;
   /** Stable slots in the draft's private attachment file. Never poll the bytes. */
   draftFiles?: (ProjectChatFileRef & { slot: number })[];
-  /** The project context brief saved with a draft created with `context: true`. Sent after the prompt in
-   *  the opening turn when the draft is started. */
+  /** Legacy draft snapshot. New drafts resolve evidence when started. */
   draftContext?: string;
   /** Advisory, resolved against the entire project before sidebar filtering. */
   draftDependency?: string | undefined;
@@ -258,7 +257,7 @@ export interface ProjectChatSessionCreate {
   /** Drafts only: an extra requirement in plain words, up to 512 characters. */
   condition?: string;
   /** Give the task the project context brief (see `ProjectChatContextBrief`). Needs `start` or `draft`:
-   *  a started task gets it after the prompt in its opening turn, a draft keeps it as `draftContext`. */
+   *  a started task gets it after the prompt in its opening turn, a draft records the opt-in and resolves evidence on start. */
   context?: boolean;
   /** Live tasks only: send `prompt` as the opening turn before responding, so the returned session is
    *  already running. Needs a non-blank `prompt`, attachments or `planSteps`. */
@@ -273,9 +272,8 @@ export interface ProjectChatPlanAction {
   /** Optional 0-based step index for `/project-chat/plan/retry`. */
   stepIndex?: number;
 }
-/** GET /project-chat/context?project=KEY: the brief a task created with `context: true` would inherit now.
- *  It holds pointers to the project's guide documents and the tail of its most recently used Project Chat,
- *  and is never longer than `maxBytes` of UTF-8. Empty when the project has neither. */
+/** GET /project-chat/context?project=KEY&prompt=TEXT&model=MODEL. Model is optional.
+ *  Relevant evidence within maxBytes of UTF-8. Empty without a request or matches. */
 export interface ProjectChatContextBrief {
   context: string;
   bytes: number;

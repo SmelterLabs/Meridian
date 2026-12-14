@@ -87,7 +87,7 @@ export function createProjectChatFeature(
         return true;
       }
       if (path === "/project-chat/context") {
-        const context = chat.projectContext(root);
+        const context = await chat.projectContext(root, url.searchParams.get("prompt") ?? "", url.searchParams.get("model") ?? undefined);
         sendJson(res, 200, { context, bytes: Buffer.byteLength(context), maxBytes: PROJECT_CONTEXT_MAX_BYTES });
         return true;
       }

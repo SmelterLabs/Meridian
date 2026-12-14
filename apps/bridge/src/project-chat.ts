@@ -28,9 +28,10 @@ import { effortOptionsForModel, SELECTABLE_MODELS, SHARED_MODELS } from "./model
 import type { ModelFleet } from "./model-fleet.js";
 import { claudeExecutable, codexCommand, ChatBackendError, ChatExitError, fields, limitedString, sanitizeCliDiagnostic } from "./project-chat/acp.js";
 import {
-  BRIEFING_FILES, compactExcerpt, existingGuides, handoffMessages, projectContextBrief, recentWithinBudget,
+  BRIEFING_FILES, compactExcerpt, existingGuides, handoffMessages, recentWithinBudget,
   speakerLabel, withProjectContext,
 } from "./project-chat/context-brief.js";
+import { ProjectKnowledge } from "./project-chat/project-knowledge.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import {
   clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isParallelPlan, isPlanAllFinished,
@@ -550,6 +551,10 @@ function pullRequestBrief({ base, branch }: { base?: string | undefined; branch:
     "It is read by people outside the project: product terms only, no names of people, machines or folders, nothing about who asked or how the work was done, and no signature or generated-by line.",
     "Change no files. Meridian pushes your branch and opens the pull request with what you write.",
   ].join("\n") + "\n\n";
+}
+
+function sessionKind(session: string, row?: PersistedProject): ProjectChatSessionKind {
+  return session === MAIN_SESSION || row?.kind === "project-chat" ? "project-chat" : "task";
 }
 
 function storeKey(projectKey: string, session: string | undefined): string {
@@ -1541,6 +1546,7 @@ export class ProjectChat {
       ...(preserveUpdatedAt ? {} : { updatedAt: new Date().toISOString() }),
       ...(lastTurnAt ? { lastTurnAt } : {}),
       provider: conversation.provider,
+      ...(previous?.messageCount && previous.accountId !== conversation.accountId ? { mixedAccounts: true } : {}),
       accountId: conversation.accountId,
       model: conversation.model,
       effort: conversation.effort,
@@ -1991,6 +1997,7 @@ export class ProjectChat {
     project: Project, text: string, attachments: ProjectChatAttachment[],
     opts: {
       pr?: boolean; merge?: boolean; instruction?: string; notice?: boolean; resolvingConflicts?: boolean; resolveStep?: string;
+      quickContext?: boolean | undefined;
       planStepIndex?: number;
       handoff?: { reviewId: string; resolve: () => void; reject: (error: unknown) => void };
     } = {},
@@ -2089,6 +2096,9 @@ export class ProjectChat {
       );
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
+      }
+      if (opts.quickContext && before) {
+        text = withProjectContext(text, this.quickBrief({ key: project.key, folder: before.task.root }, text, conversation.accountId));
       }
       const { handoff } = opts;
       const commitHandoff = handoff && before && project.session
@@ -3100,7 +3110,7 @@ export class ProjectChat {
 
   private summary(key: string, row: PersistedProject | undefined, session: string, fallbackModel: string): ChatSessionSummary {
     const parsed = row ? null : parseProviderModel(fallbackModel);
-    const kind: ProjectChatSessionKind = session === MAIN_SESSION || row?.kind === "project-chat" ? "project-chat" : "task";
+    const kind = sessionKind(session, row);
     const live = this.projects.get(key);
     const merging = this.isMerging(key);
     const needsAttention = Boolean(live?.turn?.permission);
@@ -3130,7 +3140,6 @@ export class ProjectChat {
       ...(row?.draft ? {
         draft: true, draftPrompt: row.draftPrompt ?? "",
         ...(row.draftFiles?.length ? { draftFiles: row.draftFiles } : {}),
-        ...(row.draftContext ? { draftContext: row.draftContext } : {}),
         draftDependency: draftDependency(this.loadStore(), row),
       } : {}),
       messageCount: stats.messageCount,
@@ -3985,27 +3994,48 @@ export class ProjectChat {
     row.linked = linked;
   }
 
-  /** The compact context brief a quick task of this project inherits: pointers to the project's guide
-   *  documents and the tail of its most recently used Project Chat (the main chat or one of its tabs).
-   *  Read-only, and bounded by `PROJECT_CONTEXT_MAX_BYTES`. */
-  projectContext(project: { key: string; folder: string }): string {
+  private readonly knowledge = new ProjectKnowledge();
+
+  async projectContext(project: { key: string; folder: string }, prompt: string, model?: string): Promise<string> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
-    let latest: { key: string; at: string } | undefined;
+    if (!prompt.trim()) return "";
+    const { models, fleet } = await this.modelCatalog();
+    const settings = await this.projectSettings(project.key);
+    const target = model ?? projectModel(settings.task, models, fleet);
+    const parsed = target && parseProviderModel(target);
+    if (!parsed || !models.some(m => m.id === target)) throw new ProjectChatError(400, "Unknown model.");
+    const account = await this.resolveAccount(parsed.provider, settings);
+    return this.quickBrief(project, prompt, account?.accountId);
+  }
+
+  private quickBrief(project: { key: string; folder: string }, prompt: string, accountId: AccountId | undefined): string {
+    const sources = [];
     for (const [key, row] of this.loadStore()) {
-      const chat = key === project.key || this.isProjectChatRow(key, row, project.key);
-      if (!chat || !(this.projects.get(key)?.conversation?.messages.length || row.messageCount)) continue;
-      const at = row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
-      if (!latest || at > latest.at) latest = { key, at };
+      if (row.accountId !== accountId || row.mixedAccounts || !row.messageCount ||
+          row.creating || row.closing || row.draft || row.pr?.revertedAt) continue;
+      const task = sessionKind(row.session ?? MAIN_SESSION, row) === "task";
+      if (key === project.key) {
+        if (task || (row.project && row.project !== project.key)) continue;
+      } else if (!row.session || row.project !== project.key || storeKey(project.key, row.session) !== key ||
+                 !(task || this.isProjectChatRow(key, row, project.key))) continue;
+      if (row.root && row.root !== project.folder) continue;
+      const activeTurn = this.projects.get(key)?.turn?.id;
+      if (task && activeTurn) continue;
+      sources.push({ key, row, task, activeTurn, at: row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "" });
     }
-    const messages = latest
-      ? this.projects.get(latest.key)?.conversation?.messages ?? this.chatStore.getMessages(latest.key)
-      : [];
-    return projectContextBrief(project.folder, messages);
+    sources.sort((a, b) => b.at.localeCompare(a.at));
+    // Reserve the first read for the latest outcome even in a project with many chat tabs.
+    const tasks = sources.filter(s => s.task).slice(0, 32);
+    return this.knowledge.brief(project.folder, prompt, [
+      ...tasks.slice(0, 1),
+      ...sources.filter(s => !s.task).slice(0, MAX_PROJECT_CHAT_TABS + 1),
+      ...tasks.slice(1),
+    ], key => this.chatStore.transcriptPath(key));
   }
 
   /** Creates a task (in its own git worktree), a lightweight draft task (`draft: true`, no worktree or CLI yet),
    *  or a secondary project-chat tab (`projectChat: true`, running in the project's own root folder).
-   *  `context` gives a task the project context brief: a draft keeps it beside its prompt until it is started,
+   *  `context` gives a task the project context brief: a draft keeps the opt-in until it is started,
    *  and `start` (a live task only) sends the prompt, with the brief, as the opening turn before returning. */
   async createSession(
     project: { key: string; folder: string },
@@ -4093,8 +4123,7 @@ export class ProjectChat {
       return this.summary(key, row, id, model);
     }
 
-    // Read once, when the task is asked for: a draft keeps what Project Chat was saying at that moment.
-    const context = opts.context ? this.projectContext(project) : "";
+    const context = opts.context;
 
     if (opts.draft) {
       const duplicate = existing();
@@ -4123,7 +4152,7 @@ export class ProjectChat {
         draftPrompt,
         ...(createRequest ? { createRequest } : {}),
         ...(opts.planSteps ? { plan: createPlanRun(opts.planSteps) } : {}),
-        ...(context ? { draftContext: context } : {}),
+        ...(context ? { quickContext: true } : {}),
         ...(opts.after || opts.condition ? { draftWait: {
           ...(opts.after ? { after: opts.after } : {}),
           ...(opts.condition ? { condition: opts.condition.trim() } : {}),
@@ -4203,7 +4232,7 @@ export class ProjectChat {
     if (opts.start && row.plan) {
       this.dispatchPlanStep({ key: project.key, folder: place.folder, session: id }, key, 0, context);
     } else if (opening || attachments.length) {
-      this.send({ key: project.key, folder: place.folder, session: id }, withProjectContext(opening, context), attachments);
+      this.send({ key: project.key, folder: place.folder, session: id }, opening, attachments, { quickContext: context });
     }
     return this.summary(key, row, id, model);
   }
@@ -4332,8 +4361,8 @@ export class ProjectChat {
   }
 
   /** Converts a draft task into a real worktree task cut from the project's current HEAD, runs task preparation,
-   *  clears its draft state, and immediately kicks off the opening turn when its prompt is non-empty. A context
-   *  brief saved with the draft goes out with that prompt, and leaves the row either way. */
+   *  clears its draft state, and immediately kicks off the opening turn when its prompt is non-empty. Context-enabled
+   *  drafts resolve evidence against the edited prompt and the worker account at launch. */
   async startDraft(
     project: { key: string; folder: string },
     session: string,
@@ -4409,7 +4438,7 @@ export class ProjectChat {
       draftPrompt: row.draftPrompt,
       draftFiles: row.draftFiles,
       draftDigest: row.draftDigest,
-      draftContext: row.draftContext,
+      quickContext: row.quickContext,
       model: row.model,
       effort: row.effort,
       provider: row.provider,
@@ -4444,7 +4473,7 @@ export class ProjectChat {
       delete row.draftPrompt;
       delete row.draftFiles;
       delete row.draftDigest;
-      delete row.draftContext;
+      delete row.quickContext;
       delete row.draftWait;
       delete row.creating;
       row.commits = 0;
@@ -4468,9 +4497,9 @@ export class ProjectChat {
     }
 
     if (row.plan) {
-      this.dispatchPlanWave({ key: project.key, folder: place.folder, session }, key, before.draftContext);
+      this.dispatchPlanWave({ key: project.key, folder: place.folder, session }, key, before.quickContext);
     } else if (finalPrompt.trim() || attachments.length) {
-      this.send({ key: project.key, folder: place.folder, session }, withProjectContext(finalPrompt.trim(), before.draftContext), attachments);
+      this.send({ key: project.key, folder: place.folder, session }, finalPrompt.trim(), attachments, { quickContext: before.quickContext });
       if (attachments.length) this.chatStore.deleteDraftFiles(key);
     }
     return this.summary(key, row, session, model);
@@ -4576,7 +4605,7 @@ export class ProjectChat {
     }
   }
 
-  private dispatchPlanStep(project: Project, key: string, stepIndex: number, context?: string): void {
+  private dispatchPlanStep(project: Project, key: string, stepIndex: number, context?: boolean): void {
     const row = this.loadStore().get(key);
     if (!row?.plan) return;
     const step = row.plan.steps[stepIndex];
@@ -4588,9 +4617,8 @@ export class ProjectChat {
     row.updatedAt = new Date().toISOString();
     this.trySave();
     const framed = formatPlanStepPrompt(row.plan, stepIndex);
-    const promptText = context ? withProjectContext(framed, context) : framed;
-    this.send(project, promptText, [], { planStepIndex: stepIndex });
-    this.beginPlanStepLog(key, stepIndex, promptText, false);
+    this.send(project, framed, [], { planStepIndex: stepIndex, quickContext: context });
+    this.beginPlanStepLog(key, stepIndex, framed, false);
   }
 
   /** Starts the log of a step attempt: from here its output is recorded, saved and sent to the streams that
@@ -4695,7 +4723,7 @@ export class ProjectChat {
   /** Dispatches the next ready step or parallel wave for a Grouped Plan Run.
    *  A single ready step runs directly in the task's worktree; 2+ ready steps run concurrently
    *  in isolated sub-worktrees off the plan branch and merge back sequentially as each finishes. */
-  private dispatchPlanWave(project: Project, key: string, context?: string): void {
+  private dispatchPlanWave(project: Project, key: string, context?: boolean): void {
     const row = this.loadStore().get(key);
     const plan = row?.plan;
     if (!row || !plan) return;
@@ -4746,7 +4774,7 @@ export class ProjectChat {
     project: Project,
     key: string,
     stepIndex: number,
-    context?: string,
+    context?: boolean,
   ): Promise<void> {
     const row = this.loadStore().get(key);
     const plan = row?.plan;
@@ -4771,8 +4799,7 @@ export class ProjectChat {
     let worktreeCreated = false;
     const tools = new Map<string, ToolRow>();
     const framed = formatPlanStepPrompt(plan, stepIndex, { parallel: true });
-    const fullPrompt = context ? withProjectContext(framed, context) : framed;
-    this.beginPlanStepLog(key, stepIndex, fullPrompt, true);
+    this.beginPlanStepLog(key, stepIndex, framed, true);
     try {
       // Concurrent Git registrations can read a sibling's commondir before Git finishes writing it.
       worktreeCreated = await this.withProjectMergeLock(project.key, async () => {
@@ -4797,7 +4824,9 @@ export class ProjectChat {
         });
       }
       const beforeStand = await taskStand(subFolder, this.deps.git);
-      const env = this.withVisualProofDir((await this.resolveAccountEnv(parsed.provider, subFolder, settings)).env, project.key, project.session ?? "");
+      const account = await this.resolveAccountEnv(parsed.provider, subFolder, settings);
+      const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
+      const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
       const spawnTracked: ChatSpawnFn = (req) => {
         const child = this.spawnCli(req);
         this.trackChild(key, child);
