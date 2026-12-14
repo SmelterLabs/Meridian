@@ -181,6 +181,23 @@ describe("draft row start button", () => {
     await succeed();
   });
 
+  it.each([false, true])("follows a draft title poll unless locally edited (edited %s)", async (edited) => {
+    vi.useFakeTimers();
+    await mountWorkspace([summary({}), draft]);
+    click(rowButton());
+    const input = findOne(editor()!, labelled("Task title"));
+    if (edited) setTextareaValue(input, "Manual title");
+    sessions = [summary({}), { ...draft, title: "Add CSV export" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_POLL_MS); });
+    await flush();
+    const expected = edited ? "Manual title" : "Add CSV export";
+    expect(rowButton("Add CSV export")).toBeTruthy();
+    expect(input.value).toBe(expected);
+    expect(findOne(container, node => node.tagName === "H2" && node.textContent === expected)).toBeTruthy();
+    if (edited) expect(updateSpy.mock.calls[0]?.[2]).toMatchObject({ title: expected });
+    else expect(updateSpy).not.toHaveBeenCalled();
+  });
+
   it("updates both views on a merge poll without starting or prompting for a ready draft", async () => {
     vi.useFakeTimers();
     await mountWorkspace([summary({}), waiting]);
@@ -381,7 +398,6 @@ describe("draft row start button", () => {
 
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(startSpy).toHaveBeenCalledWith(PROJECT.key, "draft-1", {
-      title: DRAFT_TITLE,
       prompt: "Updated brief before clicking pencil.",
       model: "codex:gpt",
     });
@@ -468,7 +484,7 @@ describe("draft row start button", () => {
     click(editorStart());
     expect(startSpy).toHaveBeenCalledTimes(2);
     expect(startSpy).toHaveBeenNthCalledWith(2, PROJECT.key, "draft-2", {
-      title: SECOND_DRAFT_TITLE, prompt: "Second brief.", model: "codex:gpt",
+      prompt: "Second brief.", model: "codex:gpt",
     });
     expect(startingButton(SECOND_DRAFT_TITLE)!.disabled).toBe(true);
 
@@ -508,7 +524,7 @@ describe("draft row start button", () => {
     click(editorStart());
     expect(startSpy).toHaveBeenCalledTimes(2);
     expect(startSpy).toHaveBeenLastCalledWith(PROJECT.key, "draft-1", {
-      title: DRAFT_TITLE, prompt: "Implement lightweight drafts.", model: "codex:gpt",
+      prompt: "Implement lightweight drafts.", model: "codex:gpt",
     });
     expect(startingButton()!.disabled).toBe(true);
     click(startingButton()!);

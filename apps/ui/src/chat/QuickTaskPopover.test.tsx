@@ -424,7 +424,7 @@ describe("quick prompt in the workspace", () => {
     type("Tighten the header");
     expect(press("Enter", { shiftKey: true })).toBe(true);
     expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "Tighten the header", MODEL, { draft: true, prompt: "Tighten the header", context: true });
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "", MODEL, { draft: true, prompt: "Tighten the header", context: true });
 
     sessions[PROJECT_A.key] = [summary({}), quickDraft, openTask];
     await act(async () => { settleCreate[0]!.resolve(quickDraft); });

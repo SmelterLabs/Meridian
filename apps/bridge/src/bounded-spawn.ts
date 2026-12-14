@@ -8,6 +8,7 @@ import { resolve as pathResolve, win32 as windowsPath } from "node:path";
 import { isAuthEnvName, stripSecretEnvironment } from "./child-env.js";
 
 export interface ProcessRunnerOptions {
+  readonly stdin?: string;
   readonly windowsVerbatimArguments?: boolean;
   readonly cwd?: string;
   readonly env?: Record<string, string | undefined>;
@@ -208,7 +209,7 @@ export function killProcessTreeAndWait(
 
 /**
  * Production bounded process runner:
- * - shell: false, windowsHide: true, stdin: ignored
+ * - shell: false, windowsHide: true, stdin: ignored unless supplied
  * - scrubbed env via `scrubChildEnv(..., { stripHarnessNesting: true })`
  * - bounded stdout/stderr collection
  * - timeout & AbortSignal killing own process tree via `killProcessTree`
@@ -254,7 +255,7 @@ export const spawnBoundedProcess: ProcessRunner = (
         env,
         shell: false,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [options?.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
     } catch {
       resolve({
@@ -291,6 +292,11 @@ export const spawnBoundedProcess: ProcessRunner = (
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
+    if (child.stdin) {
+      // An unavailable CLI can exit before reading the request.
+      child.stdin.on("error", () => {});
+      child.stdin.end(options?.stdin);
+    }
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdoutBytes < maxOutputBytes) {
         const remaining = maxOutputBytes - stdoutBytes;
