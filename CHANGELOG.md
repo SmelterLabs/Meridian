@@ -27,7 +27,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
-- **Parallel plans.** Completed plans with commits can be reviewed again after a reload. Select the plan row to return from an individual step to the combined conversation.
+- **Parallel plans.** Independent steps no longer race to register their Git worktrees. Completed plans with commits can be reviewed again after a reload. Select the plan row to return from an individual step to the combined conversation.
 - **Review results.** Meridian recovers verdicts from review output and keeps sidebar status aligned with Review. Inspect locations and suggested fixes when available, copy findings or send advisory warnings back to the task.
 
 ### Removed

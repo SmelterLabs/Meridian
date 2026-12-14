@@ -799,7 +799,7 @@ export class ProjectChat {
   /** Every CLI child still alive per chat, including ones already replaced or evicted: a close waits for
    *  all of them, so none can write into the folder after it is checked. */
   private readonly exits = new Map<string, Set<Promise<void>>>();
-  /** Per-project promise chain serializing PR merges and post-merge cleanup so concurrent Ship & Merge
+  /** Per-project promise chain serializing plan worktree changes, PR merges and post-merge cleanup so concurrent Ship & Merge
    *  calls on the same project cannot collide on its shared `.git` directory. */
   private readonly mergeQueues = new Map<string, Promise<void>>();
   /** Throttled mid-turn save timers keyed by storeKey so long turns checkpoint without writing on every token. */
@@ -4774,8 +4774,17 @@ export class ProjectChat {
     const fullPrompt = context ? withProjectContext(framed, context) : framed;
     this.beginPlanStepLog(key, stepIndex, fullPrompt, true);
     try {
-      await createPlanStepWorktree(root, parentBranch, subFolder, subBranch, this.deps.git);
-      worktreeCreated = true;
+      // Concurrent Git registrations can read a sibling's commondir before Git finishes writing it.
+      worktreeCreated = await this.withProjectMergeLock(project.key, async () => {
+        if (worker.cancelled || this.disposed) return false;
+        await createPlanStepWorktree(root, parentBranch, subFolder, subBranch, this.deps.git);
+        return true;
+      });
+      if (!worktreeCreated || worker.cancelled || this.disposed) {
+        step.status = "pending";
+        plan.state = "paused";
+        return;
+      }
       const { models, fleet } = await this.modelCatalog();
       const settings = await this.projectSettings(project.key);
       const defaultModel = projectModel(settings.task, models, fleet);
@@ -4892,7 +4901,8 @@ export class ProjectChat {
         await worker.driver.exited.catch(() => {});
       }
       if (worktreeCreated) {
-        await removePlanStepWorktree(root, subFolder, subBranch, this.deps.git);
+        await this.withProjectMergeLock(project.key, () =>
+          removePlanStepWorktree(root, subFolder, subBranch, this.deps.git));
       }
       const map = this.parallelPlanWorkers.get(key);
       map?.delete(stepIndex);
