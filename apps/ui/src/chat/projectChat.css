@@ -1315,7 +1315,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 0 1 auto;
   max-height: 42%;
   overflow-y: auto;
-  margin: 0 0 8px;
+  margin: 0 10px 8px 0;
   padding: 0 2px;
 }
 
@@ -3743,11 +3743,12 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-details-body {
+  container-type: inline-size;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 10px;
+  padding: 10px 0 10px 10px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3756,14 +3757,15 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-details-error,
 .project-chat-details-loading {
   flex: 0 0 auto;
-  padding: 0 2px;
+  padding: 0 12px 0 2px;
 }
 
 /* Stacked, collapsible, vertically resizable right-rail section cards */
 .right-rail-stack {
-  /* Let shadows paint into the gutter before scroll clipping. */
-  margin: -10px;
-  padding: 10px;
+  /* Put the stack scrollbar in the left inset, clear of the 4px resize overlap. */
+  direction: rtl;
+  margin: -10px 0 -10px -6px;
+  padding: 10px 0;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
@@ -3774,6 +3776,17 @@ a.project-chat-pill-btn { text-decoration: none; }
   overscroll-behavior: contain;
 }
 
+:root .project-chat-details .right-rail-stack::-webkit-scrollbar {
+  width: 6px;
+}
+
+.right-rail-stack > * {
+  box-sizing: border-box;
+  direction: ltr;
+  /* Match the body's content width whether or not the scrollbar takes space. */
+  width: min(100%, 100cqw);
+}
+
 .right-rail-section {
   display: flex;
   flex-direction: column;
@@ -3781,7 +3794,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--panel-border);
-  border-radius: 14px;
+  border-right: 0;
+  border-radius: 14px 0 0 14px;
   background: var(--panel);
   transition: border-color 0.16s ease, box-shadow 0.18s ease;
 }
@@ -3821,7 +3835,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 .right-rail-section-toggle:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
-  border-radius: 13px;
+  border-radius: 13px 0 0 13px;
 }
 
 .right-rail-section-toggle[aria-expanded="true"] {
