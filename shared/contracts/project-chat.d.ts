@@ -196,6 +196,8 @@ export interface ProjectChatSessionSummary {
   draft?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
   draftPrompt?: string;
+  /** Stable slots in the draft's private attachment file. Never poll the bytes. */
+  draftFiles?: (ProjectChatFileRef & { slot: number })[];
   /** The project context brief saved with a draft created with `context: true`. Sent after the prompt in
    *  the opening turn when the draft is started. */
   draftContext?: string;
@@ -248,6 +250,9 @@ export interface ProjectChatSessionCreate {
   draft?: boolean;
   /** The draft's saved prompt, or the opening prompt when `start` is set. Up to 32768 characters. */
   prompt?: string;
+  attachments?: ProjectChatAttachment[];
+  /** Reuse on retry of the same attachment create after a lost reply. */
+  requestId?: string;
   /** Drafts only: task session ids whose merge this draft waits for (advisory). */
   after?: string[];
   /** Drafts only: an extra requirement in plain words, up to 512 characters. */
@@ -256,7 +261,7 @@ export interface ProjectChatSessionCreate {
    *  a started task gets it after the prompt in its opening turn, a draft keeps it as `draftContext`. */
   context?: boolean;
   /** Live tasks only: send `prompt` as the opening turn before responding, so the returned session is
-   *  already running. Needs a non-blank `prompt` (or `planSteps`). */
+   *  already running. Needs a non-blank `prompt`, attachments or `planSteps`. */
   start?: boolean;
   /** Optional ordered steps (2–24) turning this task into a Grouped Plan Run on one shared branch. */
   planSteps?: TaskPlanStepInput[];

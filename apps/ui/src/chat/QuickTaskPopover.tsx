@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as Rea
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { composerViewport, watchComposerBounds } from "./composerViewport";
 import { ChatModelPicker } from "./ChatModelPicker";
-import { IconClose, IconSend, type RegisteredProject } from "./chatShared";
+import { AttachmentPicker, ComposerAttachments, DropOverlay, pasteImages, useFileDrop, useImagePreviews } from "./ChatComposer";
+import { ImageLightbox } from "./TranscriptView";
+import { attachmentError, IconClose, IconSend, type RegisteredProject, type ShownImage } from "./chatShared";
 
 /** The keys of a keyboard event that the Quick Prompt rules read. */
 export type QuickKeyEvent = {
@@ -47,7 +49,9 @@ export function quickPromptTarget(
 
 /** What was typed for each project and not yet sent, kept for the life of the page so that Escape, or a click
  *  elsewhere, never costs the person their words. Cleared when the task or draft is created. */
-const unsent = new Map<string, string>();
+type QuickContent = { text: string; files: File[] };
+const empty: QuickContent = { text: "", files: [] };
+const unsent = new Map<string, QuickContent>();
 
 export function clearQuickPrompt(projectKey: string) {
   unsent.delete(projectKey);
@@ -136,31 +140,54 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   error: string | null;
   onSelectProject: (projectKey: string) => void;
   onSelectModel: (model: string, effort?: string) => void;
-  onGo: (prompt: string) => void;
-  onSaveDraft: (prompt: string) => void;
+  onGo: (prompt: string, files: File[]) => void;
+  onSaveDraft: (prompt: string, files: File[]) => void;
   onClose: () => void;
 }) {
   const { root, header } = useQuickPosition();
   const box = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
-  const [text, setText] = useState(() => unsent.get(project.key) ?? "");
-  const ready = Boolean(text.trim()) && Boolean(model) && busy === null;
+  const input = useRef<HTMLInputElement>(null);
+  const [lightbox, setLightbox] = useState<ShownImage | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [content, setContent] = useState(() => unsent.get(project.key) ?? empty);
+  const { text, files } = content;
+  const previews = useImagePreviews(files);
+  const ready = Boolean(text.trim() || files.length) && Boolean(model) && busy === null;
 
-  useEffect(() => {
-    setText(unsent.get(project.key) ?? "");
+  useLayoutEffect(() => {
+    setContent(unsent.get(project.key) ?? empty);
+    setFileError(null);
+    setLightbox(null);
   }, [project.key]);
 
-  function change(next: string) {
-    setText(next);
-    if (next) unsent.set(project.key, next);
+  function change(next: string, selected = files) {
+    const value = { text: next, files: selected };
+    setContent(value);
+    if (next || selected.length) unsent.set(project.key, value);
     else unsent.delete(project.key);
   }
 
+  function addFiles(incoming: File[]) {
+    if (busy || !incoming.length) return;
+    const next = [...files, ...incoming];
+    const issue = attachmentError(next);
+    setFileError(issue);
+    if (!issue) change(text, next);
+    box.current?.focus();
+  }
+
+  const { dragging, dragHandlers } = useFileDrop(addFiles);
+
   function switchProject(nextKey: string) {
-    if (!nextKey || nextKey === project.key) return;
-    if (text.trim()) {
+    if (busy || !nextKey || nextKey === project.key) return;
+    if (text.trim() || files.length) {
+      if (unsent.has(nextKey)) {
+        setFileError("That project already has an unsent prompt. Close this one and open the other project’s Quick Prompt first.");
+        return;
+      }
       unsent.delete(project.key);
-      unsent.set(nextKey, text);
+      unsent.set(nextKey, content);
     }
     onSelectProject(nextKey);
     box.current?.focus();
@@ -178,12 +205,12 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   // A click anywhere else puts the composer away; what was typed is kept.
   useEffect(() => {
     const outside = (event: Event) => {
-      if (busy !== null) return;
+      if (busy !== null || lightbox) return;
       if (!root.current?.contains(event.target as Node) && !(event.target as Element)?.closest?.(".chat-model-popover")) onClose();
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [busy, onClose]);
+  }, [busy, lightbox, onClose]);
 
   // After a line break is inserted by hand, the caret goes after it.
   useEffect(() => {
@@ -205,8 +232,9 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
     if (!action) return;
     event.preventDefault();
     event.stopPropagation();
+    if (busy !== null) return;
     if (action === "close") {
-      if (busy === null) onClose();
+      onClose();
     } else if (action === "newline") {
       const el = event.currentTarget;
       const start = el.selectionStart ?? text.length;
@@ -214,8 +242,8 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
       caret.current = start + 1;
       change(`${text.slice(0, start)}\n${text.slice(end)}`);
     } else if (ready) {
-      if (action === "go") onGo(text);
-      else onSaveDraft(text);
+      if (action === "go") onGo(text, files);
+      else onSaveDraft(text, files);
     }
   }
 
@@ -225,9 +253,10 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
       role="dialog"
       aria-label={`Quick prompt for ${project.name}`}
       ref={root}
+      {...dragHandlers}
       onKeyDown={(event) => {
         // Escape from a button in the composer; the model list closes itself first when it is open.
-        if (event.key !== "Escape" || event.defaultPrevented || busy !== null) return;
+        if (event.key !== "Escape" || event.defaultPrevented || busy !== null || lightbox) return;
         if (root.current?.querySelector?.(".chat-model-popover")) return;
         event.preventDefault();
         onClose();
@@ -267,6 +296,14 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
           <IconClose />
         </button>
       </div>
+      <ComposerAttachments files={files} previews={previews} disabled={busy !== null}
+        onRemove={(index) => {
+          change(text, files.filter((_, i) => i !== index));
+          setFileError(null);
+          box.current?.focus();
+        }}
+        onOpenImage={setLightbox}
+      />
       <textarea
         ref={box}
         className="quick-task-input"
@@ -277,11 +314,14 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         value={text}
         readOnly={busy !== null}
         onChange={(event) => change(event.target.value)}
+        onPaste={pasteImages(files.length, addFiles)}
         onKeyDown={onKeyDown}
       />
+      {fileError && <p className="project-chat-field-error quick-task-error" role="alert">{fileError}</p>}
       {error && <p className="project-chat-sessions-error quick-task-error" role="alert">{error}</p>}
       <div className="project-chat-composer-bar">
         <div className="project-chat-composer-left">
+          <AttachmentPicker input={input} disabled={busy !== null} onAdd={addFiles} />
           {model && (
             <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
           )}
@@ -292,7 +332,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
             className="project-chat-pill-btn project-chat-save-draft-btn"
             title="Save as a draft with this project’s context brief: no worktree and no CLI until you start it"
             disabled={!ready}
-            onClick={() => onSaveDraft(text)}
+            onClick={() => onSaveDraft(text, files)}
           >
             <span>{busy === "draft" ? "Saving…" : "Save as Draft"}</span>
             <kbd>Shift+Enter</kbd>
@@ -302,7 +342,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
             className="project-chat-send-btn"
             title="Create the task with this project’s context brief and start it now"
             disabled={!ready}
-            onClick={() => onGo(text)}
+            onClick={() => onGo(text, files)}
           >
             <IconSend />
             <span>{busy === "go" ? "Starting…" : "Go"}</span>
@@ -313,6 +353,8 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
       <p className="quick-task-hint">
         Ctrl+Enter or Alt+Enter for a new line · Esc to close
       </p>
+      {dragging && <DropOverlay />}
+      <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
     </div>
   );
 }

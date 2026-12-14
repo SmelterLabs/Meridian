@@ -145,7 +145,7 @@ const promptBox = () => findOne(container, (node) => node.getAttribute("class") 
 const selectedRows = () => findAll(container, (node) => node.getAttribute("aria-current") === "true").map((node) => node.textContent);
 const click = (node: TestNode) => act(() => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
 
-type ReactProps = { value?: string } & Record<"onChange" | "onKeyDown", (event: Record<string, unknown>) => void>;
+type ReactProps = { value?: string } & Record<"onChange" | "onKeyDown" | "onPaste" | "onDrop", (event: Record<string, unknown>) => void>;
 function reactProps(node: TestNode): ReactProps {
   const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"))!;
   return (node as unknown as Record<string, ReactProps>)[key]!;
@@ -251,6 +251,90 @@ describe("quick prompt in the workspace", () => {
     expect(capture).not.toHaveBeenCalled();
     click(findOne(card, labelled("Close quick prompt")));
     expect(anyComposer()).toBeUndefined();
+  });
+
+  function paste(files: File[]) {
+    const preventDefault = vi.fn();
+    act(() => reactProps(promptBox()).onPaste({ clipboardData: { files }, preventDefault }));
+    return preventDefault.mock.calls.length > 0;
+  }
+
+  function pick(files: File[]) {
+    const input = findOne(anyComposer()!, node => node.tagName === "INPUT");
+    const currentTarget = { files, value: "chosen" };
+    act(() => reactProps(input).onChange({ currentTarget }));
+    expect(currentTarget.value).toBe("");
+  }
+
+  const png = new File(["png"], "shot.png", { type: "image/png" });
+  const note = new File(["note"], "note.txt", { type: "text/plain" });
+
+  it("keeps ordinary paste native and sends pasted, picked and dropped files only to the chosen project", async () => {
+    shortcut();
+    expect(paste([])).toBe(false);
+    expect(paste([png])).toBe(true);
+    pick([note, new File(["remove"], "remove.txt")]);
+    const card = anyComposer()!;
+    act(() => reactProps(card).onDrop({ preventDefault() {}, dataTransfer: { files: [new File(["data"], "data.bin")] } }));
+    click(findOne(card, labelled("Remove remove.txt")));
+    const picker = findOne(card, labelled("Target project"));
+    picker.value = PROJECT_B.key;
+    act(() => reactProps(picker).onChange({ target: picker }));
+    press("Escape");
+    shortcut();
+    expect(findOptional(anyComposer()!, labelled("Remove shot.png"))).toBeUndefined();
+    press("Escape");
+    click(quickButton("Project B"));
+    press("Enter");
+    press("Enter");
+    await flush();
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, {
+      start: true, context: true, prompt: "", requestId: expect.any(String), attachments: [
+        { name: "shot.png", mediaType: "image/png", base64: btoa("png") },
+        { name: "note.txt", mediaType: "text/plain", base64: btoa("note") },
+        { name: "data.bin", mediaType: "application/octet-stream", base64: btoa("data") },
+      ],
+    });
+  });
+
+  it("rejects oversized, excess and unsupported files without replacing the current selection", () => {
+    shortcut();
+    pick([note]);
+    pick(Array(6).fill(png));
+    expect(anyComposer()!.textContent).toContain("up to 6");
+    pick([new File([new Uint8Array(4 * 1024 * 1024)], "large.bin")]);
+    expect(anyComposer()!.textContent).toContain("4 MB");
+    paste([new File(["no"], "photo.bmp", { type: "image/bmp" })]);
+    expect(anyComposer()!.textContent).toContain("photo.bmp");
+    expect(findAll(anyComposer()!, node => node.getAttribute("aria-label")?.startsWith("Remove ") ?? false)).toHaveLength(1);
+    expect(findOne(anyComposer()!, labelled("Remove note.txt"))).toBeDefined();
+  });
+
+  it("retains a failed read and a refused draft, retries once and clears only after success", async () => {
+    shortcut();
+    type("Inspect");
+    const file = new File(["image"], "retry.png", { type: "image/png" });
+    vi.spyOn(file, "arrayBuffer").mockRejectedValueOnce(new Error("offline"));
+    paste([file]);
+    press("Enter", { shiftKey: true });
+    await flush();
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(anyComposer()!.textContent).toContain("Couldn’t read");
+    press("Enter", { shiftKey: true });
+    await flush();
+    await act(async () => settleCreate[0]!.reject(new Error("No space")));
+    expect(anyComposer()!.textContent).toContain("No space");
+    expect(findOne(anyComposer()!, labelled("Remove retry.png"))).toBeDefined();
+    press("Enter", { shiftKey: true });
+    await flush();
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(createSpy.mock.calls[1]).toEqual(createSpy.mock.calls[0]);
+    expect(createSpy.mock.calls[1]![3]).toMatchObject({ draft: true, prompt: "Inspect",
+      attachments: [{ name: "retry.png", base64: btoa("image") }] });
+    await act(async () => settleCreate[1]!.resolve(quickDraft));
+    shortcut();
+    expect(findOptional(anyComposer()!, labelled("Remove retry.png"))).toBeUndefined();
   });
 
   it("opens for the row's project from the row button, without leaving the open task", () => {

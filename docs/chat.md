@@ -108,6 +108,7 @@ in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not t
   is never persisted.
 * `<task home>/.meridian-owner`: the data folder of the Bridge that owns the task home, written once on
   the first task creation (`claimTaskHomeOwnership`, exclusive create). Never auto-claimed by a sweep.
+* `project-chat-draft-files/`: checksummed attachment bundles for saved drafts, named by the same project and session key as transcripts.
 * `chat-uploads/turn-*`: per-turn temp folder for attachments that must be on disk (non-images, and
   every attachment for Codex); removed when the turn ends.
 
@@ -289,7 +290,7 @@ conflicts and ship the revert branch.
    (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
    drops the row only when git is seen to hold neither.
 
-7. With `start`, the trimmed prompt is sent as the opening turn (`send`) once the row is ready, before
+7. With `start`, the trimmed prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
    the summary is returned; with `context` as well, the brief follows the prompt in that message (§8.5).
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
@@ -301,7 +302,7 @@ The creation marker makes an interrupted allocation observable on the next read.
 ### 8.2 Draft start (`startDraft`)
 
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
-are removed, `commits = 0`, and the saved prompt is sent as the first turn, followed by the draft's
+are removed, `commits = 0`, and the saved prompt and remaining attachment slots are sent in the first turn, followed by the draft's
 `draftContext` when it has one (§8.5). On failure the row is put
 back as a draft. The failure path does not use `settleInterrupted`: inspect Git for a residual copy if the rollback was unable to finish.
 
@@ -525,7 +526,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 ## 12. Invariants (check these when changing the code)
 
 1. Validation happens at the HTTP edge: project key must match exactly one registry row with an absolute
-   folder; session ids ≤64 chars; bodies ≤8 KiB (create/draft/start 64 KiB, send 8 MiB, review reply
+   folder; session ids ≤64 chars; bodies ≤8 KiB (draft/start 64 KiB, create/send 8 MiB, review reply
    140 KiB); attachments ≤6, ≤4 MiB total, canonical base64, image types limited.
 2. One turn per session; a session's row moves in the list only when a turn starts or ends.
 3. Every task turn ends with the copy committed or with a notice saying why not.

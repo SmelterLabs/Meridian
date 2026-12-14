@@ -3761,6 +3761,7 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
         id: "draft-1", title: "Queued follow-up", model: "codex:gpt", provider: "codex", kind: "task",
         branch: null, folder: null, running: false, commits: 0, pr: null, landed: false,
         draft: true, draftPrompt: "Implement lightweight drafts.",
+        draftFiles: [{ slot: 0, name: "notes.txt", mediaType: "text/plain" }],
         createdAt: "2026-12-08T10:00:00.000Z", updatedAt: "2026-12-08T10:00:00.000Z",
       },
       {
@@ -3797,6 +3798,8 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   expect(chat.find(byLabel("Draft task editor"))).toBeDefined();
   expect(chat.requests.filter((r) => r.url.includes("session=draft-1")).length).toBe(streamCountBefore);
 
+  expect(chat.find(byLabel("Remove notes.txt"))).toBeDefined();
+
   // 4. Editing title and prompt in DraftTaskEditor and clicking Start task posts to /project-chat/session/start
   //    and transitions into the live conversation.
   const titleInput = chat.find(byLabel("Task title"))!;
@@ -3824,6 +3827,7 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   await chat.click(chat.find(byLabel("New task"))!);
   const composerInput = chat.find(byLabel("Task prompt"))!;
   await chat.changeInput(composerInput, "Park this for later\nMore details here.");
+  await chat.paste(new File(["pngbytes"], "shot.png", { type: "image/png" }));
   const saveDraftBtn = chat.find((n) => n.nodeName === "BUTTON" && n.textContent === "Save as draft")!;
   expect(saveDraftBtn).toBeDefined();
   await chat.click(saveDraftBtn);
@@ -3834,6 +3838,7 @@ it("renders draft tasks in the sidebar, opens the Draft editor without starting 
   expect(createDraftReq?.body).toEqual({
     project: "project-a",
     title: "Park this for later",
+    attachments: [{ name: "shot.png", mediaType: "image/png", base64: btoa("pngbytes") }],
     model: "codex:gpt",
     draft: true,
     prompt: "Park this for later\nMore details here.",

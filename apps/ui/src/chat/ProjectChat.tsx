@@ -54,7 +54,7 @@ import {
 } from "./TranscriptView";
 import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
-  MAX_BYTES, MAX_FILES, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
+  attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
@@ -68,6 +68,19 @@ export {
   prefersReducedMotion, shortModel, subscribeReducedMotion,
   type ShownImage, type TranscriptItem,
 };
+
+// A lost create reply must not turn a retry into another task. The selected array
+// survives dismissal, and replacing any attachment produces a new array.
+const quickAttempts = new WeakMap<File[], { signature: string; requestId: string }>();
+
+function quickRequestId(files: File[], signature: string) {
+  const prior = quickAttempts.get(files);
+  if (prior?.signature === signature) return prior.requestId;
+  const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+  quickAttempts.set(files, { signature, requestId });
+  return requestId;
+}
 
 const lastReviewInsertByDraft = new Map<string, { text: string; reviewId?: string }>();
 
@@ -603,13 +616,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }
   }
 
-  async function saveNewDraftTask(promptText: string) {
+  async function saveNewDraftTask(promptText: string, attachments: ProjectChatAttachment[]) {
     const trimmed = promptText.trim();
-    if (!trimmed || !chosenModel || !targetProjectKey || busy) return;
+    if ((!trimmed && !attachments.length) || !chosenModel || !targetProjectKey || busy) return;
     setBusy("create");
     setError(null);
     try {
-      const created = await createChatSession(targetProjectKey, taskPreview(trimmed, "Draft task"), chosenModel, {
+      const created = await createChatSession(targetProjectKey, taskPreview(trimmed, attachments[0]?.name ?? "Draft task"), chosenModel, {
+        ...(attachments.length ? { attachments } : {}),
         effort: chosenEffort,
         draft: true,
         prompt: trimmed,
@@ -632,7 +646,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     }
   }
 
+  const quickPending = useRef(false);
   const openQuickPrompt = useCallback((source: Parameters<typeof quickPromptTarget>[0]) => {
+    if (quickPending.current) return;
     const target = quickPromptTarget(source, activeProjectKey);
     if (!target) return;
     setQuickError(null);
@@ -645,7 +661,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
 
   // Ctrl+Q opens the Quick Prompt composer for the active project. It is not taken from a terminal, which may
   // give the chord its own meaning, nor from under a dialog; while a quick task is being created it does nothing.
-  const quickShortcutBlocked = quickBusy !== null || addProjectOpen;
+  const quickShortcutBlocked = quickBusy !== null || quickProjectKey !== null || addProjectOpen;
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || !isQuickPromptShortcut(event) || quickShortcutBlocked) return;
@@ -672,17 +688,26 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   /** Go and Save as Draft from the Quick Prompt composer. Both are the one create call: `start` makes the Bridge
    *  send the prompt as the opening turn, `draft` parks it, and `context` has the Bridge add its project context
    *  brief. The new row is added to the sidebar and the view stays where it is. */
-  async function submitQuickPrompt(kind: "go" | "draft", promptText: string) {
+  async function submitQuickPrompt(kind: "go" | "draft", promptText: string, files: File[]) {
     const projectKey = quickProjectKey;
     const trimmed = promptText.trim();
     const { model: chosen, effort } = quickChoice;
-    if (!projectKey || !trimmed || !chosen || quickBusy) return;
+    if (!projectKey || (!trimmed && !files.length) || !chosen || quickPending.current) return;
+    quickPending.current = true;
     setQuickBusy(kind);
     setQuickError(null);
     try {
-      const created = kind === "go"
-        ? await createChatSession(projectKey, "", chosen, { effort, prompt: trimmed, start: true, context: true })
-        : await createChatSession(projectKey, taskPreview(trimmed, "Draft task"), chosen, { effort, draft: true, prompt: trimmed, context: true });
+      const attachments = files.length ? await readAttachments(files).catch(() => {
+        throw new Error("Couldn’t read an attachment. Remove it or try again.");
+      }) : [];
+      const created = await createChatSession(projectKey,
+        kind === "go" ? "" : taskPreview(trimmed, attachments[0]?.name ?? "Draft task"), chosen, {
+          effort, prompt: trimmed, context: true,
+          ...(kind === "go" ? { start: true } : { draft: true }),
+          ...(attachments.length ? {
+            attachments, requestId: quickRequestId(files, JSON.stringify([projectKey, kind, trimmed, chosen, effort])),
+          } : {}),
+        });
       refreshSeqRef.current++;
       setSessionsByProject((prev) => {
         const rows = prev[projectKey];
@@ -690,7 +715,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         const insertAt = rows.reduce((idx, row, i) => isProjectChatSession(row) ? i + 1 : idx, 1);
         return { ...prev, [projectKey]: [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)] };
       });
-      if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments: [] });
+      if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments });
       clearQuickPrompt(projectKey);
       setQuickProjectKey(null);
       quickChoice.select();
@@ -700,6 +725,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         ? failure.message
         : kind === "go" ? "Couldn’t start the task." : "Couldn’t save the draft task.");
     } finally {
+      quickPending.current = false;
       setQuickBusy(null);
     }
   }
@@ -1190,7 +1216,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onSelectModel={taskChoice.select}
           onCancel={() => { taskChoice.select(); drafts.delete(NEW_TASK_DRAFT_KEY); setDraftProjectKey(null); setError(null); }}
           onSubmit={(text, attachments) => void submitDraftTask(text, attachments)}
-          onSaveDraft={(text) => void saveNewDraftTask(text)}
+          onSaveDraft={(text, attachments) => void saveNewDraftTask(text, attachments)}
         />
       ) : activeProject && currentTask?.draft ? (
         <DraftTaskEditor
@@ -1296,8 +1322,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           }}
           effort={quickChoice.effort}
           onSelectModel={quickChoice.select}
-          onGo={(text) => void submitQuickPrompt("go", text)}
-          onSaveDraft={(text) => void submitQuickPrompt("draft", text)}
+          onGo={(text, files) => void submitQuickPrompt("go", text, files)}
+          onSaveDraft={(text, files) => void submitQuickPrompt("draft", text, files)}
           onClose={closeQuickPrompt}
         />
       )}
@@ -2128,8 +2154,9 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   function addFiles(incoming: File[]) {
     if (readOnly || !incoming.length) return;
     const all = [...files, ...incoming];
-    if (all.length > MAX_FILES || all.reduce((bytes, file) => bytes + file.size, 0) > MAX_BYTES) {
-      setFileError(`Attach up to ${MAX_FILES} files, 4 MB total.`);
+    const issue = attachmentError(all);
+    if (issue) {
+      setFileError(issue);
       return;
     }
     setFiles(all);

@@ -614,6 +614,8 @@ const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   typeof value.landed === "boolean" && (value.done === undefined || typeof value.done === "boolean") &&
   (value.draft === undefined || typeof value.draft === "boolean") &&
   (value.draftDependency === undefined || string(value.draftDependency)) &&
+  (value.draftFiles === undefined || (Array.isArray(value.draftFiles) &&
+    value.draftFiles.every(file => fileRef(file) && "slot" in file && Number.isInteger(file.slot)))) &&
   (value.draftPrompt === undefined || string(value.draftPrompt)) &&
   (value.messageCount === undefined || typeof value.messageCount === "number") &&
   (value.lastAssistantMessageId === undefined || value.lastAssistantMessageId === null || string(value.lastAssistantMessageId)) &&
@@ -892,7 +894,7 @@ export async function createChatSession(
   model: string,
   /** `start` sends `prompt` as the opening turn in the same request; `context` adds the project context brief,
    *  which the Bridge builds, to a started task's opening message or to a draft. */
-  opts?: { effort?: string | undefined; projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
+  opts?: { requestId?: string; attachments?: ProjectChatAttachment[]; effort?: string | undefined; projectChat?: boolean; draft?: boolean; prompt?: string; start?: boolean; context?: boolean; planSteps?: TaskPlanStepInput[] },
 ): Promise<ChatSessionSummary> {
   const fallback = opts?.projectChat
     ? "Couldn’t open a new project chat tab."
@@ -907,6 +909,8 @@ export async function createChatSession(
     ...(opts?.projectChat ? { projectChat: true } : {}),
     ...(opts?.draft ? { draft: true, prompt: opts.prompt ?? "" } : { prompt: opts?.prompt }),
     ...(opts?.start ? { start: true } : {}),
+    ...(opts?.requestId ? { requestId: opts.requestId } : {}),
+    ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
     ...(opts?.context ? { context: true } : {}),
     ...(opts?.planSteps ? { planSteps: opts.planSteps } : {}),
   }, fallback);
@@ -917,13 +921,14 @@ export async function createChatSession(
 export async function updateDraftSession(
   project: string,
   session: string,
-  patch: { title?: string; prompt?: string; model?: string; effort?: string | undefined },
+  patch: { removeAttachment?: number; title?: string; prompt?: string; model?: string; effort?: string | undefined },
 ): Promise<ChatSessionSummary> {
   const fallback = "Couldn’t save the draft.";
   const reply = await postSession("session/draft", {
     project,
     session,
     ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(patch.removeAttachment !== undefined ? { removeAttachment: patch.removeAttachment } : {}),
     ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
     effort: patch.effort,
     ...(patch.model !== undefined ? { model: patch.model } : {}),

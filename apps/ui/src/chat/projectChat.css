@@ -2751,6 +2751,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   resize: vertical;
 }
 
+.quick-task-popover .project-chat-attachments {
+  flex: none;
+  max-height: min(160px, 28dvh);
+  overflow: auto;
+}
+
+.quick-task-popover .project-chat-composer-file { max-width: 100%; }
+.quick-task-popover .project-chat-composer-left .chat-model-picker { max-width: calc(100% - 48px); }
+
 .quick-task-error {
   margin: 0 14px;
   overflow-wrap: anywhere;
@@ -2791,7 +2800,6 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 @media (max-width: 480px) {
-  .quick-task-popover .project-chat-composer-left .chat-model-picker { max-width: 100%; }
   .quick-task-actions { flex-wrap: wrap; justify-content: flex-end; flex-shrink: 1; }
 }
 
