@@ -4,6 +4,8 @@ Give each coding task a branch, a conversation and a working copy of its own. Pl
 
 Meridian is a browser workspace backed by programs on your own computer. It drives Claude Code, Codex, Antigravity, Grok, OpenCode and Muse through their installed command-line tools. You supply the tools and accounts; their data policies, permissions and usage charges still apply. A working copy isolates files, not system access. Use only trusted projects and keep the workspace private.
 
+**[Meridian v0.3.2](https://github.com/SmelterLabs/Meridian/releases/tag/v0.3.2)** keeps [Quick Task](USER-GUIDE.md#quick-task) above your project chats. Pick a pinned project, attach a screenshot and send the task without leaving the conversation you’re reading. Pop the composer out for more room or save a draft for later.
+
 ## Start from source on Windows
 
 Use a Git checkout, not a source archive: updates and task branches need Git history. Install Git with a working commit identity, Node.js 22 or newer, pnpm, Python 3 and a Rust toolchain with Cargo and the Windows build tools. Use a current Node 22 release or a newer supported LTS. Sign in to at least one supported coding tool on this computer. For repository discovery, publishing and pull requests, install GitHub CLI and check `gh auth status`.
@@ -13,6 +15,7 @@ In PowerShell:
 ```powershell
 git clone https://github.com/SmelterLabs/Meridian.git
 cd Meridian
+git switch --detach v0.3.2
 pnpm install --frozen-lockfile
 pnpm build
 cargo build --locked --release --manifest-path apps/runtime/Cargo.toml
@@ -31,9 +34,7 @@ if (-not (Test-Path -LiteralPath $registry)) {
 Start the Runtime first. It creates the local credential the Bridge needs.
 
 ```powershell
-.\apps
-untime\target
-elease\meridian-runtime.exe
+.\apps\runtime\target\release\meridian-runtime.exe
 ```
 
 Leave it running. In a second terminal in the same checkout, under the same OS user:
@@ -58,4 +59,4 @@ Open [Meridian on this computer](http://127.0.0.1:8740/). If this is an existing
 - [Technical guide](TECHNICAL-GUIDE.md) — build, test, operate and extend Meridian.
 - [Changelog](CHANGELOG.md) — release history.
 
-For Meridian itself, **Settings → Updates** offers **Stable** (tagged releases, the default) and **Main** (the development branch). Changing the channel does not install an update. CLI versions and model lists are managed separately.
+For Meridian itself, **Settings → Updates** offers **Stable** (tagged releases, the default) and **Main** (the development branch). Choose **Check now**, then follow the [update instructions](USER-GUIDE.md#update-meridian-itself) to review and apply an available update. CLI versions and model lists are managed separately.

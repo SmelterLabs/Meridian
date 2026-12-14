@@ -399,9 +399,24 @@ describe("ProjectChat grouped plan runs", () => {
       ],
     });
     expect(created.plan?.state).toBe("idle");
+    let additions = 0;
+    let active = 0;
+    let peak = 0;
+    git = async (args, cwd, timeout) => {
+      if (args[0] !== "worktree" || args[1] !== "add") return runGit(args, cwd, timeout);
+      additions++;
+      peak = Math.max(peak, ++active);
+      try {
+        return await runGit(args, cwd, timeout);
+      } finally {
+        active--;
+      }
+    };
     chat.startPlan({ key: "alpha", folder: repo }, created.id);
 
     const completed = await waitForPlanState(created.id, "completed");
+    expect(additions).toBe(2);
+    expect(peak).toBe(1);
     expect(completed.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "done"]);
     expect(completed.plan?.currentStepIndex).toBe(3);
     expect(completed.commits).toBe(4);

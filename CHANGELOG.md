@@ -4,16 +4,31 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-13
+
 ### Added
 
 - **Docked Quick Task composer** above Project Chats. Collapse it independently, pop it out for more room or dock it again with your prompt, files and model choices intact.
+- **Files and draft titles.** Attach files to Quick Task and keep them with a saved draft. Claude and Codex can suggest a title while you keep working.
+- **Project defaults.** Choose separate models and effort for chat and tasks, plus accounts, review lane, instructions, base branch, commands and terminal shell for each project.
+- **Account management.** Choose primary and fallback logins for Claude and Codex and check the GitHub CLI connection in Settings → Accounts.
+- **Diagnostics.** Inspect system health, ports, recent errors and reported token usage by model and project.
+- **Appearance.** Adjust density, code font and accent color.
 
 ### Changed
 
+- **Model selection.** Choose a model and reasoning level directly on the same row. Search by provider or model and star favorites.
+- **Draft prerequisites.** See outstanding merges before starting a dependent draft and confirm if you want to start early.
+- **Settings.** Project removal explains what stays on disk. CLI updates show which tools were skipped, and model refresh warns about changes to saved defaults.
 - **Quick Prompt is now Quick Task.** The project picker lists pinned projects first in sidebar order. **Move up** and **Move down** stay within the pinned or unpinned group.
 - **Drag to rank reviewer models:** in **Settings → Review** the up and down arrows are gone. Drag a tile by its handle to set its priority, with a mouse or a finger, or pick it up and move it from the keyboard (Space, arrow keys, Space; Escape cancels). The first tile is tried first.
 - **Review settings save as you change them:** the ranking, the provider preference and the live UI settings save at once, and a bar pinned to the bottom of the section says **Saved** or explains a failure and puts the setting back. Only the custom instructions keep a **Save** button, in that same bar, and Meridian asks before you leave with them unsaved.
 - **Visual proof shows the actual change:** screenshots in a task's **Review** section are now taken by the task's own session, one to three focused pictures of what it changed (a dialog, a hover state, a narrow layout), instead of the same fixed set of views from the project's `review:ui` script after every UI commit. They appear once the turn ends, and **Older commit** still marks screenshots the task has since moved past. A task without screenshots no longer shows an empty Visual proof section.
+
+### Fixed
+
+- **Parallel plans.** Independent steps no longer race to register their Git worktrees. Completed plans with commits can be reviewed again after a reload. Select the plan row to return from an individual step to the combined conversation.
+- **Review results.** Meridian recovers verdicts from review output and keeps sidebar status aligned with Review. Inspect locations and suggested fixes when available, copy findings or send advisory warnings back to the task.
 
 ### Removed
 
