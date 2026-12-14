@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { ACCENTS } from "./appearance";
+import { isDarkTheme, THEMES } from "./theme";
 
 const tokensCss = readFileSync(new URL("./tokens.css", import.meta.url), "utf8");
 const designTokensCss = readFileSync(new URL("../designTokens.css", import.meta.url), "utf8");
@@ -83,6 +85,29 @@ function expectPair(
   expect(bg, `${background} must be a supported color token`).toBeDefined();
   expect(ratio(fg!, bg!), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
 }
+
+describe("appearance swatches", () => {
+  const themes = {
+    celestial: celestialValues,
+    "night-circuit": nightValues,
+    dusk: tokenValues(readFileSync(new URL("./dusk.css", import.meta.url), "utf8")),
+  };
+  it.each(THEMES)("keeps all six accents readable as text, focus and fills in %s", (theme) => {
+    const values = themes[theme];
+    const colors = Object.values(ACCENTS);
+    expect(colors).toHaveLength(6);
+    for (const pair of colors) {
+      const accent = pair[isDarkTheme(theme) ? "dark" : "light"];
+      for (const field of ["--bg", "--panel", "--panel-subtle", "--chrome-bg", "--control-hover"]) {
+        expect(ratio(accent, values.get(field)!), `${accent} on ${field}`).toBeGreaterThanOrEqual(4.5);
+      }
+      // Active chrome text sits on a 12% accent wash over the panel.
+      const { red, green, blue } = composite({ ...parseColor(accent), alpha: 0.12 }, parseColor(values.get("--panel")!));
+      expect(ratio(accent, `rgb(${red},${green},${blue})`)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(values.get("--panel")!, accent)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
 
 describe("Celestial contrast", () => {
   it("keeps normal shell text at 4.5:1 and active/focus signals at 3:1", () => {

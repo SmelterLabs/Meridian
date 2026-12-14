@@ -14,6 +14,9 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Recover visible conversations after backgrounding, sleep or a network interruption.
 - Restore browser-local selections, drafts and panel choices across reloads.
 - Choose Celestial Light, Night Circuit or Dusk to Morning Glass.
+- Set Compact, Default or Comfortable text and spacing for chat and text size for terminals in [Settings → Appearance](TECHNICAL-GUIDE.md#appearance). Open terminals refit in place.
+- Choose a code and terminal font or enter a locally installed family. Preview the result in [Appearance](apps/ui/src/settings/AppearanceControls.tsx).
+- Pick one of six [accent colors](apps/ui/src/theme/contrast.test.ts) or return to the theme default. Choices follow theme switches and [survive reloads](apps/ui/src/theme/theme.test.ts).
 - Navigate modal dialogs with focus containment, Escape and focus return.
 - Check build identity, stale page notices and the UTC and Central clocks.
 
@@ -44,9 +47,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Inspect or link a remote, or create one for an existing folder (API).
 - Select, pin, reorder, fold and reopen projects.
 - Copy a project path or jump to its settings or terminals.
-- Close a workspace and its terminals without deleting the folder.
-- Remove a project from the list without erasing its checkout.
-- Separately confirm deletion of a project and its verified linked worktrees.
+- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)).
+- Close a workspace and its terminals while keeping the project registered.
+- Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to confirm removal, close the project’s terminals and unregister it without deleting files.
+- Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
 - Serialize project registry changes, back up the prior list and report invalid state.
 - Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
@@ -180,9 +184,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Refresh Codex inventory by account and choose supported model variants.
-- Change model and effort defaults while preserving independent overrides.
+- Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
+- See when models were last refreshed and whether any installed CLI has an update before refreshing.
 - Reconcile superseded models and inspect recent changes.
-- Check installed CLI versions, update one or all and reconcile uncertain results.
+- Check installed CLI versions, update one or all eligible CLIs with a newer version and reconcile uncertain results. After a failed update with an unknown latest version, use **Refresh versions** to check whether you can retry.
 - Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
 
 ## Diagnose, maintain and update

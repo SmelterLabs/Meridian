@@ -2,8 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { DropPlacement } from "../components/reorder";
 import { getTransport } from "../transport";
 import { runBrowserBrowse, type FolderPick } from "./folderBrowse";
-import { HOME_BASE_FOLDER } from "./homeBase";
-import { isProtectedProject, normPath, orderProjects, type Project } from "./projectModel";
+import { isListedProject, isProtectedProject, normPath, orderProjects, type Project } from "./projectModel";
 import { notifyProjectsChanged } from "./workspaceStorage";
 
 const transport = getTransport();
@@ -144,11 +143,12 @@ export function useProjectActions(
   const store = projectEdits.get(onRefreshProjects) ?? createProjectEdits();
   projectEdits.set(onRefreshProjects, store);
   const edits = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  // Pending edits only overlay order and pin fields of projects still registered.
-  const projectList = (pending: readonly ProjectEdit[]) => loadFailed ? NO_PROJECTS
-    : pending.reduce((current, edit) => edit.kind === "order"
+  // Filter before applying edits so the rail, Settings and reorder writes use the same rows.
+  const listed = loadFailed ? NO_PROJECTS : projects.filter(isListedProject);
+  const projectList = (pending: readonly ProjectEdit[]) =>
+    pending.reduce((current, edit) => edit.kind === "order"
       ? applyOrder(current, edit.folders)
-      : applyPin(current, edit.folder, edit.pinned), projects);
+      : applyPin(current, edit.folder, edit.pinned), listed);
   const visibleProjects = projectList(edits);
 
   useEffect(() => {
@@ -183,8 +183,7 @@ export function useProjectActions(
 
   function moveProject(source: string, target: string) {
     if (normPath(source) === normPath(target)) return;
-    const order = orderProjects(projectList(store.snapshot())).map(({ folder }) => folder)
-      .filter((folder) => normPath(folder) !== normPath(HOME_BASE_FOLDER));
+    const order = orderProjects(projectList(store.snapshot())).map(({ folder }) => folder);
     const from = order.findIndex((folder) => normPath(folder) === normPath(source));
     const to = order.findIndex((folder) => normPath(folder) === normPath(target));
     if (from < 0 || to < 0) return;
@@ -231,6 +230,19 @@ export function useProjectActions(
     });
   }
 
+  async function removeProject(project: Project, closeProject: (folder: string) => Promise<boolean>) {
+    if (isProtectedProject(project)) return;
+    setPendingDelete(null);
+    setError(null);
+    try {
+      if (!await closeProject(project.folder)) return;
+      await transport.call("projects_delete", { folder: project.folder, deleteFiles: false });
+      notifyProjectsChanged();
+    } catch (err) {
+      setError(errorMessage(err, `Could not remove ${project.name} from Meridian.`));
+    }
+  }
+
   const deleteProject = visibleProjects.find((row) => row.folder === pendingDelete && !isProtectedProject(row));
   function deleteConfirmation(folder: string) {
     if (deleteProject?.folder !== folder) return null;
@@ -245,7 +257,7 @@ export function useProjectActions(
     />;
   }
 
-  return { visibleProjects, error, setError, moveProject, togglePin, createProject, openExisting, setPendingDelete, deleteConfirmation };
+  return { visibleProjects, error, setError, moveProject, togglePin, createProject, openExisting, removeProject, setPendingDelete, deleteConfirmation };
 }
 
 function ProjectDeleteConfirmation({ name, folder, onCancel, onConfirm }: {
@@ -262,9 +274,9 @@ function ProjectDeleteConfirmation({ name, folder, onCancel, onConfirm }: {
       <div className="mc-project-delete-warning">
         Permanently delete <strong>{name}</strong>?
       </div>
-      <div className="mc-project-delete-detail" title={folder}>
-        This kills its terminals, removes it from PROJECTS, and
-        deletes its folders on disk. It cannot be undone.
+      <div className="mc-project-delete-detail">
+        Meridian will close this project's terminals and permanently delete the entire repository folder
+        and all its linked Git worktrees from disk. This cannot be undone.
       </div>
       <div className="mc-project-delete-path">{folder}</div>
       <div className="mc-project-delete-actions">

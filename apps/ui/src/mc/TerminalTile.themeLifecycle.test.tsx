@@ -101,6 +101,8 @@ vi.mock("./terminalRegistry", () => ({
 }));
 
 import { TerminalTile } from "./TerminalTile";
+import { registerTerminal } from "./terminalRegistry";
+import { restoreAppearance, setAppearance } from "../theme/appearance";
 import { celestialTerminalTheme, nightCircuitTerminalTheme } from "./terminalTheme";
 
 class FakeNode {
@@ -290,9 +292,41 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = null;
+  restoreAppearance(null);
 });
 
 describe("TerminalTile theme lifecycle", () => {
+  it("refits an unchanged frame on font changes without reopening the terminal", async () => {
+    setAppearance({ density: "Compact", font: "Consolas" });
+    root = createRoot(installDom() as any);
+    await act(async () => {
+      root?.render(<TerminalTile id="reading" program="codex" cwd="project" attach />);
+    });
+    const term = terminalHarness.instances[0];
+    expect(term.options).toMatchObject({ fontSize: 12, fontFamily: '"Consolas", monospace' });
+    const handle = vi.mocked(registerTerminal).mock.calls.find(([id]) => id === "reading")![1];
+    const cell = { width: 8, height: 15 };
+    term._core = { _renderService: { dimensions: { css: { cell } } } };
+    handle.layoutTile(800, 600);
+    handle.flushLayout();
+    expect(term.resize).toHaveBeenLastCalledWith(100, 40);
+    cell.width = 10;
+    cell.height = 20;
+    setAppearance({ density: "Comfortable" });
+    await vi.waitFor(() => expect(term.resize).toHaveBeenLastCalledWith(80, 30));
+    expect(term.options.fontSize).toBe(15);
+    cell.width = 9;
+    setAppearance({ font: "Custom", customFont: "Test Mono" });
+    await vi.waitFor(() => expect(term.resize).toHaveBeenLastCalledWith(88, 30));
+    expect(term.options.fontFamily).toBe('"Test Mono", monospace');
+    expect(terminalHarness.instances).toHaveLength(1);
+    expect(term.dispose).not.toHaveBeenCalled();
+    await act(async () => root?.unmount());
+    root = null;
+    setAppearance({ density: "Default" });
+    expect(term.options.fontSize).toBe(15);
+  });
+
   it("constructs xterm from the current theme with a 4.5 dynamic contrast floor", async () => {
     root = createRoot(installDom() as any);
     await act(async () => {

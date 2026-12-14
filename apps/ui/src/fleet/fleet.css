@@ -1,4 +1,32 @@
 .fleet-sections { display: grid; gap: var(--dt-space-4, 16px); min-width: 0; }
 .fleet-section { display: grid; gap: var(--dt-space-3, 12px); min-width: 0; }
 .fleet-section h3, .fleet-section h4 { margin: 0; font-size: 14px; }
-.fleet-select { font: inherit; max-width: 100%; min-width: 0; }
+.fleet-update-warning {
+  padding: 8px 12px;
+  color: var(--warn-text);
+  background: var(--warn-soft);
+  border-inline-start: 3px solid currentColor;
+  border-radius: var(--dt-radius-sm, 4px);
+}
+.fleet-defaults {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm, 4px);
+}
+.fleet-defaults table { width: 100%; min-width: 26rem; table-layout: fixed; border-collapse: collapse; }
+.fleet-defaults th, .fleet-defaults td { padding: 8px 10px; text-align: left; overflow-wrap: anywhere; }
+.fleet-defaults thead { font-size: 12px; color: var(--text-dim); background: var(--panel); }
+.fleet-defaults thead th:first-child { width: 25%; }
+.fleet-defaults thead th:last-child { width: 29%; }
+.fleet-defaults tbody tr { border-top: 1px solid var(--panel-border); }
+.fleet-select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--dt-radius-sm, 4px);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}

@@ -256,6 +256,7 @@ describe("CliUpdatesManager", () => {
 
     const { manager, sessionMap } = makeManager({
       detectCli: fakeDetect as any,
+      fetchLatestVersion: async () => "1.1.0",
       runner: async (exe, args) => {
         if (args.includes("run")) {
           return {
@@ -288,10 +289,14 @@ describe("CliUpdatesManager", () => {
     const codexRow = finalSnap.rows.find((r) => r.id === "codex");
 
     expect(claudeRow?.state).toBe("busy");
+    expect(claudeRow?.updateAvailable).toBe(true);
+    expect(claudeRow?.canUpdate).toBe(false);
     expect(claudeRow?.detail).toContain("active tile");
     expect(codexRow?.state).toBe("updated");
     expect(codexRow?.version).toBe("1.1.0");
     expect(codexRow?.previousVersion).toBe("1.0.0");
+    expect(codexRow?.updateAvailable).toBe(false);
+    expect(codexRow?.canUpdate).toBe(false);
   });
 
   it("reports 'current' when version is unchanged and 'failed' on exit nonzero", async () => {
@@ -351,10 +356,10 @@ describe("CliUpdatesManager", () => {
     expect(grokRow?.version).toBe("2.0.0");
     expect(grokRow?.detail).toBe("No version change observed (version 2.0.0)");
 
-    // Antigravity: nonzero exit -> failed, but canUpdate is true to allow retry
+    // Without a latest version, a failure alone does not prove an update is available.
     expect(agyRow?.state).toBe("failed");
     expect(agyRow?.detail).toContain("exited with code 1");
-    expect(agyRow?.canUpdate).toBe(true);
+    expect(agyRow?.canUpdate).toBe(false);
   });
 
   it("serializes refresh and startUpdate, rejecting update during refresh and fencing stale commits", async () => {
@@ -430,6 +435,7 @@ describe("CliUpdatesManager", () => {
 
   it("populates real detected version/installation for failed rows when started without prior GET and leaves unselected rows ready", async () => {
     const { manager } = makeManager({
+      fetchLatestVersion: async () => "1.6.0",
       detectCli: (async (id: string) => ({
         id,
         name: id,
@@ -875,10 +881,16 @@ describe("CLI latest-version detection", () => {
     const grok = snapshot.rows.find((r) => r.id === "grok");
     expect(claude?.latestVersion).toBe("2.1.0");
     expect(claude?.updateAvailable).toBe(true);
+    expect(claude).toMatchObject({ state: "ready", canUpdate: true });
     expect(codex?.latestVersion).toBe("1.0.0");
     expect(codex?.updateAvailable).toBe(false);
+    expect(codex).toMatchObject({ state: "current", detail: "Up to date", canUpdate: false });
+    const opencode = snapshot.rows.find((r) => r.id === "opencode");
+    expect(opencode?.updateAvailable).toBeUndefined();
+    expect(opencode).toMatchObject({ latestVersion: null, detail: "Latest version unknown", canUpdate: false });
     expect(grok?.latestVersion).toBeUndefined();
     expect(grok?.updateAvailable).toBeUndefined();
+    expect(grok).toMatchObject({ detail: "Latest version unknown", canUpdate: false });
   });
 
   it("re-queries npm on getSnapshot after latestVersionTtlMs and preserves known latestVersion on transient null", async () => {
@@ -917,6 +929,7 @@ describe("CLI latest-version detection", () => {
 
     const first = await manager.getSnapshot();
     expect(first.rows.find((r) => r.id === "claude")?.updateAvailable).toBe(false);
+    expect(first.rows.find((r) => r.id === "claude")?.canUpdate).toBe(false);
     const callsAfterFirst = fetchCalls;
 
     // Before TTL expires: cached snapshot returned without hitting npm again
@@ -933,6 +946,9 @@ describe("CLI latest-version detection", () => {
     expect(refreshed.checkedAt).toBe(first.checkedAt);
     expect(refreshed.rows.find((r) => r.id === "claude")?.latestVersion).toBe("2.2.0");
     expect(refreshed.rows.find((r) => r.id === "claude")?.updateAvailable).toBe(true);
+    expect(refreshed.rows.find((r) => r.id === "claude")).toMatchObject({
+      state: "ready", detail: "Ready to update", canUpdate: true,
+    });
 
     // Transient npm failure (null) after another TTL preserves the known latestVersion 2.2.0
     clock += 35_000;
@@ -940,5 +956,11 @@ describe("CLI latest-version detection", () => {
     const afterTransientFailure = await manager.getSnapshot();
     expect(afterTransientFailure.rows.find((r) => r.id === "claude")?.latestVersion).toBe("2.2.0");
     expect(afterTransientFailure.rows.find((r) => r.id === "claude")?.updateAvailable).toBe(true);
+    clock += 35_000;
+    claudeLatest = "2.0.0";
+    const current = await manager.getSnapshot();
+    expect(current.rows.find((r) => r.id === "claude")).toMatchObject({
+      state: "current", detail: "Up to date", canUpdate: false, updateAvailable: false,
+    });
   });
 });

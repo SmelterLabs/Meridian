@@ -20,6 +20,7 @@ import {
 } from "./workspaces";
 import {
   describeProjectsLoadError,
+  isListedProject,
   type ProjectsLoadError,
   Project,
   normPath,
@@ -116,7 +117,7 @@ function persistLastProjectWorkspace(folder: string): void {
   }
 }
 
-/** The rail always shows the full registry — Meridian is the projects surface. */
+/** Both views feed the same registry to useProjectActions, which owns list visibility. */
 export function railProjectsFor(_view: SurfaceView, projects: Project[]): Project[] {
   return projects;
 }
@@ -196,9 +197,7 @@ export function MissionControl({
     if (projects.length === 0) return;
     const known = new Set([normPath(HOME_BASE_FOLDER), ...projects.map((p) => normPath(p.folder))]);
     if (!known.has(normPath(workspaceState.activeFolder))) {
-      const fallback =
-        projects.find((p) => p.key !== "home-base" && normPath(p.folder) !== normPath(HOME_BASE_FOLDER))?.folder ??
-        HOME_BASE_FOLDER;
+      const fallback = projects.find(isListedProject)?.folder ?? HOME_BASE_FOLDER;
       setWorkspaceState((s) => openWorkspace(s, fallback));
     }
   }, [projects]);
@@ -453,28 +452,23 @@ export function MissionControl({
     });
   }
 
-  const handleCloseProject = async (folder: string) => {
-    const sessionsToClose = workspaceSessionsRef.current.get(normPath(folder)) ?? [];
-    if (sessionsToClose.length > 0) {
+  async function closeProjectWorkspace(folder: string, failurePrefix = "") {
+    setRailError(null);
+    if (workspaceSessionsRef.current.get(normPath(folder))?.length) {
       const error = await closeFolderSessions(folder);
       if (error) {
-        setRailError(error);
-        return;
+        setRailError(failurePrefix + error);
+        return false;
       }
     }
     dropClosedWorkspace(folder);
-  };
+    return true;
+  }
+
+  const handleCloseProject = (folder: string) => closeProjectWorkspace(folder);
 
   const handleDeleteProject = async (folder: string) => {
-    const sessionsToClose = workspaceSessionsRef.current.get(normPath(folder)) ?? [];
-    if (sessionsToClose.length > 0) {
-      const error = await closeFolderSessions(folder);
-      if (error) {
-        setRailError(`Could not delete this project because a terminal is still running: ${error}`);
-        return;
-      }
-    }
-    dropClosedWorkspace(folder);
+    if (!await closeProjectWorkspace(folder, "Could not delete this project because a terminal is still running: ")) return;
     try {
       await transport.call("projects_delete", { folder, deleteFiles: true });
       notifyProjectsChanged();

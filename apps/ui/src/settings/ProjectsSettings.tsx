@@ -6,11 +6,11 @@ import {
   type TaskDiskProjectEntry,
 } from "../transport/diagnostics";
 import { describeSweep, useTaskDisk } from "../diagnostics/TaskDiskPanel";
-import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { isProtectedProject, normPath, orderProjects, type Project } from "../mc/projectModel";
 import { useProjectActions } from "../mc/projectActions";
 import { notifyProjectsChanged } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectDefaults } from "./ProjectDefaults";
 import type { SettingsLeaveGuard } from "./settingsStore";
 
@@ -23,7 +23,7 @@ type Props = {
   loadError?: string | null;
   actionError?: string | null;
   onRefreshProjects: () => unknown;
-  onCloseProject: (folder: string) => void;
+  onCloseProject: (folder: string) => Promise<boolean>;
   onDeleteProject: (folder: string) => void;
 };
 
@@ -44,6 +44,8 @@ export function ProjectsSettings({
   projects, activeFolder, loadError, actionError, onRefreshProjects, onCloseProject, onDeleteProject,
 }: Props) {
   const [selectedFolder, setSelectedFolder] = useState(activeFolder);
+  const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const leaveGuard = useRef<SettingsLeaveGuard | null>(null);
   function afterEdits(proceed: () => void) {
     if (!leaveGuard.current || leaveGuard.current(proceed)) proceed();
@@ -121,9 +123,7 @@ export function ProjectsSettings({
     }
   };
   const actions = useProjectActions(projects, !!loadError, onRefreshProjects, setSelectedFolder, onDeleteProject);
-  const ordered = orderProjects(actions.visibleProjects).filter((project) =>
-    normPath(project.folder) !== normPath(HOME_BASE_FOLDER),
-  );
+  const ordered = orderProjects(actions.visibleProjects);
   const selected = ordered.find((project) => normPath(project.folder) === normPath(selectedFolder))
     ?? ordered.find((project) => normPath(project.folder) === normPath(activeFolder))
     ?? ordered[0];
@@ -313,17 +313,39 @@ export function ProjectsSettings({
                 </form>
               );
             })()}
-            <footer className="settings-project-footer">
-              <div className="settings-project-actions">
-                <button type="button" className="settings-project-button" onClick={() => onCloseProject(selected.folder)}>Close project</button>
-                {!isProtectedProject(selected) && (
-                  <button type="button" className="settings-project-button settings-project-danger"
-                    onClick={() => actions.setPendingDelete(selected.folder)}>Delete project…</button>
-                )}
-              </div>
-              <p className="settings-note">{isProtectedProject(selected) ? "Closing keeps the files." : "Closing keeps the files. Deleting erases them."}</p>
-              {actions.deleteConfirmation(selected.folder)}
-            </footer>
+            {!isProtectedProject(selected) && (
+              <footer className="settings-project-footer">
+                <div className="settings-project-actions">
+                  <button type="button" className="settings-project-button"
+                    disabled={removing} onClick={() => afterEdits(() => {
+                      actions.setPendingDelete(null);
+                      setPendingRemoval(selected.folder);
+                    })}>Remove from Meridian</button>
+                  <button type="button" className="settings-project-button settings-project-danger" disabled={removing}
+                    onClick={() => actions.setPendingDelete(selected.folder)}>Delete repo from disk…</button>
+                </div>
+                <p className="settings-note">Removing a project closes its terminals and keeps its files on disk.</p>
+                {pendingRemoval === selected.folder && <ConfirmDialog
+                  open
+                  title={`Remove “${selected.name}” from Meridian?`}
+                  detail="Meridian will close this project’s terminals and remove it from the project list. All files stay on disk."
+                  path={selected.folder}
+                  confirmLabel="Remove project"
+                  tone="danger"
+                  onCancel={() => setPendingRemoval(null)}
+                  onConfirm={async () => {
+                    setPendingRemoval(null);
+                    setRemoving(true);
+                    try {
+                      await actions.removeProject(selected, onCloseProject);
+                    } finally {
+                      setRemoving(false);
+                    }
+                  }}
+                />}
+                {actions.deleteConfirmation(selected.folder)}
+              </footer>
+            )}
           </>
         ) : <p className="settings-note">No projects yet.</p>}
       </div>

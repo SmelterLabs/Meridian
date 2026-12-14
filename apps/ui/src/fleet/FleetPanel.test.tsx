@@ -308,7 +308,8 @@ function harness(initial: FleetViewState) {
     refresh: vi.fn(),
     setDefault: vi.fn<(input: ModelSelectionInput) => void>(),
   };
-  const cliState = { open: false, pending: false, mutationPending: false, trusted: true, data: cliSnapshot(), error: null };
+  let cliState = { open: false, pending: false, mutationPending: false, trusted: true, data: cliSnapshot(), error: null };
+  const setCli = (data: CliUpdatesSnapshot) => { cliState = { ...cliState, data }; emit(); };
   const cliUpdates = {
     getSnapshot: () => cliState,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -319,7 +320,7 @@ function harness(initial: FleetViewState) {
     reconcile: vi.fn(),
     canRun: () => false,
   } as unknown as CliUpdatesController;
-  return { get state() { return state; }, set, controller, cliUpdates };
+  return { get state() { return state; }, set, setCli, controller, cliUpdates };
 }
 
 describe("Fleet panel", () => {
@@ -332,6 +333,7 @@ describe("Fleet panel", () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.useRealTimers();
     resetModalFocusState();
   });
 
@@ -346,7 +348,7 @@ describe("Fleet panel", () => {
     await render(ui);
     expect(ui.cliUpdates.open).toHaveBeenCalled();
     expect(bodyText()).toContain("Update CLIs");
-    expect(bodyText()).toContain("A CLI with open tiles is skipped; close its tiles and update again.");
+    expect(bodyText()).toContain("skip CLIs with open tiles");
     expect(bodyText()).toContain("Models");
     expect(bodyText()).toContain("Defaults");
     expect(bodyText()).toContain("From the CLI");
@@ -379,6 +381,46 @@ describe("Fleet panel", () => {
     expect(grok.textContent).toContain("High");
     await fire(buttonNamed("Refresh models"), "click");
     expect(ui.controller.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps relative and local refresh times beside the action as time passes", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const date = new Date("2026-11-18T15:04:00.000Z");
+    vi.setSystemTime(date);
+    const ui = harness(closedState());
+    await render(ui);
+    const actions = buttonNamed("Refresh models").parentNode as FakeElement;
+    expect(actions.textContent).toContain(`Last refreshed: just now (${date.toLocaleString()})`);
+    await act(async () => { vi.advanceTimersByTime(5 * 60_000); });
+    expect(actions.textContent).toContain(`Last refreshed: 5 minutes ago (${date.toLocaleString()})`);
+  });
+
+  it("warns next to model refresh when even a busy CLI is behind and clears on update", async () => {
+    const ui = harness(closedState());
+    await render(ui);
+    const models = findAll(document.body as unknown as FakeNode, (el) => el.getAttribute("data-section") === "models")[0];
+    const warning = "Update your CLIs first — model lists come from your installed CLIs.";
+    const snapshot = cliSnapshot();
+    expect(models.textContent).not.toContain(warning);
+    await act(async () => ui.setCli({ ...snapshot, rows: snapshot.rows.map((row) =>
+      row.id === "codex" ? { ...row, state: "busy", activeSessions: 1, updateAvailable: true } : row) }));
+    expect(models.textContent).toContain(warning);
+    expect(buttonNamed("Refresh models").disabled).toBe(false);
+    await act(async () => ui.setCli({ ...snapshot, rows: snapshot.rows.map((row) =>
+      row.id === "codex" ? { ...row, state: "updated", updateAvailable: false } : row) }));
+    expect(models.textContent).not.toContain(warning);
+  });
+
+  it("aligns editable and fixed defaults under one set of column headings", async () => {
+    await render(harness(closedState()));
+    const table = findAll(document.body as unknown as FakeNode, (el) => el.tagName === "TABLE")[0];
+    expect(findAll(table, (el) => el.getAttribute("scope") === "col").map((el) => el.textContent))
+      .toEqual(["CLI", "Default Model", "Default Effort"]);
+    const rows = findAll(table, (el) => el.tagName === "TR" && el.hasAttribute("data-harness"));
+    expect(rows.map((row) => row.getAttribute("data-harness"))).toEqual(ORDER);
+    for (const row of rows) expect(row.childNodes).toHaveLength(3);
+    expect(rows[1].childNodes[1].contains(selectNamed("Codex model"))).toBe(true);
+    expect(rows[1].childNodes[2].contains(selectNamed("Codex effort"))).toBe(true);
   });
 
   it("saves a default change immediately", async () => {

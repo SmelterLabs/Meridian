@@ -1,3 +1,4 @@
+import { HOME_BASE_FOLDER } from "./homeBase";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
 import shellLabels from "../../../../shared/terminal-shells.json";
 
@@ -12,6 +13,8 @@ export interface Project {
   createdAt: string;
   lastActiveAt: string;
   permanent?: boolean;
+  hidden?: boolean;
+  retired?: boolean;
   pinned?: boolean;
   order?: number;
   /** "sibling" (`folder-suffix`) or "nested" (`folder/suffix`). Missing → sibling. */
@@ -63,6 +66,12 @@ export function describeProjectsLoadError(error: unknown): ProjectsLoadError {
 /** Explicit registry protection applies equally to every product. */
 export function isProtectedProject(project?: Project | null): boolean {
   return project?.permanent === true;
+}
+
+/** The old desk can move. Only legacy rows without a registry key need the folder fallback. */
+export function isListedProject(project: Project): boolean {
+  if (project.hidden === true || project.retired === true) return false;
+  return project.key ? project.key !== "home-base" : normPath(project.folder) !== normPath(HOME_BASE_FOLDER);
 }
 
 const WORKTREE_SUFFIXES = ["codex", "grok", "antigravity", "claude"] as const;

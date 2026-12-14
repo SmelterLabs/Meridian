@@ -10,6 +10,7 @@ import {
   type SettingsSectionId,
 } from "./settingsStore";
 import { getTheme, setTheme, subscribeTheme, THEMES, THEME_LABELS } from "../theme/theme";
+import { AppearanceControls } from "./AppearanceControls";
 import { getDingEnabled, playDing, setDingEnabled, subscribeDingEnabled } from "../sound/ding";
 import { overflowMenuLayer } from "../mc/overflowMenu";
 import { FleetSection } from "../fleet/FleetPanel";
@@ -40,6 +41,7 @@ export function AppearanceSection() {
           </button>
         ))}
       </div>
+      <AppearanceControls theme={theme} />
       <NeedsYouSoundSetting />
     </>
   );

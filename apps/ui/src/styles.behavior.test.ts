@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ACCENTS } from "./theme/appearance";
 
 // The React fixtures elsewhere in this suite don't implement layout or the
 // cascade. Load the production stylesheets in a disposable Chromium profile,
@@ -31,6 +32,7 @@ const sheets = [
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
   "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
+  "chat/projectChat.css",
 ];
 
 const primaries = [
@@ -52,6 +54,12 @@ const panelNotices = [
 const tones = ["ok", "near", "capped", "stale", "error", "login", "unknown"];
 
 const fixture = `
+  <div hidden><div class="project-chat">
+    <div class="project-chat-reading"><article class="project-chat-message">
+      <div class="project-chat-prose"><div class="project-chat-codeblock"><pre><code>diff</code></pre></div></div>
+    </article></div>
+    <div class="project-chat-composer-card"><textarea></textarea></div>
+  </div></div>
   <header class="atlas-titlebar">Meridian</header>
   <div class="atlas-crash-fallback" role="alert">Meridian crashed</div>
   <button class="atlas-theme-toggle"><span class="atlas-theme-toggle-name">Meridian theme</span>
@@ -143,9 +151,30 @@ const fixture = `
 
 // This function is serialized into the fixture, so keep its dependencies
 // inside the function. All measurements come from the browser's DOM and CSSOM.
-function measure() {
+function measure(blue: typeof ACCENTS.Blue) {
   const get = (selector: string) => document.querySelector<HTMLElement>(selector)!;
   const style = (selector: string, pseudo?: string) => getComputedStyle(get(selector), pseudo);
+  const root = document.documentElement;
+  const reading = ["celestial", "night-circuit", "dusk"].map((theme) => {
+    root.dataset.theme = theme;
+    root.dataset.accent = "Blue";
+    root.style.setProperty("--accent", theme === "celestial" ? blue.light : blue.dark);
+    root.style.setProperty("--font-mono", '"Test Mono", monospace');
+    const tokens = style("html");
+    const accent = tokens.getPropertyValue("--accent").trim();
+    const active = ["--glass-fill", "--focus-ring", "--chrome-active-text"].every(
+      (token) => tokens.getPropertyValue(token).trim() === accent,
+    );
+    const sizes = [-1, 0, 2].map((offset) => {
+      root.style.setProperty("--density-offset", offset + "px");
+      return [style(".project-chat-message").fontSize, style(".project-chat-composer-card textarea").fontSize,
+        style(".project-chat-prose pre code").fontSize, style(".project-chat-reading").rowGap];
+    });
+    return { active, sizes, family: style(".project-chat-prose pre code").fontFamily };
+  });
+  delete root.dataset.accent;
+  for (const key of ["--density-offset", "--font-mono", "--accent"]) root.style.removeProperty(key);
+  root.dataset.theme = "night-circuit";
   const box = (selector: string) => get(selector).getBoundingClientRect();
   const stacked = (selector: string) => {
     const [first, second] = get(selector).children;
@@ -295,6 +324,7 @@ function measure() {
   const bodyStyle = getComputedStyle(document.body);
   const railBox = get("#behavior-rail").getBoundingClientRect();
   return {
+    reading,
     narrow: matchMedia("(max-width: 640px)").matches,
     reduced: matchMedia("(prefers-reduced-motion: reduce)").matches,
     rail,
@@ -402,7 +432,7 @@ function inspect(browser: string, width: number, height: number, reduced = false
       </style><body>${fixture}<pre id="measurements"></pre><script>
       addEventListener("load", () => {
         document.getElementById("measurements").textContent =
-          JSON.stringify((${measure.toString()})());
+          JSON.stringify((${measure.toString()})(${JSON.stringify(ACCENTS.Blue)}));
       });
       </script></body></html>`, "utf8");
     const dom = execFileSync(browser, [
@@ -431,6 +461,18 @@ describe("cockpit styles in Chromium", () => {
     desktop = inspect(browser, 1280, 720);
     narrow = inspect(browser, 620, 820, true);
   }, 55_000);
+
+  it("applies appearance tokens to chat, code, focus and primary controls in every theme", () => {
+    for (const { active, sizes, family } of wide.reading) {
+      expect(active).toBe(true);
+      expect(family).toContain("Test Mono");
+      expect(sizes).toEqual([
+        ["12.5px", "12.5px", "11px", "4px"],
+        ["13.5px", "13.5px", "12px", "6px"],
+        ["15.5px", "15.5px", "14px", "10px"],
+      ]);
+    }
+  });
 
   it("fits all six tile primaries on one line in the 159px rail at both desktop sizes", () => {
     for (const output of [wide, desktop]) {

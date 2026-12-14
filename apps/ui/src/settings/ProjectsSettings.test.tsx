@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Project } from "../mc/projectModel";
+import { PROJECTS_CHANGED_EVENT } from "../mc/workspaceStorage";
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
@@ -26,6 +27,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("../transport", () => ({ getTransport: () => ({ call: hooks.call }) }));
 
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProjectDefaults } from "./ProjectDefaults";
 
@@ -43,7 +45,7 @@ function fixture() {
     projects: [bolt, atlas],
     activeFolder: atlas.folder,
     onRefreshProjects: vi.fn(),
-    onCloseProject: vi.fn(),
+    onCloseProject: vi.fn().mockResolvedValue(true),
     onDeleteProject: vi.fn(),
   };
   function render() {
@@ -51,6 +53,7 @@ function fixture() {
     const tree = ProjectsSettings(props);
     return {
       tree,
+      confirmation: all(tree, node => node.type === ConfirmDialog)[0]?.props,
       rows: all(tree, (node) => node.props.className === "settings-project-row"),
       picks: all(tree, (node) => node.props.className === "settings-project-pick"),
       heading: all(tree, (node) => node.type === "h3")[0],
@@ -170,17 +173,100 @@ it("clears a failed pin's message once a later pin is saved", async () => {
   vi.restoreAllMocks();
 });
 
-it("closes directly and asks for confirmation before deleting the picked project", () => {
+it("falls back to a listed project in both pickers when the active project is retired", () => {
+  const { render, props } = fixture();
+  props.projects = [{ ...atlas, key: "home-base" }, bolt];
+  const view = render();
+  expect(view.picks).toHaveLength(1);
+  expect(view.path.props.children).toBe(bolt.folder);
+  expect(all(view.tree, (node) => node.type === "option").map((node) => node.props.value)).toEqual([bolt.folder]);
+  props.projects = [{ ...atlas, key: "home-base" }];
+  const empty = render();
+  expect(empty.heading).toBeUndefined();
+  expect(empty.button("Remove from Meridian")).toBeUndefined();
+  expect(empty.button("Delete repo from disk…")).toBeUndefined();
+});
+
+it("offers neither removal nor disk deletion for permanent projects", () => {
+  const { render, props } = fixture();
+  props.projects = [{ ...atlas, permanent: true }];
+  const view = render();
+  expect(view.heading.props.children).toBe(atlas.name);
+  expect(view.button("Remove from Meridian")).toBeUndefined();
+  expect(view.button("Delete repo from disk…")).toBeUndefined();
+});
+
+it("cancels removal without closing terminals or changing the registry", () => {
+  const { render, props } = fixture();
+  render().button("Remove from Meridian").props.onClick();
+  const dialog = render().confirmation;
+  expect(dialog.title).toContain(atlas.name);
+  expect(dialog.path).toBe(atlas.folder);
+  expect(dialog.detail).toContain("terminals");
+  expect(dialog.tone).toBe("danger");
+  dialog.onCancel();
+  expect(render().confirmation).toBeUndefined();
+  expect(props.onCloseProject).not.toHaveBeenCalled();
+  expect(hooks.call).not.toHaveBeenCalled();
+});
+
+it("keeps the project registered if a terminal refuses to close", async () => {
+  const { render, props } = fixture();
+  vi.mocked(props.onCloseProject).mockResolvedValueOnce(false);
+  render().button("Remove from Meridian").props.onClick();
+  await render().confirmation.onConfirm();
+  expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(atlas.folder);
+  expect(hooks.call).not.toHaveBeenCalled();
+  expect(render().button("Remove from Meridian").props.disabled).toBe(false);
+});
+
+it("waits for the picked workspace to close before unregistering without deleting files", async () => {
+  const { render, props } = fixture();
+  const dispatchEvent = vi.fn();
+  vi.stubGlobal("window", { dispatchEvent });
+  try {
+    render().picks[1].props.onClick();
+    const view = render();
+    let finish!: (closed: boolean) => void;
+    vi.mocked(props.onCloseProject).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    view.button("Remove from Meridian").props.onClick();
+    expect(props.onCloseProject).not.toHaveBeenCalled();
+    const pending = render().confirmation.onConfirm();
+    expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(bolt.folder);
+    expect(render().button("Remove from Meridian").props.disabled).toBe(true);
+    expect(hooks.call).not.toHaveBeenCalled();
+    finish(true);
+    await pending;
+    expect(hooks.call).toHaveBeenCalledExactlyOnceWith("projects_delete", { folder: bolt.folder, deleteFiles: false });
+    await vi.waitFor(() => expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: PROJECTS_CHANGED_EVENT })));
+    expect(props.onDeleteProject).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports a refused removal and leaves the project selected", async () => {
+  const { render } = fixture();
+  hooks.call.mockRejectedValueOnce(new Error("Registry busy"));
+  render().button("Remove from Meridian").props.onClick();
+  await render().confirmation.onConfirm();
+  await vi.waitFor(() => expect(all(render().tree, (node) => node.props.role === "alert")[0]?.props.children).toBe("Registry busy"));
+  expect(render().path.props.children).toBe(atlas.folder);
+});
+
+it("shows the full repo path and worktree warning before deleting the picked project", () => {
   const { render, props } = fixture();
   render().picks[1].props.onClick();
-  render().button("Close project").props.onClick();
-  expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(bolt.folder);
-  render().button("Delete project…").props.onClick();
+  render().button("Delete repo from disk…").props.onClick();
   expect(props.onDeleteProject).not.toHaveBeenCalled();
   // The shared confirmation component is mounted inline under the project page.
   const confirmation = all(render().tree, (node) => node.type?.name === "ProjectDeleteConfirmation")[0];
   const dialog = confirmation.type(confirmation.props);
   expect(dialog.props["aria-label"]).toBe("Delete Bolt");
+  expect(all(dialog, (node) => node.props.className === "mc-project-delete-detail")[0].props.children)
+    .toContain("permanently delete the entire repository folder and all its linked Git worktrees from disk");
+  expect(all(dialog, (node) => node.props.className === "mc-project-delete-path")[0].props.children).toBe(bolt.folder);
+  expect(hooks.call).not.toHaveBeenCalled();
   all(dialog, (node) => node.props.children === "Delete permanently")[0].props.onClick({ stopPropagation() {} });
   expect(props.onDeleteProject).toHaveBeenCalledExactlyOnceWith(bolt.folder);
 });

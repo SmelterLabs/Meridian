@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildProjectRows, projectRowsOnly } from "./projectRows";
+import { buildProjectRows } from "./projectRows";
 import type { Project } from "./projectModel";
 import type { WorkspaceState } from "./workspaces";
 
@@ -139,12 +139,6 @@ describe("buildProjectRows", () => {
     expect(bar.pinned).toBeFalsy();
     const hb = rows.find((r) => r.name === "Home Base")!;
     expect(hb.pinned).toBeFalsy();
-  });
-
-  it("filters Home Base out of the Builder ProjectsRail rows", () => {
-    const rows = buildProjectRows(projects, new Map(), state);
-
-    expect(projectRowsOnly(rows).map((row) => row.name)).toEqual(["Bar", "Foo"]);
   });
 
   it("preserves canonical profileId on project session rows", () => {

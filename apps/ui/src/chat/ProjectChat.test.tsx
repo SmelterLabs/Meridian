@@ -8,6 +8,7 @@ import { Shell } from "../Shell";
 import { Titlebar } from "../Titlebar";
 import { getTransport } from "../transport";
 import { HOME_BASE_FOLDER } from "../mc/homeBase";
+import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
 import type { ChatSession } from "./chatClient";
 import { drafts } from "./chatShared";
@@ -343,6 +344,18 @@ it("flushes immediately when a tool arrives, a snapshot replaces the active row,
   expect(chat.active()?.textContent).toContain(burst);
   await chat.emit(assistant("reduced", " now visible immediately"));
   expect(chat.active()?.textContent).toContain(burst + " now visible immediately");
+});
+
+it("remeasures a draft when the density changes without another keystroke", async () => {
+  const chat = await mountChat();
+  const textarea = chat.find((node) => node.nodeName === "TEXTAREA")!;
+  textarea.scrollHeight = 60;
+  chat.fire(textarea, "onChange", { target: { value: "An unsent draft" } });
+  expect(textarea.style).toMatchObject({ height: "60px" });
+  textarea.scrollHeight = 90;
+  act(() => setAppearance({ density: "Comfortable" }));
+  expect(textarea.style).toMatchObject({ height: "90px" });
+  act(() => setAppearance({ density: "Default" }));
 });
 
 it("coalesces tail scrolling into a frame and cancels it on unmount", async () => {

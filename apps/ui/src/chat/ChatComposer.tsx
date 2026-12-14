@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type ReactNode, type RefObject } from "react";
+import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
 import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
@@ -123,6 +124,17 @@ export function DropOverlay() {
   );
 }
 
+// A change in density can wrap an existing draft onto a different number of lines.
+function useComposerHeight(textareaRef: RefObject<HTMLTextAreaElement | null>, draft: string) {
+  const { density } = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof el.scrollHeight !== "number") return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 36), 200)}px`;
+  }, [textareaRef, draft, density]);
+}
+
 export function DraftTaskComposer({ projects, projectKey, models, model, effort, busy, error, onChangeProject, onSelectModel, onCancel, onSubmit, onSaveDraft }: {
   projects: RegisteredProject[];
   projectKey: string;
@@ -172,12 +184,7 @@ export function DraftTaskComposer({ projects, projectKey, models, model, effort,
 
   const { dragging, dragHandlers } = useFileDrop(addFiles);
 
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [draft]);
+  useComposerHeight(textareaRef, draft);
 
   useEffect(() => {
     textareaRef.current?.focus();
@@ -779,6 +786,7 @@ export function ChatComposer({
   onSend: () => void;
   onCancelTurn: (turnId: string) => void;
 }) {
+  useComposerHeight(textareaRef, draft);
   return (
     <form className="project-chat-composer" hidden={readOnly} onSubmit={(event) => { event.preventDefault(); onSend(); }}>
       <div className="project-chat-composer-card">
