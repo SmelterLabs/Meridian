@@ -12,7 +12,6 @@ import type {
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
-import { PROJECT_CONTEXT_MAX_BYTES, clampUtf8 } from "./context-brief.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
 import { readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
@@ -75,9 +74,12 @@ export interface PersistedSessionMeta {
   draftFiles?: (ProjectChatFileRef & { slot: number })[];
   draftDigest?: string;
   createRequest?: string;
-  /** The project context brief saved with a draft (at most `PROJECT_CONTEXT_MAX_BYTES`), sent with its prompt
-   *  when it is started and dropped from the row then. */
-  draftContext?: string;
+  /** Resolve evidence only after the worker account is known. */
+  quickContext?: boolean;
+  /** Only an automatic draft title can be replaced by the refreshed brief. */
+  quickTitle?: boolean;
+  /** Legacy transcripts do not identify the account per message. */
+  mixedAccounts?: boolean;
   draftWait?: DraftWait;
   /** A supplied, recovered or manually edited title is never a recovery candidate. */
   titleProtected?: boolean;
@@ -432,6 +434,7 @@ export class ProjectChatStore {
                 messageCount,
                 lastAssistantMessageId,
               };
+              if (obj.mixedAccounts === true) row.mixedAccounts = true;
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
                 "project", "session", "createRequest", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",
@@ -480,8 +483,9 @@ export class ProjectChatStore {
                   }
                 }
                 if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
-                if (typeof obj.draftContext === "string" && obj.draftContext) {
-                  row.draftContext = clampUtf8(obj.draftContext, PROJECT_CONTEXT_MAX_BYTES);
+                if (obj.quickContext === true || (typeof obj.draftContext === "string" && obj.draftContext)) {
+                  row.quickContext = true;
+                  if (obj.quickTitle === true) row.quickTitle = true;
                 }
               }
               if (obj.titleProtected === true) row.titleProtected = true;

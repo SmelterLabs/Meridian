@@ -41,7 +41,7 @@ The button beside the message box shows the model and effort for the next turn. 
 - Type part of a model or provider name to search. Star a model to pin it in this browser. Favorites appear first in search results.
 - Use ↑ and ↓ to move through rows, ← and → to move through effort levels, and Enter to choose. Enter in a nonempty search picks the first result. Escape closes the picker.
 - A compatible choice carries over. Otherwise Meridian requests **Medium** when available. **Default** leaves the level to the provider. The picker explains when there is no adjustment. **900K** and **1M** identify context windows.
-- Project Chat, tasks, drafts and Quick Task use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
+- Project Chat, tasks, drafts and Quick Task use the same controls. A saved draft keeps its choice when started. If a Quick Task draft’s saved model is no longer available, Start uses the project’s default task model unless you pick another model. Changing a task's effort leaves terminal defaults and review settings alone.
 
 ## Start or save a task
 
@@ -61,17 +61,19 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 - **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
 - **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
-- **Start** (Enter), called **Go** in the floating composer, creates the task in its own working copy. Select its row when you want to open it.
-- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. Quick Task shows a preview immediately. With Claude or Codex selected, it asks the model to name the draft from the full text. You can edit the title at any time. If naming is unavailable, the preview stays. Only **Start task** begins work and creates a working copy.
+- **Start** (Enter), called **Go** in the floating composer, creates one task in its own working copy. Open its row to see your original request, attachments and any additional context.
+- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, saves the request and files immediately. A suggested title can replace the initial preview. You can edit the draft and give it your own title. **Start task** refreshes the analysis if the inputs changed. Only starting creates a working copy.
 - Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
 After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
 
-Each task gets a short brief with the location of the project guides and recent Project Chat messages. You will see it after your prompt in the task's first message. Ctrl+Q works in the Tasks view (outside terminals).
+Quick Task uses relevant decisions across Project Chat tabs, earlier task results and current project files. Claude and Codex generate a title and a brief describing the problem, expected result, proposed fix, uncertainties and verification steps. Grok, OpenCode, Antigravity and Muse receive matching evidence directly, without a separate planning call. This also works for older drafts. You can refer to the last task in a follow-up. Ctrl+Q works in the Tasks view outside terminals.
+
+Planning uses screenshots and UTF-8 text files. Claude also accepts PDF documents. If the planner cannot decode a binary file, include a description or screenshot. The worker still gets the original file. If Claude or Codex planning fails, retry **Start** or **Go**. The worker waits for a valid plan.
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the request, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 

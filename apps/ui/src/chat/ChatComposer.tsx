@@ -437,6 +437,12 @@ export function DraftTaskEditor({
   const [editedTitle, setTitle] = useState<string | null>(null);
   const title = editedTitle ?? task.title;
   const titleEdited = useRef(false);
+  // Picker changes are saved immediately. Until a fresh choice, let the Bridge resolve
+  // the Quick Task draft's saved pair even if its model has left the catalogue.
+  const modelEdited = useRef(false);
+  const launchChoice = useCallback((model: string, effort?: string) =>
+    task.quickContext && !modelEdited.current ? {} : { ...(model ? { model } : {}), effort },
+  [task.quickContext]);
   const [prompt, setPrompt] = useState(task.draftPrompt ?? "");
   const [model, setModel] = useState(task.model);
   const [draftModels, setDraftModels] = useState<ProjectChatModel[]>([]);
@@ -508,8 +514,8 @@ export function DraftTaskEditor({
           ...titlePatch,
           ...(removeAttachment !== undefined ? { removeAttachment } : {}),
           prompt: nextPrompt,
-          effort: nextEffort,
-          ...(nextModel ? { model: nextModel } : {}),
+          ...(task.quickContext && nextModel === prev.model && nextEffort === prev.effort
+            ? {} : { ...(nextModel ? { model: nextModel } : {}), effort: nextEffort }),
         });
         savedRef.current = { title: updated.title, prompt: updated.draftPrompt ?? "", model: updated.model, effort: updated.effort };
         if (mountedRef.current) {
@@ -530,7 +536,7 @@ export function DraftTaskEditor({
     })();
     inFlightSaveRef.current = promise;
     return promise;
-  }, [project.key, task.id, onUpdated]);
+  }, [project.key, task.id, task.quickContext, onUpdated]);
 
   useEffect(() => {
     if (!onRegisterStartHandle) return;
@@ -542,8 +548,7 @@ export function DraftTaskEditor({
         fields: {
           ...(titleEdited.current ? { title: trimmedTitle } : {}),
           prompt: current.prompt,
-          effort: current.effort,
-          ...(current.model ? { model: current.model } : {}),
+          ...launchChoice(current.model, current.effort),
         },
       };
     };
@@ -560,7 +565,7 @@ export function DraftTaskEditor({
     };
     onRegisterStartHandle(handle);
     return () => onRegisterStartHandle(null);
-  }, [onRegisterStartHandle, task.title]);
+  }, [onRegisterStartHandle, task.title, launchChoice]);
 
   const scheduleSave = useCallback((nextTitle: string, nextPrompt: string, nextModel: string) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -585,7 +590,7 @@ export function DraftTaskEditor({
     setError(null);
     try {
       const trimmedTitle = title.trim() || task.title || "New task";
-      const fields = { ...(titleEdited.current ? { title: trimmedTitle } : {}), prompt, effort, ...(model ? { model } : {}) };
+      const fields = { ...(titleEdited.current ? { title: trimmedTitle } : {}), prompt, ...launchChoice(model, effort) };
       const started = await (startRequest ? startRequest(fields) : startDraftSession(project.key, task.id, fields));
       if (!mountedRef.current) return;
       if (!started) {
@@ -730,6 +735,7 @@ export function DraftTaskEditor({
                     const result = await flushSave(title, prompt, nextModel, nextEffort);
                     if (mountedRef.current) setPicking(false);
                     if (result.ok && mountedRef.current) {
+                      modelEdited.current = true;
                       fieldsRef.current = { ...fieldsRef.current, model: nextModel, effort: nextEffort };
                       setModel(nextModel);
                       setEffort(nextEffort);

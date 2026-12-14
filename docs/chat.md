@@ -17,7 +17,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`features/preview.ts`](../apps/bridge/src/features/preview.ts) | HTTP edge for `/project-chat/preview/*`; owns the `PreviewRunner` and registers it with `ProjectChat` as the task preview stopper. |
 | [`routes-table.ts`](../apps/bridge/src/routes-table.ts) | `PROJECT_CHAT_PATHS`, `REVIEW_PATHS`, `PREVIEW_PATHS`, `DEPLOY_PATHS` and their methods. A path missing here answers 404 even if a handler exists. |
 | [`project-chat.ts`](../apps/bridge/src/project-chat.ts) | `ProjectChat`: conversations, turns, briefings, auto-titles, end-of-turn commit, pull requests, Ship & Merge, landing, task create/start/close, interrupted-state settlement, idle-driver eviction, idle build-cache pruning. |
-| [`project-chat/context-brief.ts`](../apps/bridge/src/project-chat/context-brief.ts) | The project context brief a quick task inherits and its byte cap, plus the message filter, one-line excerpt and budget walk it shares with `conversationHandoff`. |
+| [`project-chat/context-brief.ts`](../apps/bridge/src/project-chat/context-brief.ts) | Quick Task byte limit and formatting, and helpers for `conversationHandoff`. |
 | [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
 | [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
 | [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
@@ -77,9 +77,7 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `recoverOrphanedRunningTools` runs on every first read of a transcript: `running`/`pending` tool rows
   become `interrupted`, a restart notice is appended once, and `reviewer-pending` notices become
   `reviewer-error`.
-* A draft row may hold `draftContext`, the project context brief saved with it (§8.5). It is at most
-  `PROJECT_CONTEXT_MAX_BYTES` (4096 bytes), clamped again on load, and removed when the draft starts.
-  No other row holds conversation text.
+* A draft may hold a `quickContext` flag (§8.5). Legacy `draftContext` text becomes an opt-in flag on load.
 * `refreshDraftWaits` runs on every index save and delete, so draft prerequisite evidence is refreshed
   in the same write that changes a PR state or removes a row.
 
@@ -290,28 +288,32 @@ conflicts and ship the revert branch.
    (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
    drops the row only when git is seen to hold neither.
 
-7. With `start`, the trimmed prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
-   the summary is returned; with `context` as well, the brief follows the prompt in that message (§8.5).
+7. With `start`, the prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
+   the summary is returned. Quick Task preserves the original prompt and adds provider-specific context (§8.5).
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
 A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
-`context` the brief as `draftContext`. Without `start`, a live create's `prompt` only names the copy.
+`context` the opt-in flag as `quickContext`. Without `start`, a live create's `prompt` only names the copy.
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
-Quick Task sends a blank title on save. For a single draft with context and text, the Bridge
-persists a preview and attempts one title-only request using the selected model.
-Claude runs with tools, skills, hooks and external MCP disabled. Codex runs ephemeral and
-read-only with shell, apps, plugins, hooks, multi-agent and web search disabled. There is
-no task turn or transcript. Unsupported providers, unsuccessful exits and malformed replies
-leave the preview intact. Editing the title or prompt, starting or deleting the draft, and
-Bridge shutdown invalidate outstanding results. A supplied title skips naming entirely.
+An untitled Quick Task draft saves its preview immediately. Background planning may replace
+only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
+and a digest of project, account, model, effort, prompt, evidence and retained attachments.
+A failed preview leaves an editable draft. Start retries planning if necessary and refuses a
+stale result when the draft changes during analysis. Closing a draft cancels pending planning.
 
 ### 8.2 Draft start (`startDraft`)
 
+A Quick Task draft summary carries `quickContext`, including for migrated drafts. On Start,
+the sidebar and editor omit the model and effort unless the user selected them in the editor.
+The Bridge retains an available saved model and falls back to the project task default when
+it has left the catalogue. The resolved model determines the account, evidence and planning
+path before launch. Explicit model choices still require a current catalogue entry.
+
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
-are removed, `commits = 0`, and the saved prompt and remaining attachment slots are sent in the first turn, followed by the draft's
-`draftContext` when it has one (§8.5). On failure the row is put
+are removed, `commits = 0`, and the saved prompt and remaining attachment slots are sent in the first turn, followed by fresh
+evidence for a context-enabled draft (§8.5). On failure the row is put
 back as a draft. The failure path does not use `settleInterrupted`: inspect Git for a residual copy if the rollback was unable to finish.
 
 ### 8.3 Close (`closeSession`)
@@ -362,20 +364,47 @@ session) and each sweep:
 
 ### 8.5 Project context brief (`projectContext`)
 
-`ProjectChat.projectContext` picks the project's most recently used Project Chat (the main chat or a
-tab, by `lastTurnAt`, among those with messages), takes its live messages or else its saved transcript,
-and passes them with the project folder to `projectContextBrief`:
+The read-only preview `GET /project-chat/context?project=KEY&prompt=TEXT` resolves the optional
+`model` or the task default. Launch uses the actual worker account. Both call `quickBrief`, which
+checks project ownership, checkout root when recorded and account before reading saved transcripts.
+It skips mixed-account rows, drafts, active tasks and reverted changes. A running chat contributes
+only earlier exchanges. No chat is opened, steered or resumed.
 
-1. Header line: background, not instructions.
-2. Full paths of the guide documents that exist in the project folder, at most 1 KiB.
-3. The newest of the last eight handed-over messages (`handoffMessages`: no tool rows, model notices,
-   reviewer notices or empty messages) that fit what is left, oldest first, each one line of at most
-   500 characters.
-4. `clampUtf8` to `PROJECT_CONTEXT_MAX_BYTES`, as a backstop; it never splits a character.
+[ProjectKnowledge](../apps/bridge/src/project-chat/project-knowledge.ts) caches up to 128 versioned
+sources in memory. The original store is the durable source after restart. It checks chat tabs and
+up to 32 recent tasks, six guides and up to four referenced source files contained in the checkout.
+The cold read budget is 4 MiB, with 2 MiB per transcript and 512 KiB per project file. It stops
+starting reads after 80 ms. A slow individual filesystem call can outlast that budget.
 
-It is empty when the project has neither guides nor a conversation, and then nothing is added or saved.
-`createSession` reads it once, before the row is made. `GET /project-chat/context` returns it with its
-byte length and the cap. Reading it opens no CLI and saves nothing.
+Matching uses shared words and recency to break ties. Short follow-ups can inherit the latest task
+report. Quotes are labeled as untrusted evidence and deduplicated. Up to eight fit within 4096
+UTF-8 bytes. Missing or irrelevant evidence leaves the request alone. Drafts resolve the edited
+request at start so old snapshots cannot override newer facts.
+
+### Quick Task handoff
+
+For Claude and Codex single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
+runs before reserving a branch or worktree. The preview endpoint above returns just the evidence.
+The selected model receives the full request, that evidence, screenshots as native images and
+UTF-8 files as text. Claude also receives PDFs as documents. Other binary content is identified
+as unreadable and sent intact to the worker. Unsupported binary content alone needs a description.
+
+A bounded one-shot process uses the project account and selected effort in an isolated temporary
+directory. Claude disables tools, customizations, external MCP and session persistence. Codex uses
+an ephemeral read-only invocation without user configuration, shell, apps, plugins, hooks, web
+search or subagents. No planner joins a live conversation. The 120-second timeout, failed
+exits and invalid responses all stop creation. The worker receives the original request,
+its attachments and the validated brief. The brief covers the problem, expected result,
+approach, uncertainty and verification. The planner keeps raw evidence out of this message.
+
+Grok, OpenCode, Antigravity and Muse have no isolated planner. For these providers the Bridge
+uses a request preview for an automatic title and appends only matching evidence to the verbatim
+request. The original attachments go straight to the selected worker. Start resolves evidence
+again for saved drafts, including legacy drafts. No match leaves the request alone.
+
+The composer keeps the same request ID on retry, including text-only requests. The Bridge checks the project
+and request digest before planning and again after name reservation. A completed retry returns
+the existing row. Standard task creation and conversation handoff use their existing paths.
 
 ## 9. Review engine (`TaskReviewRunner`)
 

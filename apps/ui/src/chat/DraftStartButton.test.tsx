@@ -327,6 +327,24 @@ describe("draft row start button", () => {
     expect(draftRow().getAttribute("data-draft")).toBeNull();
   });
 
+  it.each(["sidebar", "open sidebar", "editor"])("lets the Bridge resolve an untouched Quick Task model from the %s", async source => {
+    await mountWorkspace([summary({}), { ...draft, quickContext: true, model: "codex:retired", effort: "high" }]);
+    if (source !== "sidebar") click(rowButton());
+    if (source === "open sidebar") {
+      const input = findOne(editor()!, labelled("Task prompt"));
+      setTextareaValue(input, "Updated request");
+      blurNode(input);
+      expect(updateSpy).toHaveBeenCalledWith(PROJECT.key, draft.id, { prompt: "Updated request" });
+      await act(async () => settleUpdate[0]!.resolve({ ...sessions[1]!, draftPrompt: "Updated request" }));
+    }
+    click(source === "editor" ? editorStart() : startButton()!);
+    await flush();
+    expect(startSpy).toHaveBeenCalledWith(PROJECT.key, draft.id, source === "sidebar" ? {} : {
+      prompt: source === "editor" ? draft.draftPrompt : "Updated request",
+    });
+    await succeed();
+  });
+
   it("honors the saved model and leaves the draft intact when that model is unavailable", async () => {
     const removedModelDraft = summary({
       id: "draft-1", title: DRAFT_TITLE, kind: "task", draft: true,
