@@ -61,15 +61,15 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 - **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
 - **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
-- **Start** (Enter), called **Go** in the floating composer, asks the selected Claude or Codex model to prepare a title and worker brief. Once the brief is ready, Meridian creates one task in its own working copy. Open its row to see your original request, files and the generated guidance.
+- **Start** (Enter), called **Go** in the floating composer, creates one task in its own working copy. Open its row to see your original request, attachments and any additional context.
 - **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, saves the request and files immediately. A suggested title can replace the initial preview. You can edit the draft and give it your own title. **Start task** refreshes the analysis if the inputs changed. Only starting creates a working copy.
 - Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
 After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
 
-Quick Task uses relevant decisions across Project Chat tabs, earlier task results and current project files. The brief describes the problem, expected result, proposed fix, anything uncertain and how to verify the result. You can refer to the last task in a follow-up. Ctrl+Q works in the Tasks view outside terminals.
+Quick Task uses relevant decisions across Project Chat tabs, earlier task results and current project files. Claude and Codex generate a title and a brief describing the problem, expected result, proposed fix, uncertainties and verification steps. Grok, OpenCode, Antigravity and Muse receive matching evidence directly, without a separate planning call. This also works for older drafts. You can refer to the last task in a follow-up. Ctrl+Q works in the Tasks view outside terminals.
 
-Planning uses screenshots and UTF-8 text files. Claude also accepts PDF documents. If the planner cannot decode a binary file, include a description or screenshot. The worker still gets the original file. If planning fails, retry **Start** or **Go**. No worker starts without a brief. For other CLIs, use **New task**.
+Planning uses screenshots and UTF-8 text files. Claude also accepts PDF documents. If the planner cannot decode a binary file, include a description or screenshot. The worker still gets the original file. If Claude or Codex planning fails, retry **Start** or **Go**. The worker waits for a valid plan.
 
 ### Drafts and dependent steps
 

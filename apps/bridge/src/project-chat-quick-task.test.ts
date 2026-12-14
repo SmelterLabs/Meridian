@@ -12,6 +12,7 @@ import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
+import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
 import { planQuickTask } from "./project-chat/quick-planner.js";
 import { ProjectChat, conversationHandoff } from "./project-chat.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
@@ -24,6 +25,7 @@ import { createBridgeServer, type BridgeServer } from "./server.js";
 import type { GitRunner } from "./sessions/worktree.js";
 import { UsageRosterService } from "./usage/roster.js";
 
+const fixture = fileURLToPath(new URL("./project-chat/fake-cli.mjs", import.meta.url));
 const CONTEXT_MARK = "[Meridian] Project context:";
 const BRIEF = "[Meridian] Suggested worker brief";
 const result = { exitCode: 0, signal: null, stderr: "", timedOut: false, aborted: false };
@@ -438,7 +440,7 @@ describe("quick task create", () => {
     } finally { await chat.dispose(); }
   });
 
-  it("reuses finished draft planning until an input changes and fails closed for tool-capable drivers", async () => {
+  it("reuses finished draft planning until an input changes", async () => {
     const project = { key: "draft", folder: tempDir("cached-repo-") };
     initGitRepo(project.folder);
     const received: string[] = [];
@@ -459,11 +461,66 @@ describe("quick task create", () => {
       await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
       expect(planner).toHaveBeenCalledTimes(3);
       expect(planner.mock.calls[2]![2]!.stdin).toContain("Export the tax summary");
-      await expect(chat.createSession(project, { title: "", prompt, context: true, start: true, model: "grok:grok-4.7" }))
-        .rejects.toThrow(/tool-free planner/);
       expect(received).toHaveLength(2);
     } finally { await chat.dispose(); }
   });
+
+  describe.each(["grok:grok-4.7", "opencode:zai/glm-5.3", "antigravity:gemini-4-neon-high", "muse:subscription-default"])(
+    "%s without a separate planner", (model) => {
+      it.each(["go", "draft", "legacy"])("delivers fresh evidence and the original request once on %s", async (mode) => {
+        const data = tempDir("evidence-data-");
+        const project = { key: "reports", folder: tempDir("evidence-repo-") };
+        initGitRepo(project.folder);
+        const planner = vi.fn<ProcessRunner>(quickPlanRunner);
+        const worker = vi.fn<ChatSpawnFn>(req => spawn(process.execPath, [fixture, req.provider, req.modelId], {
+          stdio: "pipe", cwd: req.cwd, env: req.env,
+        }));
+        const deps = { taskHome: tempDir("evidence-home-"), quickPlanRunner: planner, spawnCli: worker,
+          prepare: async () => ({ copied: [], linked: [] }) };
+        const original = "  Improve the export toolbar.\nKeep keyboard navigation.  ";
+        const request = { title: mode === "legacy" ? "Manual title" : "", model, prompt: original, attachments: [image],
+          requestId: "e".repeat(32), context: true, draft: mode !== "go", start: mode === "go" };
+        if (model.startsWith("opencode:")) vi.stubEnv("USERPROFILE", data);
+        let chat = new ProjectChat(data, deps);
+        try {
+          const saved = await chat.createSession(project, request);
+          expect((await chat.createSession(project, request)).id).toBe(saved.id);
+          if (request.draft) {
+            expect(worker).not.toHaveBeenCalled();
+            await chat.dispose();
+            if (mode === "legacy") {
+              const path = join(data, "project-chat.json");
+              const rows = JSON.parse(readFileSync(path, "utf8"));
+              const row = rows[project.key + "\0" + saved.id];
+              delete row.quickContext;
+              row.draftContext = "Obsolete export guidance.";
+              writeFileSync(path, JSON.stringify(rows));
+            }
+            writeFileSync(join(project.folder, "TECHNICAL-GUIDE.md"), "The export toolbar supports shortcuts.\nVideo playback changed.");
+            chat = new ProjectChat(data, deps);
+            const started = await chat.startDraft(project, saved.id);
+            expect(started.model).toBe(model);
+            if (mode === "legacy") expect(started.title).toBe("Manual title");
+          }
+          await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
+          expect(planner).not.toHaveBeenCalled();
+          expect(worker).toHaveBeenCalledTimes(1);
+          const [provider, modelId] = model.split(":");
+          expect(worker.mock.calls[0]![0]).toMatchObject({ provider, modelId });
+          const path = join(data, TRANSCRIPTS_DIR_NAME, transcriptFileName(project.key + "\0" + saved.id));
+          const messages = JSON.parse(readFileSync(path, "utf8")) as ProjectChatMessage[];
+          expect(messages.find(m => m.role === "user")?.images?.[0]?.base64).toBe(image.base64);
+          const echoed = messages.find(m => m.role === "assistant")?.text;
+          expect(echoed).toContain(original + "\n\n" + CONTEXT_MARK);
+          expect(echoed).toContain(request.draft ? "supports shortcuts" : "native controls");
+          expect(echoed).not.toMatch(/Obsolete export|Video playback|Suggested worker brief/);
+        } finally {
+          await chat.dispose();
+          vi.unstubAllEnvs();
+        }
+      });
+    },
+  );
 
   it("uses isolated Codex input, the selected effort and image bytes, and cleans up", async () => {
     let folder = "";
@@ -698,7 +755,6 @@ describe("quick task create", () => {
 });
 
 describe("quick task routes", () => {
-  const fixture = fileURLToPath(new URL("./project-chat/fake-cli.mjs", import.meta.url));
   const headers = { Authorization: "Bearer test-chat-token", "Content-Type": "application/json" };
   let bridge: BridgeServer | undefined;
 

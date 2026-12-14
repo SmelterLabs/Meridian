@@ -289,7 +289,7 @@ conflicts and ship the revert branch.
    drops the row only when git is seen to hold neither.
 
 7. With `start`, the prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
-   the summary is returned; a single Quick Task sends the original prompt verbatim followed by generated guidance (§8.5).
+   the summary is returned. Quick Task preserves the original prompt and adds provider-specific context (§8.5).
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
 A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
@@ -377,7 +377,7 @@ request at start so old snapshots cannot override newer facts.
 
 ### Quick Task handoff
 
-For single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
+For Claude and Codex single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
 runs before reserving a branch or worktree. The preview endpoint above returns just the evidence.
 The selected model receives the full request, that evidence, screenshots as native images and
 UTF-8 files as text. Claude also receives PDFs as documents. Other binary content is identified
@@ -386,14 +386,17 @@ as unreadable and sent intact to the worker. Unsupported binary content alone ne
 A bounded one-shot process uses the project account and selected effort in an isolated temporary
 directory. Claude disables tools, customizations, external MCP and session persistence. Codex uses
 an ephemeral read-only invocation without user configuration, shell, apps, plugins, hooks, web
-search or subagents. No planner joins a live conversation. Other providers fail before launch
-because their worker interfaces cannot enforce the same restrictions.
+search or subagents. No planner joins a live conversation. The 120-second timeout, failed
+exits and invalid responses all stop creation. The worker receives the original request,
+its attachments and the validated brief. The brief covers the problem, expected result,
+approach, uncertainty and verification. The planner keeps raw evidence out of this message.
 
-Only the validated title, problem, expected result, approach, uncertainty and verification fields
-can reach the task. The worker receives the original request first and the labeled generated brief
-in the same opening turn, along with the original attachments. The raw evidence stays out of that
-message. The 120-second timeout, failed exits and invalid responses all stop creation. The composer
-keeps the same request ID on retry, including text-only requests. The Bridge checks the project
+Grok, OpenCode, Antigravity and Muse have no isolated planner. For these providers the Bridge
+uses a request preview for an automatic title and appends only matching evidence to the verbatim
+request. The original attachments go straight to the selected worker. Start resolves evidence
+again for saved drafts, including legacy drafts. No match leaves the request alone.
+
+The composer keeps the same request ID on retry, including text-only requests. The Bridge checks the project
 and request digest before planning and again after name reservation. A completed retry returns
 the existing row. Standard task creation and conversation handoff use their existing paths.
 

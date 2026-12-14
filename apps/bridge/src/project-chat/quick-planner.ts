@@ -12,7 +12,9 @@ export interface QuickPlan {
 }
 
 export class PlanningError extends Error {}
-export const UNSUPPORTED_PLANNER = "Quick Task needs a tool-free planner. Select Claude or Codex and retry. No worker started.";
+export function supportsQuickPlanning(provider: string): boolean {
+  return provider === "claude" || provider === "codex";
+}
 
 const instructions = [
   "Prepare a handoff for an independent coding worker. Return only a JSON object with these string keys:",
@@ -70,8 +72,8 @@ export async function planQuickTask(input: {
   signal: AbortSignal;
 }, run: ProcessRunner = spawnBoundedProcess): Promise<QuickPlan> {
   const { provider, modelId, effort, prompt, evidence, attachments, signal } = input;
-  if (provider !== "claude" && provider !== "codex") {
-    throw new PlanningError(UNSUPPORTED_PLANNER);
+  if (!supportsQuickPlanning(provider)) {
+    throw new PlanningError("This provider has no isolated planner.");
   }
   const env = scrubChildEnv(input.env, { stripHarnessNesting: true });
   const files = attachments.map(({ name, mediaType, base64 }) => {

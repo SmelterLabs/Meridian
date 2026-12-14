@@ -1,4 +1,4 @@
-import { planQuickTask, plannedOpening, PlanningError, UNSUPPORTED_PLANNER, type QuickPlan } from "./project-chat/quick-planner.js";
+import { planQuickTask, plannedOpening, PlanningError, supportsQuickPlanning, type QuickPlan } from "./project-chat/quick-planner.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -4185,7 +4185,7 @@ export class ProjectChat {
         if (attachments.length) this.chatStore.deleteDraftFiles(key);
         throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
       }
-      if (quick && (draftPrompt.trim() || attachments.length)) {
+      if (quick && supportsQuickPlanning(parsed.provider) && (draftPrompt.trim() || attachments.length)) {
         void this.prepareQuickPlan(project, parsed, effort, draftPrompt, attachments, settings, key).then(({ plan }) => {
           if (this.loadStore().get(key) !== row || !row.quickTitle || row.creating || !row.draft || this.closing.has(key)) return;
           this.renameSession(project, id, plan.title, true);
@@ -4269,7 +4269,16 @@ export class ProjectChat {
     const controller = new AbortController();
     this.planners.set(key, controller);
     try {
-      if (target.provider !== "claude" && target.provider !== "codex") throw new PlanningError(UNSUPPORTED_PLANNER);
+      // A provider without an isolated planner gets ranked evidence directly. Never
+      // substitute another account or downgrade a failed planning attempt to this path.
+      if (!supportsQuickPlanning(target.provider)) {
+        const accountId = (await this.resolveAccount(target.provider, settings))?.accountId;
+        const plan = {
+          title: taskPreview(prompt, attachments[0]?.name ?? NEW_TASK_TITLE),
+          brief: this.quickBrief(project, prompt, accountId),
+        };
+        return { plan, accountId, model: target.provider + ":" + target.modelId };
+      }
       const { env, accountId } = await this.resolveAccountEnv(target.provider, project.folder, settings);
       const evidence = this.quickBrief(project, prompt, accountId);
       const digest = createHash("sha256").update(JSON.stringify([
