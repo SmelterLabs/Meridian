@@ -299,6 +299,14 @@ A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
+Quick Task sends a blank title on save. For a single draft with context and text, the Bridge
+persists a preview and attempts one title-only request using the selected model.
+Claude runs with tools, skills, hooks and external MCP disabled. Codex runs ephemeral and
+read-only with shell, apps, plugins, hooks, multi-agent and web search disabled. There is
+no task turn or transcript. Unsupported providers, unsuccessful exits and malformed replies
+leave the preview intact. Editing the title or prompt, starting or deleting the draft, and
+Bridge shutdown invalidate outstanding results. A supplied title skips naming entirely.
+
 ### 8.2 Draft start (`startDraft`)
 
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields

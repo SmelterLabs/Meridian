@@ -372,7 +372,7 @@ describe("Quick Task in the workspace", () => {
     expect(findOptional(container, labelled("Remove note.txt"))).toBeUndefined();
     type("Second");
     press("Enter", { shiftKey: true });
-    expect(createSpy.mock.calls[2]).toEqual([PROJECT_B.key, "Second", MODEL,
+    expect(createSpy.mock.calls[2]).toEqual([PROJECT_B.key, "", MODEL,
       { draft: true, prompt: "Second", context: true }]);
     await act(async () => settleCreate[2]!.resolve(quickDraft));
     expect(promptBox().value).toBe("");
@@ -564,7 +564,7 @@ describe("Quick Task in the workspace", () => {
     type("Tighten the header");
     expect(press("Enter", { shiftKey: true })).toBe(true);
     expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "Tighten the header", MODEL, { draft: true, prompt: "Tighten the header", context: true });
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "", MODEL, { draft: true, prompt: "Tighten the header", context: true });
 
     sessions[PROJECT_A.key] = [summary({}), quickDraft, openTask];
     await act(async () => { settleCreate[0]!.resolve(quickDraft); });

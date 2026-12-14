@@ -401,7 +401,7 @@ export function QuickTaskPopover({ dock, floating, submitted, onPopOut, project,
             type="button"
             className="project-chat-pill-btn project-chat-save-draft-btn"
             aria-keyshortcuts="Shift+Enter"
-            title="Save as a draft (Shift+Enter) with this project’s context brief: no worktree and no CLI until you start it"
+            title="Save a draft with the project brief (Shift+Enter). Supported models suggest a title without starting the task."
             disabled={!ready}
             onClick={() => onSaveDraft(text, files)}
           >

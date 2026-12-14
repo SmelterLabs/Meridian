@@ -56,7 +56,7 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 - **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
 - **Start** (Enter), called **Go** in the floating composer, creates the task in its own working copy. Select its row when you want to open it.
-- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. No working copy is made and no tool starts until you start the draft.
+- **Save Draft** (Shift+Enter), called **Save as Draft** in the floating composer, keeps the prompt and files under Drafts. Quick Task shows a preview immediately. With Claude or Codex selected, it asks the model to name the draft from the full text. You can edit the title at any time. If naming is unavailable, the preview stays. Only **Start task** begins work and creates a working copy.
 - Press **Ctrl+Enter** or **Alt+Enter** for a new line. **Escape** folds the dock or dismisses the floating composer. Clicking outside the floating composer also dismisses it.
 
 After a successful start or save, the dock clears the prompt and files for the next task. If a request fails, edit the prompt or files and retry.
@@ -65,7 +65,7 @@ Each task gets a short brief with the location of the project guides and recent 
 
 ### Drafts and dependent steps
 
-Use **Save as draft** to keep the brief, model and effort without starting a tool or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
+Use **Save as draft** to keep the brief, model and effort without starting the task or creating a branch. Quick Task and New task both save attachments with the draft. Files survive a reload and go to the tool with the first message. Check filenames in the draft editor and use **×** to remove any you no longer want. Select the draft to edit **Title**, **Prompt**, model and effort. Wait for the save before leaving. Choose **Start task** or press Ctrl+Enter (Command+Enter on Mac) in the draft prompt. The pencil on a sidebar draft **starts** it without opening the editor; select the row itself to edit. **Delete draft** discards it.
 
 For related work use titles like `Reports 1/3: Add data` and `Reports 2/3: Build chart`. Select a step chip to find siblings, including hidden steps. Numbers group tasks; they do not create dependencies. Ask Project Chat to record which tasks must merge first. A numbered draft can also start its prompt with a complete requirement such as `Wait for step 1 to merge.`
 
