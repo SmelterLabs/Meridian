@@ -56,7 +56,7 @@ import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
-  closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
+  canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
   readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
@@ -1058,16 +1058,14 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
 
   async function moveProjectBy(proj: RegisteredProject, delta: -1 | 1) {
     if (!projects) return;
+    const idx = projects.findIndex((p) => p.key === proj.key);
+    if (!canMoveProjectBy(projects, idx, delta)) return;
     setError(null);
     const list = [...projects];
-    const idx = list.findIndex((p) => p.key === proj.key);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= list.length) return;
     const [moved] = list.splice(idx, 1);
-    list.splice(target, 0, moved!);
+    list.splice(idx + delta, 0, moved!);
     const ordered = list.map((item, index) => ({ ...item, order: index }));
-    // Keep the sidebar and Quick Task pinned first even during a move across the pin boundary.
-    setProjects(sortRegisteredProjects(ordered));
+    setProjects(ordered);
     try {
       await persistProjectOrder(ordered.map((p) => p.folder));
     } catch (failure) {

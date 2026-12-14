@@ -116,6 +116,19 @@ describe("project row items", () => {
     expect(only).not.toContain("Move down");
   });
 
+  it("offers moves only within each pin group, including unpinned projects without a pin flag", () => {
+    const first = { ...alpha, pinned: true };
+    const last = { ...beta, pinned: true };
+    const next = { key: "delta", name: "Delta", folder: "/projects/delta", pinned: false };
+    const moves = (project: RegisteredProject, list: RegisteredProject[]) =>
+      labels(projectMenuItems(project, { projects: list }, makeHandlers())).filter(label => label.startsWith("Move "));
+    const list = [first, last, gamma, next];
+    expect(moves(last, list)).toEqual(["Move up"]);
+    expect(moves(gamma, list)).toEqual(["Move down"]);
+    expect(moves(first, [first, gamma])).toEqual([]);
+    expect(moves(gamma, [first, gamma])).toEqual([]);
+  });
+
   it("leaves out pinning and removal for a protected project", () => {
     const fixed = { ...alpha, protected: true };
     const items = projectMenuItems(fixed, { projects: [fixed] }, makeHandlers());

@@ -14,7 +14,7 @@ On an empty list choose **Project**. Otherwise choose **Add project** under **Pr
 
 For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
 
-Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
+Pin projects you use frequently. Drag to reorder where offered, or use the project menu's **Move up** and **Move down**. These commands only appear when you can move within the pinned or unpinned group. The menu can also copy the folder path, open the project's terminals, open project settings or start a task.
 
 To set what **Preview** runs for a project, open **Settings → Projects**, enter a **Preview command** and choose **Save**. Write `{port}` where the port number belongs, for example `npm run dev -- --port {port}`; the `PORT` environment variable is set as well. Leave the field empty to let Meridian use the `dev`, `start` or `preview` script from the project's `package.json`. Preview is for web apps only.
 

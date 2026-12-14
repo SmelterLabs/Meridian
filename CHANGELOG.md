@@ -4,8 +4,13 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Docked Quick Task composer** above Project Chats. Collapse it independently, pop it out for more room or dock it again with your prompt, files and model choices intact.
+
 ### Changed
 
+- **Quick Prompt is now Quick Task.** The project picker lists pinned projects first in sidebar order. **Move up** and **Move down** stay within the pinned or unpinned group.
 - **Drag to rank reviewer models:** in **Settings → Review** the up and down arrows are gone. Drag a tile by its handle to set its priority, with a mouse or a finger, or pick it up and move it from the keyboard (Space, arrow keys, Space; Escape cancels). The first tile is tried first.
 - **Review settings save as you change them:** the ranking, the provider preference and the live UI settings save at once, and a bar pinned to the bottom of the section says **Saved** or explains a failure and puts the setting back. Only the custom instructions keep a **Save** button, in that same bar, and Meridian asks before you leave with them unsaved.
 - **Visual proof shows the actual change:** screenshots in a task's **Review** section are now taken by the task's own session, one to three focused pictures of what it changed (a dialog, a hover state, a narrow layout), instead of the same fixed set of views from the project's `review:ui` script after every UI commit. They appear once the turn ends, and **Older commit** still marks screenshots the task has since moved past. A task without screenshots no longer shows an empty Visual proof section.
@@ -19,7 +24,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 ### Added
 
 - **Grouped Plan Runs with automatic parallel waves and per-step inspection:** multi-step plans now run as one collapsible Plan Card on a single shared branch and worktree instead of separate drafts. Steps declaring `dependsOn` run independent waves concurrently in isolated sub-worktrees and auto-merge back sequentially into the plan branch. Click any step in the sidebar drawer or in-session progress track to inspect its brief, live stream or saved output, commit, and error details.
-- **Quick Task (`Ctrl+Q`):** open a floating composer from anywhere in the cockpit to launch a one-shot task with a project picker and automatic project-context brief.
+- **Quick Prompt (`Ctrl+Q`):** open a floating composer from anywhere in the cockpit to launch a one-shot task with a project picker and automatic project-context brief.
 - **Themed right-click context menus:** right-click menus across the sidebar (projects, tasks, drafts) and inside sessions and messages, with `Shift+Right-click` passthrough to the browser menu.
 - **Tiered review lanes, Escalation Decision Card, and Undo ship:** review lanes separate fast and full reviews with blocker-only verdicts, Round 2 scope lock, a 2-round cap with an Escalation Decision Card, structured model handoffs, and one-click **Undo ship** via a clean revert pull request.
 - **A ding when a task needs you:** Meridian plays one short, quiet sound when a task moves into **Needs you**, even when its tab is in the background, so you do not have to watch the sidebar. Tasks arriving together share one ding, and nothing sounds on page load. It is on by default; switch it off, or hear it with **Play**, under **Settings → Appearance → Sound**. Browsers stay silent until you have clicked or typed on the page once.

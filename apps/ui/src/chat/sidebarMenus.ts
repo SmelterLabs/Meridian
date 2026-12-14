@@ -1,6 +1,6 @@
 import { menuSections as sections, type ContextMenuItem } from "../components/ContextMenu";
 import { MAIN_SESSION, isTaskDone, isTaskMerged, type ChatSessionSummary } from "./chatClient";
-import type { RegisteredProject } from "./chatShared";
+import { canMoveProjectBy, type RegisteredProject } from "./chatShared";
 import { QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 
 /**
@@ -68,8 +68,12 @@ export function projectMenuItems(
         label: proj.pinned ? "Unpin" : "Pin to top",
         onSelect: () => handlers.onToggleProjectPin(proj),
       },
-      index > 0 && { key: "move-up", label: "Move up", onSelect: () => handlers.onMoveProjectBy(proj, -1) },
-      index >= 0 && index < state.projects.length - 1 && {
+      canMoveProjectBy(state.projects, index, -1) && {
+        key: "move-up",
+        label: "Move up",
+        onSelect: () => handlers.onMoveProjectBy(proj, -1),
+      },
+      canMoveProjectBy(state.projects, index, 1) && {
         key: "move-down",
         label: "Move down",
         onSelect: () => handlers.onMoveProjectBy(proj, 1),

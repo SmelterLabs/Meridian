@@ -26,7 +26,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 
 A right-click opens a menu in Meridian's own theme. Every item is another way to reach an action a button or key already has. Tests: [component](apps/ui/src/components/ContextMenu.test.tsx), [sidebar](apps/ui/src/chat/sidebarMenus.test.tsx), [session window and other surfaces](apps/ui/src/chat/sessionMenus.test.tsx). Check by hand in each theme: right-click each place below, and confirm no white browser menu appears outside a text field.
 
-- **Sidebar, project** (its header, or its Project Chat row): Quick Task, New task, Open Project Chat, Open Terminals; Pin to top or Unpin, Move up, Move down; Copy folder path, Project settings; Remove from Meridian. The project's actions button opens the same list.
+- **Sidebar, project** (its header, or its Project Chat row): Quick Task, New task, Open Project Chat, Open Terminals; Pin to top or Unpin, Move up or down within the same pin group; Copy folder path, Project settings; Remove from Meridian. The project's actions button opens the same list.
 - **Sidebar, task**: Rename, Preview, Copy branch name; Mark done or Reopen; Close task.
 - **Sidebar, draft**: Start draft, Edit; Discard draft.
 - **Session window** (Project Chat and a task's conversation): Copy selection, Copy link address, Copy code block, Copy tool output and Copy message for what is under the pointer, then Quick Task (hint Ctrl+Q) and Show or Hide Details panel. The rest of the Tasks view, the Details panel included, gets the same list without the message items.

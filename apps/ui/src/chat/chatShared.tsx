@@ -687,6 +687,13 @@ export type RegisteredProject = {
   previewCommand?: string;
 };
 
+/** Pinning takes precedence over registry order, so only moves within a group are visible. */
+export function canMoveProjectBy(projects: readonly RegisteredProject[], index: number, delta: -1 | 1): boolean {
+  const project = projects[index];
+  const neighbor = projects[index + delta];
+  return !!project && !!neighbor && Boolean(project.pinned) === Boolean(neighbor.pinned);
+}
+
 export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredProject[] {
   return [...list].sort((a, b) => {
     const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
