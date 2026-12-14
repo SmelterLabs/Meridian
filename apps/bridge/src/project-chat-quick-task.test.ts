@@ -667,6 +667,54 @@ describe("quick task create", () => {
     }
   });
 
+  it.each(["current", "legacy"])("resolves a retired %s Quick Task draft model before planning and launch", async mode => {
+    const data = tempDir("retired-data-");
+    const project = { key: "reports", folder: tempDir("retired-repo-") };
+    initGitRepo(project.folder);
+    const oldModel = "grok:grok-4.7";
+    const fallback = "claude:claude-sonnet-5-5";
+    const received: string[] = [];
+    const planner = vi.fn<ProcessRunner>(quickPlanRunner);
+    const worker = vi.fn<ChatSpawnFn>(recordingSpawn(received));
+    const deps = {
+      taskHome: tempDir("retired-home-"), spawnCli: worker, quickPlanRunner: planner,
+      projectSettings: async () => ({ task: { model: fallback } }),
+      prepare: async () => ({ copied: [], linked: [] }),
+    };
+    const saving = new ProjectChat(data, deps);
+    const saved = await saving.createSession(project, { ...quick, title: "Saved report", model: oldModel });
+    await saving.dispose();
+    if (mode === "legacy") {
+      const path = join(data, "project-chat.json");
+      const rows = JSON.parse(readFileSync(path, "utf8"));
+      const row = rows[project.key + "\0" + saved.id];
+      delete row.quickContext;
+      row.draftContext = "Obsolete guidance";
+      writeFileSync(path, JSON.stringify(rows));
+    }
+    const chat = new ProjectChat(data, { ...deps, modelFleet: {
+      snapshot: vi.fn().mockResolvedValue({ defaults: {}, harnesses: { grok: { source: "live", models: [
+        { id: "grok-4.7-build-fast", label: "Fast", efforts: null },
+      ] } } }),
+      refresh: vi.fn(), setDefault: vi.fn(), validationInventory: vi.fn(),
+    } });
+    try {
+      expect((await chat.listSessions(project.key)).find(row => row.id === saved.id)?.quickContext).toBe(true);
+      await expect(chat.startDraft(project, saved.id, { model: oldModel })).rejects.toThrow("Unknown model");
+      expect(planner).not.toHaveBeenCalled();
+      expect(worker).not.toHaveBeenCalled();
+      const started = await chat.startDraft(project, saved.id);
+      expect(started).toMatchObject({ model: fallback, provider: "claude", title: "Saved report" });
+      await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
+      expect(planner).toHaveBeenCalledTimes(1);
+      expect(planner.mock.calls[0]![1]).toContain("claude-sonnet-5-5");
+      expect(planner.mock.calls[0]![2]!.stdin).not.toContain("Obsolete guidance");
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]![0]).toMatchObject({ provider: "claude", modelId: "claude-sonnet-5-5" });
+      expect(received[0]).toContain(prompt + "\n\n" + BRIEF);
+    } finally { await chat.dispose(); }
+  });
+
   it("discards legacy draft evidence when the index is read", async () => {
     const dataDir = tempDir("meridian-quick-data-");
     const taskHome = tempDir("meridian-quick-home-");

@@ -3147,6 +3147,7 @@ export class ProjectChat {
       ...(row?.done !== undefined ? { done: row.done } : !row?.landed ? { done: false } : {}),
       ...(row?.draft ? {
         draft: true, draftPrompt: row.draftPrompt ?? "",
+        ...(row.quickContext ? { quickContext: true } : {}),
         ...(row.draftFiles?.length ? { draftFiles: row.draftFiles } : {}),
         draftDependency: draftDependency(this.loadStore(), row),
       } : {}),
@@ -4451,7 +4452,6 @@ export class ProjectChat {
       throw new ProjectChatError(400, "Unknown model.");
     }
 
-    if (row.quickContext && model !== requestedModel) throw new ProjectChatError(409, "The saved model is unavailable. Select a model and retry.");
     if (store.get(key) !== row || !row.draft || row.creating || this.closing.has(key)) {
       throw new ProjectChatError(409, "This draft is no longer available.");
     }

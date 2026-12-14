@@ -41,7 +41,7 @@ The button beside the message box shows the model and effort for the next turn. 
 - Type part of a model or provider name to search. Star a model to pin it in this browser. Favorites appear first in search results.
 - Use ↑ and ↓ to move through rows, ← and → to move through effort levels, and Enter to choose. Enter in a nonempty search picks the first result. Escape closes the picker.
 - A compatible choice carries over. Otherwise Meridian requests **Medium** when available. **Default** leaves the level to the provider. The picker explains when there is no adjustment. **900K** and **1M** identify context windows.
-- Project Chat, tasks, drafts and Quick Task use the same controls. A saved draft keeps its choice when started. Changing a task's effort leaves terminal defaults and review settings alone.
+- Project Chat, tasks, drafts and Quick Task use the same controls. A saved draft keeps its choice when started. If a Quick Task draft’s saved model is no longer available, Start uses the project’s default task model unless you pick another model. Changing a task's effort leaves terminal defaults and review settings alone.
 
 ## Start or save a task
 

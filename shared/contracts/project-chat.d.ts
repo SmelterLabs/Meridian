@@ -194,6 +194,8 @@ export interface ProjectChatSessionSummary {
   done?: boolean;
   /** True for a lightweight draft task saved in the sidebar with no worktree, branch, or CLI process yet. */
   draft?: boolean;
+  /** Quick Task drafts resolve their saved model against the live catalogue at start. */
+  quickContext?: boolean;
   /** Saved prompt for a draft task, dispatched automatically when the user starts it. */
   draftPrompt?: string;
   /** Stable slots in the draft's private attachment file. Never poll the bytes. */

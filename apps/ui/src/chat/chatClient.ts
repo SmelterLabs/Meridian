@@ -616,6 +616,7 @@ const sessionSummary = (value: unknown): value is ChatSessionSummary =>
   (value.draftDependency === undefined || string(value.draftDependency)) &&
   (value.draftFiles === undefined || (Array.isArray(value.draftFiles) &&
     value.draftFiles.every(file => fileRef(file) && "slot" in file && Number.isInteger(file.slot)))) &&
+  (value.quickContext === undefined || typeof value.quickContext === "boolean") &&
   (value.draftPrompt === undefined || string(value.draftPrompt)) &&
   (value.messageCount === undefined || typeof value.messageCount === "number") &&
   (value.lastAssistantMessageId === undefined || value.lastAssistantMessageId === null || string(value.lastAssistantMessageId)) &&

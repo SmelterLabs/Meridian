@@ -305,6 +305,12 @@ stale result when the draft changes during analysis. Closing a draft cancels pen
 
 ### 8.2 Draft start (`startDraft`)
 
+A Quick Task draft summary carries `quickContext`, including for migrated drafts. On Start,
+the sidebar and editor omit the model and effort unless the user selected them in the editor.
+The Bridge retains an available saved model and falls back to the project task default when
+it has left the catalogue. The resolved model determines the account, evidence and planning
+path before launch. Explicit model choices still require a current catalogue entry.
+
 Same naming and worktree creation as §8.1, keyed to the existing draft row; on success the draft fields
 are removed, `commits = 0`, and the saved prompt and remaining attachment slots are sent in the first turn, followed by fresh
 evidence for a context-enabled draft (§8.5). On failure the row is put

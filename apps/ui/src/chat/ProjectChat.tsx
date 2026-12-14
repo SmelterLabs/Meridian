@@ -803,7 +803,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         effectiveFields = fields ?? prepared.fields;
         sentPrompt = effectiveFields.prompt ?? prepared.fields.prompt;
       } else {
-        effectiveFields = fields ?? (row.model ? { model: row.model } : {});
+        effectiveFields = fields ?? (row.model && !row.quickContext ? { model: row.model } : {});
       }
       const started = await startDraftSession(proj.key, row.id, effectiveFields);
       succeeded = true;
@@ -829,7 +829,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }
 
   /** Starts a draft from its sidebar row: uses the open editor's current edits when open (awaiting any in-flight save),
-   *  otherwise sends the draft's saved model explicitly so the Bridge rejects unavailable models instead of falling back. */
+   *  otherwise lets the Bridge resolve a Quick Task draft and pins the saved model for ordinary drafts. */
   async function startDraftFromSidebar(proj: RegisteredProject, row: ChatSessionSummary) {
     if (!row.draft || busy || pendingDraftStartsRef.current.has(draftStartBusyKey(proj.key, row.id))) return;
     const question = draftStartConfirmation(row);
