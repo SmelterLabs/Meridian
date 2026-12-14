@@ -245,18 +245,18 @@ export interface ProjectChatSessionCreate {
   effort?: string | undefined;
   /** Open another Project Chat tab instead of a task. */
   projectChat?: boolean;
-  /** Save a draft: no worktree, branch or CLI process until it is started. */
+  /** Save a draft: no worktree, branch or worker until it is started. */
   draft?: boolean;
   /** The draft's saved prompt, or the opening prompt when `start` is set. Up to 32768 characters. */
   prompt?: string;
   attachments?: ProjectChatAttachment[];
-  /** Reuse on retry of the same attachment create after a lost reply. */
+  /** Reuse on retry of the same Quick Task or attachment create after a lost reply. */
   requestId?: string;
   /** Drafts only: task session ids whose merge this draft waits for (advisory). */
   after?: string[];
   /** Drafts only: an extra requirement in plain words, up to 512 characters. */
   condition?: string;
-  /** Give the task the project context brief (see `ProjectChatContextBrief`). Needs `start` or `draft`:
+  /** Plan a single Quick Task from its request, attachments and project evidence. Needs `start` or `draft`:
    *  a started task gets it after the prompt in its opening turn, a draft records the opt-in and resolves evidence on start. */
   context?: boolean;
   /** Live tasks only: send `prompt` as the opening turn before responding, so the returned session is

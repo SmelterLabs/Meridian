@@ -61,7 +61,7 @@ function history(raw: unknown, task: boolean, activeTurn?: string): Fact[] {
       // A report may say "It now uses a stable sort." The request can identify the subject
       // without ever becoming a quote or inheriting another brief.
       const request = messages.slice(0, i).reverse().find(m => m.role === "user" && !m.reviewId);
-      if (request) result[0]!.topic = terms(request.text.split("[Meridian] Project context:", 1)[0]!.slice(0, 512));
+      if (request) result[0]!.topic = terms(request.text.split(/\[Meridian\] (?:Project context:|Suggested worker brief)/, 1)[0]!.slice(0, 512));
       break;
     }
   }

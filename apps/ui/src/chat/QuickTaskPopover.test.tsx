@@ -185,7 +185,7 @@ it("starts a quick task with the target project's default instead of the open co
   click(quickButton("Project B"));
   type("Check the cart");
   press("Enter");
-  expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", projectModel, { effort: "high", prompt: "Check the cart", start: true, context: true });
+  expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", projectModel, { effort: "high", prompt: "Check the cart", start: true, context: true, requestId: expect.any(String) });
 });
 
 it.each(["start", "draft"])("keeps the model on failure and restores project defaults after a successful %s", async (kind) => {
@@ -399,7 +399,7 @@ describe("Quick Task in the workspace", () => {
     type("Second");
     press("Enter", { shiftKey: true });
     expect(createSpy.mock.calls[2]).toEqual([PROJECT_B.key, "", MODEL,
-      { draft: true, prompt: "Second", context: true }]);
+      { draft: true, prompt: "Second", context: true, requestId: expect.any(String) }]);
     await act(async () => settleCreate[2]!.resolve(quickDraft));
     expect(promptBox().value).toBe("");
     expect(reactProps(target()).value).toBe(PROJECT_B.key);
@@ -446,6 +446,19 @@ describe("Quick Task in the workspace", () => {
     expect(anyComposer()!.textContent).toContain("photo.bmp");
     expect(findAll(anyComposer()!, node => node.getAttribute("aria-label")?.startsWith("Remove ") ?? false)).toHaveLength(1);
     expect(findOne(anyComposer()!, labelled("Remove note.txt"))).toBeDefined();
+  });
+
+  it("retains verbatim text and the retry ID on a planning failure", async () => {
+    shortcut();
+    type("  First line\nSecond line  ");
+    press("Enter");
+    await act(async () => settleCreate[0]!.reject(new Error("Planning timed out. Retry Quick Task.")));
+    expect(anyComposer()!.textContent).toContain("Planning timed out");
+    expect(promptBox().value).toBe("  First line\nSecond line  ");
+    press("Enter");
+    expect(createSpy.mock.calls[1]).toEqual(createSpy.mock.calls[0]);
+    expect(createSpy.mock.calls[1]![3]).toMatchObject({ requestId: expect.any(String), prompt: "  First line\nSecond line  " });
+    await act(async () => settleCreate[1]!.resolve(quickDraft));
   });
 
   it("retains a failed read and a refused draft, retries once and clears only after success", async () => {
@@ -497,7 +510,7 @@ describe("Quick Task in the workspace", () => {
     expect(composer("Project B")).toBeDefined();
     expect(reactProps(promptBox()).value).toBe("Switch me to B");
     press("Enter");
-    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "Switch me to B", start: true, context: true });
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "Switch me to B", start: true, context: true, requestId: expect.any(String) });
   });
 
   it("opens for the active project from the shortcut, and takes the key", () => {
@@ -566,7 +579,7 @@ describe("Quick Task in the workspace", () => {
     type("  Tighten the header  ");
     expect(press("Enter")).toBe(true);
     expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "Tighten the header", start: true, context: true });
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", MODEL, { prompt: "  Tighten the header  ", start: true, context: true, requestId: expect.any(String) });
     // One request per press: a second Enter while it is being created sends nothing.
     press("Enter");
     expect(createSpy).toHaveBeenCalledTimes(1);
@@ -590,7 +603,7 @@ describe("Quick Task in the workspace", () => {
     type("Tighten the header");
     expect(press("Enter", { shiftKey: true })).toBe(true);
     expect(createSpy).toHaveBeenCalledTimes(1);
-    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "", MODEL, { draft: true, prompt: "Tighten the header", context: true });
+    expect(createSpy).toHaveBeenCalledWith(PROJECT_A.key, "", MODEL, { draft: true, prompt: "Tighten the header", context: true, requestId: expect.any(String) });
 
     sessions[PROJECT_A.key] = [summary({}), quickDraft, openTask];
     await act(async () => { settleCreate[0]!.resolve(quickDraft); });

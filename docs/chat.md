@@ -288,8 +288,8 @@ conflicts and ship the revert branch.
    (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
    drops the row only when git is seen to hold neither.
 
-7. With `start`, the trimmed prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
-   the summary is returned; with `context` as well, the brief follows the prompt in that message (§8.5).
+7. With `start`, the prompt and any attachments are sent as the opening turn (`send`) once the row is ready, before
+   the summary is returned; a single Quick Task sends the original prompt verbatim followed by generated guidance (§8.5).
    The task exists from step 5 on: a `send` that throws leaves a task with no opening turn.
 
 A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the prompt, and with
@@ -297,13 +297,11 @@ A draft (`draft: true`) does none of steps 1 and 3 to 6: it saves a row with the
 
 The creation marker makes an interrupted allocation observable on the next read. A CLI must not start in a folder whose row is still `creating`. Rowless copies need separate reconciliation (§10).
 
-Quick Task sends a blank title on save. For a single draft with context and text, the Bridge
-persists a preview and attempts one title-only request using the selected model.
-Claude runs with tools, skills, hooks and external MCP disabled. Codex runs ephemeral and
-read-only with shell, apps, plugins, hooks, multi-agent and web search disabled. There is
-no task turn or transcript. Unsupported providers, unsuccessful exits and malformed replies
-leave the preview intact. Editing the title or prompt, starting or deleting the draft, and
-Bridge shutdown invalidate outstanding results. A supplied title skips naming entirely.
+An untitled Quick Task draft saves its preview immediately. Background planning may replace
+only an automatic title. The in-memory cache holds up to 32 completed draft plans keyed by draft
+and a digest of project, account, model, effort, prompt, evidence and retained attachments.
+A failed preview leaves an editable draft. Start retries planning if necessary and refuses a
+stale result when the draft changes during analysis. Closing a draft cancels pending planning.
 
 ### 8.2 Draft start (`startDraft`)
 
@@ -376,6 +374,28 @@ Matching uses shared words and recency to break ties. Short follow-ups can inher
 report. Quotes are labeled as untrusted evidence and deduplicated. Up to eight fit within 4096
 UTF-8 bytes. Missing or irrelevant evidence leaves the request alone. Drafts resolve the edited
 request at start so old snapshots cannot override newer facts.
+
+### Quick Task handoff
+
+For single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
+runs before reserving a branch or worktree. The preview endpoint above returns just the evidence.
+The selected model receives the full request, that evidence, screenshots as native images and
+UTF-8 files as text. Claude also receives PDFs as documents. Other binary content is identified
+as unreadable and sent intact to the worker. Unsupported binary content alone needs a description.
+
+A bounded one-shot process uses the project account and selected effort in an isolated temporary
+directory. Claude disables tools, customizations, external MCP and session persistence. Codex uses
+an ephemeral read-only invocation without user configuration, shell, apps, plugins, hooks, web
+search or subagents. No planner joins a live conversation. Other providers fail before launch
+because their worker interfaces cannot enforce the same restrictions.
+
+Only the validated title, problem, expected result, approach, uncertainty and verification fields
+can reach the task. The worker receives the original request first and the labeled generated brief
+in the same opening turn, along with the original attachments. The raw evidence stays out of that
+message. The 120-second timeout, failed exits and invalid responses all stop creation. The composer
+keeps the same request ID on retry, including text-only requests. The Bridge checks the project
+and request digest before planning and again after name reservation. A completed retry returns
+the existing row. Standard task creation and conversation handoff use their existing paths.
 
 ## 9. Review engine (`TaskReviewRunner`)
 

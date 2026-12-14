@@ -81,10 +81,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Create a task with its own branch and Git working copy.
 - [Prepare task files and shared directories](apps/bridge/src/sessions/prepare-task.test.ts) from the project configuration.
-- Save a lightweight draft without a checkout. Quick Task can suggest a title from the full request before start. Edit it or keep it through reload and launch. Files saved from Quick Task or New task survive reload and edits. Remove individual files in the draft editor or send them on start.
+- Save a lightweight draft without a checkout. Quick Task suggests a title and preserves manual edits across reload and launch. Files saved from Quick Task or New task survive reload and edits. Remove individual files in the draft editor or send them on start.
 - Paste screenshots, choose or drop multiple files, preview and remove them in Quick Task. Send text, files or both in the [opening turn](apps/bridge/src/project-chat-quick-task.test.ts).
 - [Quick Task](TECHNICAL-GUIDE.md#architecture) starts or saves consecutive tasks above Project Chats. Pick a target with sidebar pins first, attach files and set model and effort. Collapse independently, pop out, drag and dock without losing work. Ctrl+Q and project-row buttons open the same composer. [Tests](apps/ui/src/chat/QuickTaskPopover.test.tsx) cover shortcuts, targeting, focus and retries.
-- Carry relevant Project Chat decisions, prior task results and project evidence into Quick Tasks across restarts (4 KiB) ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
+- Plan Quick Tasks with Claude or Codex using screenshots, files and relevant project evidence across restarts. Deliver the original request with a proposed solution and verification steps. Retry failed planning without starting a duplicate ([tests](apps/bridge/src/project-chat-quick-task.test.ts)).
 - Inherit the model and compatible effort in new tasks and Quick Task. Quick Task restores project defaults after a successful start or draft save. Edit a draft's title, prompt, model and effort with autosave.
 - Start from the editor, Ctrl/Command+Enter or the sidebar pencil; discard unused drafts.
 - Spawn a task or draft with explicit prerequisite IDs or manual checks (tool).

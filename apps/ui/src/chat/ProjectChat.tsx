@@ -71,14 +71,14 @@ export {
 
 // A lost create reply must not turn a retry into another task. The selected array
 // survives dismissal, and replacing any attachment produces a new array.
-const quickAttempts = new WeakMap<File[], { signature: string; requestId: string }>();
+const quickAttempts = new Map<string, { files: File[]; signature: string; requestId: string }>();
 
-function quickRequestId(files: File[], signature: string) {
-  const prior = quickAttempts.get(files);
-  if (prior?.signature === signature) return prior.requestId;
+function quickRequestId(project: string, files: File[], signature: string) {
+  const prior = quickAttempts.get(project);
+  if (prior?.signature === signature && prior.files === files) return prior.requestId;
   const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
     byte => byte.toString(16).padStart(2, "0")).join("");
-  quickAttempts.set(files, { signature, requestId });
+  quickAttempts.set(project, { files, signature, requestId });
   return requestId;
 }
 
@@ -709,11 +709,10 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
       }) : [];
       const created = await createChatSession(projectKey,
         "", chosen, {
-          effort, prompt: trimmed, context: true,
+          effort, prompt: promptText, context: true,
           ...(kind === "go" ? { start: true } : { draft: true }),
-          ...(attachments.length ? {
-            attachments, requestId: quickRequestId(files, JSON.stringify([projectKey, kind, trimmed, chosen, effort])),
-          } : {}),
+          requestId: quickRequestId(projectKey, files, JSON.stringify([kind, promptText, chosen, effort])),
+          ...(attachments.length ? { attachments } : {}),
         });
       refreshSeqRef.current++;
       setSessionsByProject((prev) => {
@@ -722,7 +721,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         const insertAt = rows.reduce((idx, row, i) => isProjectChatSession(row) ? i + 1 : idx, 1);
         return { ...prev, [projectKey]: [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)] };
       });
-      if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments });
+      if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: promptText, attachments });
+      quickAttempts.delete(projectKey);
       clearQuickTask(projectKey);
       quickChoice.select();
       setQuickSubmitted(n => n + 1);

@@ -76,6 +76,8 @@ export interface PersistedSessionMeta {
   createRequest?: string;
   /** Resolve evidence only after the worker account is known. */
   quickContext?: boolean;
+  /** Only an automatic draft title can be replaced by the refreshed brief. */
+  quickTitle?: boolean;
   /** Legacy transcripts do not identify the account per message. */
   mixedAccounts?: boolean;
   draftWait?: DraftWait;
@@ -483,6 +485,7 @@ export class ProjectChatStore {
                 if (obj.draftWait !== undefined) row.draftWait = readDraftWait(obj.draftWait);
                 if (obj.quickContext === true || (typeof obj.draftContext === "string" && obj.draftContext)) {
                   row.quickContext = true;
+                  if (obj.quickTitle === true) row.quickTitle = true;
                 }
               }
               if (obj.titleProtected === true) row.titleProtected = true;

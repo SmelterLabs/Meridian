@@ -33,6 +33,7 @@ export function createProjectChatFeature(
     accountBindings: options.accountBindings,
     modelFleet: options.modelFleet ?? null,
     spawnCli: options.projectChatSpawn,
+    quickPlanRunner: options.quickPlanRunner,
     findProcessesInFolder: options.findProcessesInFolder,
     taskHome: config.taskHome,
     log,
