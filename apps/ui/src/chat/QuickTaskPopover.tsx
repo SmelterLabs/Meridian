@@ -6,7 +6,7 @@ import { AttachmentPicker, ComposerAttachments, DropOverlay, pasteImages, useFil
 import { ImageLightbox } from "./TranscriptView";
 import { attachmentError, IconClose, IconSend, type RegisteredProject, type ShownImage } from "./chatShared";
 
-/** The keys of a keyboard event that the Quick Prompt rules read. */
+/** The keys of a keyboard event that the Quick Task rules read. */
 export type QuickKeyEvent = {
   key: string;
   altKey?: boolean;
@@ -17,11 +17,11 @@ export type QuickKeyEvent = {
   isComposing?: boolean;
 };
 
-export const QUICK_PROMPT_SHORTCUT_LABEL = "Ctrl+Q";
+export const QUICK_TASK_SHORTCUT_LABEL = "Ctrl+Q";
 
-/** Ctrl+Q, with no other modifier, opens the Quick Prompt composer for the active project.
+/** Ctrl+Q, with no other modifier, opens the Quick Task composer for the active project.
  *  Matching Ctrl alone keeps it off Alt-based dictation hotkeys, AltGr (Ctrl+Alt), and macOS Cmd+Q. */
-export function isQuickPromptShortcut(event: QuickKeyEvent): boolean {
+export function isQuickTaskShortcut(event: QuickKeyEvent): boolean {
   return Boolean(event.ctrlKey) && !event.altKey && !event.metaKey && !event.shiftKey && !event.repeat &&
     event.key.toLowerCase() === "q";
 }
@@ -38,9 +38,9 @@ export function quickComposerKeyAction(event: QuickKeyEvent): QuickComposerActio
   return event.shiftKey ? "draft" : "go";
 }
 
-/** Which project a Quick Prompt composer targets: the row whose button was clicked, or, opened by the
+/** Which project a Quick Task composer targets: the row whose button was clicked, or, opened by the
  *  shortcut, the active project. */
-export function quickPromptTarget(
+export function quickTaskTarget(
   source: { kind: "row"; projectKey: string } | { kind: "shortcut" },
   activeProjectKey: string | null,
 ): string | null {
@@ -53,7 +53,7 @@ type QuickContent = { text: string; files: File[] };
 const empty: QuickContent = { text: "", files: [] };
 const unsent = new Map<string, QuickContent>();
 
-export function clearQuickPrompt(projectKey: string) {
+export function clearQuickTask(projectKey: string) {
   unsent.delete(projectKey);
 }
 
@@ -183,7 +183,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
     if (busy || !nextKey || nextKey === project.key) return;
     if (text.trim() || files.length) {
       if (unsent.has(nextKey)) {
-        setFileError("That project already has an unsent prompt. Close this one and open the other project’s Quick Prompt first.");
+        setFileError("That project already has an unsent prompt. Close this one and open the other project’s Quick Task first.");
         return;
       }
       unsent.delete(project.key);
@@ -202,14 +202,31 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
     };
   }, []);
 
-  // A click anywhere else puts the composer away; what was typed is kept.
+  // Project ordering can change under an open composer. A draggable row is also a
+  // navigation target, so wait for an actual click there before dismissing.
   useEffect(() => {
-    const outside = (event: Event) => {
+    let pendingRow: Element | null = null;
+    const outside = (event: PointerEvent) => {
+      pendingRow = null;
       if (busy !== null || lightbox) return;
-      if (!root.current?.contains(event.target as Node) && !(event.target as Element)?.closest?.(".chat-model-popover")) onClose();
+      const target = event.target as Element;
+      if (root.current?.contains(target) || target.closest?.(".chat-model-popover, [data-project-order-control]")) return;
+      if (event.button === 2 && target.closest?.(".project-chat-group-head, .project-chat-task-main")) return;
+      if (!target.closest?.(".project-chat-group-actions, .project-chat-row-end")) {
+        pendingRow = target.closest?.("[data-draggable-pin]") ?? null;
+      }
+      if (!pendingRow) onClose();
+    };
+    const finishClick = (event: MouseEvent) => {
+      if (pendingRow?.contains(event.target as Node)) onClose();
+      pendingRow = null;
     };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("click", finishClick);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("click", finishClick);
+    };
   }, [busy, lightbox, onClose]);
 
   // After a line break is inserted by hand, the caret goes after it.
@@ -251,7 +268,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
     <div
       className="project-chat-composer-card quick-task-popover"
       role="dialog"
-      aria-label={`Quick prompt for ${project.name}`}
+      aria-label={`Quick Task for ${project.name}`}
       ref={root}
       {...dragHandlers}
       onKeyDown={(event) => {
@@ -262,12 +279,12 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         onClose();
       }}
     >
-      <div className="quick-task-head" ref={header} title="Drag to move quick prompt">
+      <div className="quick-task-head" ref={header} title="Drag to move Quick Task">
         <span className="quick-task-label">
           <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
             <path d="M1 1h3v3H1zM6 1h3v3H6zM1 6.5h3v3H1zM6 6.5h3v3H6zM1 12h3v3H1zM6 12h3v3H6z" />
           </svg>
-          Quick prompt
+          Quick Task
         </span>
         {projects.length > 1 ? (
           <select
@@ -288,7 +305,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         <button
           type="button"
           className="project-chat-icon-btn quick-task-close"
-          aria-label="Close quick prompt"
+          aria-label="Close Quick Task"
           title="Close (Esc)"
           disabled={busy !== null}
           onClick={onClose}
@@ -359,7 +376,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
   );
 }
 
-export function IconQuickPrompt() {
+export function IconQuickTask() {
   return (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M6.75 1.25 2.5 6.75h3L5.25 10.75 9.5 5.25h-3z" />

@@ -42,7 +42,7 @@ import { AddProjectDialog } from "./AddProjectDialog";
 import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileDrop, useImagePreviews, type OpenDraftStartHandle } from "./ChatComposer";
 import { TaskDetailsDrawer, type LiveRowChecks } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
-import { QuickTaskPopover, clearQuickPrompt, isQuickPromptShortcut, quickPromptTarget } from "./QuickTaskPopover";
+import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, quickTaskTarget } from "./QuickTaskPopover";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { PlanStepInspector } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./planStepSelection";
@@ -213,7 +213,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return stored >= 210 && stored <= 460 ? stored : 272;
   });
   const [addProjectOpen, setAddProjectOpen] = useState(false);
-  // The Quick Prompt composer: which project it targets while it is open, and its own model, busy and error state,
+  // The Quick Task composer: which project it targets while it is open, and its own model, busy and error state,
   // so that it never disturbs the tab underneath it.
   const [quickProjectKey, setQuickProjectKey] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState<"go" | "draft" | null>(null);
@@ -507,7 +507,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   // The model list arrives on a conversation's stream. A New task composer restored on a cold start is on screen
   // before any conversation has opened, so it reads that project's chat just long enough to learn the models;
   // without them it could neither start nor save what was written.
-  // The same holds for a Quick Prompt composer opened before any conversation has.
+  // The same holds for a Quick Task composer opened before any conversation has.
   const modelsProjectKey = draftProjectKey ?? quickProjectKey;
   const needsModels = modelsProjectKey !== null && models.length === 0;
   useEffect(() => {
@@ -647,48 +647,48 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   }
 
   const quickPending = useRef(false);
-  const openQuickPrompt = useCallback((source: Parameters<typeof quickPromptTarget>[0]) => {
+  const openQuickTask = useCallback((source: Parameters<typeof quickTaskTarget>[0]) => {
     if (quickPending.current) return;
-    const target = quickPromptTarget(source, activeProjectKey);
+    const target = quickTaskTarget(source, activeProjectKey);
     if (!target) return;
     setQuickError(null);
     setQuickProjectKey(target);
   }, [activeProjectKey]);
-  const closeQuickPrompt = useCallback(() => {
+  const closeQuickTask = useCallback(() => {
     setQuickProjectKey(null);
     setQuickError(null);
   }, []);
 
-  // Ctrl+Q opens the Quick Prompt composer for the active project. It is not taken from a terminal, which may
+  // Ctrl+Q opens the Quick Task composer for the active project. It is not taken from a terminal, which may
   // give the chord its own meaning, nor from under a dialog; while a quick task is being created it does nothing.
   const quickShortcutBlocked = quickBusy !== null || quickProjectKey !== null || addProjectOpen;
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || !isQuickPromptShortcut(event) || quickShortcutBlocked) return;
+      if (event.defaultPrevented || !isQuickTaskShortcut(event) || quickShortcutBlocked) return;
       const target = event.target as { closest?: (selector: string) => unknown } | null;
       if (target?.closest?.(".xterm")) return;
       if ((document as { querySelector?: (selector: string) => unknown }).querySelector?.('[aria-modal="true"]')) return;
       event.preventDefault();
-      openQuickPrompt({ kind: "shortcut" });
+      openQuickTask({ kind: "shortcut" });
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [openQuickPrompt, quickShortcutBlocked]);
+  }, [openQuickTask, quickShortcutBlocked]);
 
-  // The right-click menu of the Tasks view. Quick Prompt is offered where Ctrl+Q would open it, and the Details
+  // The right-click menu of the Tasks view. Quick Task is offered where Ctrl+Q would open it, and the Details
   // panel where its header button is shown.
   const sessionMenu = useSessionContextMenu({
-    onQuickPrompt: activeProjectKey && quickProjectKey === null && !quickShortcutBlocked
-      ? () => openQuickPrompt({ kind: "shortcut" })
+    onQuickTask: activeProjectKey && quickProjectKey === null && !quickShortcutBlocked
+      ? () => openQuickTask({ kind: "shortcut" })
       : undefined,
     onToggleDetails: draftProjectKey === null && activeProject ? toggleDetails : undefined,
     detailsOpen,
   });
 
-  /** Go and Save as Draft from the Quick Prompt composer. Both are the one create call: `start` makes the Bridge
+  /** Go and Save as Draft from the Quick Task composer. Both are the one create call: `start` makes the Bridge
    *  send the prompt as the opening turn, `draft` parks it, and `context` has the Bridge add its project context
    *  brief. The new row is added to the sidebar and the view stays where it is. */
-  async function submitQuickPrompt(kind: "go" | "draft", promptText: string, files: File[]) {
+  async function submitQuickTask(kind: "go" | "draft", promptText: string, files: File[]) {
     const projectKey = quickProjectKey;
     const trimmed = promptText.trim();
     const { model: chosen, effort } = quickChoice;
@@ -716,7 +716,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         return { ...prev, [projectKey]: [...rows.slice(0, insertAt), created, ...rows.slice(insertAt)] };
       });
       if (kind === "go") setFirstMessage({ key: `${projectKey}\u0000${created.id}`, text: trimmed, attachments });
-      clearQuickPrompt(projectKey);
+      clearQuickTask(projectKey);
       setQuickProjectKey(null);
       quickChoice.select();
       if (projects) void refreshAll(projects);
@@ -1059,7 +1059,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     const [moved] = list.splice(idx, 1);
     list.splice(target, 0, moved!);
     const ordered = list.map((item, index) => ({ ...item, order: index }));
-    setProjects(ordered);
+    // Keep the sidebar and Quick Task pinned first even during a move across the pin boundary.
+    setProjects(sortRegisteredProjects(ordered));
     try {
       await persistProjectOrder(ordered.map((p) => p.folder));
     } catch (failure) {
@@ -1187,7 +1188,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         onResizeWidth={setSidebarWidth}
         onSelectTask={selectTask}
         onOpenNewTask={openNewTask}
-        onOpenQuickPrompt={(projectKey) => openQuickPrompt({ kind: "row", projectKey })}
+        onOpenQuickTask={(projectKey) => openQuickTask({ kind: "row", projectKey })}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
         onPreviewTask={(proj, row) => void previewTaskFromSidebar(proj, row)}
         onCopyTaskBranch={copyTaskBranch}
@@ -1322,9 +1323,9 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           }}
           effort={quickChoice.effort}
           onSelectModel={quickChoice.select}
-          onGo={(text, files) => void submitQuickPrompt("go", text, files)}
-          onSaveDraft={(text, files) => void submitQuickPrompt("draft", text, files)}
-          onClose={closeQuickPrompt}
+          onGo={(text, files) => void submitQuickTask("go", text, files)}
+          onSaveDraft={(text, files) => void submitQuickTask("draft", text, files)}
+          onClose={closeQuickTask}
         />
       )}
       {confirmDialog}

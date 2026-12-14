@@ -2671,7 +2671,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn);
 }
 
-/* The Quick Prompt button of a project's row: beside the pin, or in its place on a project that has none. */
+/* The Quick Task button of a project's row: beside the pin, or in its place on a project that has none. */
 .project-chat-row-quick {
   opacity: 0.45;
   transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
@@ -2687,7 +2687,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--accent);
 }
 
-/* The Quick Prompt composer floats over whatever tab is showing and moves nothing underneath it. */
+/* The Quick Task composer floats over whatever tab is showing and moves nothing underneath it. */
 .quick-task-popover {
   position: fixed;
   z-index: var(--layer-modal, 10000);

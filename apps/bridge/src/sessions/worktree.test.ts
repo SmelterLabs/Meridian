@@ -822,7 +822,7 @@ it("recognizes expanded disposable build/test caches and pre-clears them before 
   expect(isDisposableCachePath("playwright-report", true)).toBe(true);
   expect(isDisposableCachePath("test-results", true)).toBe(true);
   expect(isDisposableCachePath(".review-ui", true)).toBe(true);
-  expect(isDisposableCachePath(".review-ui/07-quick-prompt.png", false)).toBe(true);
+  expect(isDisposableCachePath(".review-ui/07-quick-task.png", false)).toBe(true);
   expect(isDisposableCachePath("coverage", true)).toBe(true);
   expect(isDisposableCachePath(".next", true)).toBe(true);
   expect(isDisposableCachePath(".cache", true)).toBe(true);

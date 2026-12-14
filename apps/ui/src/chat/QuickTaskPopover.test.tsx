@@ -2,37 +2,38 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import * as httpTransport from "../transport/http";
+import { PROJECTS_CHANGED_EVENT } from "../mc/workspaceStorage";
 import * as chatClient from "./chatClient";
-import { SELECTED_TASK_KEY, TASK_SIDEBAR_GROUP_BY_KEY } from "./chatShared";
+import { SELECTED_TASK_KEY, TASK_SIDEBAR_GROUP_BY_KEY, type RegisteredProject } from "./chatShared";
 import { ProjectChat } from "./ProjectChat";
-import { clearQuickPrompt, isQuickPromptShortcut, quickComposerKeyAction, quickPromptTarget } from "./QuickTaskPopover";
+import { clearQuickTask, isQuickTaskShortcut, quickComposerKeyAction, quickTaskTarget } from "./QuickTaskPopover";
 import { TestNode, findAll, findOne, findOptional, installTestDom } from "./testDom";
 
-/* The Quick Prompt composer: which keys do what, which project it targets, and that it creates a task or a
+/* The Quick Task composer: which keys do what, which project it targets, and that it creates a task or a
    draft through the one create call without moving the view. */
 
-describe("quick prompt shortcut", () => {
+describe("Quick Task shortcut", () => {
   it("is Ctrl+Q and nothing else", () => {
-    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true })).toBe(true);
-    expect(isQuickPromptShortcut({ key: "Q", ctrlKey: true })).toBe(true);
+    expect(isQuickTaskShortcut({ key: "q", ctrlKey: true })).toBe(true);
+    expect(isQuickTaskShortcut({ key: "Q", ctrlKey: true })).toBe(true);
     // Plain typing, and the chords a browser, a terminal, dictation or an input method may own.
-    expect(isQuickPromptShortcut({ key: "q" })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", altKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, shiftKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, metaKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "w", ctrlKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", ctrlKey: true, repeat: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q" })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", altKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", ctrlKey: true, shiftKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", ctrlKey: true, metaKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "w", ctrlKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", ctrlKey: true, repeat: true })).toBe(false);
   });
 
   it("leaves alone AltGr and macOS Command chords", () => {
     // AltGr reports Ctrl and Alt together; Cmd+Q on a Mac quits the browser.
-    expect(isQuickPromptShortcut({ key: "@", altKey: true, ctrlKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", altKey: true, ctrlKey: true })).toBe(false);
-    expect(isQuickPromptShortcut({ key: "q", metaKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "@", altKey: true, ctrlKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", altKey: true, ctrlKey: true })).toBe(false);
+    expect(isQuickTaskShortcut({ key: "q", metaKey: true })).toBe(false);
   });
 });
 
-describe("quick prompt composer keys", () => {
+describe("Quick Task composer keys", () => {
   it("Enter is Go and Shift+Enter is Save as Draft", () => {
     expect(quickComposerKeyAction({ key: "Enter" })).toBe("go");
     expect(quickComposerKeyAction({ key: "Enter", shiftKey: true })).toBe("draft");
@@ -57,11 +58,11 @@ describe("quick prompt composer keys", () => {
   });
 });
 
-describe("quick prompt target", () => {
+describe("Quick Task target", () => {
   it("is the row's project from a row button and the active project from the shortcut", () => {
-    expect(quickPromptTarget({ kind: "row", projectKey: "project-b" }, "project-a")).toBe("project-b");
-    expect(quickPromptTarget({ kind: "shortcut" }, "project-a")).toBe("project-a");
-    expect(quickPromptTarget({ kind: "shortcut" }, null)).toBeNull();
+    expect(quickTaskTarget({ kind: "row", projectKey: "project-b" }, "project-a")).toBe("project-b");
+    expect(quickTaskTarget({ kind: "shortcut" }, "project-a")).toBe("project-a");
+    expect(quickTaskTarget({ kind: "shortcut" }, null)).toBeNull();
   });
 });
 
@@ -86,6 +87,7 @@ const quickTask = summary({
 const quickDraft = summary({ id: "draft-quick", title: "Tighten the header", kind: "task", draft: true, draftPrompt: "Tighten the header" });
 
 let container: TestNode;
+let registry: RegisteredProject[];
 let root: Root | null = null;
 const storageMap = new Map<string, string>();
 let sessions: Record<string, chatClient.ChatSessionSummary[]>;
@@ -98,6 +100,7 @@ async function flush(ticks = 6) {
 
 async function mount(groupBy?: string, defaultTaskModel?: string, defaultTaskEffort?: string) {
   storageMap.clear();
+  registry = [PROJECT_A, PROJECT_B];
   if (groupBy) storageMap.set(TASK_SIDEBAR_GROUP_BY_KEY, groupBy);
   // The page opens on a task in Project A: the composer must work from inside a task's tab.
   storageMap.set(SELECTED_TASK_KEY, JSON.stringify({ projectKey: PROJECT_A.key, sessionId: openTask.id }));
@@ -110,7 +113,7 @@ async function mount(groupBy?: string, defaultTaskModel?: string, defaultTaskEff
   );
   vi.spyOn(httpTransport, "requestBridge").mockImplementation(async (url) => (
     String(url).endsWith("/projects")
-      ? Response.json([PROJECT_A, PROJECT_B])
+      ? Response.json(registry)
       // Each conversation stream says which models exist and then stays silent.
       : new Response(new ReadableStream<Uint8Array>({
           start: (controller) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify({
@@ -130,16 +133,16 @@ afterEach(async () => {
     root = null;
   }
   await flush(2);
-  clearQuickPrompt(PROJECT_A.key);
-  clearQuickPrompt(PROJECT_B.key);
+  clearQuickTask(PROJECT_A.key);
+  clearQuickTask(PROJECT_B.key);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 const labelled = (label: string) => (node: TestNode) => node.getAttribute("aria-label") === label;
-const quickButton = (name: string) => findOne(container, labelled(`Quick prompt for ${name}`));
+const quickButton = (name: string) => findOne(container, labelled(`Quick Task for ${name}`));
 const composer = (name: string) => findOptional(container, (node) =>
-  node.getAttribute("role") === "dialog" && node.getAttribute("aria-label") === `Quick prompt for ${name}`);
+  node.getAttribute("role") === "dialog" && node.getAttribute("aria-label") === `Quick Task for ${name}`);
 const anyComposer = () => findOptional(container, (node) => node.getAttribute("class")?.split(" ").includes("quick-task-popover") ?? false);
 const promptBox = () => findOne(container, (node) => node.getAttribute("class") === "quick-task-input");
 const selectedRows = () => findAll(container, (node) => node.getAttribute("aria-current") === "true").map((node) => node.textContent);
@@ -185,7 +188,7 @@ it("starts a quick task with the target project's default instead of the open co
   expect(createSpy).toHaveBeenCalledWith(PROJECT_B.key, "", projectModel, { effort: "high", prompt: "Check the cart", start: true, context: true });
 });
 
-describe("quick prompt in the workspace", () => {
+describe("Quick Task in the workspace", () => {
   // Grouped by status, each project is a row under Project Chats.
   beforeEach(() => mount("status"));
 
@@ -245,11 +248,11 @@ describe("quick prompt in the workspace", () => {
   it("leaves the project picker, close button and input alone", () => {
     const { card, head } = openMovablePrompt();
     const capture = vi.spyOn(head, "setPointerCapture");
-    for (const node of [findOne(card, labelled("Target project")), findOne(card, labelled("Close quick prompt")), promptBox()]) {
+    for (const node of [findOne(card, labelled("Target project")), findOne(card, labelled("Close Quick Task")), promptBox()]) {
       expect(pointer(node, "pointerdown", 10, 10)).toBe(false);
     }
     expect(capture).not.toHaveBeenCalled();
-    click(findOne(card, labelled("Close quick prompt")));
+    click(findOne(card, labelled("Close Quick Task")));
     expect(anyComposer()).toBeUndefined();
   });
 
@@ -364,11 +367,40 @@ describe("quick prompt in the workspace", () => {
   });
 
   it("opens for the active project from the shortcut, and takes the key", () => {
+    expect(quickButton("Project A").getAttribute("title")).toBe("Quick Task for Project A (Ctrl+Q)");
     const event = shortcut();
     expect(event.defaultPrevented).toBe(true);
-    expect(composer("Project A")).toBeDefined();
+    const card = composer("Project A")!;
+    expect(findOne(card, node => node.getAttribute("class") === "quick-task-label").textContent.trim()).toBe("Quick Task");
+    expect(findOne(card, node => node.getAttribute("class") === "quick-task-head").getAttribute("title")).toBe("Drag to move Quick Task");
     expect(composer("Project B")).toBeUndefined();
     expect(selectedRows()).toEqual([expect.stringContaining("Existing work")]);
+  });
+
+  it("tracks sidebar pins and their custom order without retargeting an open Quick Task", async () => {
+    click(quickButton("Project B"));
+    type("Keep this text");
+    pick([note]);
+    const picker = findOne(composer("Project B")!, labelled("Target project"));
+    const a = { ...PROJECT_A, order: 1 };
+    const b = { ...PROJECT_B, order: 0 };
+    const c = { key: "c", name: "C", folder: "/projects/c", pinned: true, order: 3 };
+    const d = { key: "d", name: "D", folder: "/projects/d", pinned: true, order: 2 };
+    async function refresh(rows: RegisteredProject[], expected: string[]) {
+      registry = rows;
+      act(() => { window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT)); });
+      await flush();
+      const card = composer("Project B")!;
+      expect(findOne(card, labelled("Target project"))).toBe(picker);
+      expect(findAll(picker, node => node.tagName === "OPTION").map(node => node.textContent)).toEqual(expected);
+      expect(reactProps(picker).value).toBe(PROJECT_B.key);
+      expect(promptBox().value).toBe("Keep this text");
+      expect(findOptional(card, labelled("Remove note.txt"))).toBeDefined();
+    }
+    await refresh([a, b, c, d], ["D", "C", b.name, a.name]);
+    await refresh([a, { ...b, pinned: true }, c, d], [b.name, "D", "C", a.name]);
+    await refresh([a, { ...b, pinned: true, order: 4 }, c, d], ["D", "C", b.name, a.name]);
+    await refresh([a, b, { ...c, pinned: false }, d], ["D", b.name, a.name, "C"]);
   });
 
   it("does not open on plain typing, nor take the chord from a terminal", () => {
@@ -495,14 +527,14 @@ describe("quick prompt in the workspace", () => {
   });
 });
 
-describe("quick prompt with tasks grouped by project", () => {
+describe("Quick Task with tasks grouped by project", () => {
   beforeEach(() => mount());
 
   it("has a button on every project's heading, apart from the name, which still folds the project", () => {
     for (const project of [PROJECT_A, PROJECT_B]) {
       const section = findOne(container, (node) => node.tagName === "SECTION" && node.getAttribute("aria-label") === project.name);
       const name = findOne(section, (node) => node.getAttribute("class") === "project-chat-group-toggle");
-      expect(name.contains(findOne(section, labelled(`Quick prompt for ${project.name}`)))).toBe(false);
+      expect(name.contains(findOne(section, labelled(`Quick Task for ${project.name}`)))).toBe(false);
     }
     const section = findOne(container, (node) => node.tagName === "SECTION" && node.getAttribute("aria-label") === "Project B");
     const name = findOne(section, (node) => node.getAttribute("class") === "project-chat-group-toggle");

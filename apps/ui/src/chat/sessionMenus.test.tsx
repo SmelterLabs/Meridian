@@ -45,7 +45,7 @@ describe("session menu items", () => {
     general = {
       copy,
       messageText: (id) => messages[id] ?? null,
-      onQuickPrompt: vi.fn(),
+      onQuickTask: vi.fn(),
       onToggleDetails: vi.fn(),
       detailsOpen: false,
     };
@@ -77,10 +77,10 @@ describe("session menu items", () => {
   it("offers only the general items on the plain canvas", () => {
     const { canvas } = conversation();
     const list = items(canvas);
-    expect(shape(list)).toEqual(["Quick Prompt", "Show Details panel"]);
-    expect(pick(list, "Quick Prompt").shortcut).toBe("Ctrl+Q");
-    pick(list, "Quick Prompt").onSelect();
-    expect(general.onQuickPrompt).toHaveBeenCalledTimes(1);
+    expect(shape(list)).toEqual(["Quick Task", "Show Details panel"]);
+    expect(pick(list, "Quick Task").shortcut).toBe("Ctrl+Q");
+    pick(list, "Quick Task").onSelect();
+    expect(general.onQuickTask).toHaveBeenCalledTimes(1);
     pick(list, "Show Details panel").onSelect();
     expect(general.onToggleDetails).toHaveBeenCalledTimes(1);
     expect(copy).not.toHaveBeenCalled();
@@ -88,14 +88,14 @@ describe("session menu items", () => {
 
   it("names the Details item after what it will do", () => {
     const { canvas } = conversation();
-    expect(labels(items(canvas, "", { detailsOpen: true }))).toEqual(["Quick Prompt", "Hide Details panel"]);
+    expect(labels(items(canvas, "", { detailsOpen: true }))).toEqual(["Quick Task", "Hide Details panel"]);
   });
 
   it("puts Copy selection first and copies exactly the highlighted text", () => {
     const { canvas } = conversation();
     const highlighted = "  two lines\n\tof highlighted text ";
     const list = items(canvas, highlighted);
-    expect(shape(list)).toEqual(["Copy selection", "|", "Quick Prompt", "Show Details panel"]);
+    expect(shape(list)).toEqual(["Copy selection", "|", "Quick Task", "Show Details panel"]);
     pick(list, "Copy selection").onSelect();
     expect(copy.mock.calls).toEqual([[highlighted]]);
   });
@@ -109,7 +109,7 @@ describe("session menu items", () => {
   it("offers Copy message on a message, and copies the message's own text", () => {
     const { prose } = conversation();
     const list = items(prose);
-    expect(shape(list)).toEqual(["Copy message", "|", "Quick Prompt", "Show Details panel"]);
+    expect(shape(list)).toEqual(["Copy message", "|", "Quick Task", "Show Details panel"]);
     pick(list, "Copy message").onSelect();
     expect(copy.mock.calls).toEqual([[messages["m-1"]]]);
   });
@@ -119,7 +119,7 @@ describe("session menu items", () => {
     for (const node of [code, lang]) {
       copy.mockClear();
       const list = items(node);
-      expect(shape(list)).toEqual(["Copy code block", "Copy message", "|", "Quick Prompt", "Show Details panel"]);
+      expect(shape(list)).toEqual(["Copy code block", "Copy message", "|", "Quick Task", "Show Details panel"]);
       pick(list, "Copy code block").onSelect();
       expect(copy.mock.calls).toEqual([["pnpm gate"]]);
     }
@@ -128,14 +128,14 @@ describe("session menu items", () => {
   it("orders selection, then code block, then message, above the general items", () => {
     const { code } = conversation();
     expect(shape(items(code, "gate"))).toEqual([
-      "Copy selection", "Copy code block", "Copy message", "|", "Quick Prompt", "Show Details panel",
+      "Copy selection", "Copy code block", "Copy message", "|", "Quick Task", "Show Details panel",
     ]);
   });
 
   it("offers Copy link address on a link", () => {
     const { link } = conversation();
     const list = items(link);
-    expect(shape(list)).toEqual(["Copy link address", "Copy message", "|", "Quick Prompt", "Show Details panel"]);
+    expect(shape(list)).toEqual(["Copy link address", "Copy message", "|", "Quick Task", "Show Details panel"]);
     pick(list, "Copy link address").onSelect();
     expect(copy.mock.calls).toEqual([["https://example.com/docs"]]);
   });
@@ -143,25 +143,25 @@ describe("session menu items", () => {
   it("offers Copy tool output on a tool call's output", () => {
     const { outputLine } = conversation();
     const list = items(outputLine);
-    expect(shape(list)).toEqual(["Copy tool output", "|", "Quick Prompt", "Show Details panel"]);
+    expect(shape(list)).toEqual(["Copy tool output", "|", "Quick Task", "Show Details panel"]);
     pick(list, "Copy tool output").onSelect();
     expect(copy.mock.calls).toEqual([["line one\nok"]]);
   });
 
   it("has no Copy message for a message with no text, one that is unknown, or with no lookup", () => {
     const { empty, unknown, prose } = conversation();
-    expect(labels(items(empty))).toEqual(["Quick Prompt", "Show Details panel"]);
-    expect(labels(items(unknown))).toEqual(["Quick Prompt", "Show Details panel"]);
-    expect(labels(items(prose, "", { messageText: undefined }))).toEqual(["Quick Prompt", "Show Details panel"]);
+    expect(labels(items(empty))).toEqual(["Quick Task", "Show Details panel"]);
+    expect(labels(items(unknown))).toEqual(["Quick Task", "Show Details panel"]);
+    expect(labels(items(prose, "", { messageText: undefined }))).toEqual(["Quick Task", "Show Details panel"]);
   });
 
   it("leaves out a general item whose action is unavailable", () => {
     const { canvas, prose } = conversation();
-    expect(labels(items(canvas, "", { onQuickPrompt: undefined }))).toEqual(["Show Details panel"]);
-    expect(labels(items(canvas, "", { onToggleDetails: undefined }))).toEqual(["Quick Prompt"]);
-    expect(items(canvas, "", { onQuickPrompt: undefined, onToggleDetails: undefined })).toEqual([]);
+    expect(labels(items(canvas, "", { onQuickTask: undefined }))).toEqual(["Show Details panel"]);
+    expect(labels(items(canvas, "", { onToggleDetails: undefined }))).toEqual(["Quick Task"]);
+    expect(items(canvas, "", { onQuickTask: undefined, onToggleDetails: undefined })).toEqual([]);
     // No divider is left behind when only one section has items.
-    expect(shape(items(prose, "", { onQuickPrompt: undefined, onToggleDetails: undefined }))).toEqual(["Copy message"]);
+    expect(shape(items(prose, "", { onQuickTask: undefined, onToggleDetails: undefined }))).toEqual(["Copy message"]);
   });
 
   it("offers only the copy items inside a dialog", () => {
@@ -204,7 +204,7 @@ describe("right-click in the app", () => {
   let doc: TestDocument;
   let win: { getSelection?: () => { toString(): string } };
   let written: string[];
-  let onQuickPrompt: ReturnType<typeof vi.fn<() => void>>;
+  let onQuickTask: ReturnType<typeof vi.fn<() => void>>;
   let onToggleDetails: ReturnType<typeof vi.fn<() => void>>;
   let onToggleTerminals: ReturnType<typeof vi.fn<() => void>>;
 
@@ -216,9 +216,9 @@ describe("right-click in the app", () => {
   const user: ProjectChatMessage = { id: "u-1", role: "user", text: "What do I run?" } as ProjectChatMessage;
   const transcript = [user, assistant];
 
-  function Tasks({ quickPrompt = true }: { quickPrompt?: boolean }) {
+  function Tasks({ quickTask = true }: { quickTask?: boolean }) {
     const menu = useSessionContextMenu({
-      onQuickPrompt: quickPrompt ? onQuickPrompt : undefined,
+      onQuickTask: quickTask ? onQuickTask : undefined,
       onToggleDetails,
       detailsOpen: true,
     });
@@ -253,7 +253,7 @@ describe("right-click in the app", () => {
     );
   }
 
-  function App({ quickPrompt }: { quickPrompt?: boolean }) {
+  function App({ quickTask }: { quickTask?: boolean }) {
     return (
       <div>
         <div className={TITLEBAR_CLASS}><span className="brand">MERIDIAN</span></div>
@@ -264,7 +264,7 @@ describe("right-click in the app", () => {
             actions: () => titlebarMenuActions({ terminalsOpen: false, onToggleTerminals }),
           }]}
         />
-        <Tasks quickPrompt={quickPrompt} />
+        <Tasks quickTask={quickTask} />
         <section className="settings">
           <p className="settings-text">Appearance <a className="settings-link" href="https://example.com/help">Help</a></p>
           <input type="text" className="settings-field" />
@@ -275,7 +275,7 @@ describe("right-click in the app", () => {
     );
   }
 
-  function mount(props: { quickPrompt?: boolean } = {}) {
+  function mount(props: { quickTask?: boolean } = {}) {
     const mounted = installTestDom(new Map());
     doc = mounted.doc;
     win = window as unknown as typeof win;
@@ -292,7 +292,7 @@ describe("right-click in the app", () => {
   }
 
   beforeEach(() => {
-    onQuickPrompt = vi.fn();
+    onQuickTask = vi.fn();
     onToggleDetails = vi.fn();
     onToggleTerminals = vi.fn();
   });
@@ -344,11 +344,11 @@ describe("right-click in the app", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(menus()).toHaveLength(1);
     expect(menu()!.getAttribute("aria-label")).toBe("Session actions");
-    expect(menuLabels()).toEqual(["Quick Prompt", "Hide Details panel"]);
-    expect(findOptional(menuItem("Quick Prompt"), byClass("ctx-menu-shortcut"))!.textContent).toBe("Ctrl+Q");
+    expect(menuLabels()).toEqual(["Quick Task", "Hide Details panel"]);
+    expect(findOptional(menuItem("Quick Task"), byClass("ctx-menu-shortcut"))!.textContent).toBe("Ctrl+Q");
 
-    fire(menuItem("Quick Prompt"), "click");
-    expect(onQuickPrompt).toHaveBeenCalledTimes(1);
+    fire(menuItem("Quick Task"), "click");
+    expect(onQuickTask).toHaveBeenCalledTimes(1);
     expect(menu()).toBeUndefined();
 
     rightClick(one("project-chat-transcript"));
@@ -361,7 +361,7 @@ describe("right-click in the app", () => {
     mount();
     select("the gate, then\n read ");
     rightClick(one("project-chat-transcript"));
-    expect(menuLabels()).toEqual(["Copy selection", "Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Copy selection", "Quick Task", "Hide Details panel"]);
     fire(menuItem("Copy selection"), "click");
     expect(written).toEqual(["the gate, then\n read "]);
   });
@@ -369,7 +369,7 @@ describe("right-click in the app", () => {
   it("copies a message's own text from a right-click on the message", () => {
     mount();
     rightClick(one("project-chat-plain"));
-    expect(menuLabels()).toEqual(["Copy message", "Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Copy message", "Quick Task", "Hide Details panel"]);
     fire(menuItem("Copy message"), "click");
     expect(written).toEqual(["What do I run?"]);
 
@@ -381,7 +381,7 @@ describe("right-click in the app", () => {
   it("copies a code block without its fence or language label", () => {
     mount();
     rightClick(tag("CODE"));
-    expect(menuLabels()).toEqual(["Copy code block", "Copy message", "Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Copy code block", "Copy message", "Quick Task", "Hide Details panel"]);
     fire(menuItem("Copy code block"), "click");
     expect(written).toEqual(["pnpm gate\npnpm build"]);
 
@@ -394,7 +394,7 @@ describe("right-click in the app", () => {
   it("copies a link's address", () => {
     mount();
     rightClick(tag("A"));
-    expect(menuLabels()).toEqual(["Copy link address", "Copy message", "Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Copy link address", "Copy message", "Quick Task", "Hide Details panel"]);
     fire(menuItem("Copy link address"), "click");
     expect(written).toEqual(["https://example.com/docs"]);
   });
@@ -413,7 +413,7 @@ describe("right-click in the app", () => {
     mount();
     const event = rightClick(one("toggle"));
     expect(event.defaultPrevented).toBe(true);
-    expect(menuLabels()).toEqual(["Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Quick Task", "Hide Details panel"]);
   });
 
   it("leaves a right-click inside a terminal, and on a Dockview tab, alone", () => {
@@ -445,11 +445,11 @@ describe("right-click in the app", () => {
     mount();
     rightClick(one("rail-text"));
     expect(menus()).toHaveLength(1);
-    expect(menuLabels()).toEqual(["Quick Prompt", "Hide Details panel"]);
+    expect(menuLabels()).toEqual(["Quick Task", "Hide Details panel"]);
   });
 
-  it("leaves out Quick Prompt where it cannot open", () => {
-    mount({ quickPrompt: false });
+  it("leaves out Quick Task where it cannot open", () => {
+    mount({ quickTask: false });
     rightClick(one("project-chat-transcript"));
     expect(menuLabels()).toEqual(["Hide Details panel"]);
   });

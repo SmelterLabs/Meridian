@@ -476,12 +476,17 @@ export const SHOTS = [
     },
   },
   {
-    file: "07-quick-prompt.png",
+    file: "07-quick-task.png",
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
       // Opened the way a person would from inside a task: the shortcut, which targets the active project.
       await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "q", ctrlKey: true, bubbles: true, cancelable: true }))`);
       await page.waitFor(".quick-task-popover .chat-model-trigger");
+      // The first pointer event of a sidebar pin change must not dismiss the open composer.
+      await page.evaluate(`document.querySelector("[data-project-order-control][aria-pressed]").dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true })
+      )`);
+      await page.waitFor(".quick-task-popover .quick-task-input");
       await page.evaluate(`(() => {
         const box = document.querySelector(".quick-task-input");
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "The order summary total wraps onto two lines on a narrow screen. Keep it on one.");
