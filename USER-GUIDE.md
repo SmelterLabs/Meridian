@@ -22,6 +22,12 @@ To set what **Preview** runs for a project, open **Settings → Projects**, ente
 
 **Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
 
+### Set project defaults
+
+In **Settings → Projects**, select a project to see which values it inherits. Choose a task model and effort for new work and a separate pair for new Project Chat tabs. You can also set provider accounts, review lane and instructions, base branch, verification and preview commands, and terminal shell. Reset the project to inherit global settings again.
+
+In **Settings → Appearance**, try **Compact** for more conversation on screen or **Comfortable** for extra space. Preview a code and terminal font and choose an accent color.
+
 ## Plan in Project Chat
 
 Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands, and many permission requests are allowed automatically.
@@ -200,6 +206,8 @@ In **Settings → Updates**, use **CLI & Model Updates** to refresh installed ve
 Use **Refresh models** to rediscover models. Check **Defaults** and **Last changes** before launching another terminal; a refresh can also replace retired choices. Pick model and effort where supported. Provider lists can be stale or unavailable. A model listed by the tool may still require a different plan. The CLI and model notification lists changes. **Recheck** can update saved defaults; reopen Settings → Updates if the picker still shows old choices. Dismiss a model or choose **Mark all seen** to acknowledge discoveries without installing an update.
 
 ## Update Meridian itself
+
+For a first installation, follow the [Windows checkout instructions](README.md#start-from-source-on-windows). Keep the Git history and origin remote so Meridian can fetch releases. Existing installations can update directly from v0.3.0 to v0.3.2.
 
 1. Open **Settings → Updates → Meridian App Updates**. **Stable** follows published releases by default. **Main** follows the latest development commits. Select the channel, then **Check now**. Both rows show the relationship to that source when known.
 2. Open **Update available**. It appears in the title bar when the selected channel has something newer than the running app; Meridian looks every five minutes and whenever you come back to the page. A merged change to Meridian itself arrives this way too, on **Main**: nothing is pulled, rebuilt or restarted until you choose **Update now**. Compare the running version and target, notes or commits, possible restarts and work in progress. A suffix like `+3` means three commits past the underlying release. Do not confuse the workspace version with a coding tool's version.
