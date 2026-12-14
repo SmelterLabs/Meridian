@@ -791,9 +791,7 @@ export function ProjectSidebar({
                 ? `${proj.name} — Project chat (works in the project folder)`
                 : row.draft
                   ? "Draft task (not started yet)"
-                  : row.branch
-                    ? `Branch ${row.branch}`
-                    : "Works in the project folder";
+                  : isMain ? "Works in the project folder" : displayTitle;
               return (
                 <li
                   key={`${proj.key}:${row.id}`}
@@ -1526,7 +1524,7 @@ export function SessionList({ project, sessions, selected, projectChatAttention,
                 className="project-chat-session"
                 aria-current={row.id === selected ? "true" : undefined}
                 data-attention={chatAttentionSummary?.kind ?? undefined}
-                title={row.branch ? `Branch ${row.branch}` : "Works in the project folder"}
+                title={row.id === MAIN_SESSION ? "Works in the project folder" : row.title}
                 onClick={() => onSelect(row.id)}
                 onDoubleClick={() => { if (row.id !== MAIN_SESSION) void rename(row); }}
               >

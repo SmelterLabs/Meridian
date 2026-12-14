@@ -327,6 +327,11 @@ describe("right-click in the sidebar", () => {
   };
   const toggleOf = (name: string) => findOptional(projectHead(name), byClass("project-chat-group-toggle"))!;
 
+  it.each(["project", "status"] as const)("shows the full task title on hover when grouped by %s", (groupBy) => {
+    mount(groupBy);
+    expect(rowButton(task.title).getAttribute("title")).toBe(task.title);
+  });
+
   it("opens the project's list on its row, without selecting or folding it", () => {
     mount("project");
     const event = rightClick(toggleOf("Alpha"));
