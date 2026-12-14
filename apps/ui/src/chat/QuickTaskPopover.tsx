@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { ChatModelPicker } from "./ChatModelPicker";
-import { IconClose, type RegisteredProject } from "./chatShared";
+import { IconClose, IconSend, type RegisteredProject } from "./chatShared";
 
 /** The keys of a keyboard event that the Quick Prompt rules read. */
 export type QuickKeyEvent = {
@@ -149,7 +149,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
 
   return (
     <div
-      className="quick-task-popover"
+      className="project-chat-composer-card quick-task-popover"
       role="dialog"
       aria-label={`Quick prompt for ${project.name}`}
       ref={root}
@@ -162,7 +162,7 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
       }}
     >
       <div className="quick-task-head">
-        <span className="quick-task-label">Quick prompt</span>
+        <span className="quick-task-label"><IconQuickPrompt /> Quick prompt</span>
         {projects.length > 1 ? (
           <select
             className="project-chat-project-select quick-task-project quick-task-project-select"
@@ -178,9 +178,6 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
           </select>
         ) : (
           <span className="project-chat-project-badge quick-task-project" title={project.folder}>{project.name}</span>
-        )}
-        {model && (
-          <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
         )}
         <button
           type="button"
@@ -206,14 +203,16 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
         onKeyDown={onKeyDown}
       />
       {error && <p className="project-chat-sessions-error quick-task-error" role="alert">{error}</p>}
-      <div className="quick-task-foot">
-        <p className="quick-task-hint">
-          Ctrl+Enter or Alt+Enter for a new line · Esc to close
-        </p>
-        <div className="quick-task-actions">
+      <div className="project-chat-composer-bar">
+        <div className="project-chat-composer-left">
+          {model && (
+            <ChatModelPicker models={models} model={model} effort={effort} disabled={busy !== null} onSelect={onSelectModel} />
+          )}
+        </div>
+        <div className="project-chat-actions quick-task-actions">
           <button
             type="button"
-            className="project-chat-pill-btn"
+            className="project-chat-pill-btn project-chat-save-draft-btn"
             title="Save as a draft with this project’s context brief: no worktree and no CLI until you start it"
             disabled={!ready}
             onClick={() => onSaveDraft(text)}
@@ -223,16 +222,20 @@ export function QuickTaskPopover({ project, projects, models, model, effort, bus
           </button>
           <button
             type="button"
-            className="project-chat-new-btn"
+            className="project-chat-send-btn"
             title="Create the task with this project’s context brief and start it now"
             disabled={!ready}
             onClick={() => onGo(text)}
           >
+            <IconSend />
             <span>{busy === "go" ? "Starting…" : "Go"}</span>
             <kbd>Enter</kbd>
           </button>
         </div>
       </div>
+      <p className="quick-task-hint">
+        Ctrl+Enter or Alt+Enter for a new line · Esc to close
+      </p>
     </div>
   );
 }

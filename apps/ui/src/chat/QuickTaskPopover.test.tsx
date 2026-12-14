@@ -140,7 +140,7 @@ const labelled = (label: string) => (node: TestNode) => node.getAttribute("aria-
 const quickButton = (name: string) => findOne(container, labelled(`Quick prompt for ${name}`));
 const composer = (name: string) => findOptional(container, (node) =>
   node.getAttribute("role") === "dialog" && node.getAttribute("aria-label") === `Quick prompt for ${name}`);
-const anyComposer = () => findOptional(container, (node) => node.getAttribute("class") === "quick-task-popover");
+const anyComposer = () => findOptional(container, (node) => node.getAttribute("class")?.split(" ").includes("quick-task-popover") ?? false);
 const promptBox = () => findOne(container, (node) => node.getAttribute("class") === "quick-task-input");
 const selectedRows = () => findAll(container, (node) => node.getAttribute("aria-current") === "true").map((node) => node.textContent);
 const click = (node: TestNode) => act(() => { node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })); });
@@ -238,7 +238,9 @@ describe("quick prompt in the workspace", () => {
   it("shows both actions as labelled buttons with their keys, and says how to break a line", () => {
     click(quickButton("Project B"));
     const dialog = composer("Project B")!;
-    const buttons = findAll(dialog, (node) => node.tagName === "BUTTON").map((node) => node.textContent);
+    const bar = findOne(dialog, (node) => node.getAttribute("class") === "project-chat-composer-bar");
+    expect(findOne(bar, (node) => node.getAttribute("class") === "chat-model-trigger")).toBeDefined();
+    const buttons = findAll(bar, (node) => node.tagName === "BUTTON").map((node) => node.textContent);
     expect(buttons).toContain("GoEnter");
     expect(buttons).toContain("Save as DraftShift+Enter");
     expect(findOne(dialog, (node) => node.getAttribute("class") === "quick-task-hint").textContent)
