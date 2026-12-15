@@ -2073,7 +2073,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 1px;
   padding: 2px;
   border: 1px solid var(--panel-border);
   border-radius: 8px;
@@ -2085,29 +2085,32 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 1 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-width: 24px;
+  gap: 2px;
+  min-width: 0;
   min-height: 24px;
-  padding: 0 3px;
+  padding: 0 2px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--text-dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-/* Keep Draft and Idle together when the sidebar cannot comfortably fit all five. */
-@container (max-width: 340px) {
+/* Keep Draft and Idle paired on row two only when the sidebar is too narrow for all five on one line. */
+@container (max-width: 244px) {
   .project-chat-filter-pill:nth-last-child(-n+2) { flex-basis: 48%; }
 }
 
 @media (pointer: coarse) {
-  .project-chat-filter-pill { min-height: 40px; font-size: 13px; }
+  .project-chat-filter-pill { min-height: 40px; padding: 0 4px; font-size: 13px; }
+  @container (max-width: 310px) {
+    .project-chat-filter-pill:nth-last-child(-n+2) { flex-basis: 48%; }
+  }
 }
 
 .project-chat-filter-pill:hover {
@@ -2122,17 +2125,18 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 .project-chat-filter-count {
+  box-sizing: border-box;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 4px;
+  min-width: 13px;
+  height: 14px;
+  padding: 0 3px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text-dim) 18%, transparent);
   color: inherit;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1;

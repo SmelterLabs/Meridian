@@ -147,6 +147,24 @@ const fixture = `
         </div></div>
       </div>`)).join("")}
   </div>
+  <div id="filter-pill-probes" style="position:absolute;left:-5000px;top:0">
+    ${[
+      { name: "default", width: 272, counts: [1, 0, 0, 0], pressed: 0 },
+      { name: "busy", width: 272, counts: [12, 8, 14, 3], pressed: 2 },
+      { name: "narrow", width: 210, counts: [1, 0, 0, 0], pressed: 0 },
+    ].map(({ name, width, counts, pressed }) => `
+      <div class="filter-pill-probe project-chat" data-probe="${name}" style="width:${width}px;height:auto">
+        <div class="project-chat-sidebar-controls">
+          <div class="project-chat-filter-pills">
+            <button type="button" class="project-chat-filter-pill" aria-pressed="${pressed === 0}"><span>All</span></button>
+            <button type="button" class="project-chat-filter-pill" aria-pressed="${pressed === 1}"><span>Active</span><span class="project-chat-filter-count">${counts[0]}</span></button>
+            <button type="button" class="project-chat-filter-pill" aria-pressed="${pressed === 2}"><span>Needs you</span><span class="project-chat-filter-count">${counts[1]}</span></button>
+            <button type="button" class="project-chat-filter-pill" aria-pressed="${pressed === 3}"><span>Draft</span><span class="project-chat-filter-count">${counts[2]}</span></button>
+            <button type="button" class="project-chat-filter-pill" aria-pressed="${pressed === 4}"><span>Idle</span><span class="project-chat-filter-count">${counts[3]}</span></button>
+          </div>
+        </div>
+      </div>`).join("")}
+  </div>
 `;
 
 // This function is serialized into the fixture, so keep its dependencies
@@ -323,6 +341,28 @@ function measure(blue: typeof ACCENTS.Blue) {
   const integrations = box("#integrations");
   const bodyStyle = getComputedStyle(document.body);
   const railBox = get("#behavior-rail").getBoundingClientRect();
+  const filterPills = [...document.querySelectorAll<HTMLElement>(".filter-pill-probe")].map((probe) => {
+    const group = probe.querySelector<HTMLElement>(".project-chat-filter-pills")!;
+    const groupBox = group.getBoundingClientRect();
+    const pills = [...group.querySelectorAll<HTMLElement>(".project-chat-filter-pill")];
+    const rowCounts = new Map<number, number>();
+    let inside = true;
+    for (const pill of pills) {
+      const rect = pill.getBoundingClientRect();
+      const top = Math.round(rect.top);
+      rowCounts.set(top, (rowCounts.get(top) ?? 0) + 1);
+      if (rect.left < groupBox.left - 0.5 || rect.right > groupBox.right + 0.5 || pill.scrollWidth > pill.clientWidth) {
+        inside = false;
+      }
+    }
+    const rows = [...rowCounts.entries()].sort(([a], [b]) => a - b).map(([, count]) => count);
+    return {
+      name: probe.dataset.probe!,
+      rows,
+      inside,
+      overflow: group.scrollWidth > group.clientWidth,
+    };
+  });
   return {
     reading,
     narrow: matchMedia("(max-width: 640px)").matches,
@@ -408,6 +448,7 @@ function measure(blue: typeof ACCENTS.Blue) {
       count: style(".mc-project-count").fontSize,
     },
     panelHosts,
+    filterPills,
     menuLayer: {
       menuZ: Number(style(".mc-overflow-menu").zIndex),
       overlayZ: Number(style("#modal-overlay").zIndex),
@@ -656,6 +697,14 @@ describe("cockpit styles in Chromium", () => {
     expect(wide.menuLayer.hitsLayer).toBe(true);
     expect(wide.menuLayer.layerMax).toBe("320px");
     expect(wide.menuLayer.railMax).toBe("208px");
+  });
+
+  it("fits all five sidebar status filter pills on one line at the default width and pairs Draft with Idle when narrow", () => {
+    expect(wide.filterPills).toEqual([
+      { name: "default", rows: [5], inside: true, overflow: false },
+      { name: "busy", rows: [5], inside: true, overflow: false },
+      { name: "narrow", rows: [3, 2], inside: true, overflow: false },
+    ]);
   });
 });
 
