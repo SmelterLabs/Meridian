@@ -1,4 +1,4 @@
-import { planQuickTask, plannedOpening, PlanningError, supportsQuickPlanning, type QuickPlan } from "./project-chat/quick-planner.js";
+import { planQuickTask, plannedOpening, PlanningError, supportsQuickPlanning, type QuickPlan, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -197,6 +197,7 @@ export interface ProjectChatDeps {
   readonly accountBindings?: AccountBindingRegistry | undefined;
   readonly modelFleet?: ModelFleet | null | undefined;
   readonly quickPlanRunner?: ProcessRunner | undefined;
+  readonly quickPlanAcpSpawn?: QuickPlanAcpSpawn | undefined;
   readonly spawnCli?: ChatSpawnFn | undefined;
   readonly git?: GitRunner | undefined;
   /** GitHub's command line. Default: `gh` on the PATH, with the sign-in it holds. */
@@ -4288,7 +4289,7 @@ export class ProjectChat {
       const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
       const plan = cached?.digest === digest ? cached.plan : await planQuickTask({
         ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
-      }, this.deps.quickPlanRunner);
+      }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn });
       const current = await this.projectSettings(project.key);
       if ((await this.resolveAccount(target.provider, current))?.accountId !== accountId) {
         throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");

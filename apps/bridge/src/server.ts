@@ -62,6 +62,7 @@ export interface BridgeServerOptions {
   readonly modelFleet?: ModelFleet | null;
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
+  readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
   readonly projectChatSpawn?: import("./project-chat/cli-drivers.js").ChatSpawnFn;
   /** Post-merge build tracker for `/deploy/*`; tests inject one with fake runners. */
   readonly postMergeDeploy?: import("./post-merge-deploy.js").PostMergeDeploy;

@@ -67,9 +67,9 @@ Use **Quick Task** above **Project Chats** to start work without switching tabs.
 
 After a successful start or save, Quick Task keeps the selected project, clears the prompt and files, and restores the project’s default task model and effort. If a request fails, your prompt, files and model choices stay available for editing and retry.
 
-Quick Task uses relevant decisions across Project Chat tabs, earlier task results and current project files. Claude and Codex generate a title and a brief describing the problem, expected result, proposed fix, uncertainties and verification steps. Grok, OpenCode, Antigravity and Muse receive matching evidence directly, without a separate planning call. This also works for older drafts. You can refer to the last task in a follow-up. Ctrl+Q works in the Tasks view outside terminals.
+Quick Task uses relevant decisions across Project Chat tabs, earlier task results and current project files. Every provider (Claude, Codex, Antigravity, Grok, OpenCode and Muse) generates a title and a brief describing the problem, expected result, proposed fix, uncertainties and verification steps in an isolated planning step before starting the task. This also works for older drafts. You can refer to the last task in a follow-up. Ctrl+Q works in the Tasks view outside terminals.
 
-Planning uses screenshots and UTF-8 text files. Claude also accepts PDF documents. If the planner cannot decode a binary file, include a description or screenshot. The worker still gets the original file. If Claude or Codex planning fails, retry **Start** or **Go**. The worker waits for a valid plan.
+Planning uses screenshots and UTF-8 text files. Claude also accepts PDF documents. If the planner cannot decode a binary file, include a description or screenshot. The worker still gets the original file. If planning fails, retry **Start** or **Go**. The worker waits for a valid plan.
 
 ### Drafts and dependent steps
 

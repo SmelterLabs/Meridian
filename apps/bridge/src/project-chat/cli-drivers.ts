@@ -6,7 +6,7 @@ import type { TokenCounts } from "../../../../shared/contracts/diagnostics.js";
 import { CodexTurnUsage, turnCounts } from "../usage/cli-usage.js";
 import { addCounts } from "../usage/tokens.js";
 import {
-  ChatBackendError, ChatExitError, JsonRpcStdio, OutputTail, describeCliExit, fields, limitedString,
+  ChatBackendError, ChatExitError, JsonRpcStdio, OutputTail, configureAcpModel, describeCliExit, fields, limitedString,
   sanitizeCliDiagnostic, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
 } from "./acp.js";
 
@@ -773,8 +773,6 @@ const ACP_MODES: Record<AcpProvider, readonly string[]> = {
   opencode: ["build"],
   muse: ["allowAll"],
 };
-/** Model ids Meridian keeps only as a label: the CLI chooses its own model (Muse bills the subscription). */
-const ACP_NO_MODEL = new Set(["subscription-default", "default"]);
 
 export class AcpDriver implements ChatDriver {
   private usage: TokenCounts | null = null;
@@ -989,33 +987,7 @@ export class AcpDriver implements ChatDriver {
   }
 
   async setModel(modelId: string, effort?: string): Promise<void> {
-    if (!modelId || ACP_NO_MODEL.has(modelId)) return;
-    const result = await this.rpc.request("session/set_model", { sessionId: this.sessionId, modelId })
-      .then((reply) => fields(reply) ?? {}, () => null);
-    if (!result) {
-      await this.configure("model", modelId);
-    } else if (this.provider === "grok") {
-      const accepted = fields(fields(result._meta)?.model);
-      if (accepted && accepted.Ok !== modelId) throw new ChatBackendError("Grok refused the selected model.");
-    }
-    // Antigravity selects the thought level with the concrete model id.
-    if (effort && this.provider !== "antigravity") {
-      await this.configure(this.provider === "grok" ? "reasoning_effort" : "effort", effort);
-    }
-  }
-
-  private async configure(configId: string, value: string): Promise<void> {
-    const result = fields(await this.rpc.request("session/set_config_option", {
-      sessionId: this.sessionId, configId, value,
-    }));
-    if (Array.isArray(result?.configOptions)) {
-      const setting = result.configOptions.map(fields).find((option) => option?.id === configId);
-      const variant = this.provider === "antigravity" && configId === "model"
-        ? result.configOptions.map(fields).find((option) => option?.id === "thought_level") : undefined;
-      if (setting?.currentValue !== value && (!variant || `${setting?.currentValue}-${variant.currentValue}` !== value)) {
-        throw new ChatBackendError(`The CLI did not apply ${configId} "${value}".`);
-      }
-    }
+    await configureAcpModel(this.rpc, this.provider, this.sessionId, modelId, effort);
   }
 
   close(): void {

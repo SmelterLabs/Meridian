@@ -7,13 +7,13 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
+import type { ProjectChatAttachment, ProjectChatMessage } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
-import { planQuickTask } from "./project-chat/quick-planner.js";
+import { planQuickTask, supportsQuickPlanning, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
 import { ProjectChat, conversationHandoff } from "./project-chat.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
@@ -40,6 +40,137 @@ const quickPlanRunner: ProcessRunner = async (_, args, options) => {
     expected: input.includes("revised palette") ? "Use the revised palette." : exportPlan.expected });
   return { ...result, stdout: args.includes("stream-json") ? JSON.stringify({ type: "result", result: stdout }) : stdout };
 };
+interface FakeAcpCall {
+  exe: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  requests: Array<{ method: string; params: Record<string, unknown> }>;
+  promptBlocks: Array<Record<string, unknown>>;
+  permissionOutcome?: unknown;
+  grokProfile?: string;
+  grokConfig?: string;
+  grokAuth?: string;
+  opencodeAuth?: string;
+  opencodeConfig?: string;
+}
+function createFakeAcpPlanner(opts: {
+  calls?: FakeAcpCall[];
+  behavior?: "ok" | "tool_call" | "permission" | "hang" | "cut_short" | "bad_model";
+  vendorNotice?: boolean;
+  fallbackModelConfig?: boolean;
+  reply?: (text: string) => string;
+} = {}): QuickPlanAcpSpawn {
+  return (exe, args, options) => {
+    const call: FakeAcpCall = { exe, args: [...args], cwd: options.cwd, env: { ...options.env }, requests: [], promptBlocks: [] };
+    const profIdx = args.indexOf("--agent-profile");
+    if (profIdx !== -1 && args[profIdx + 1] && existsSync(args[profIdx + 1]!)) {
+      call.grokProfile = readFileSync(args[profIdx + 1]!, "utf8");
+    }
+    if (options.env.GROK_HOME) {
+      const cfg = join(options.env.GROK_HOME, "config.toml");
+      if (existsSync(cfg)) call.grokConfig = readFileSync(cfg, "utf8");
+      const auth = join(options.env.GROK_HOME, "auth.json");
+      if (existsSync(auth)) call.grokAuth = readFileSync(auth, "utf8");
+    }
+    if (options.env.XDG_DATA_HOME) {
+      const auth = join(options.env.XDG_DATA_HOME, "opencode", "auth.json");
+      if (existsSync(auth)) call.opencodeAuth = readFileSync(auth, "utf8");
+    }
+    if (options.env.OPENCODE_CONFIG_DIR) {
+      const cfg = join(options.env.OPENCODE_CONFIG_DIR, "opencode.json");
+      if (existsSync(cfg)) call.opencodeConfig = readFileSync(cfg, "utf8");
+    }
+    opts.calls?.push(call);
+    const child = new EventEmitter() as ReturnType<QuickPlanAcpSpawn>;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    Object.assign(child, {
+      stdin, stdout, stderr: new PassThrough(), pid: 43434, killed: false,
+      kill() {
+        (child as { killed: boolean }).killed = true;
+        queueMicrotask(() => child.emit("close", 0, null));
+        return true;
+      },
+    });
+    const send = (frame: Record<string, unknown>) => stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+    let buf = "";
+    let sid = "";
+    let waitingExt: (() => void) | null = null;
+    stdin.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let frame: { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown };
+        try { frame = JSON.parse(line) as typeof frame; } catch { continue; }
+        if (frame.id === "ext-1" && frame.result === null && waitingExt) {
+          const go = waitingExt;
+          waitingExt = null;
+          go();
+          continue;
+        }
+        if (frame.id === "perm-1" && frame.result !== undefined) {
+          call.permissionOutcome = frame.result;
+          continue;
+        }
+        if (!frame.method) continue;
+        call.requests.push({ method: frame.method, params: frame.params ?? {} });
+        if (frame.method === "initialize") {
+          send({ id: frame.id, result: { protocolVersion: 1 } });
+        } else if (frame.method === "session/new") {
+          sid = "acp-plan-1";
+          send({ id: frame.id, result: { sessionId: sid } });
+        } else if (frame.method === "session/set_model") {
+          if (opts.fallbackModelConfig) {
+            send({ id: frame.id, error: { code: -32601, message: "not supported" } });
+          } else if (opts.behavior === "bad_model") {
+            send({ id: frame.id, result: { _meta: { model: { Ok: "other-model" } } } });
+          } else {
+            send({ id: frame.id, result: { _meta: { model: { Ok: frame.params?.modelId } } } });
+          }
+        } else if (frame.method === "session/set_config_option") {
+          send({ id: frame.id, result: { configOptions: [{ id: frame.params?.configId, currentValue: frame.params?.value }] } });
+        } else if (frame.method === "session/prompt") {
+          const blocks = (Array.isArray(frame.params?.prompt) ? frame.params.prompt : []) as Array<Record<string, unknown>>;
+          call.promptBlocks.push(...blocks);
+          const text = String(blocks.find(b => b.type === "text")?.text ?? "");
+          const finish = () => {
+            if (opts.behavior === "hang") return;
+            if (opts.behavior === "tool_call") {
+              send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "read_file", title: "Read file" } } });
+              send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(exportPlan) } } } });
+              send({ id: frame.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            if (opts.behavior === "permission") {
+              send({ id: "perm-1", method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "t1", title: "Run echo" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
+              return;
+            }
+            const defaultReply = JSON.stringify({
+              ...exportPlan,
+              approach: text.includes("supports shortcuts") ? "Preserve export toolbar shortcuts." : text.includes("native controls") ? "Keep native export toolbar controls." : exportPlan.approach,
+              expected: text.includes("revised palette") ? "Use the revised palette." : exportPlan.expected,
+            });
+            const payload = opts.reply ? opts.reply(text) : defaultReply;
+            send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: payload.slice(0, 24) } } } });
+            send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: payload.slice(24) } } } });
+            send({ id: frame.id, result: { stopReason: opts.behavior === "cut_short" ? "max_tokens" : "end_turn" } });
+          };
+          if (opts.vendorNotice) {
+            waitingExt = finish;
+            send({ id: "ext-1", method: "_x.ai/session/setup", params: {} });
+          } else {
+            finish();
+          }
+        }
+      }
+    });
+    return child;
+  };
+}
+const quickPlanAcpSpawn = createFakeAcpPlanner();
 const dirs: string[] = [];
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -466,16 +597,17 @@ describe("quick task create", () => {
   });
 
   describe.each(["grok:grok-4.7", "opencode:zai/glm-5.3", "antigravity:gemini-4-neon-high", "muse:subscription-default"])(
-    "%s without a separate planner", (model) => {
-      it.each(["go", "draft", "legacy"])("delivers fresh evidence and the original request once on %s", async (mode) => {
+    "%s isolated quick planner", (model) => {
+      it.each(["go", "draft", "legacy"])("plans with fresh evidence and delivers original request plus brief on %s", async (mode) => {
         const data = tempDir("evidence-data-");
         const project = { key: "reports", folder: tempDir("evidence-repo-") };
         initGitRepo(project.folder);
-        const planner = vi.fn<ProcessRunner>(quickPlanRunner);
+        const calls: FakeAcpCall[] = [];
+        const acpPlanner = vi.fn<QuickPlanAcpSpawn>(createFakeAcpPlanner({ calls, vendorNotice: model.startsWith("grok:") }));
         const worker = vi.fn<ChatSpawnFn>(req => spawn(process.execPath, [fixture, req.provider, req.modelId], {
           stdio: "pipe", cwd: req.cwd, env: req.env,
         }));
-        const deps = { taskHome: tempDir("evidence-home-"), quickPlanRunner: planner, spawnCli: worker,
+        const deps = { taskHome: tempDir("evidence-home-"), quickPlanRunner, quickPlanAcpSpawn: acpPlanner, spawnCli: worker,
           prepare: async () => ({ copied: [], linked: [] }) };
         const original = "  Improve the export toolbar.\nKeep keyboard navigation.  ";
         const request = { title: mode === "legacy" ? "Manual title" : "", model, prompt: original, attachments: [image],
@@ -487,6 +619,9 @@ describe("quick task create", () => {
           expect((await chat.createSession(project, request)).id).toBe(saved.id);
           if (request.draft) {
             expect(worker).not.toHaveBeenCalled();
+            if (mode === "draft") {
+              await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find(r => r.id === saved.id)?.title).toBe(exportPlan.title));
+            }
             await chat.dispose();
             if (mode === "legacy") {
               const path = join(data, "project-chat.json");
@@ -500,10 +635,15 @@ describe("quick task create", () => {
             chat = new ProjectChat(data, deps);
             const started = await chat.startDraft(project, saved.id);
             expect(started.model).toBe(model);
-            if (mode === "legacy") expect(started.title).toBe("Manual title");
+            expect(started.title).toBe(mode === "legacy" ? "Manual title" : exportPlan.title);
+          } else {
+            expect(saved.title).toBe(exportPlan.title);
           }
           await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
-          expect(planner).not.toHaveBeenCalled();
+          expect(acpPlanner).toHaveBeenCalledTimes(mode === "draft" ? 2 : 1);
+          const lastCall = calls.at(-1)!;
+          expect(lastCall.promptBlocks.some(b => b.type === "image" && b.data === image.base64)).toBe(true);
+          expect(existsSync(lastCall.cwd)).toBe(false);
           expect(worker).toHaveBeenCalledTimes(1);
           const [provider, modelId] = model.split(":");
           expect(worker.mock.calls[0]![0]).toMatchObject({ provider, modelId });
@@ -511,9 +651,9 @@ describe("quick task create", () => {
           const messages = JSON.parse(readFileSync(path, "utf8")) as ProjectChatMessage[];
           expect(messages.find(m => m.role === "user")?.images?.[0]?.base64).toBe(image.base64);
           const echoed = messages.find(m => m.role === "assistant")?.text;
-          expect(echoed).toContain(original + "\n\n" + CONTEXT_MARK);
-          expect(echoed).toContain(request.draft ? "supports shortcuts" : "native controls");
-          expect(echoed).not.toMatch(/Obsolete export|Video playback|Suggested worker brief/);
+          expect(echoed).toContain(original + "\n\n" + BRIEF);
+          expect(echoed).toContain(request.draft ? "Preserve export toolbar shortcuts" : "native export toolbar controls");
+          expect(echoed).not.toMatch(/Obsolete export|Video playback/);
         } finally {
           await chat.dispose();
           vi.unstubAllEnvs();
@@ -521,6 +661,139 @@ describe("quick task create", () => {
       });
     },
   );
+
+  it("supports isolated quick planning across all six providers and isolates each ACP provider", async () => {
+    for (const provider of ["claude", "codex", "antigravity", "grok", "opencode", "muse"]) {
+      expect(supportsQuickPlanning(provider)).toBe(true);
+    }
+    expect(supportsQuickPlanning("unknown")).toBe(false);
+
+    const fakeHome = tempDir("acp-plan-home-");
+    mkdirSync(join(fakeHome, ".grok"), { recursive: true });
+    writeFileSync(join(fakeHome, ".grok", "auth.json"), '{"token":"grok-auth"}');
+    mkdirSync(join(fakeHome, ".local", "share", "opencode"), { recursive: true });
+    writeFileSync(join(fakeHome, ".local", "share", "opencode", "auth.json"), '{"opencode":{"key":"oc-auth"}}');
+
+    // Antigravity: disables default customizations, enables sandbox, skips separate effort, sends image natively
+    const agyCalls: FakeAcpCall[] = [];
+    const agyPlan = await planQuickTask({
+      provider: "antigravity", modelId: "gemini-4-neon-high", effort: "high",
+      env: { USERPROFILE: fakeHome, MERIDIAN_TOKEN: "secret", PWD: "C:/dev/Meridian" },
+      prompt: "Fix toolbar alignment", evidence: "native controls", attachments: [image, file],
+      signal: new AbortController().signal,
+    }, { spawnAcp: createFakeAcpPlanner({ calls: agyCalls, fallbackModelConfig: true }) });
+    expect(agyPlan.title).toBe(exportPlan.title);
+    expect(agyCalls).toHaveLength(1);
+    expect(agyCalls[0]!.args).toEqual(["acp", "--include-default-customizations=false", "--sandbox", "--disable-telemetry"]);
+    expect(agyCalls[0]!.env.MERIDIAN_TOKEN).toBeUndefined();
+    expect(agyCalls[0]!.env.PWD).toBeUndefined();
+    expect(agyCalls[0]!.requests.map(r => r.method)).toEqual(["initialize", "session/new", "session/set_model", "session/set_config_option", "session/prompt"]);
+    expect(agyCalls[0]!.requests.find(r => r.method === "session/set_config_option")?.params).toMatchObject({ configId: "model", value: "gemini-4-neon-high" });
+    expect(agyCalls[0]!.promptBlocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "image", mimeType: "image/png", data: image.base64 }),
+    ]));
+    expect(String(agyCalls[0]!.promptBlocks[0]?.text)).toContain("notes");
+    expect(existsSync(agyCalls[0]!.cwd)).toBe(false);
+
+    // Grok: isolated GROK_HOME with auth.json only, subagents off, disallowedTools agent profile, reasoning_effort, _x.ai/* notice
+    const grokCalls: FakeAcpCall[] = [];
+    await planQuickTask({
+      provider: "grok", modelId: "grok-4.7", effort: "high",
+      env: { USERPROFILE: fakeHome, MERIDIAN_TOKEN: "secret" },
+      prompt: "Fix toolbar alignment", evidence: "", attachments: [image],
+      signal: new AbortController().signal,
+    }, { spawnAcp: createFakeAcpPlanner({ calls: grokCalls, vendorNotice: true }) });
+    expect(grokCalls).toHaveLength(1);
+    expect(grokCalls[0]!.args.slice(0, 3)).toEqual(["agent", "--no-leader", "--agent-profile"]);
+    expect(grokCalls[0]!.args.at(-1)).toBe("stdio");
+    expect(grokCalls[0]!.args).not.toContain("--always-approve");
+    expect(grokCalls[0]!.env.GROK_SUBAGENTS).toBe("0");
+    expect(grokCalls[0]!.grokAuth).toBe('{"token":"grok-auth"}');
+    expect(grokCalls[0]!.grokConfig).toContain("enabled = false");
+    expect(grokCalls[0]!.grokProfile).toContain("run_terminal_cmd");
+    expect(grokCalls[0]!.grokProfile).toContain("CallMcpTool");
+    expect(grokCalls[0]!.requests.find(r => r.method === "session/set_config_option")?.params).toMatchObject({
+      configId: "reasoning_effort", value: "high",
+    });
+    expect(existsSync(grokCalls[0]!.cwd)).toBe(false);
+
+    // OpenCode: isolated XDG dirs with auth.json copied, deny-all permission + seed providers
+    const ocCalls: FakeAcpCall[] = [];
+    await planQuickTask({
+      provider: "opencode", modelId: "zai/glm-5.3", effort: undefined,
+      env: { USERPROFILE: fakeHome, MERIDIAN_TOKEN: "secret" },
+      prompt: "Fix toolbar alignment", evidence: "", attachments: [image],
+      signal: new AbortController().signal,
+    }, { spawnAcp: createFakeAcpPlanner({ calls: ocCalls }) });
+    expect(ocCalls).toHaveLength(1);
+    expect(ocCalls[0]!.args).toEqual(["acp"]);
+    expect(ocCalls[0]!.opencodeAuth).toBe('{"opencode":{"key":"oc-auth"}}');
+    expect(JSON.parse(ocCalls[0]!.env.OPENCODE_CONFIG_CONTENT!)).toEqual({ permission: { "*": "deny" } });
+    const ocFileConfig = JSON.parse(ocCalls[0]!.opencodeConfig!) as { permission?: Record<string, string>; provider?: Record<string, unknown> };
+    expect(ocFileConfig.permission).toEqual({ "*": "deny" });
+    expect(ocFileConfig.provider).toBeTruthy();
+    expect(existsSync(ocCalls[0]!.cwd)).toBe(false);
+
+    // Muse: empty preset, no session log, writes/shell/user-input disabled, skips subscription-default model set
+    const museCalls: FakeAcpCall[] = [];
+    await planQuickTask({
+      provider: "muse", modelId: "subscription-default", effort: undefined,
+      env: { USERPROFILE: fakeHome },
+      prompt: "Fix toolbar alignment", evidence: "", attachments: [image],
+      signal: new AbortController().signal,
+    }, { spawnAcp: createFakeAcpPlanner({ calls: museCalls }) });
+    expect(museCalls).toHaveLength(1);
+    expect(museCalls[0]!.args).toEqual(["acp", "--preset", "empty", "--no-session-log", "--disable-write", "--disable-shell", "--disable-request-user-input"]);
+    expect(museCalls[0]!.requests.map(r => r.method)).toEqual(["initialize", "session/new", "session/prompt"]);
+    expect(existsSync(museCalls[0]!.cwd)).toBe(false);
+  });
+
+  it("rejects ACP planner tool calls, permission prompts, cut-short turns, timeouts and aborts without leaking temp dirs", async () => {
+    const base = {
+      provider: "antigravity", modelId: "gemini-4-neon-high", effort: undefined,
+      env: {}, prompt: "Fix export", evidence: "", attachments: [] as ProjectChatAttachment[],
+    };
+    // Tool call emitted during turn
+    const toolCalls: FakeAcpCall[] = [];
+    await expect(planQuickTask({ ...base, signal: new AbortController().signal }, {
+      spawnAcp: createFakeAcpPlanner({ calls: toolCalls, behavior: "tool_call" }),
+    })).rejects.toThrow("Planner unavailable");
+    expect(existsSync(toolCalls[0]!.cwd)).toBe(false);
+
+    // Permission prompt -> cancelled and rejected
+    const permCalls: FakeAcpCall[] = [];
+    await expect(planQuickTask({ ...base, signal: new AbortController().signal }, {
+      spawnAcp: createFakeAcpPlanner({ calls: permCalls, behavior: "permission" }),
+    })).rejects.toThrow("Planner unavailable");
+    expect(permCalls[0]!.permissionOutcome).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(existsSync(permCalls[0]!.cwd)).toBe(false);
+
+    // Non-end_turn stopReason
+    await expect(planQuickTask({ ...base, signal: new AbortController().signal }, {
+      spawnAcp: createFakeAcpPlanner({ behavior: "cut_short" }),
+    })).rejects.toThrow("Planner unavailable");
+
+    // Grok refused model
+    await expect(planQuickTask({ ...base, provider: "grok", modelId: "grok-4.7", signal: new AbortController().signal }, {
+      spawnAcp: createFakeAcpPlanner({ behavior: "bad_model" }),
+    })).rejects.toThrow("Planner unavailable");
+
+    // Timeout returns PlanningError
+    const timeoutCalls: FakeAcpCall[] = [];
+    await expect(planQuickTask({ ...base, signal: new AbortController().signal }, {
+      spawnAcp: createFakeAcpPlanner({ calls: timeoutCalls, behavior: "hang" }), timeoutMs: 40,
+    })).rejects.toThrow("Planning timed out");
+    expect(existsSync(timeoutCalls[0]!.cwd)).toBe(false);
+
+    // AbortSignal cancels cleanly
+    const abortCalls: FakeAcpCall[] = [];
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+    await expect(planQuickTask({ ...base, signal: controller.signal }, {
+      spawnAcp: createFakeAcpPlanner({ calls: abortCalls, behavior: "hang" }),
+    })).rejects.toThrow("Planner unavailable");
+    expect(existsSync(abortCalls[0]!.cwd)).toBe(false);
+  });
 
   it("uses isolated Codex input, the selected effort and image bytes, and cleans up", async () => {
     let folder = "";
@@ -828,6 +1101,7 @@ describe("quick task routes", () => {
       uiDir: root,
       termhostOrigin: "http://127.0.0.1:1",
       quickPlanRunner,
+      quickPlanAcpSpawn,
       projectChatSpawn: (req) => spawn(process.execPath, [fixture, req.provider, req.modelId, req.resumeId ?? ""], {
         stdio: "pipe", cwd: req.cwd, env: req.env,
       }),

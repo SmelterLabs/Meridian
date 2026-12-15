@@ -34,6 +34,7 @@ export function createProjectChatFeature(
     modelFleet: options.modelFleet ?? null,
     spawnCli: options.projectChatSpawn,
     quickPlanRunner: options.quickPlanRunner,
+    quickPlanAcpSpawn: options.quickPlanAcpSpawn,
     findProcessesInFolder: options.findProcessesInFolder,
     taskHome: config.taskHome,
     log,
