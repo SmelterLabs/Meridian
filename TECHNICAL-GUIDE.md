@@ -219,6 +219,8 @@ The [manifest](apps/ui/public/manifest.json) uses a relative start, identity and
 - **Each control is a sibling of the row's button, not a child.** A button inside the row's button would be invalid and would select the row with every click. The step count is a label inside the row's button and selects the row like the rest of it.
 - **Checked in two places.** [PlanRowControls.test.tsx](apps/ui/src/chat/PlanRowControls.test.tsx) holds the structure and that each control does only its own job; the test DOM has no layout, so where things sit is measured in a real browser by the sidebar checks of `pnpm review:ui` ([fixtures](scripts/review-ui-fixtures.mjs), `checkSidebarRows`).
 
+**Sidebar status filter pills.** `.project-chat-filter-pills` in [projectChat.css](apps/ui/src/chat/projectChat.css) keeps all five filters (**All**, **Active**, **Needs you**, **Draft**, **Idle**) on one line at the default 272 px sidebar width and wider, using compact `border-box` count badges so single-digit counts stay circular instead of inflating each pill's width. Below 244 px of inner container width (310 px on coarse pointers where pills grow to touch height), an `@container` rule pairs **Draft** and **Idle** on row two so **Idle** never wraps alone as an orphan row. Verified in Chromium by [styles.behavior.test.ts](apps/ui/src/styles.behavior.test.ts).
+
 **Sidebar menus.** A right-click on a sidebar row opens that row's list in the themed menu. The lists are in [sidebarMenus.ts](apps/ui/src/chat/sidebarMenus.ts), one function per kind of row; [ProjectSidebar](apps/ui/src/chat/ProjectSidebar.tsx) owns one `useContextMenu()` for the whole sidebar and only attaches `onContextMenu` to the rows.
 
 | Row | Items |
