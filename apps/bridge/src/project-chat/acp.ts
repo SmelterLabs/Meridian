@@ -318,9 +318,65 @@ export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv): { exe: string; 
   }
 }
 
+export function spawnAcpProcess(
+  exe: string,
+  args: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): ChildProcessWithoutNullStreams {
+  return spawn(exe, [...args], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+}
+
 export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
   const { exe, args } = acpCommand(cli, env);
-  return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  return spawnAcpProcess(exe, args, cwd, env);
+}
+
+/** Model ids Meridian keeps only as a label: the CLI chooses its own model (Muse bills the subscription). */
+export const ACP_NO_MODEL = new Set(["subscription-default", "default"]);
+
+async function setAcpConfigOption(
+  rpc: JsonRpcStdio,
+  provider: AcpCli,
+  sessionId: string,
+  configId: string,
+  value: string,
+  timeoutMs?: number,
+): Promise<void> {
+  const result = fields(await rpc.request("session/set_config_option", {
+    sessionId, configId, value,
+  }, timeoutMs));
+  if (Array.isArray(result?.configOptions)) {
+    const setting = result.configOptions.map(fields).find((option) => option?.id === configId);
+    const variant = provider === "antigravity" && configId === "model"
+      ? result.configOptions.map(fields).find((option) => option?.id === "thought_level") : undefined;
+    if (setting?.currentValue !== value && (!variant || `${setting?.currentValue}-${variant.currentValue}` !== value)) {
+      throw new ChatBackendError(`The CLI did not apply ${configId} "${value}".`);
+    }
+  }
+}
+
+export async function configureAcpModel(
+  rpc: JsonRpcStdio,
+  provider: AcpCli,
+  sessionId: string,
+  modelId: string,
+  effort?: string,
+  timeoutMs?: number,
+): Promise<void> {
+  if (!modelId || ACP_NO_MODEL.has(modelId)) return;
+  const result = await rpc.request("session/set_model", { sessionId, modelId }, timeoutMs)
+    .then((reply) => fields(reply) ?? {}, () => null);
+  if (!result) {
+    await setAcpConfigOption(rpc, provider, sessionId, "model", modelId, timeoutMs);
+  } else if (provider === "grok") {
+    const accepted = fields(fields(result._meta)?.model);
+    if (accepted && accepted.Ok !== modelId) throw new ChatBackendError("Grok refused the selected model.");
+  }
+  // Antigravity selects the thought level with the concrete model id.
+  if (effort && effort !== "n/a" && provider !== "antigravity") {
+    await setAcpConfigOption(rpc, provider, sessionId, provider === "grok" ? "reasoning_effort" : "effort", effort, timeoutMs);
+  }
 }
 
 export function spawnAntigravity(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {

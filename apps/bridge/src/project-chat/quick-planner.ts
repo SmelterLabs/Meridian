@@ -1,9 +1,14 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectChatAttachment } from "../../../../shared/contracts/project-chat.js";
 import { scrubChildEnv, spawnBoundedProcess, type ProcessRunner } from "../bounded-spawn.js";
-import { claudeExecutable, codexCommand, fields } from "./acp.js";
+import { meridianOpencodeSeedPath } from "../sessions/prepare-task.js";
+import {
+  JsonRpcStdio, acpCommand, claudeExecutable, codexCommand, configureAcpModel, fields, limitedString,
+  spawnAcpProcess, type AcpCli, type Fields,
+} from "./acp.js";
 import { resolveCodexModel } from "./cli-drivers.js";
 
 export interface QuickPlan {
@@ -11,9 +16,39 @@ export interface QuickPlan {
   brief: string;
 }
 
+export type QuickPlanAcpSpawn = (
+  exe: string,
+  args: readonly string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+) => ChildProcessWithoutNullStreams;
+
+export interface QuickPlanRunners {
+  run?: ProcessRunner | undefined;
+  spawnAcp?: QuickPlanAcpSpawn | undefined;
+  timeoutMs?: number | undefined;
+}
+
 export class PlanningError extends Error {}
+
+const ACP_PROVIDERS = new Set<string>(["antigravity", "grok", "opencode", "muse"]);
+const PLAN_TIMEOUT_MS = 120_000;
+const MAX_OUTPUT_BYTES = 256 * 1024;
+
+const GROK_DISALLOWED_TOOLS = [
+  "run_terminal_cmd", "Shell", "grep", "read_file", "search_replace", "StrReplace",
+  "write", "Delete", "list_dir", "web_search", "web_fetch", "XSearch", "todo_write",
+  "task", "Agent", "kill_task", "get_task_output", "wait_tasks", "search_tool",
+  "use_tool", "CallMcpTool", "GetMcpTools", "FetchMcpResource", "ListMcpResources",
+  "GenerateImage", "GenerateVideo", "ReadLints", "SwitchMode", "AskQuestion",
+  "CreatePlan", "CreateGoal", "UpdateGoal", "lsp",
+] as const;
+
+function isAcpProvider(provider: string): provider is AcpCli {
+  return ACP_PROVIDERS.has(provider);
+}
+
 export function supportsQuickPlanning(provider: string): boolean {
-  return provider === "claude" || provider === "codex";
+  return provider === "claude" || provider === "codex" || isAcpProvider(provider);
 }
 
 const instructions = [
@@ -60,6 +95,201 @@ export function plannedOpening(request: string, plan: QuickPlan): string {
   return [request, plan.brief].filter(Boolean).join("\n\n");
 }
 
+function grokPlannerProfile(): string {
+  return [
+    "---",
+    "name: quick-planner",
+    "description: Isolated tool-less quick task planner",
+    "disallowedTools:",
+    ...GROK_DISALLOWED_TOOLS.map(tool => `  - ${tool}`),
+    "---",
+    "Return only the requested JSON object. Do not invoke any tools.",
+  ].join("\n") + "\n";
+}
+
+async function readOpencodeSeedProviders(): Promise<Fields | undefined> {
+  try {
+    const raw = await readFile(meridianOpencodeSeedPath(), "utf8");
+    return fields(fields(JSON.parse(raw))?.provider);
+  } catch {
+    return undefined;
+  }
+}
+
+async function prepareAcpInvocation(
+  provider: AcpCli,
+  cwd: string,
+  baseEnv: NodeJS.ProcessEnv,
+): Promise<{ exe: string; args: string[]; env: NodeJS.ProcessEnv }> {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  delete env.PWD;
+  const userHome = (env.USERPROFILE || env.HOME || "").trim();
+  const { exe } = acpCommand(provider, env);
+  if (provider === "antigravity") {
+    return { exe, args: ["acp", "--include-default-customizations=false", "--sandbox", "--disable-telemetry"], env };
+  }
+  if (provider === "grok") {
+    const grokHome = join(cwd, "grok-home");
+    await mkdir(grokHome, { recursive: true });
+    const sourceHome = (env.GROK_HOME || (userHome ? join(userHome, ".grok") : "")).trim();
+    if (sourceHome) {
+      await copyFile(join(sourceHome, "auth.json"), join(grokHome, "auth.json")).catch(() => {});
+    }
+    await writeFile(join(grokHome, "config.toml"), "[subagents]\nenabled = false\n", "utf8");
+    const profilePath = join(cwd, "planner.md");
+    await writeFile(profilePath, grokPlannerProfile(), "utf8");
+    env.GROK_HOME = grokHome;
+    env.GROK_SUBAGENTS = "0";
+    return { exe, args: ["agent", "--no-leader", "--agent-profile", profilePath, "stdio"], env };
+  }
+  if (provider === "opencode") {
+    const configDir = join(cwd, "config");
+    const opencodeConfigDir = join(configDir, "opencode");
+    const dataDir = join(cwd, "data");
+    await mkdir(opencodeConfigDir, { recursive: true });
+    await mkdir(join(dataDir, "opencode"), { recursive: true });
+    for (const source of [
+      env.XDG_DATA_HOME ? join(env.XDG_DATA_HOME, "opencode", "auth.json") : "",
+      userHome ? join(userHome, ".local", "share", "opencode", "auth.json") : "",
+    ]) {
+      if (!source) continue;
+      const copied = await copyFile(source, join(dataDir, "opencode", "auth.json")).then(() => true, () => false);
+      if (copied) break;
+    }
+    const denyAll = { permission: { "*": "deny" } };
+    const seedProvider = await readOpencodeSeedProviders();
+    await writeFile(
+      join(opencodeConfigDir, "opencode.json"),
+      JSON.stringify(seedProvider ? { ...denyAll, provider: seedProvider } : denyAll),
+      "utf8",
+    );
+    env.XDG_CONFIG_HOME = configDir;
+    env.XDG_DATA_HOME = dataDir;
+    env.XDG_STATE_HOME = join(cwd, "state");
+    env.XDG_CACHE_HOME = join(cwd, "cache");
+    env.OPENCODE_CONFIG_DIR = opencodeConfigDir;
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(denyAll);
+    return { exe, args: ["acp"], env };
+  }
+  return {
+    exe,
+    args: ["acp", "--preset", "empty", "--no-session-log", "--disable-write", "--disable-shell", "--disable-request-user-input"],
+    env,
+  };
+}
+
+async function runAcpPlan(input: {
+  provider: AcpCli;
+  modelId: string;
+  effort: string | undefined;
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  request: string;
+  images: ProjectChatAttachment[];
+  signal: AbortSignal;
+  timeoutMs: number;
+  spawnAcp: QuickPlanAcpSpawn;
+}): Promise<string> {
+  const { provider, modelId, effort, cwd, env, request, images, signal, timeoutMs, spawnAcp } = input;
+  if (signal.aborted) throw new Error("Planner unavailable");
+  const invocation = await prepareAcpInvocation(provider, cwd, env);
+  if (signal.aborted) throw new Error("Planner unavailable");
+  const child = spawnAcp(invocation.exe, invocation.args, { cwd, env: invocation.env });
+  let sessionId = "";
+  let output = "";
+  let outputBytes = 0;
+  let timedOut = false;
+  let toolAttempted = false;
+  let outputExceeded = false;
+  const deadline = Date.now() + timeoutMs;
+  // Let the single outer timer own the wall-clock deadline so an inner RPC timer cannot beat `timedOut = true`.
+  const rpcTimeout = () => Math.max(1, deadline - Date.now()) + 5_000;
+  const rpc = new JsonRpcStdio(
+    child,
+    (method, params) => {
+      if (method !== "session/update" || params.sessionId !== sessionId) return;
+      const update = fields(params.update);
+      const kind = update?.sessionUpdate;
+      if (kind === "agent_message_chunk") {
+        const content = fields(update?.content);
+        if (content?.type === "text" && typeof content.text === "string" && content.text) {
+          outputBytes += Buffer.byteLength(content.text);
+          if (outputBytes > MAX_OUTPUT_BYTES) {
+            outputExceeded = true;
+            if (sessionId) rpc.notify("session/cancel", { sessionId });
+            rpc.close();
+            return;
+          }
+          output += content.text;
+        }
+        return;
+      }
+      if (kind === "tool_call" || kind === "tool_call_update") {
+        toolAttempted = true;
+        if (sessionId) rpc.notify("session/cancel", { sessionId });
+        rpc.close();
+      }
+    },
+    (id, method) => {
+      if (method.startsWith("_")) {
+        rpc.respond(id, null);
+        return;
+      }
+      if (method === "session/request_permission") {
+        toolAttempted = true;
+        rpc.respond(id, { outcome: { outcome: "cancelled" } });
+        if (sessionId) rpc.notify("session/cancel", { sessionId });
+        queueMicrotask(() => rpc.close());
+        return;
+      }
+      rpc.respondError(id, -32601, "Unsupported ACP callback.");
+    },
+    () => {},
+    provider,
+  );
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (sessionId) rpc.notify("session/cancel", { sessionId });
+    rpc.close();
+  }, timeoutMs);
+  timer.unref();
+  const onAbort = () => {
+    if (sessionId) rpc.notify("session/cancel", { sessionId });
+    rpc.close();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const init = fields(await rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} }, rpcTimeout()));
+    if (init?.protocolVersion !== 1) throw new Error("Planner unavailable");
+    const created = fields(await rpc.request("session/new", { cwd, mcpServers: [] }, rpcTimeout()));
+    if (!limitedString(created?.sessionId, 256)) throw new Error("Planner unavailable");
+    sessionId = created.sessionId;
+    await configureAcpModel(rpc, provider, sessionId, modelId, effort, rpcTimeout());
+    const prompt: Fields[] = [
+      { type: "text", text: request },
+      ...images.map(a => ({ type: "image", mimeType: a.mediaType, data: a.base64 })),
+    ];
+    const res = fields(await rpc.request("session/prompt", { sessionId, prompt }, rpcTimeout()));
+    if (timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
+    if (signal.aborted || toolAttempted || outputExceeded || res?.stopReason !== "end_turn") {
+      throw new Error("Planner unavailable");
+    }
+    return output;
+  } catch (error) {
+    if (timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
+    if (error instanceof PlanningError) throw error;
+    throw new Error("Planner unavailable");
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+    rpc.close();
+    await rpc.exited.catch(() => {});
+  }
+}
+
+const defaultSpawnAcp: QuickPlanAcpSpawn = (exe, args, options) =>
+  spawnAcpProcess(exe, args, options.cwd, options.env);
+
 /** No project cwd, shared driver, tool RPC or credentials in the prompt. Files are data, never command arguments. */
 export async function planQuickTask(input: {
   provider: string;
@@ -70,11 +300,14 @@ export async function planQuickTask(input: {
   evidence: string;
   attachments: ProjectChatAttachment[];
   signal: AbortSignal;
-}, run: ProcessRunner = spawnBoundedProcess): Promise<QuickPlan> {
+}, runners: ProcessRunner | QuickPlanRunners = spawnBoundedProcess): Promise<QuickPlan> {
   const { provider, modelId, effort, prompt, evidence, attachments, signal } = input;
   if (!supportsQuickPlanning(provider)) {
     throw new PlanningError("This provider has no isolated planner.");
   }
+  const run = typeof runners === "function" ? runners : (runners.run ?? spawnBoundedProcess);
+  const spawnAcp = typeof runners === "function" ? defaultSpawnAcp : (runners.spawnAcp ?? defaultSpawnAcp);
+  const timeoutMs = typeof runners === "function" ? PLAN_TIMEOUT_MS : (runners.timeoutMs ?? PLAN_TIMEOUT_MS);
   const env = scrubChildEnv(input.env, { stripHarnessNesting: true });
   const files = attachments.map(({ name, mediaType, base64 }) => {
     if (mediaType.startsWith("image/")) return { name, mediaType, image: true };
@@ -92,54 +325,61 @@ export async function planQuickTask(input: {
   if (binary.length && !prompt.trim() && binary.length === files.length) {
     throw new PlanningError("The planner cannot read this file format. Add a description or a screenshot and retry. No worker started.");
   }
-  const stream = provider === "claude" && (images.length > 0 || documents.length > 0);
   const request = instructions + "\n" + JSON.stringify({ request: prompt, files, evidence });
   const cwd = await mkdtemp(join(tmpdir(), "quick-plan-"));
   try {
-    let stdin = request;
-    const [exe, ...args] = provider === "claude" ? [claudeExecutable(env)] as const : codexCommand(env);
-    if (provider === "claude") {
-      args.push("-p", "--model", modelId, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-        "--safe-mode", "--no-session-persistence", "--settings", '{"disableAllHooks":true}');
-      if (effort) args.push("--effort", effort);
-      if (stream) {
-        args.push("--input-format", "stream-json", "--output-format", "stream-json", "--verbose");
-        const content = [{ type: "text", text: request }, ...images.map(a => ({
-          type: "image", source: { type: "base64", media_type: a.mediaType, data: a.base64 },
-        })), ...documents.map(a => ({
-          type: "document", source: { type: "base64", media_type: a.mediaType, data: a.base64 },
-        }))];
-        stdin = JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
-      }
+    let output: string;
+    if (isAcpProvider(provider)) {
+      output = await runAcpPlan({
+        provider, modelId, effort, cwd, env, request, images, signal, timeoutMs, spawnAcp,
+      });
     } else {
-      const resolved = resolveCodexModel(modelId);
-      args.push("exec", "--model", resolved.model, "--ephemeral", "--ignore-user-config",
-        "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'web_search="disabled"',
-        "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "hooks", "--disable", "apps",
-        "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2");
-      if (resolved.extended) args.push("-c", "model_context_window=872000");
-      if (effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(effort));
-      for (const [index, image] of images.entries()) {
-        const path = join(cwd, "image-" + index + "." + image.mediaType.slice(6));
-        await writeFile(path, Buffer.from(image.base64, "base64"));
-        args.push("--image", path);
+      const stream = provider === "claude" && (images.length > 0 || documents.length > 0);
+      let stdin = request;
+      const [exe, ...args] = provider === "claude" ? [claudeExecutable(env)] as const : codexCommand(env);
+      if (provider === "claude") {
+        args.push("-p", "--model", modelId, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+          "--safe-mode", "--no-session-persistence", "--settings", '{"disableAllHooks":true}');
+        if (effort) args.push("--effort", effort);
+        if (stream) {
+          args.push("--input-format", "stream-json", "--output-format", "stream-json", "--verbose");
+          const content = [{ type: "text", text: request }, ...images.map(a => ({
+            type: "image", source: { type: "base64", media_type: a.mediaType, data: a.base64 },
+          })), ...documents.map(a => ({
+            type: "document", source: { type: "base64", media_type: a.mediaType, data: a.base64 },
+          }))];
+          stdin = JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+        }
+      } else {
+        const resolved = resolveCodexModel(modelId);
+        args.push("exec", "--model", resolved.model, "--ephemeral", "--ignore-user-config",
+          "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'web_search="disabled"',
+          "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "hooks", "--disable", "apps",
+          "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2");
+        if (resolved.extended) args.push("-c", "model_context_window=872000");
+        if (effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(effort));
+        for (const [index, image] of images.entries()) {
+          const path = join(cwd, "image-" + index + "." + image.mediaType.slice(6));
+          await writeFile(path, Buffer.from(image.base64, "base64"));
+          args.push("--image", path);
+        }
+        args.push("-");
       }
-      args.push("-");
-    }
-    const result = await run(exe, args, { env, cwd, signal, stdin, timeoutMs: 120_000, maxOutputBytes: 256 * 1024 });
-    if (result.timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
-    if (result.exitCode !== 0 || signal.aborted || result.aborted) throw new Error("Planner unavailable");
-    let output = result.stdout;
-    if (stream) {
-      const events = output.trim().split("\n").map(line => fields(JSON.parse(line)));
-      const final = events.find(event => event?.type === "result");
-      if (final?.is_error || typeof final?.result !== "string") throw new Error("No result");
-      output = final.result;
+      const result = await run(exe, args, { env, cwd, signal, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES });
+      if (result.timedOut) throw new PlanningError("Planning timed out. Retry Quick Task. No worker started.");
+      if (result.exitCode !== 0 || signal.aborted || result.aborted) throw new Error("Planner unavailable");
+      output = result.stdout;
+      if (stream) {
+        const events = output.trim().split("\n").map(line => fields(JSON.parse(line)));
+        const final = events.find(event => event?.type === "result");
+        if (final?.is_error || typeof final?.result !== "string") throw new Error("No result");
+        output = final.result;
+      }
     }
     const plan = parsePlan(output);
     if (binary.length) plan.brief += "\nFile check — The planner could not decode all binary content. Inspect the original attachments.";
     return plan;
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
   }
 }

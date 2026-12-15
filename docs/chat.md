@@ -383,8 +383,9 @@ request at start so old snapshots cannot override newer facts.
 
 ### Quick Task handoff
 
-For Claude and Codex single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
-runs before reserving a branch or worktree. The preview endpoint above returns just the evidence.
+For single-task creates with `context: true`, [the planner](../apps/bridge/src/project-chat/quick-planner.ts)
+runs before reserving a branch or worktree across all six providers (Claude, Codex, Antigravity, Grok,
+OpenCode and Muse). The preview endpoint above returns just the evidence.
 The selected model receives the full request, that evidence, screenshots as native images and
 UTF-8 files as text. Claude also receives PDFs as documents. Other binary content is identified
 as unreadable and sent intact to the worker. Unsupported binary content alone needs a description.
@@ -392,15 +393,17 @@ as unreadable and sent intact to the worker. Unsupported binary content alone ne
 A bounded one-shot process uses the project account and selected effort in an isolated temporary
 directory. Claude disables tools, customizations, external MCP and session persistence. Codex uses
 an ephemeral read-only invocation without user configuration, shell, apps, plugins, hooks, web
-search or subagents. No planner joins a live conversation. The 120-second timeout, failed
-exits and invalid responses all stop creation. The worker receives the original request,
-its attachments and the validated brief. The brief covers the problem, expected result,
-approach, uncertainty and verification. The planner keeps raw evidence out of this message.
-
-Grok, OpenCode, Antigravity and Muse have no isolated planner. For these providers the Bridge
-uses a request preview for an automatic title and appends only matching evidence to the verbatim
-request. The original attachments go straight to the selected worker. Start resolves evidence
-again for saved drafts, including legacy drafts. No match leaves the request alone.
+search or subagents. Antigravity, Grok, OpenCode and Muse each run an isolated single-turn ACP
+session with `mcpServers: []` and no auto-approve mode: Antigravity disables default customizations
+and telemetry in sandbox mode; Grok runs off-leader with an ephemeral `GROK_HOME` (auth only,
+subagents disabled) and a tool-denying agent profile; OpenCode uses an ephemeral XDG home with
+deny-all permissions (`permission: { "*": "deny" }`) and the Meridian seed provider definitions;
+Muse runs with `--preset empty`, `--no-session-log`, `--disable-write`, `--disable-shell` and
+`--disable-request-user-input`. Any ACP tool call or permission request cancels the turn and stops
+creation. No planner joins a live conversation. The 120-second timeout, failed exits and invalid
+responses all stop creation. The worker receives the original request, its attachments and the
+validated brief. The brief covers the problem, expected result, approach, uncertainty and
+verification. The planner keeps raw evidence out of this message.
 
 The composer keeps the same request ID on retry, including text-only requests. The Bridge checks the project
 and request digest before planning and again after name reservation. A completed retry returns
