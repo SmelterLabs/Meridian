@@ -29,9 +29,9 @@ import { IconQuickTask, QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
 import { projectMenuItems, sidebarRowMenuItems, sidebarRowMenuLabel, type SidebarMenuHandlers } from "./sidebarMenus";
 import { UpdatesIndicator } from "./UpdatesIndicator";
 import {
-  IconCheck, IconChevron, IconClose, IconDraft, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
+  IconCheck, IconChevron, IconClose, IconDraft, IconFilter, IconMerge, IconMore, IconPlus, IconReview, IconSearch, IconStar, IconWaiting,
   ProjectChatAttentionBadges, SELECTED_TASK_KEY, SessionStand, TASK_COLLAPSED_KEY,
-  TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
+  TASK_SIDEBAR_CATEGORY_PROJECTS_KEY, TASK_SIDEBAR_FILTER_KEY, TASK_SIDEBAR_GROUP_BY_KEY, TASK_SIDEBAR_SORT_BY_KEY, TASK_SIDEBAR_WIDTH_KEY,
   TaskStatusIcon, closeTaskAsking, draftDependencyState, draftStartBusyKey, shortModel, sidebarSessionRows,
   type RegisteredProject,
 } from "./chatShared";
@@ -107,6 +107,23 @@ function readSidebarSortBy(): SidebarSortBy {
     // ignore storage errors
   }
   return DEFAULT_SIDEBAR_SORT_BY;
+}
+
+function readCategoryProjectFilters(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(TASK_SIDEBAR_CATEGORY_PROJECTS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const next: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "string" && value.length > 0) next[key] = value;
+    }
+    return next;
+  } catch {
+    // ignore storage errors
+  }
+  return {};
 }
 
 type TaskWithProject = {
@@ -376,6 +393,7 @@ export function ProjectSidebar({
   const [sidebarFilter, setSidebarFilter] = useState<SidebarFilter>(readSidebarFilter);
   const [groupBy, setGroupBy] = useState<SidebarGroupBy>(readSidebarGroupBy);
   const [sortBy, setSortBy] = useState<SidebarSortBy>(readSidebarSortBy);
+  const [categoryProjectFilters, setCategoryProjectFilters] = useState<Record<string, string>>(readCategoryProjectFilters);
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // One themed menu for the whole sidebar: a right-click on a row and a project's "actions" button both open it.
@@ -557,6 +575,19 @@ export function ProjectSidebar({
   const changeSortBy = useCallback((next: SidebarSortBy) => {
     setSortBy(next);
     try { localStorage.setItem(TASK_SIDEBAR_SORT_BY_KEY, next); } catch { /* ignore */ }
+  }, []);
+
+  const setCategoryProjectFilter = useCallback((categoryKey: string, projectKey: string | null) => {
+    setCategoryProjectFilters((prev) => {
+      const next = { ...prev };
+      if (projectKey) next[categoryKey] = projectKey;
+      else delete next[categoryKey];
+      try {
+        if (Object.keys(next).length > 0) localStorage.setItem(TASK_SIDEBAR_CATEGORY_PROJECTS_KEY, JSON.stringify(next));
+        else localStorage.removeItem(TASK_SIDEBAR_CATEGORY_PROJECTS_KEY);
+      } catch { /* ignore */ }
+      return next;
+    });
   }, []);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -1119,9 +1150,106 @@ export function ProjectSidebar({
                 </section>
               ) : null;
 
-              const renderBucketSection = (foldKey: string, label: string, items: TaskWithProject[], headerAction?: ReactNode) => {
+              const projectByKey = new Map(projects.map((proj) => [proj.key, proj]));
+              const activeCategoryProject = (categoryKey: string): RegisteredProject | null => {
+                const key = categoryProjectFilters[categoryKey];
+                return key ? (projectByKey.get(key) ?? null) : null;
+              };
+
+              const buildCategoryFilterMenuItems = (
+                categoryKey: string,
+                items: TaskWithProject[],
+                selectedProj: RegisteredProject | null,
+                onApplied?: () => void,
+              ): ContextMenuItem[] => {
+                const counts = new Map<string, number>();
+                for (const item of items) {
+                  counts.set(item.proj.key, (counts.get(item.proj.key) ?? 0) + 1);
+                }
+                const projectOptions = projects.filter((proj) => counts.has(proj.key) || proj.key === selectedProj?.key);
+                const allItem: ContextMenuItem = {
+                  key: "all",
+                  label: "All projects",
+                  icon: selectedProj ? undefined : <IconCheck />,
+                  shortcut: String(items.length),
+                  onSelect: () => setCategoryProjectFilter(categoryKey, null),
+                };
+                const projItems: ContextMenuItem[] = projectOptions.map((proj) => {
+                  const active = selectedProj?.key === proj.key;
+                  return {
+                    key: proj.key,
+                    label: proj.name,
+                    icon: active ? <IconCheck /> : undefined,
+                    shortcut: String(counts.get(proj.key) ?? 0),
+                    onSelect: () => {
+                      if (active) {
+                        setCategoryProjectFilter(categoryKey, null);
+                      } else {
+                        setCategoryProjectFilter(categoryKey, proj.key);
+                        onApplied?.();
+                      }
+                    },
+                  };
+                });
+                return projItems.length > 0 ? [allItem, { divider: true, key: "divider" }, ...projItems] : [allItem];
+              };
+
+              const renderCategoryFilterButton = (
+                categoryKey: string,
+                label: string,
+                items: TaskWithProject[],
+                selectedProj: RegisteredProject | null,
+                onApplied?: () => void,
+              ) => {
+                const filterMenuKey = `filter:${categoryKey}`;
+                const filterMenuOpen = menu.isOpen && menuButtonKey === filterMenuKey;
+                const ariaLabel = selectedProj
+                  ? `Filter ${label} by project: ${selectedProj.name}`
+                  : `Filter ${label} by project`;
+                const title = selectedProj
+                  ? `Filtered to ${selectedProj.name} — click to change`
+                  : `Filter ${label} by project`;
+                return (
+                  <button
+                    type="button"
+                    className={`project-chat-icon-btn project-chat-group-filter${selectedProj ? " is-active" : ""}`}
+                    data-active={selectedProj ? "true" : undefined}
+                    aria-label={ariaLabel}
+                    title={title}
+                    aria-haspopup="menu"
+                    aria-expanded={filterMenuOpen}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setMenuButtonKey(filterMenuKey);
+                      menu.openAt(
+                        event.currentTarget,
+                        buildCategoryFilterMenuItems(categoryKey, items, selectedProj, onApplied),
+                        `Filter ${label} by project`,
+                      );
+                    }}
+                  >
+                    <IconFilter />
+                    {selectedProj && <span className="project-chat-group-filter-label">{selectedProj.name}</span>}
+                  </button>
+                );
+              };
+
+              const renderBucketSection = (
+                foldKey: string,
+                label: string,
+                items: TaskWithProject[],
+                headerAction?: ReactNode | ((visibleItems: TaskWithProject[], selectedProj: RegisteredProject | null) => ReactNode),
+              ) => {
                 if (items.length === 0) return null;
                 const folded = !isSearching && collapsed.has(foldKey);
+                const selectedProj = activeCategoryProject(foldKey);
+                const filteredItems = selectedProj ? items.filter((item) => item.proj.key === selectedProj.key) : items;
+                const countLabel = selectedProj ? `${filteredItems.length}/${items.length}` : String(items.length);
+                const unfoldBucket = () => {
+                  if (collapsed.has(foldKey)) toggleCollapsed(foldKey);
+                };
+                const filterBtn = renderCategoryFilterButton(foldKey, label, items, selectedProj, unfoldBucket);
+                const extraAction = typeof headerAction === "function" ? headerAction(filteredItems, selectedProj) : headerAction;
                 return (
                   <section key={foldKey} className="project-chat-group project-chat-section-bucket" aria-label={label}>
                     <div className="project-chat-group-head">
@@ -1133,18 +1261,30 @@ export function ProjectSidebar({
                       >
                         <IconChevron />
                         <span className="project-chat-group-name">{label}</span>
-                        <span className="project-chat-group-count">{items.length}</span>
+                        <span className="project-chat-group-count">{countLabel}</span>
                       </button>
-                      {headerAction && (
-                        <div className="project-chat-group-actions">
-                          {headerAction}
-                        </div>
-                      )}
+                      <div className="project-chat-group-actions">
+                        {filterBtn}
+                        {extraAction}
+                      </div>
                     </div>
                     {!folded && (
-                      <ul className="project-chat-session-list">
-                        {groupItems(items).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
-                      </ul>
+                      filteredItems.length > 0 ? (
+                        <ul className="project-chat-session-list">
+                          {groupItems(filteredItems).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                        </ul>
+                      ) : (
+                        <div className="project-chat-bucket-empty" role="status">
+                          <span>No tasks in {selectedProj!.name}.</span>
+                          <button
+                            type="button"
+                            className="project-chat-filter-empty-link"
+                            onClick={() => setCategoryProjectFilter(foldKey, null)}
+                          >
+                            Show all
+                          </button>
+                        </div>
+                      )
                     )}
                   </section>
                 );
@@ -1163,19 +1303,21 @@ export function ProjectSidebar({
                       "s:merged",
                       "Merged",
                       mergedTasks,
-                      <button
-                        type="button"
-                        className="project-chat-icon-btn project-chat-group-clear-merged"
-                        aria-label="Mark all merged tasks done"
-                        title="Clear all merged"
-                        disabled={busy !== null}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onMarkTasksDone(mergedTasks);
-                        }}
-                      >
-                        <IconCheck />
-                      </button>,
+                      (visibleMerged, selectedProj) => visibleMerged.length > 0 ? (
+                        <button
+                          type="button"
+                          className="project-chat-icon-btn project-chat-group-clear-merged"
+                          aria-label={selectedProj ? `Mark merged tasks in ${selectedProj.name} done` : "Mark all merged tasks done"}
+                          title={selectedProj ? `Clear merged in ${selectedProj.name}` : "Clear all merged"}
+                          disabled={busy !== null}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onMarkTasksDone(visibleMerged);
+                          }}
+                        >
+                          <IconCheck />
+                        </button>
+                      ) : null,
                     )}
                   </>
                 );
@@ -1198,21 +1340,53 @@ export function ProjectSidebar({
                 ) : null;
               }
 
+              const doneFilterKey = "s:done";
+              const doneSelectedProj = activeCategoryProject(doneFilterKey);
+              const filteredCompletedTasks = doneSelectedProj
+                ? allVisibleCompletedTasks.filter((item) => item.proj.key === doneSelectedProj.key)
+                : allVisibleCompletedTasks;
+              const doneCountLabel = doneSelectedProj
+                ? `${filteredCompletedTasks.length}/${allVisibleCompletedTasks.length}`
+                : String(allVisibleCompletedTasks.length);
               const isAllCompletedOpen = Boolean(completedOpen["__all__"]) || (isSearching && allVisibleCompletedTasks.length > 0);
               const doneSection = allVisibleCompletedTasks.length > 0 ? (
                 <div className="project-chat-completed project-chat-completed-flat">
-                  <button
-                    type="button"
-                    className="project-chat-completed-toggle"
-                    aria-expanded={isAllCompletedOpen}
-                    onClick={() => setCompletedOpen((prev) => ({ ...prev, __all__: !prev.__all__ }))}
-                  >
-                    <span>{isAllCompletedOpen ? "▾" : "▸"} Done ({allVisibleCompletedTasks.length})</span>
-                  </button>
+                  <div className="project-chat-completed-head">
+                    <button
+                      type="button"
+                      className="project-chat-completed-toggle"
+                      aria-expanded={isAllCompletedOpen}
+                      onClick={() => setCompletedOpen((prev) => ({ ...prev, __all__: !prev.__all__ }))}
+                    >
+                      <span>{isAllCompletedOpen ? "▾" : "▸"} Done ({doneCountLabel})</span>
+                    </button>
+                    <div className="project-chat-group-actions">
+                      {renderCategoryFilterButton(
+                        doneFilterKey,
+                        "Done",
+                        allVisibleCompletedTasks,
+                        doneSelectedProj,
+                        () => setCompletedOpen((prev) => ({ ...prev, __all__: true })),
+                      )}
+                    </div>
+                  </div>
                   {isAllCompletedOpen && (
-                    <ul className="project-chat-session-list project-chat-session-list-completed">
-                      {groupItems(allVisibleCompletedTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
-                    </ul>
+                    filteredCompletedTasks.length > 0 ? (
+                      <ul className="project-chat-session-list project-chat-session-list-completed">
+                        {groupItems(filteredCompletedTasks).map((item) => renderRow(item.proj, item.row, item.projectChatTabCount, { showProjectBadge: true }))}
+                      </ul>
+                    ) : (
+                      <div className="project-chat-bucket-empty" role="status">
+                        <span>No tasks in {doneSelectedProj!.name}.</span>
+                        <button
+                          type="button"
+                          className="project-chat-filter-empty-link"
+                          onClick={() => setCategoryProjectFilter(doneFilterKey, null)}
+                        >
+                          Show all
+                        </button>
+                      </div>
+                    )
                   )}
                 </div>
               ) : null;
