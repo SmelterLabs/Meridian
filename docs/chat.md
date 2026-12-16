@@ -462,8 +462,10 @@ the Review controls or jump straight there via the lane badge pill.
 
 ### 9.3 Running
 
-* `readOnly = !verifyUi`. Claude starts with `--permission-mode plan` when read-only; its permission
-  prompts that look mutating (`isMutatingPermissionRequest`) are rejected, others allowed once. Codex and
+* `readOnly = !verifyUi`. Read-only Claude uses `--restricted --strict-mcp-config --permission-mode manual`
+  with Read, Glob, Grep, Bash and PowerShell. This excludes plan transitions, direct edits and MCP
+  tools. Meridian denies mutating prompts (`isMutatingPermissionRequest`) and allows other requests
+  once. Chat and live UI verification retain `acceptEdits`. Codex and
   ACP reviewers start in their normal modes (Codex `sandbox: danger-full-access`).
 * Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
   worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
@@ -471,10 +473,12 @@ the Review controls or jump straight there via the lane badge pill.
   `deps.reviewTimeoutMs` override). On timeout the driver is cancelled and closed and teardown waits at
   most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
-* Verdict: the last ```` ```meridian-review ```` JSON block in the last non-empty assistant message;
-  missing or malformed → `verdict: "comment"` with the text as summary; `approve` with any open
-  `blocker` becomes `changes_requested` (advisory `warning` and `nit` findings do not block approval);
-  the reviewer's recommendation is kept only when `reviewerRecommendationAllowed`.
+* A [structured verdict](../TECHNICAL-GUIDE.md#review-verdicts-and-findings) comes only from
+  initial assistant replies. Repeated equivalent decisions and consistent confirmations survive
+  a denied tool. Missing, conflicting or malformed approvals yield a null verdict with a reason.
+  A blocker forces changes even on approval. Warnings and nits remain advisory. The recommendation
+  must pass `reviewerRecommendationAllowed`. Loading history rechecks unresolved rounds without
+  treating later discussion as evidence or writing a replacement transcript.
 * After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
   a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
   only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets

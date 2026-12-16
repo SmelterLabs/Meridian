@@ -152,7 +152,7 @@ export class ClaudeDriver implements ChatDriver {
   private closed = false;
   private sessionId: string | undefined;
   private modelId: string;
-  private currentTurn: { resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
+  private currentTurn: { resolve: (r: "finished" | "interrupted" | "cut-short") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
   private currentReplyKey = "";
   private streamedReplies = new Set<string>();
   private resolveExited!: () => void;
@@ -349,7 +349,7 @@ export class ClaudeDriver implements ChatDriver {
             : undefined;
         const toolKind = /^(?:Write|Edit|MultiEdit|NotebookEdit|DeleteFile|FileWrite|FileEdit)$/i.test(toolName)
           ? "edit"
-          : /^(?:ExitPlanMode|exit_plan_mode)$/i.test(toolName)
+          : /^(?:(?:Enter|Exit)PlanMode|(?:enter|exit)_plan_mode)$/i.test(toolName)
             ? "switch_mode"
             : undefined;
         this.cb.onPermission({
@@ -363,7 +363,9 @@ export class ClaudeDriver implements ChatDriver {
           respond: (optionId) => {
             const response = optionId === "allow"
               ? { behavior: "allow", updatedInput: input }
-              : { behavior: "deny", message: "Denied by user." };
+              : { behavior: "deny", message: this.readOnly
+                  ? "Denied by Meridian for a read-only review. Finish in text without requesting plan approval."
+                  : optionId === null ? "Denied by Meridian." : "Denied by user." };
             this.write(child, { type: "control_response", response: { subtype: "success", request_id: requestId, response } });
           },
         });
@@ -406,13 +408,14 @@ export class ClaudeDriver implements ChatDriver {
           const reason = said || "Claude turn failed.";
           turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
         } else {
-          turn.resolve(turn.interrupted ? "interrupted" : "finished");
+          const incomplete = this.readOnly && typeof frame.stop_reason === "string" && frame.stop_reason !== "end_turn";
+          turn.resolve(turn.interrupted ? "interrupted" : incomplete ? "cut-short" : "finished");
         }
       }
     }
   }
 
-  async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted"> {
+  async send(text: string, attachments: PreparedAttachment[]): Promise<"finished" | "interrupted" | "cut-short"> {
     const child = this.ensureChild();
     let content: unknown = text;
     if (attachments.length) {

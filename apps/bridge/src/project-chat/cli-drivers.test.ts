@@ -39,9 +39,12 @@ describe("claudeArgs", () => {
     expect(writableArgs[writableArgs.indexOf("--resume") + 1]).toBe("sess-1");
   });
 
-  it("passes --permission-mode plan when readOnly is true", () => {
+  it("limits read-only Claude to inspection without a plan handshake", () => {
     const roArgs = claudeArgs("claude-opus-4-6", "sess-ro", true);
-    expect(roArgs[roArgs.indexOf("--permission-mode") + 1]).toBe("plan");
+    expect(roArgs[roArgs.indexOf("--permission-mode") + 1]).toBe("manual");
+    expect(roArgs).toEqual(expect.arrayContaining(["--restricted", "--strict-mcp-config"]));
+    expect(roArgs[roArgs.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash,PowerShell");
+    expect(claudeArgs("opus")).not.toContain("--restricted");
     expect(roArgs[roArgs.indexOf("--model") + 1]).toBe("claude-opus-4-6");
     expect(roArgs[roArgs.indexOf("--resume") + 1]).toBe("sess-ro");
   });

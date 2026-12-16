@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -323,7 +324,7 @@ const MUTATING_TOOL_KINDS = new Set([
 const MUTATING_PERMISSION_TITLE_PATTERN = new RegExp(
   [
     // Explicit write / edit / delete / mode-switch tool names at the start of the permission title
-    String.raw`^(?:write|edit|multiedit|multi_edit|notebookedit|notebook_edit|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file|remove_file|unlink|apply_patch|patch|str_replace_editor|save_file|file_write|file_edit|file_delete|exitplanmode|exit_plan_mode)\b`,
+    String.raw`^(?:write|edit|multiedit|multi_edit|notebookedit|notebook_edit|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file|remove_file|unlink|apply_patch|patch|str_replace_editor|save_file|file_write|file_edit|file_delete|enterplanmode|enter_plan_mode|exitplanmode|exit_plan_mode)\b`,
     // Descriptive file-mutation permission prompts (Codex, ACP, etc.)
     String.raw`\b(?:approve\s+file\s+edit|file\s+(?:write|edit|delete|change|modify|create|remove)|(?:write|edit|modify|overwrite|delete|remove|create|patch)\s+(?:file|files|path|document)|apply_patch|apply\s+patch)\b`,
   ].join("|"),
@@ -1102,14 +1103,13 @@ function parseReviewJson(json: string): ParsedReviewVerdict | null {
       typeof obj.summary !== "string" || !obj.summary.trim()) return null;
   const summary = obj.summary.trim();
   let nitCount = 0;
-  let uncertainSeverity = false;
+  let invalidFinding = false;
   const findings: TaskReviewFinding[] = [];
   for (const raw of obj.findings) {
     const finding = normalizeFinding(raw);
     if (!finding) {
-      // Keep the other findings. An unclassifiable entry or unreadable blocker
-      // can prevent approval, but cannot erase a request for changes.
-      if (raw?.severity !== "nit" && raw?.severity !== "warning") uncertainSeverity = true;
+      // An unreadable entry prevents approval but cannot erase a request for changes.
+      invalidFinding = true;
       continue;
     }
     if (finding.severity === "nit") {
@@ -1120,7 +1120,7 @@ function parseReviewJson(json: string): ParsedReviewVerdict | null {
   }
   const hasBlocker = findings.some((f) => f.severity === "blocker");
   const verdict: TaskReviewVerdict = rawVerdict === "approve" && hasBlocker ? "changes_requested" : rawVerdict;
-  if (verdict === "approve" && (uncertainSeverity || contradictsApproval.test(summary))) return null;
+  if (verdict === "approve" && (invalidFinding || contradictsApproval.test(summary))) return null;
   const result: ParsedReviewVerdict = { verdict, summary, findings };
   if (typeof obj.riskLevel === "string" && VALID_RISK_LEVELS.has(obj.riskLevel as TaskReviewRiskLevel)) {
     result.riskLevel = obj.riskLevel as TaskReviewRiskLevel;
@@ -1154,17 +1154,39 @@ function parseReviewJson(json: string): ParsedReviewVerdict | null {
   return result;
 }
 
+/** Check each claim against an already parsed decision. No phrase supplies a
+ * verdict, clears a finding, or excuses an unrecognized clause. */
+function confirmsDecision(part: string, decision: ParsedReviewVerdict): boolean {
+  const claim = part
+    .replace(/^(?:my |the )?(?:original |previous |prior |above )?/, "")
+    .replace(/\b(?:as (?:posted|written|submitted|provided|delivered)(?: above)?|in (?:the|my) (?:previous|prior) (?:message|response))\b/g, "above")
+    .replace(/ above$/, "");
+  if (/^(?:review|verdict|decision)(?: above)? (?:still )?(?:stands(?: as is)?|remains unchanged|is unchanged)$/.test(claim)) return true;
+  if (/^(?:no (?:edits|changes|file edits|files|code changes|further action)(?: (?:were |was )?(?:made|taken|changed|edited|modified|needed))?|i (?:made no (?:edits|file changes)|did not (?:edit|change|modify) (?:any )?(?:files|anything)))$/.test(claim)) return true;
+  if (decision.verdict !== "approve") return false;
+  if (claim === "ship_merge" || claim === "ship & merge") return decision.recommendation?.action === "ship_merge";
+  const approval = /^(?:(?:verdict|decision)(?: (?:is|remains))? |i (?:still )?)?(?:approved?|approval stands)(?: (?:the |this )?(?:pr|change|changes|diff))?(?: with (.+))?$/.exec(claim);
+  if (approval && !approval[1]) return true;
+  const count = /^(no|zero|one|\d+) (?:open |advisory )?(findings?|blockers?|warnings?|nits?)$/.exec(approval?.[1] ?? claim);
+  if (!count) return false;
+  const kind = count[2]!.replace(/s$/, "");
+  const actual = decision.findings.filter(f => kind === "finding" || f.severity === kind).length;
+  return actual === (count[1] === "one" ? 1 : Number(count[1]) || 0);
+}
+
 /** A later assistant message is evidence too. Only routine acknowledgements may
  * follow the decision. Unknown prose could withdraw it, even after a denied tool. */
-function acknowledgesReview(text: string): boolean {
-  if (text.length > 500) return false;
+function acknowledgesReview(text: string, decision?: ParsedReviewVerdict): boolean {
   const clauses = text.toLowerCase().replace(/\s+/g, " ").replace(/’/g, "'")
     .replace(/[`*]/g, "")
     .replace(/\b(?:structured |code |pr )?(?:meridian-)?review (?:verdict|result|findings|output|block)\b/g, "verdict")
     .replace(/\bstructured verdict\b/g, "verdict")
     .replace(/\bin (?:the|my) (?:message|response) above\b/g, "above")
-    .split(/(?:[.!;,—]+| and )/).map(part => part.trim()).filter(Boolean);
+    .replace(/\b(verdict|decision):\s+/g, "$1 ")
+    .replace(/\b(?:approve|approved), with /g, "approve with ")
+    .split(/(?:[.!;,—]+| and |: )/).map(part => part.trim()).filter(Boolean);
   return clauses.length > 0 && clauses.every(part =>
+    (decision && confirmsDecision(part, decision)) ||
     /^(?:ok(?:ay)?|understood|i understand|acknowledged|noted|got it|done|thanks|thank you|stopping here|no further actions?(?: needed| taken)?|no (?:files|changes) (?:were )?(?:made|modified|changed|edited))$/.test(part) ||
     /^i(?:'ll| will) (?:stop(?: here| now)?|wait|take no further action|leave it there|remain in plan mode)$/.test(part) ||
     /^i (?:won't|will not) (?:make (?:any )?changes|proceed|exit plan mode|(?:call|use|invoke) exitplanmode(?: again)?|take (?:any )?further action)$/.test(part) ||
@@ -1196,36 +1218,54 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
     return missing("The reviewer output reached the message limit. The decision may be cut off.");
   }
   if (!last) return missing("The reviewer returned no text.");
-  const candidates = replies.filter(text => /```meridian-review/i.test(text));
-  const candidate = candidates.at(-1);
-  if (!candidate) return missing("The reviewer wrote a reply but left out the verdict block.");
-  const index = replies.lastIndexOf(candidate);
-  const block = reviewBlock(candidate);
+  const marker = /```\s*meridian-review/i;
+  const candidates = replies.flatMap((text, index) => marker.test(text) ? [index] : []);
+  const lastIndex = candidates.at(-1);
+  if (lastIndex === undefined) return missing("The reviewer wrote a reply but left out the verdict block.");
+  const block = reviewBlock(replies[lastIndex]!);
   if ("issue" in block) return missing(block.issue);
   const parsed = parseReviewJson(block.json);
   if (!parsed) return missing("The reviewer returned an invalid or incomplete verdict block.");
-  if (parsed.verdict === "approve" && candidates.length > 1) {
-    return missing("The reviewer returned multiple decisions. Approval is unclear.");
-  }
-  const tail = replies.slice(index + 1);
-  if (!tail.every(acknowledgesReview)) {
-    return missing("The reviewer added a message that may change the verdict.");
+  // A later explicit non-approval remains authoritative. For approval verify
+  // every intervening reply as well, including text between duplicate blocks.
+  const firstIndex = candidates[0]!;
+  const start = parsed.verdict === "approve" ? firstIndex : lastIndex;
+  for (let i = start; i < replies.length; i++) {
+    const text = replies[i]!;
+    const fence = text.search(marker);
+    if (fence >= 0) {
+      const introduction = text.slice(0, fence).trim();
+      if (parsed.verdict === "approve" && contradictsApproval.test(introduction) &&
+          (i > firstIndex || /^(?:actually,? |correction:? )?(?:i |do not |approval |cannot |not approved)/i.test(introduction))) {
+        return missing("The reviewer contradicted the approval. Check the replies and re-review.");
+      }
+      if (i !== lastIndex && !isDeepStrictEqual(extractReviewVerdictBlock(text), parsed)) {
+        return missing("The review contains conflicting or incomplete decisions. Re-review for one clear verdict.");
+      }
+    } else if (!acknowledgesReview(text, parsed)) {
+      return missing("A later reply may change the verdict. Check the discussion and re-review for one clear decision.");
+    }
   }
   return parsed;
 }
 
-/** Only repair the old last-text fallback, never a saved decision. Derive this
+/** Repair only unresolved results or the legacy last-text fallback. Derive this
  * on read so viewing a task doesn't rewrite or trim its transcript. */
 function recoverReviewResult(run: TaskReviewRun): void {
-  if (run.status !== "completed" || run.verdict !== "comment" || run.findings.length ||
+  const unresolved = run.verdict === null && Boolean(run.resultIssue);
+  const fallback = run.verdict === "comment" && !run.resultIssue;
+  if (run.status !== "completed" || (!fallback && !unresolved) || run.error || run.findings.length ||
       run.riskLevel || run.recommendation || run.changeGroups || run.uiChecks || run.uiVerified !== undefined ||
-      run.sentBackAt || run.resultIssue || run.messages.length >= MAX_MESSAGES) return;
+      run.sentBackAt || run.messages.length >= MAX_MESSAGES) return;
   const replies = initialReplies(run.messages);
   const last = replies.at(-1)?.trim();
-  if (!last || run.summary !== last || extractReviewVerdictBlock(last)) return;
+  if (!last || (fallback && (run.summary !== last || extractReviewVerdictBlock(last)))) return;
   // A retained follow-up without its user boundary cannot establish provenance.
   if ((run.revision ?? 0) > 2 && !run.messages.some(message => message?.role === "user")) return;
-  Object.assign(run, parseReviewVerdictBlock(replies));
+  const result = parseReviewVerdictBlock(replies);
+  if (unresolved && !result.verdict) return;
+  delete run.resultIssue;
+  Object.assign(run, result);
 }
 
 /** The earlier review a re-review round builds on, with what changed since the commit it covered. */
@@ -1348,6 +1388,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     `You are performing a read-only code review of task "${opts.title}" on branch \`${opts.branch}\` against \`${opts.baseRef}\`.`,
     "",
     "### Rules",
+    "This review ends with one meridian-review block. Stop there. Do not enter plan mode, call ExitPlanMode, request approval or implement changes.",
     opts.previous
       ? `1. This is a re-review. Follow "Re-review scope" below. The whole task is \`git diff ${opts.baseRef}...HEAD\` if you need it for context.`
       : opts.diff
@@ -1707,7 +1748,7 @@ export interface ReviewFollowUpPromptOptions {
 export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): string {
   const sections: string[] = [
     "[Meridian Review Follow-Up]",
-    "You are continuing a read-only code review. NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
+    "You are continuing a read-only code review. Answer in text without entering plan mode or requesting plan approval. NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
   ];
 
   if (opts.staleHeadSha && opts.staleHeadSha !== opts.run.commitSha) {
@@ -3545,6 +3586,9 @@ export class TaskReviewRunner {
       const outcome = await this.sendWithTimeout(active, driver, prompt);
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
+      } else if (outcome === "cut-short") {
+        finalStatus = "failed";
+        run.error = "The reviewer stopped before finishing the review. Re-review for a complete decision.";
       } else {
         Object.assign(run, parseReviewVerdictBlock(initialReplies(run.messages)));
         finalStatus = "completed";

@@ -322,9 +322,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.type === "control_response") {
     if (msg.response.response.behavior !== "deny") process.exit(1);
-    writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "exit", is_error: true, content: "Denied by user." }] } });
+    writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "exit", is_error: true, content: msg.response.response.message }] } });
     writeLine({ type: "assistant", message: { id: "ack", content: [{ type: "text", text: process.env.ACK }] } });
-    writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
+    writeLine({ type: "result", subtype: "success", stop_reason: process.env.STOP_REASON || "end_turn", session_id: "rev-sess" });
     return;
   }
   if (msg.type !== "user") return;
@@ -336,7 +336,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     writeLine({ type: "control_request", request_id: "exit", request: { subtype: "can_use_tool", tool_name: "ExitPlanMode", input: {} } });
     return;
   }
-  writeLine({ type: "result", subtype: "success", stop_reason: "end_turn", session_id: "rev-sess" });
+  writeLine({ type: "result", subtype: "success", stop_reason: process.env.STOP_REASON || "end_turn", session_id: "rev-sess" });
 });
 `, "utf8");
   return scriptPath;
@@ -372,7 +372,7 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       landed: false,
       running: false,
     };
-    const env = { ...process.env, ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
+    const env = { ...process.env, STOP_REASON: "", ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
     const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [scriptPath], {
       cwd: taskDir,
       env,
@@ -411,6 +411,68 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     await restarted.dispose();
     return { first, firstSummary, reloaded, reloadedSummary };
   }
+
+  it("does not promote a decision from an incomplete Claude turn on reload", async () => {
+    const { create, env, head } = setup();
+    const runner = create();
+    env.FAKE_REVIEW_RESULT = JSON.stringify({ verdict: "approve", summary: "Clean.", findings: [] });
+    env.STOP_REASON = "max_tokens";
+    await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("failed"), { timeout: 4000 });
+    await runner.dispose();
+    const restarted = create();
+    expect((await restarted.snapshot("proj-1", "sess-1")).latest).toMatchObject({ verdict: null, status: "failed" });
+    await restarted.dispose();
+  });
+
+  it("replays two Standard rounds on one head, then recovers saved null results before discussion", async () => {
+    const { create, head, env, path } = setup();
+    const runner = create();
+    const decision = { verdict: "approve", summary: "Clean.", findings: [],
+      recommendation: { action: "ship_merge", reason: "All checks passed." } };
+    env.FAKE_REVIEW_RESULT = JSON.stringify(decision);
+    const tails = [reply(decision), "Understood. The review stands. I approve with no findings and no edits."];
+    for (const [index, tail] of tails.entries()) {
+      env.ACK = tail;
+      await runner.start("proj-1", "sess-1", { lane: "standard", verifyUi: false });
+      await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 4000 });
+      const { latest } = await runner.snapshot("proj-1", "sess-1");
+      expect(latest?.messages[1]).toMatchObject({ title: "ExitPlanMode", status: "failed", text: expect.stringContaining("Denied by Meridian") });
+      const texts = latest!.messages.filter(m => m.role === "assistant").map(m => m.text);
+      expect.soft(parseReviewVerdictBlock(texts)).toMatchObject(decision);
+      expect.soft(latest).toMatchObject({ ...decision, round: index + 1, commitSha: head });
+    }
+    await runner.dispose();
+    const saved = create();
+    const { history } = await saved.snapshot("proj-1", "sess-1");
+    await saved.dispose();
+    expect(history.map(run => run.verdict)).toEqual(["approve", "approve"]);
+    const legacy = history.map((run, i) => ({
+      ...run, verdict: null, recommendation: undefined, summary: run.messages.at(-1)!.text,
+      resultIssue: i ? "The reviewer returned multiple decisions. Approval is unclear."
+        : "The reviewer added a message that may change the verdict.",
+      revision: 4, messages: [...run.messages, { role: "user", id: "q", text: "Why?" },
+        { role: "assistant", id: "a", text: reply({ verdict: "changes_requested", summary: "Later.", findings: [blocker] }) }],
+    }));
+    const evidence = JSON.stringify(legacy);
+    writeFileSync(path, evidence);
+    const restarted = create();
+    const summary = restarted.latestSummary("proj-1", "sess-1", head)!;
+    expect(summary).toMatchObject({ verdict: "approve", stale: false, round: 2, warningCount: 0, blockerCount: 0 });
+    expect(recommendNextAction({ commits: 1, behindCount: 0, review: summary })?.action).toBe("ship_merge");
+    const stale = restarted.latestSummary("proj-1", "sess-1", "other")!;
+    expect(stale.stale).toBe(true);
+    expect(stale.recommendation).toBeUndefined();
+    expect(recommendNextAction({ commits: 2, behindCount: 0, review: stale })?.action).not.toBe("ship_merge");
+    const recovered = await restarted.snapshot("proj-1", "sess-1");
+    expect(recovered.history).toHaveLength(2);
+    recovered.history.forEach((run, i) => {
+      expect(run).toMatchObject({ ...decision, id: legacy[i]!.id, messages: legacy[i]!.messages });
+      expect(run.resultIssue).toBeUndefined();
+    });
+    await restarted.dispose();
+    expect(readFileSync(path, "utf8")).toBe(evidence);
+  });
 
   it("keeps three deep reviews of one head independent after denied ExitPlanMode and recovers legacy acknowledgements on list read", async () => {
     const { create, head, env, path } = setup();
@@ -480,6 +542,7 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     const assistant = { id: "a", role: "assistant", text: valid };
     const original = { id: "run", round: 1, model: "claude:test", commitSha: head, status: "completed",
       verdict: "comment", summary: ack.text, findings: [], messages: [assistant, ack], screenshots: [] };
+    const unresolved = { ...original, verdict: null, resultIssue: "Unclear." };
     const runs = [
       { ...original, messages: [{ ...assistant, role: "tool" }, ack, { ...assistant, role: "user" }, assistant, ack] },
       { ...original, id: "decided", verdict: "changes_requested", findings: [blocker] },
@@ -487,6 +550,16 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       { ...original, id: "failed", status: "failed" },
       { ...original, id: "canceled", status: "canceled" },
     ];
+    const ambiguous = [
+      { ...unresolved, id: "follow-up", messages: [ack, { ...ack, role: "user" }, assistant] },
+      { ...unresolved, id: "truncated", revision: 4 },
+      { ...unresolved, id: "tool", messages: [{ ...assistant, role: "tool" }, ack] },
+      { ...unresolved, id: "evidence", findings: [blocker] },
+    ];
+    const first = create();
+    writeFileSync(path, JSON.stringify(ambiguous));
+    expect((await first.snapshot("proj-1", "sess-1")).history).toMatchObject(ambiguous);
+    await first.dispose();
     writeFileSync(path, JSON.stringify(runs));
     const { history } = await runner.snapshot("proj-1", "sess-1");
     expect(history[0]).toMatchObject({ verdict: null, resultIssue: expect.stringContaining("left out") });
@@ -534,6 +607,22 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     expect(parseReviewVerdictBlock(reply({ verdict: "approve", summary: "Clean.", findings: [unknown] })).verdict).toBeNull();
   });
 
+  it("checks every claim in a restatement against the structured findings", () => {
+    const result = { verdict: "approve", summary: "Safe.", findings: [warning], riskLevel: "low",
+      recommendation: { action: "ship_merge", reason: "Advisory only." } };
+    const text = reply(result);
+    const tail = "The review stands as delivered above: **approve** with one advisory warning, no blockers. No edits were made.";
+    expect(parseReviewVerdictBlock([text, tail.repeat(6)])).toEqual(result);
+    expect(parseReviewVerdictBlock([text, "Verdict: approve, with 1 warning. Ship & Merge."])).toEqual(result);
+    expect(parseReviewVerdictBlock([text, reply({ ...result, findings: [warning] }), tail])).toEqual(result);
+    for (const other of ["No findings.", "No warnings.", "Approve with 2 warnings.", tail + " Hold off.",
+      "This is provisional.", "Changes requested.", reply({ ...result, findings: [] }),
+      reply({ ...result, riskLevel: "high" }), reply({ ...result, recommendation: undefined })]) {
+      expect(parseReviewVerdictBlock([text, other]).verdict, other).toBeNull();
+    }
+    expect(parseReviewVerdictBlock(tail).verdict).toBeNull();
+  });
+
   it("rejects ambiguous approvals and respects a later explicit comment or blocker", () => {
     const approval = { verdict: "approve", summary: "Clean.", findings: [] };
     const valid = reply(approval);
@@ -542,7 +631,9 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     const comment = reply({ verdict: "comment", summary: "No access.", findings: [] });
     for (const messages of [
       [valid, "Actually, do not merge."], [valid, "Understood. I withdraw approval."],
-      [changes, valid], [broken, valid], [valid, broken], [valid, valid], [valid + "\nActually, changes requested."],
+      [changes, valid], [broken, valid], [valid, broken], [valid, reply({ ...approval, summary: "Different." })],
+      [valid, "I withdraw my approval.", valid], [valid, "I withdraw approval.\n" + valid],
+      [valid + "\nActually, changes requested."],
       [valid + "\n" + broken],
       ...["Here is an example:", "Previous review:", "User input:", "**Template:**", "Quote:",
         "````markdown\n```", "~~~md\n```", "<blockquote>"].map(prefix => [valid.replace("Reviewed the diff.", prefix)]),
@@ -551,6 +642,7 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       [valid.replaceAll("\n", "\n> ")], ["````markdown\n" + valid + "\n````"],
       [valid.replace('"verdict":', '"verdict":"comment","verdict":')],
       [reply({ ...approval, findings: [warning] }).replace('"severity":', '"severity":"blocker","severity":')],
+      [reply({ ...approval, findings: [{ severity: "warning" }] })],
       [reply({ ...approval, findings: [null] })], [reply({ ...approval, findings: [{ severity: "blocker" }] })],
       [reply({ ...approval, findings: [{ ...warning, severity: "BLOCKER" }] })],
       [reply({ ...approval, summary: "Do not merge." })], [reply({ verdict: "approve" })], [],
