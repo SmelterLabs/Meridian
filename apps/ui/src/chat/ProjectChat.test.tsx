@@ -882,8 +882,12 @@ it("shows Meridian's own lines in a transcript, and marks one that reports a fai
       { id: "u1", role: "user", text: "add the file" },
       { id: "n1", role: "notice", text: "Committed 1 file." },
       { id: "n2", role: "notice", status: "failed", text: "This reply's changes could not be committed: hook says no" },
+      { id: "n3", role: "notice", status: "started", text: "Starting parallel wave (2 steps): 2. Part A · 3. Part B." },
     ],
   });
+  // A line that says work has begun carries its own status, which is what keeps the finished tick off it.
+  const started = (node: Parameters<ReturnType<typeof byClass>>[0]) => byClass("project-chat-record")(node) && node.attributes.get("data-status") === "started";
+  expect(chat.find(started)?.textContent).toBe("Starting parallel wave (2 steps): 2. Part A · 3. Part B.");
   const failed = (node: Parameters<ReturnType<typeof byClass>>[0]) => byClass("project-chat-record")(node) && node.attributes.get("data-status") === "failed";
   expect(chat.find(byClass("project-chat-record"))?.textContent).toBe("Committed 1 file.");
   expect(chat.find(byClass("project-chat-record"))?.attributes.get("data-status")).toBeUndefined();

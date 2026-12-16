@@ -2,14 +2,13 @@ import { useState } from "react";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import {
   pausePlanRun,
-  planProgressLabel,
   retryPlanStep,
   skipPlanStep,
   startPlanRun,
   type ChatSessionSummary,
 } from "./chatClient";
 import { IconChevron } from "./chatShared";
-import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
+import { PlanProgressLabel, STEP_STATUS_LABELS, StepStatusGlyph, planProgressPillProps } from "./PlanStepInspector";
 
 const STATE_LABELS: Record<TaskPlanRun["state"], string> = {
   idle: "Ready",
@@ -48,7 +47,6 @@ export function PlanProgressTrack({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const progress = planProgressLabel(plan);
   const stateLabel = isDraft ? "Draft plan" : STATE_LABELS[plan.state];
   const runningSteps = plan.steps.filter((s) => s.status === "running");
   const completedCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
@@ -87,7 +85,9 @@ export function PlanProgressTrack({
           <span className={`plan-track-chevron${expanded ? " is-open" : ""}`} aria-hidden="true">
             <IconChevron />
           </span>
-          <span className="plan-track-pill" data-state={plan.state}>{progress}</span>
+          <span className="plan-track-pill" data-state={plan.state} {...planProgressPillProps(plan)}>
+            <PlanProgressLabel plan={plan} />
+          </span>
           <span className="plan-track-state" data-state={plan.state}>{stateLabel}</span>
           {parallelWaveActive && (
             <span className="plan-track-current">
@@ -188,7 +188,7 @@ export function PlanProgressTrack({
             const summary = (
               <>
                 <span className="plan-track-step-glyph" aria-hidden="true">
-                  {stepStatusGlyph(step.status)}
+                  <StepStatusGlyph status={step.status} />
                 </span>
                 <span className="plan-track-step-num">{index + 1}/{plan.steps.length}</span>
                 <span className="plan-track-step-body">
