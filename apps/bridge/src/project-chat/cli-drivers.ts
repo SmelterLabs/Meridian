@@ -143,6 +143,19 @@ export function resolveCodexModel(modelId: string): { model: string; extended: b
 /*  Claude Code (stream-json bidirectional NDJSON)                     */
 /* ------------------------------------------------------------------ */
 
+/** Retrying without the session ID cannot add missing CLI capabilities. */
+export class ClaudeReviewOptionsError extends ChatExitError {
+  constructor() {
+    super("Update Claude Code and try again. Read-only reviews and reviewer questions require --restricted and --permission-mode manual.");
+  }
+}
+
+function rejectsReviewOptions(diagnostic: string): boolean {
+  return /\b(?:unknown|unsupported|unrecognized|invalid) (?:option|flag|argument)s?:?\s+['"]?--(?:restricted|strict-mcp-config|tools|permission-mode)\b/i.test(diagnostic) ||
+    (/\bmanual\b/i.test(diagnostic) && /(?:--permission-mode|\bpermission mode\b)/i.test(diagnostic) &&
+      /\b(?:invalid|unsupported|unknown|not allowed|must be one of)\b/i.test(diagnostic));
+}
+
 export class ClaudeDriver implements ChatDriver {
   readonly provider = "claude" as const;
   readonly exited: Promise<void>;
@@ -213,12 +226,15 @@ export class ClaudeDriver implements ChatDriver {
       // way. A process that could not be started, or was killed by a signal, says nothing about the
       // session, which is kept.
       const exitedWithError = ended.spawnError === undefined && typeof ended.code === "number" && ended.code !== 0;
-      const resumeRefused = launch.refused || (launch.resumed && !launch.spoke && exitedWithError);
-      const said = describeCliExit("Claude", { ...ended, stderr: stderrTail.toString() });
+      const diagnostic = describeCliExit("Claude", { ...ended, stderr: stderrTail.toString() });
+      const failure = this.readOnly && !launch.spoke && exitedWithError && rejectsReviewOptions(diagnostic)
+        ? new ClaudeReviewOptionsError()
+        : new ChatExitError(diagnostic, launch.refused || (launch.resumed && !launch.spoke && exitedWithError));
+      const { said, resumeRefused } = failure;
       if (this.currentTurn) {
         const turn = this.currentTurn;
         this.currentTurn = null;
-        turn.reject(new ChatExitError(said, resumeRefused));
+        turn.reject(failure);
       }
       if (!this.closed) {
         this.closed = true;
@@ -384,12 +400,13 @@ export class ClaudeDriver implements ChatDriver {
       const said = failed
         ? sanitizeCliDiagnostic(typeof frame.result === "string" && frame.result ? frame.result : listed)
         : "";
+      const unsupported = this.readOnly && !this.launch.spoke && rejectsReviewOptions(said);
       // Claude answers a `--resume` it cannot honour with a failed result before any other frame, then exits.
-      const refused = failed && this.launch.resumed && !this.launch.spoke &&
+      const refused = failed && !unsupported && this.launch.resumed && !this.launch.spoke &&
         (limitedString(frame.startup_failure_reason, 256) || /no conversation found/i.test(said));
       if (refused) {
         this.launch.refused = true;
-      } else if (limitedString(frame.session_id, 256)) {
+      } else if (!unsupported && limitedString(frame.session_id, 256)) {
         // A refused resume names the session it was asked for: that id is not this conversation's any more.
         this.sessionId = frame.session_id;
         this.cb.onSessionId(frame.session_id);
@@ -406,7 +423,8 @@ export class ClaudeDriver implements ChatDriver {
         if (usage && !refused) this.cb.onUsage?.(usage);
         if (failed && !turn.interrupted) {
           const reason = said || "Claude turn failed.";
-          turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
+          if (unsupported) turn.reject(new ClaudeReviewOptionsError());
+          else turn.reject(refused ? new ChatExitError(reason, true) : new ChatBackendError(reason));
         } else {
           const incomplete = this.readOnly && typeof frame.stop_reason === "string" && frame.stop_reason !== "end_turn";
           turn.resolve(turn.interrupted ? "interrupted" : incomplete ? "cut-short" : "finished");

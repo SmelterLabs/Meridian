@@ -280,6 +280,20 @@ describe("why a CLI ended reaches the chat", () => {
     expect(describeCliExit("Grok", { spawnError: "spawn grok ENOENT" })).toBe("Grok could not be started: spawn grok ENOENT");
   });
 
+  it.each([
+    { readOnly: false, diagnostic: "unknown option '--restricted'" },
+    { readOnly: true, diagnostic: "unknown option '--effort'" },
+    { readOnly: true, diagnostic: "Invalid API key" },
+  ])("keeps unrelated Claude startup diagnostics ($diagnostic, readOnly=$readOnly)", async ({ readOnly, diagnostic }) => {
+    const driver = await createChatDriver(
+      { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test", readOnly },
+      runs(`process.stderr.write(${JSON.stringify(diagnostic)}); process.exitCode = 1;`),
+      callbacks([]),
+    );
+    await expect(driver.send("hi", [])).rejects.toMatchObject({ said: `Claude exited with code 1: ${diagnostic}` });
+    await driver.exited;
+  });
+
   it("ClaudeDriver reports the exit code and stderr of a process that dies mid-turn", async () => {
     const closed: Array<{ reason: string | undefined; resumeRefused: boolean | undefined }> = [];
     const driver = await createChatDriver(

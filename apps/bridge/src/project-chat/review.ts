@@ -45,6 +45,7 @@ import { commentPullRequest, runGh, runGit, type GitRunner, type TaskPullRequest
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
 import {
+  ClaudeReviewOptionsError,
   createChatDriver,
   defaultSpawnCli,
   parseProviderModel,
@@ -3766,6 +3767,7 @@ export class TaskReviewRunner {
             : String(err);
         const canRetryFresh = Boolean(
           attemptedResume &&
+          !(err instanceof ClaudeReviewOptionsError) &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&

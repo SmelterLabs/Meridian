@@ -492,7 +492,7 @@ Only on a completed round, never while a review, author turn or PR post runs. Th
 pending notice are mirrored into the task transcript (`recordReviewerMessages`, which does not move
 `lastTurnAt`). The reviewer resumes its CLI session when the id still matches after start-up
 (Codex/ACP may silently start a new one); a failed resume is retried once without it unless the error
-looks like quota or billing. A follow-up never changes the verdict; integrity violations become the
+indicates quota, billing or unsupported read-only Claude options. A follow-up never changes the verdict; integrity violations become the
 answer's error. The pending notice is replaced by the answer or error by id.
 
 ### 9.5 Freshness

@@ -320,6 +320,16 @@ import { createInterface } from "node:readline";
 const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
+  if (process.env.REVIEW_START_ERROR) {
+    if (process.env.REVIEW_START_ERROR === "stderr") {
+      process.stderr.write("error: unknown option '--restricted'");
+    } else {
+      writeLine({ type: "result", is_error: true, errors: ["option '--permission-mode <mode>' argument 'manual' is invalid"] });
+    }
+    process.exitCode = 1;
+    process.stdin.destroy();
+    return;
+  }
   if (msg.type === "control_response") {
     if (msg.response.response.behavior !== "deny") process.exit(1);
     writeLine({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "exit", is_error: true, content: msg.response.response.message }] } });
@@ -372,7 +382,7 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       landed: false,
       running: false,
     };
-    const env = { ...process.env, STOP_REASON: "", ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
+    const env = { ...process.env, REVIEW_START_ERROR: "", STOP_REASON: "", ACK: "", FAKE_REVIEW_RESULT: "", REVIEW_PROSE: "Reviewed the diff." };
     const spawnCli: ChatSpawnFn = () => spawn(process.execPath, [scriptPath], {
       cwd: taskDir,
       env,
@@ -411,6 +421,28 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     await restarted.dispose();
     return { first, firstSummary, reloaded, reloadedSummary };
   }
+
+  it("explains unsupported Claude options on startup and preserves the session on a failed question", async () => {
+    const { create, head, env } = setup();
+    const runner = create();
+    env.REVIEW_START_ERROR = "stderr";
+    await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("failed"), { timeout: 4000 });
+    expect((await runner.snapshot("proj-1", "sess-1")).latest?.error).toContain("Update Claude Code");
+
+    env.REVIEW_START_ERROR = "";
+    env.FAKE_REVIEW_RESULT = JSON.stringify({ verdict: "approve", summary: "Clean.", findings: [] });
+    const { reviewId } = await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 4000 });
+    env.REVIEW_START_ERROR = "frame";
+    await runner.reply("proj-1", "sess-1", { reviewId, text: "What did you check?" });
+    await vi.waitFor(async () => {
+      const { latest } = await runner.snapshot("proj-1", "sess-1");
+      expect(latest).toMatchObject({ error: expect.stringContaining("Update Claude Code"),
+        cliSessionId: "rev-sess", verdict: "approve", status: "completed" });
+    }, { timeout: 4000 });
+    await runner.dispose();
+  });
 
   it("does not promote a decision from an incomplete Claude turn on reload", async () => {
     const { create, env, head } = setup();
