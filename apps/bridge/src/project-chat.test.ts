@@ -3814,7 +3814,7 @@ it("persists user prompt, tool calls, partial assistant text, and a restart noti
   }
 });
 
-it("reports behindCount, conflictingFiles, and live resolvingConflicts progress in projectStatus", async () => {
+it("reports behindCount, conflictingFiles, and each conflict-resolution stage only once it is confirmed, across a failed attempt, a retry and a clean merge", async () => {
   const data = join(root, "conflict-status-store");
   const repo = join(root, "conflict-status-repo");
   const origin = join(root, "conflict-status-origin.git");
@@ -3830,9 +3830,14 @@ it("reports behindCount, conflictingFiles, and live resolvingConflicts progress 
   await runGit(["push", "-q", "origin", "main"], repo);
 
   let emitFrame: ((frame: Record<string, unknown>) => void) | undefined;
-  let resolveTurnArrived: (() => void) | undefined;
-  const turnArrived = new Promise<void>((resolve) => { resolveTurnArrived = resolve; });
   let turnCount = 0;
+  const turnArrived = async (n: number) => {
+    const deadline = Date.now() + 5_000;
+    while (turnCount < n) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for turn ${n}.`);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
 
   const spawnCli: ChatSpawnFn = () => fakeChild((frame, emit) => {
     emitFrame = emit;
@@ -3843,10 +3848,8 @@ it("reports behindCount, conflictingFiles, and live resolvingConflicts progress 
       // Opening PR turn: immediately reply with title/body.
       emit({ type: "assistant", message: { id: "pr-msg", content: [{ type: "text", text: "Update shared\n\nUpdates shared.txt." }] } });
       emit({ type: "result", subtype: "success" });
-    } else {
-      // Conflict resolution turn: stay open so we can inspect live projectStatus mid-turn.
-      resolveTurnArrived?.();
     }
+    // A conflict resolution turn stays open so live projectStatus can be inspected mid-turn.
   });
 
   const gh: GitRunner = async (args) => {
@@ -3863,10 +3866,27 @@ it("reports behindCount, conflictingFiles, and live resolvingConflicts progress 
     return { code: 0, stdout: "", stderr: "" };
   };
 
-  const chat = new ProjectChat(data, { spawnCli, gh });
+  // What the status says at the moment Meridian itself stages and pushes after a turn.
+  const closing: Array<{ on: string; phase?: string; step?: string }> = [];
+  let watchClosing = false;
+  const git: GitRunner = async (args, cwd, timeoutMs) => {
+    if (watchClosing && (args[0] === "add" || args[0] === "push")) {
+      const seen = (await chat.projectStatus({ key: "conflict-proj", folder: repo }, taskId)).task?.resolvingConflicts;
+      closing.push({ on: args[0], ...(seen ? { phase: seen.phase, step: seen.step } : {}) });
+    }
+    return runGit(args, cwd, timeoutMs);
+  };
+  let taskId = "";
+  const chat: ProjectChat = new ProjectChat(data, { spawnCli, gh, git });
   try {
     const task = await chat.createSession({ key: "conflict-proj", folder: repo }, { title: "Conflict test", model: "claude:claude-opus-5-5" });
     const target = { key: "conflict-proj", folder: task.folder!, session: task.id };
+    taskId = task.id;
+    const progress = async () => (await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id)).task?.resolvingConflicts;
+    const tool = async (id: string, name: string, input: Record<string, unknown>) => {
+      emitFrame!({ type: "assistant", message: { id: `m-${id}`, content: [{ type: "tool_use", id, name, input }] } });
+      await new Promise((r) => setTimeout(r, 30));
+    };
 
     // Make a conflicting commit on the task branch and open a PR.
     await writeFile(join(task.folder!, "shared.txt"), "task-side\n");
@@ -3907,48 +3927,82 @@ it("reports behindCount, conflictingFiles, and live resolvingConflicts progress 
     // Worktree remains clean (read-only status check).
     expect((await runGit(["status", "--porcelain"], task.folder!)).stdout).toBe("");
 
-    // 2. Start resolveConflicts turn and verify live step & remainingFiles updates.
+    // 2. First attempt. Right after the click nothing is merged: no unmerged file must not read as resolved.
     await chat.openPr(target, { resolveConflicts: true });
-    await turnArrived;
+    await turnArrived(2);
+    expect(await progress()).toEqual({ active: true, phase: "starting", step: "Starting the task’s session…", remainingFiles: [] });
 
-    // Simulate an active merge conflict in the worktree + a tool call editing shared.txt.
+    // The session is at work, with no conflict found yet.
+    await tool("fetch-1", "Bash", { command: "git fetch origin" });
+    expect(await progress()).toEqual({ active: true, phase: "merging", step: "Fetching origin…", remainingFiles: [] });
+
+    // The merge stops on a conflict, and the session starts on the file.
     await runGit(["merge", "origin/main"], task.folder!);
-    emitFrame!({
-      type: "assistant",
-      message: { id: "t-edit", content: [{ type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: join(task.folder!, "shared.txt") } }] },
-    });
-    await new Promise((r) => setTimeout(r, 30));
+    await tool("edit-1", "Edit", { file_path: join(task.folder!, "shared.txt") });
+    expect(await progress()).toEqual({ active: true, phase: "resolving", step: "Editing shared.txt…", remainingFiles: ["shared.txt"] });
 
-    const duringEdit = await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id);
-    expect(duringEdit.task?.resolvingConflicts).toEqual({
-      active: true,
-      step: "Editing shared.txt…",
-      remainingFiles: ["shared.txt"],
-    });
-
-    // Resolve the conflict and emit a test tool call: remainingFiles drops to [].
-    await writeFile(join(task.folder!, "shared.txt"), "merged\n");
-    await runGit(["add", "shared.txt"], task.folder!);
-    await runGit(["commit", "-q", "--no-edit"], task.folder!);
-    emitFrame!({
-      type: "assistant",
-      message: { id: "t-test", content: [{ type: "tool_use", id: "bash-1", name: "Bash", input: { command: "pnpm vitest run" } }] },
-    });
-    await new Promise((r) => setTimeout(r, 30));
-
-    const duringTests = await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id);
-    expect(duringTests.task?.resolvingConflicts).toEqual({
-      active: true,
-      step: "Running tests…",
-      remainingFiles: [],
-    });
-
-    // Finish the turn: resolvingConflicts returns to null.
+    // The attempt ends with the conflict still there: nothing is committed, and nothing says resolved.
     emitFrame!({ type: "result", subtype: "success" });
     await waitFinished(2);
+    const failedStatus = await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id);
+    expect(failedStatus.task?.resolvingConflicts).toBeNull();
+    expect(failedStatus.task?.pr?.conflicted).toBe(true);
+    expect(failedStatus.task?.conflictingFiles).toEqual(["shared.txt"]);
 
-    const afterStatus = await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id);
-    expect(afterStatus.task?.resolvingConflicts).toBeNull();
+    // 3. Retry: the conflict the first attempt left is shown as it stands.
+    await chat.openPr(target, { resolveConflicts: true });
+    await turnArrived(3);
+    expect(await progress()).toEqual({ active: true, phase: "resolving", step: "Starting the task’s session…", remainingFiles: ["shared.txt"] });
+
+    // Staged but not committed, in a merge that was already there when this attempt began: not yet confirmed.
+    await writeFile(join(task.folder!, "shared.txt"), "merged\n");
+    await runGit(["add", "shared.txt"], task.folder!);
+    expect((await progress())?.phase).toBe("starting");
+
+    // The merge is committed: resolution is confirmed while the session runs its checks.
+    await runGit(["commit", "-q", "--no-edit"], task.folder!);
+    await tool("bash-1", "Bash", { command: "pnpm vitest run" });
+    expect(await progress()).toEqual({ active: true, phase: "resolved", step: "Running tests…", remainingFiles: [] });
+
+    // The turn ends: Meridian pushes, and says so only then.
+    watchClosing = true;
+    emitFrame!({ type: "result", subtype: "success" });
+    await waitFinished(3);
+    watchClosing = false;
+    expect(closing).toEqual([{ on: "push", phase: "pushing", step: "Pushing to PR #55…" }]);
+    expect((await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id)).task?.resolvingConflicts).toBeNull();
+
+    // 4. The base moves again without conflicting. The copy is level with the base it last fetched, which is
+    // the earlier attempt's result and must not read as this one's.
+    await writeFile(join(repo, "other.txt"), "main-side-3\n");
+    await runGit(["add", "-A"], repo);
+    await runGit(["commit", "-q", "-m", "main change 3"], repo);
+    await runGit(["push", "-q", "origin", "main"], repo);
+    await chat.openPr(target, { resolveConflicts: true });
+    await turnArrived(4);
+    expect(await progress()).toEqual({ active: true, phase: "starting", step: "Starting the task’s session…", remainingFiles: [] });
+
+    await runGit(["fetch", "-q", "origin"], task.folder!);
+    await tool("fetch-2", "Bash", { command: "git fetch origin" });
+    expect(await progress()).toEqual({ active: true, phase: "merging", step: "Fetching origin…", remainingFiles: [] });
+
+    // A clean merge is confirmed without a conflicted file ever being listed.
+    await runGit(["merge", "-q", "--no-edit", "origin/main"], task.folder!);
+    await tool("merge-2", "Bash", { command: "git merge origin/main" });
+    expect(await progress()).toEqual({ active: true, phase: "resolved", step: "Merging origin/main…", remainingFiles: [] });
+
+    // Work the session left uncommitted is committed, then pushed, each named as it happens.
+    await writeFile(join(task.folder!, "note.txt"), "left by the session\n");
+    closing.length = 0;
+    watchClosing = true;
+    emitFrame!({ type: "result", subtype: "success" });
+    await waitFinished(4);
+    watchClosing = false;
+    expect(closing).toEqual([
+      { on: "add", phase: "committing", step: "Committing this turn’s changes…" },
+      { on: "push", phase: "pushing", step: "Pushing to PR #55…" },
+    ]);
+    expect((await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id)).task?.resolvingConflicts).toBeNull();
   } finally {
     await chat.dispose();
   }

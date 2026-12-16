@@ -2365,14 +2365,15 @@ it("renders behind count and exact conflicting files (capped at 6 with +N more) 
   expect(rail.find((node) => node.nodeName === "BUTTON" && node.textContent === "Resolve conflicts")).toBeDefined();
 });
 
-it("renders live conflict-resolution progress and polls status while resolving conflicts", async () => {
+it("shows each conflict-resolution stage only once the Bridge confirms it, across delayed polls, a failure and a retry", async () => {
   const pr = { number: 43, url: "https://example.test/a/pull/43", state: "open" as const, base: "main", conflicted: true };
   const resolvingTask = {
     id: "task-resolve", title: "Resolving PR", model: "codex:gpt", provider: "codex",
     branch: "task/r", folder: "C:/Tasks/project-a/r", running: true, commits: 2, pr, landed: false,
     createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:01:00.000Z",
   };
-  let phase = 0;
+  type Progress = { active: true; phase?: string; step: string; remainingFiles: string[] } | null;
+  let progress: Progress = { active: true, phase: "starting", step: "Starting the task’s session…", remainingFiles: [] };
   const chat = await mountMainWorkspace({
     tasks: [resolvingTask],
     status: () => ({
@@ -2381,10 +2382,8 @@ it("renders live conflict-resolution progress and polls status while resolving c
         id: "task-resolve", title: "Resolving PR", branch: "task/r", folder: resolvingTask.folder, landed: false, pr,
         commits: [{ sha: "abc1234", subject: "Resolving PR" }], changedFiles: [], uncommitted: [],
         behindCount: 3,
-        conflictingFiles: phase === 0 ? ["ProjectChat.tsx", "TECHNICAL-GUIDE.md"] : [],
-        resolvingConflicts: phase === 0
-          ? { active: true, step: "Editing ProjectChat.tsx…", remainingFiles: ["ProjectChat.tsx", "TECHNICAL-GUIDE.md"] }
-          : { active: true, step: "Running tests…", remainingFiles: [] },
+        conflictingFiles: ["ProjectChat.tsx", "TECHNICAL-GUIDE.md"],
+        resolvingConflicts: progress,
       },
     }),
   });
@@ -2394,25 +2393,75 @@ it("renders live conflict-resolution progress and polls status while resolving c
   await act(async () => {});
 
   const rail = () => chat.find((node) => node.attributes.get("aria-label") === "Pull Request")!;
-  const card = () => rail().find(byClass("project-chat-pr-resolving"))!;
-  expect(card()).toBeDefined();
-  expect(card().textContent).toContain("Resolving conflicts with main…");
-  expect(card().textContent).toContain("Editing ProjectChat.tsx…");
-  expect(card().textContent).toContain("2 conflicted files left:");
-  expect(card().textContent).toContain("ProjectChat.tsx");
-  expect(card().textContent).toContain("TECHNICAL-GUIDE.md");
-  // Red static banner is replaced by the live resolution card while resolving.
-  expect(rail().find(byClass("project-chat-pr-conflict"))).toBeUndefined();
+  const card = () => rail().find(byClass("project-chat-pr-resolving"));
+  const done = () => rail().find(byClass("project-chat-pr-resolving-done"));
+  const banner = () => rail().find(byClass("project-chat-pr-conflict"));
+  /** The next status poll answers with `next`: nothing on screen may run ahead of it. */
+  const poll = async (next: Progress) => {
+    progress = next;
+    await act(async () => { vi.advanceTimersByTime(2600); });
+    await act(async () => {});
+  };
+  const neutral = (step: string) => {
+    expect(card()!.textContent).toContain("Resolving conflicts with main…");
+    expect(card()!.textContent).toContain(step);
+    expect(card()!.textContent).not.toContain("resolved");
+    expect(card()!.textContent).not.toContain("conflicted file");
+    expect(done()).toBeUndefined();
+  };
 
-  // Advance poll timer: status refreshes to 0 remaining files.
-  phase = 1;
-  await act(async () => {
-    vi.advanceTimersByTime(2600);
-  });
-  await act(async () => {});
+  // Just after the click: the session has not merged anything, and no file list is not success.
+  neutral("Starting the task’s session…");
+  // The red static banner is replaced by the live card while resolving.
+  expect(banner()).toBeUndefined();
 
-  expect(card().textContent).toContain("Running tests…");
-  expect(card().textContent).toContain("All conflicts resolved — verifying & pushing…");
+  // Merging the base, conflicts not found yet.
+  await poll({ active: true, phase: "merging", step: "Merging origin/main…", remainingFiles: [] });
+  neutral("Merging origin/main…");
+
+  // Conflicts found, then worked through.
+  await poll({ active: true, phase: "resolving", step: "Editing ProjectChat.tsx…", remainingFiles: ["ProjectChat.tsx", "TECHNICAL-GUIDE.md"] });
+  expect(card()!.textContent).toContain("Editing ProjectChat.tsx…");
+  expect(card()!.textContent).toContain("2 conflicted files left:");
+  expect(card()!.textContent).toContain("TECHNICAL-GUIDE.md");
+  expect(done()).toBeUndefined();
+  await poll({ active: true, phase: "resolving", step: "Editing TECHNICAL-GUIDE.md…", remainingFiles: ["TECHNICAL-GUIDE.md"] });
+  expect(card()!.textContent).toContain("1 conflicted file left:");
+  expect(done()).toBeUndefined();
+
+  // Confirmed: only now does the card say so, and it claims no push.
+  await poll({ active: true, phase: "resolved", step: "Running tests…", remainingFiles: [] });
+  expect(card()!.textContent).toContain("Running tests…");
+  expect(done()!.textContent).toBe("All conflicts resolved. Waiting for the task to finish its checks…");
+  expect(card()!.textContent).not.toContain("push");
+
+  // The turn is over: Meridian commits, then pushes.
+  await poll({ active: true, phase: "committing", step: "Committing this turn’s changes…", remainingFiles: [] });
+  expect(card()!.textContent).toContain("Updating pull request #43…");
+  expect(card()!.textContent).toContain("Committing this turn’s changes…");
+  expect(done()).toBeUndefined();
+  await poll({ active: true, phase: "pushing", step: "Pushing to PR #43…", remainingFiles: [] });
+  expect(card()!.textContent).toContain("Pushing to PR #43…");
+  expect(done()).toBeUndefined();
+
+  // The attempt ended with the pull request still conflicted: the red banner is back, with nothing green.
+  await poll(null);
+  expect(card()).toBeUndefined();
+  expect(banner()!.textContent).toContain("Pull request #43 has merge conflicts with main.");
+  expect(rail().textContent).not.toContain("resolved");
+
+  // A retry starts neutral again, whatever the attempt before it reached.
+  await poll({ active: true, phase: "starting", step: "Starting the task’s session…", remainingFiles: [] });
+  neutral("Starting the task’s session…");
+  expect(banner()).toBeUndefined();
+
+  // A stage the Bridge does not name is never read as success.
+  await poll({ active: true, step: "Merging origin/main…", remainingFiles: [] });
+  neutral("Merging origin/main…");
+
+  // A merge that turned out clean is confirmed without any file ever being listed.
+  await poll({ active: true, phase: "resolved", step: "Merging origin/main…", remainingFiles: [] });
+  expect(done()).toBeDefined();
 });
 
 it("replaces the Group and Sort dropdowns with one View options button whose menu shows both current values", async () => {
