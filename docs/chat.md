@@ -153,7 +153,7 @@ reports through the stream.
    await between the check and the append (§9.6).
 7. **Ask.** The prompt is `briefing? + handoff? + autoTitle? + text`:
    * briefing: `taskBriefing` for a task, `projectChatBriefing` for a project chat; sent while the row's
-     `briefed` is not `told(id)` = `3:<cli session>` (task) or `project-3:<cli session>`; the mark is
+     `briefed` is not `told(id)` = `<n>:<cli session>` (task) or `toldProject(id)` = `project-<n>:<cli session>`; the mark is
      set only after a turn that was not interrupted. Bump the number when existing sessions must hear a
      changed briefing.
    * handoff: `conversationHandoff` (≤16 000 chars, newest first, skips tools, model notices and

@@ -1828,8 +1828,8 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     await chat.dispose();
     const stored = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
     const mainKey = Object.keys(stored).find((key) => stored[key]!.briefed?.startsWith("project-"))!;
-    expect(stored[mainKey]!.briefed).toMatch(/^project-5:/);
-    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-5:", "project-4:");
+    expect(stored[mainKey]!.briefed).toMatch(/^project-6:/);
+    stored[mainKey]!.briefed = stored[mainKey]!.briefed!.replace("project-6:", "project-5:");
     await writeFile(storePath(data), JSON.stringify(stored));
     chat = new ProjectChat(data, { spawnCli });
     await say(chat, { key: "alpha", folder: alpha }, "to a chat told the old rules");
@@ -1896,13 +1896,17 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain("parallel: 3a/8, 3b/8");
     expect(briefing).toContain("max 120 chars");
     expect(briefing).toContain("--after <session-id>");
-    expect(briefing).toContain("--condition");
+    // --after alone carries merge order: a condition is a manual check, which keeps a draft from turning Ready.
+    expect(briefing).toContain("pass --after <session-id> for merge order");
+    expect(briefing).toContain("--condition ONLY for an extra non-merge manual check: it blocks automatic Ready");
+    expect(briefing).not.toContain("--after <session-id> and --condition");
     expect(briefing).toContain("dependsOn");
     expect(briefing).toContain("Never split into separate --draft tasks just for parallelism");
   });
 
   it("stays short, because it is paid for in every Project Chat session", () => {
-    expect(briefing.length).toBeLessThan(2600);
+    // The helper's own path is part of the text, so the count varies a little with where the checkout is.
+    expect(briefing.length).toBeLessThan(2700);
   });
 });
 

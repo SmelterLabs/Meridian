@@ -275,7 +275,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
     "Do directly, without a task: answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate.",
     `Create a task with a clear, self-contained brief by running: python "${SPAWN_TASK_SCRIPT}" --project "${projectKey}" --title "<short title>" --prompt "<self-contained brief>" (add --model "<provider:model>" only if the user specifies a different model; omitting --model uses the project's task default, then Project Chat's current model). Add --draft to save a task as a draft in the sidebar without creating a worktree or starting it yet.`,
     "Multi-step work (default): create ONE Grouped Plan Run on a single shared branch/PR with a JSON array of 2–24 {id?, title, prompt, dependsOn?} steps via --steps-file <json> (add --draft to park it; omit --prompt). Parallel waves are built in: give steps ids (e.g. \"1a\", \"1b\", \"2\") and dependsOn arrays ([] for wave 1; [\"1a\", \"1b\"] for later steps) and independent steps run concurrently in sub-worktrees and auto-merge. Never split into separate --draft tasks just for parallelism. Reply with plan title, model, branch/draft, and numbered steps.",
-    "Separate tasks ONLY when the user asks for separate PRs: create ALL up front (first live, later --draft), titled \"<Work name> N/M: <what this step does>\" (e.g. \"Terminal updates 2/8: New terminal button\"; parallel: 3a/8, 3b/8; max 120 chars), start each brief with its dependency, pass --after <session-id> and --condition, and reply with the numbered list.",
+    "Separate tasks ONLY when the user asks for separate PRs: create ALL up front (first live, later --draft), titled \"<Work name> N/M: <what this step does>\" (e.g. \"Terminal updates 2/8: New terminal button\"; parallel: 3a/8, 3b/8; max 120 chars), start each brief with its dependency, pass --after <session-id> for merge order (--condition ONLY for an extra non-merge manual check: it blocks automatic Ready), and reply with the numbered list.",
     "After spawning a single task, reply concisely with the created task title, model, and branch so the user can keep rapid-firing requests.",
   ].join("\n") + "\n\n";
 }
@@ -445,8 +445,8 @@ function recordModelSwitch(
 /** The mark that a CLI session has been given the briefing as it reads now. The number goes up when what a
  *  task is told changes in a way a session already at work must hear, so that it is told once more. */
 const told = (sessionId: string) => `3:${sessionId}`;
-/** Re-brief existing Project Chats so they default multi-step work to Grouped Plan Runs (--steps-file). */
-const toldProject = (sessionId: string) => `project-5:${sessionId}`;
+/** The same mark for a Project Chat: the number goes up when existing Project Chats must hear changed rules. */
+const toldProject = (sessionId: string) => `project-6:${sessionId}`;
 
 const NEW_TASK_TITLE = "New task";
 const AUTO_TITLE_PREFIX = "[TITLE:";
