@@ -479,6 +479,10 @@ the Review controls or jump straight there via the lane badge pill.
   A blocker forces changes even on approval. Warnings and nits remain advisory. The recommendation
   must pass `reviewerRecommendationAllowed`. Loading history rechecks unresolved rounds without
   treating later discussion as evidence or writing a replacement transcript.
+  A trailing top-level `json` fence can supply a validated decision when no `meridian-review`
+  fence is present. A finished reply with missing or malformed output can receive one format
+  repair on the same driver within the remaining timeout. The original prose stays visible.
+  The runner validates the repair separately and never retries a withdrawal or conflict.
 * After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
   a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
   only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets

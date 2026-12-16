@@ -18,6 +18,7 @@ import {
   type CliId,
   type CliUpdateRow,
   type CliUpdateState,
+  type ExternalProcessInfo,
   type ExternalProcessScanner,
   type UpdateCommandSpec,
 } from "./cli-update-providers.js";
@@ -260,7 +261,9 @@ export class CliUpdatesManager {
   private latestCheckedAtMs: number | null = null;
   private inFlightRefresh: Promise<CliUpdatesSnapshot> | null = null;
   private inFlightLatestCheck: Promise<CliUpdatesSnapshot> | null = null;
+  private inFlightBusyCheck: Promise<CliUpdatesSnapshot> | null = null;
   private activeRefreshAbortController: AbortController | null = null;
+  private activeBusyCheckAbortController: AbortController | null = null;
   private snapshotGeneration = 0;
   private uncertainStart = false;
   private activeJob: {
@@ -451,15 +454,157 @@ export class CliUpdatesManager {
     return checkPromise;
   }
 
+  private resolveExternalProcessScanner(): ExternalProcessScanner | undefined {
+    return (
+      this.deps.externalProcessScanner ??
+      (this.deps.platform === "win32"
+        ? createDefaultExternalProcessScanner(this.deps.runner, this.deps.env)
+        : undefined)
+    );
+  }
+
+  private async recheckBusyRows(): Promise<CliUpdatesSnapshot> {
+    if (this.inFlightBusyCheck) {
+      return this.inFlightBusyCheck;
+    }
+    const base = this.cachedSnapshot;
+    if (!base || this.isUpdateRunning() || this.inFlightRefresh || this.isClosed) {
+      return base!;
+    }
+    const busyRows = base.rows.filter((r) => r.state === "busy");
+    if (busyRows.length === 0) {
+      return base;
+    }
+    const gen = this.snapshotGeneration;
+    const abortController = new AbortController();
+    this.activeBusyCheckAbortController = abortController;
+    const checkPromise = (async () => {
+      try {
+        const sessions = await this.getSessions();
+        const needsExternalScan =
+          sessions !== null && busyRows.some((r) => (sessions.get(r.id) ?? 0) === 0);
+        const scanner = needsExternalScan ? this.resolveExternalProcessScanner() : undefined;
+        let procs: readonly ExternalProcessInfo[] | null | undefined;
+        if (scanner) {
+          try {
+            procs = await scanner(abortController.signal);
+          } catch {
+            procs = null;
+          }
+        }
+        let museLocked = false;
+        if (
+          sessions !== null &&
+          (sessions.get("muse") ?? 0) === 0 &&
+          busyRows.some((r) => r.id === "muse")
+        ) {
+          const localappdata = this.deps.env?.LOCALAPPDATA ?? process.env.LOCALAPPDATA;
+          if (localappdata) {
+            try {
+              museLocked = await checkPathExists(
+                this.deps.fs,
+                join(localappdata, "Programs", "muse", ".muse-update-lock"),
+              );
+            } catch {
+              museLocked = true;
+            }
+          }
+        }
+
+        if (this.snapshotGeneration !== gen || this.activeJob !== null || !this.cachedSnapshot) {
+          return this.cachedSnapshot ?? base;
+        }
+
+        const rows = this.cachedSnapshot.rows.map((r) => {
+          if (r.state !== "busy") return r;
+          const live = sessions ? (sessions.get(r.id) ?? 0) : null;
+          if (live === null) {
+            return {
+              ...r,
+              state: "busy" as CliUpdateState,
+              detail: "Runtime sessions unavailable; update blocked for safety",
+              canUpdate: false,
+              activeSessions: null,
+            };
+          }
+          if (live > 0) {
+            return {
+              ...r,
+              state: "busy" as CliUpdateState,
+              detail: `${live} active tile${live === 1 ? "" : "s"} open`,
+              canUpdate: false,
+              activeSessions: live,
+            };
+          }
+          if (scanner) {
+            if (procs === null || procs === undefined) {
+              return {
+                ...r,
+                state: "busy" as CliUpdateState,
+                detail: "External process inspection failed; update blocked",
+                canUpdate: false,
+                activeSessions: 0,
+              };
+            }
+            const matchingPid = isExternalProcessRunningForCli(
+              r.id,
+              procs,
+              this.deps.env ?? process.env,
+            );
+            if (matchingPid !== null) {
+              return {
+                ...r,
+                state: "busy" as CliUpdateState,
+                detail: `External process using this installation is running (PID ${matchingPid})`,
+                canUpdate: false,
+                activeSessions: 0,
+              };
+            }
+          }
+          if (r.id === "muse" && museLocked) {
+            return {
+              ...r,
+              state: "busy" as CliUpdateState,
+              detail: "Muse update lock is present (.muse-update-lock)",
+              canUpdate: false,
+              activeSessions: 0,
+            };
+          }
+          if (r.installation === null) {
+            return { ...r, activeSessions: 0 };
+          }
+          return this.formatRow({ ...r, state: "ready", detail: "Ready to update" }, 0);
+        });
+
+        const updated: CliUpdatesSnapshot = {
+          ...this.cachedSnapshot,
+          rows,
+        };
+        this.cachedSnapshot = updated;
+        return updated;
+      } finally {
+        this.inFlightBusyCheck = null;
+        if (this.activeBusyCheckAbortController === abortController) {
+          this.activeBusyCheckAbortController = null;
+        }
+      }
+    })();
+    this.inFlightBusyCheck = checkPromise;
+    return checkPromise;
+  }
+
   async getSnapshot(): Promise<CliUpdatesSnapshot> {
     if (this.cachedSnapshot) {
-      if (
-        !this.isUpdateRunning() &&
-        !this.inFlightRefresh &&
-        this.deps.fetchLatestVersion &&
-        (this.latestCheckedAtMs === null || this.now() - this.latestCheckedAtMs >= this.latestVersionTtlMs)
-      ) {
-        return this.refreshLatestVersions();
+      if (!this.isUpdateRunning() && !this.inFlightRefresh && !this.isClosed) {
+        if (
+          this.deps.fetchLatestVersion &&
+          (this.latestCheckedAtMs === null || this.now() - this.latestCheckedAtMs >= this.latestVersionTtlMs)
+        ) {
+          await this.refreshLatestVersions();
+        }
+        if (this.cachedSnapshot?.rows.some((r) => r.state === "busy")) {
+          return this.recheckBusyRows();
+        }
       }
       return this.cachedSnapshot;
     }
@@ -813,7 +958,7 @@ export class CliUpdatesManager {
           }
 
           // Check external process scanner before updater child exists
-          const scanner = this.deps.externalProcessScanner ?? (this.deps.platform === "win32" ? createDefaultExternalProcessScanner(this.deps.runner, this.deps.env) : undefined);
+          const scanner = this.resolveExternalProcessScanner();
           if (scanner) {
             const procs = await scanner(signal);
             if (procs === null) {
@@ -1040,6 +1185,9 @@ export class CliUpdatesManager {
     if (this.activeRefreshAbortController) {
       this.activeRefreshAbortController.abort();
     }
+    if (this.activeBusyCheckAbortController) {
+      this.activeBusyCheckAbortController.abort();
+    }
     if (this.activeJob) {
       this.activeJob.abortController.abort();
       try {
@@ -1051,6 +1199,13 @@ export class CliUpdatesManager {
     if (this.inFlightRefresh) {
       try {
         await this.inFlightRefresh;
+      } catch {
+        // Ignore
+      }
+    }
+    if (this.inFlightBusyCheck) {
+      try {
+        await this.inFlightBusyCheck;
       } catch {
         // Ignore
       }

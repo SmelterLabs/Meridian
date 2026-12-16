@@ -15,6 +15,7 @@ import type { GitRunner } from "../sessions/worktree.js";
 import type { ChatSpawnFn } from "./cli-drivers.js";
 import {
   buildReviewPrompt,
+  buildReviewVerdictRepairPrompt,
   extractReviewVerdictBlock,
   parseReviewVerdictBlock,
   REVIEWS_DIR_NAME, reviewFileName,
@@ -734,5 +735,462 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     expect(contradictory.first.latest?.recommendation).toBeUndefined();
     expect(contradictory.reloadedSummary?.recommendation).toBeUndefined();
     expect(contradictory.reloadedSummary?.blockerCount).toBe(1);
+  });
+});
+
+describe("trailing json-fence fallback and in-session verdict repair", () => {
+  it("reinforces the verdict block requirement in the top Rules list and builds a targeted repair prompt", () => {
+    const prompt = buildReviewPrompt({
+      title: "Large refactor",
+      branch: "task/large-refactor",
+      baseRef: "origin/main",
+      effort: "deep",
+      verifyUi: false,
+      instructions: "",
+    });
+    const rulesEnd = prompt.indexOf("### What to report");
+    expect(rulesEnd).toBeGreaterThan(0);
+    const rulesSection = prompt.slice(0, rulesEnd);
+    expect(rulesSection).toContain("MUST end with the fenced `meridian-review` JSON block");
+    expect(rulesSection).toContain("do not stop after prose findings");
+
+    const repair = buildReviewVerdictRepairPrompt({
+      resultIssue: "The reviewer wrote a reply but left out the verdict block.",
+      verifyUi: true,
+    });
+    expect(repair).toContain("The reviewer wrote a reply but left out the verdict block.");
+    expect(repair).toContain("Do NOT re-audit");
+    expect(repair).toContain("run any tools");
+    expect(repair).toContain("```meridian-review");
+    expect(repair).toContain('"uiVerified"');
+  });
+
+  it("falls back to a trailing top-level json fence when no meridian-review fence is present while keeping all safety rejections", () => {
+    const jsonBlock = (obj: Record<string, unknown>, rawOverride?: string) =>
+      ["Reviewed the diff.", "", "```json", rawOverride ?? JSON.stringify(obj), "```"].join("\n");
+
+    const validApproval = {
+      verdict: "approve",
+      riskLevel: "low",
+      summary: "All checks pass.",
+      findings: [],
+      recommendation: { action: "ship_merge", reason: "Everything looks solid." },
+    };
+    expect(extractReviewVerdictBlock(jsonBlock(validApproval))).toMatchObject(validApproval);
+    expect(parseReviewVerdictBlock(jsonBlock(validApproval))).toMatchObject(validApproval);
+
+    // Works when preceded by an earlier non-review JSON snippet and followed by a routine acknowledgement.
+    const withEarlierSnippet = [
+      "Checked config:",
+      "```json",
+      '{"port": 8740}',
+      "```",
+      "Final review:",
+      "```json",
+      JSON.stringify(validApproval),
+      "```",
+    ].join("\n");
+    expect(parseReviewVerdictBlock([withEarlierSnippet, "Understood."])).toMatchObject(validApproval);
+
+    // Blocker still forces approve -> changes_requested and strips ship_merge recommendation.
+    const blockerInJson = parseReviewVerdictBlock(jsonBlock({
+      verdict: "approve",
+      summary: "Found a crash.",
+      findings: [blocker],
+      recommendation: { action: "ship_merge", reason: "Ship anyway." },
+    }));
+    expect(blockerInJson.verdict).toBe("changes_requested");
+    expect(blockerInJson.recommendation).toBeUndefined();
+    expect(blockerInJson.findings).toHaveLength(1);
+
+    // Safety rejections: examples, quotes, trailing text, duplicate keys, contradictsApproval, non-verdict JSON, multiple approvals.
+    const validStr = jsonBlock(validApproval);
+    const rejectedCases: Array<string | string[]> = [
+      validStr.replace("Reviewed the diff.", "Here is an example:"),
+      validStr.replace("Reviewed the diff.", "Previous review:"),
+      validStr.replace("Reviewed the diff.", "**Template:**"),
+      validStr.replaceAll("\n", "\n> "),
+      "<blockquote>\n" + validStr + "\n</blockquote>",
+      "````markdown\n" + validStr + "\n````",
+      validStr + "\nActually, wait — let me check one more file.",
+      jsonBlock(validApproval, JSON.stringify(validApproval).replace('"verdict":', '"verdict":"comment","verdict":')),
+      jsonBlock({ ...validApproval, summary: "Do not merge this yet." }),
+      jsonBlock({ ...validApproval, recommendation: { action: "ship_merge", reason: "Approval withdrawn." } }),
+      "Config:\n```json\n{\"foo\": \"bar\"}\n```",
+      [validStr, validStr],
+      [validStr, "Actually, do not merge."],
+    ];
+    for (const input of rejectedCases) {
+      const parsed = parseReviewVerdictBlock(input);
+      expect(parsed.verdict, JSON.stringify(input)).toBeNull();
+      expect(parsed.resultIssue, JSON.stringify(input)).toBeTruthy();
+      expect(parsed.recommendation, JSON.stringify(input)).toBeUndefined();
+    }
+  });
+
+  function createMultiTurnClaudeCli(dir: string): string {
+    const scriptPath = join(dir, "fake-repair-claude-cli.mjs");
+    writeFileSync(scriptPath, `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const turns = JSON.parse(process.env.FAKE_TURNS || "[]");
+const logPath = process.env.FAKE_LOG_PATH || "";
+let turnIndex = 0;
+let activeTimer = null;
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
+    if (activeTimer) clearTimeout(activeTimer);
+    writeLine({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+    writeLine({ type: "result", subtype: "success", stop_reason: "interrupted", session_id: "repair-sess" });
+    return;
+  }
+  if (msg.type !== "user") return;
+  const content = msg.message?.content;
+  const promptText = typeof content === "string" ? content : (content.find((b) => b.type === "text")?.text ?? "");
+  if (logPath) appendFileSync(logPath, JSON.stringify({ turn: turnIndex, prompt: promptText }) + "\\n", "utf8");
+  const spec = turns[turnIndex] || { text: "" };
+  const id = "msg-" + (turnIndex + 1);
+  turnIndex += 1;
+  writeLine({ type: "system", subtype: "init", session_id: "repair-sess", cwd: process.cwd() });
+  const finish = () => {
+    if (spec.text) {
+      writeLine({ type: "assistant", message: { id, content: [{ type: "text", text: spec.text }] } });
+    }
+    writeLine({ type: "result", subtype: "success", stop_reason: spec.stopReason || "end_turn", session_id: "repair-sess" });
+  };
+  if (spec.delayMs && spec.delayMs > 0) {
+    activeTimer = setTimeout(finish, spec.delayMs);
+  } else {
+    finish();
+  }
+});
+`, "utf8");
+    return scriptPath;
+  }
+
+  function createMultiTurnAcpCli(dir: string): string {
+    const scriptPath = join(dir, "fake-repair-acp-cli.mjs");
+    writeFileSync(scriptPath, `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const writeLine = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const turns = JSON.parse(process.env.FAKE_TURNS || "[]");
+const logPath = process.env.FAKE_LOG_PATH || "";
+let turnIndex = 0;
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "grok-acp-sess" } });
+    return;
+  }
+  if (msg.method === "session/set_model" || msg.method === "session/set_config_option" || msg.method === "session/set_mode") {
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const promptBlocks = msg.params?.prompt || [];
+    const promptText = promptBlocks.map((b) => b.text || "").join("\\n");
+    if (logPath) appendFileSync(logPath, JSON.stringify({ turn: turnIndex, prompt: promptText }) + "\\n", "utf8");
+    const spec = turns[turnIndex] || { text: "" };
+    turnIndex += 1;
+    if (spec.text) {
+      writeLine({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "grok-acp-sess",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "reused-acp-id",
+            content: { type: "text", text: spec.text },
+          },
+        },
+      });
+    }
+    writeLine({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`, "utf8");
+    return scriptPath;
+  }
+
+  function setupRepairRunner(opts: {
+    model: string;
+    scriptPath: string;
+    turns: Array<{ text: string; delayMs?: number; stopReason?: string }>;
+    reviewTimeoutMs?: number;
+    verifyUi?: boolean;
+  }) {
+    const dataDir = makeTempDir("meridian-review-repair-");
+    const taskDir = makeTempDir("meridian-task-repair-");
+    const logPath = join(dataDir, "turns.jsonl");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({
+      rankedModels: [opts.model],
+      excludeAuthorProvider: false,
+      verifyUiByDefault: false,
+      instructions: "",
+    });
+    const head = "sha0000000000099";
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "apps/bridge/src/project-chat/review.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const task: TaskReviewInfo = {
+      root: taskDir,
+      folder: taskDir,
+      branch: "task/repair-test",
+      base: "main",
+      title: "Repair test task",
+      model: "codex:gpt-5.4",
+      lastCommitModel: "codex:gpt-5.4",
+      landed: false,
+      running: false,
+    };
+    let spawnCount = 0;
+    const spawnCli: ChatSpawnFn = () => {
+      spawnCount += 1;
+      return spawn(process.execPath, [opts.scriptPath], {
+        cwd: taskDir,
+        env: {
+          ...process.env,
+          FAKE_TURNS: JSON.stringify(opts.turns),
+          FAKE_LOG_PATH: logPath,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: opts.model, label: opts.model }],
+      resolveAccountEnv: async () => ({ env: { ...process.env }, accountId: undefined }),
+      spawnCli,
+      git,
+      ...(opts.reviewTimeoutMs !== undefined ? { reviewTimeoutMs: opts.reviewTimeoutMs } : {}),
+    });
+    const readTurns = (): Array<{ turn: number; prompt: string }> => {
+      try {
+        return readFileSync(logPath, "utf8").trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+      } catch {
+        return [];
+      }
+    };
+    return { runner, head, getSpawnCount: () => spawnCount, readTurns };
+  }
+
+  it("recovers a missing verdict block via one in-session repair turn on Grok/ACP prose-only reply while preserving prose", async () => {
+    const scriptDir = makeTempDir("meridian-acp-script-");
+    const scriptPath = createMultiTurnAcpCli(scriptDir);
+    const repairedResult = {
+      verdict: "changes_requested",
+      riskLevel: "high",
+      summary: "Found a null-dereference blocker in parser.",
+      changeGroups: [{ title: "Parser", summary: "Updates verdict extraction.", files: ["apps/bridge/src/project-chat/review.ts"] }],
+      findings: [{ ...blocker, file: "apps/bridge/src/project-chat/review.ts", line: 1050, suggestedFix: "Guard empty input." }],
+      recommendation: { action: "send_findings", reason: "Fix the crash before merging." },
+    };
+    const proseFindings = "### Detailed Findings\n1. Crash on empty input in review.ts:1050. Guard the empty case before slicing.";
+    const { runner, head, getSpawnCount, readTurns } = setupRepairRunner({
+      model: "grok:grok-4.7",
+      scriptPath,
+      turns: [
+        { text: proseFindings },
+        { text: ["```meridian-review", JSON.stringify(repairedResult), "```"].join("\n") },
+      ],
+    });
+
+    await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 5000 });
+    const { latest } = await runner.snapshot("proj-1", "sess-1");
+
+    expect(getSpawnCount()).toBe(1);
+    const turns = readTurns();
+    expect(turns).toHaveLength(2);
+    expect(turns[1]!.prompt).toContain("left out the verdict block");
+    expect(turns[1]!.prompt).toContain("Do NOT re-audit");
+    expect(latest).toMatchObject({
+      status: "completed",
+      ...repairedResult,
+    });
+    expect(latest?.resultIssue).toBeUndefined();
+    // Original prose findings preserved and no fake user message appended (even though ACP reused messageId).
+    expect(latest?.messages.some((m) => m.role === "user")).toBe(false);
+    expect(latest?.messages.filter((m) => m.role === "assistant").map((m) => m.text)).toEqual([
+      proseFindings,
+      ["```meridian-review", JSON.stringify(repairedResult), "```"].join("\n"),
+    ]);
+    await runner.dispose();
+  });
+
+  it("recovers malformed JSON or trailing text without falsely tripping multiple-decisions check on approve", async () => {
+    const scriptDir = makeTempDir("meridian-claude-script-");
+    const scriptPath = createMultiTurnClaudeCli(scriptDir);
+    const repairedApproval = {
+      verdict: "approve",
+      riskLevel: "low",
+      summary: "All edge cases handled cleanly.",
+      findings: [],
+      recommendation: { action: "ship_merge", reason: "Everything looks good to merge." },
+    };
+    const brokenFirstReply = "Looks good overall.\n```meridian-review\n{malformed json\n```";
+    const { runner, head, getSpawnCount, readTurns } = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      turns: [
+        { text: brokenFirstReply },
+        { text: ["```meridian-review", JSON.stringify(repairedApproval), "```"].join("\n") },
+      ],
+    });
+
+    await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 5000 });
+    const { latest } = await runner.snapshot("proj-1", "sess-1");
+
+    expect(getSpawnCount()).toBe(1);
+    expect(readTurns()).toHaveLength(2);
+    expect(readTurns()[1]!.prompt).toContain("invalid or incomplete verdict block");
+    expect(latest).toMatchObject({
+      status: "completed",
+      ...repairedApproval,
+    });
+    expect(latest?.resultIssue).toBeUndefined();
+    expect(latest?.messages.some((m) => m.role === "user")).toBe(false);
+    expect(latest?.messages[0]?.text).toBe(brokenFirstReply);
+    await runner.dispose();
+  });
+
+  it("bounds repair to 1 attempt and keeps No verdict cleanly when repair also fails", async () => {
+    const scriptDir = makeTempDir("meridian-bound-script-");
+    const scriptPath = createMultiTurnClaudeCli(scriptDir);
+    const proseOnly = "Detailed prose review without any JSON block.";
+    const { runner, head, getSpawnCount, readTurns } = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      turns: [
+        { text: proseOnly },
+        { text: "Still forgot the fence, sorry!" },
+        { text: reply({ verdict: "approve", summary: "Should never be reached.", findings: [] }) },
+      ],
+    });
+
+    await runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(runner.latestSummary("proj-1", "sess-1", head)?.status).toBe("completed"), { timeout: 5000 });
+    const { latest } = await runner.snapshot("proj-1", "sess-1");
+
+    expect(getSpawnCount()).toBe(1);
+    expect(readTurns()).toHaveLength(2);
+    expect(latest?.status).toBe("completed");
+    expect(latest?.verdict).toBeNull();
+    expect(latest?.resultIssue).toContain("left out");
+    expect(latest?.summary).toBe(proseOnly);
+    await runner.dispose();
+  });
+
+  it("uses only the remaining timeout budget for the repair turn and honors cancel during repair", async () => {
+    const scriptDir = makeTempDir("meridian-timeout-script-");
+    const scriptPath = createMultiTurnClaudeCli(scriptDir);
+
+    // 1. Remaining timeout budget: total budget 450ms, turn 1 takes 200ms, turn 2 stalls 5000ms.
+    const timed = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      reviewTimeoutMs: 450,
+      turns: [
+        { text: "Prose findings before timeout.", delayMs: 200 },
+        { text: reply({ verdict: "approve", summary: "Too late.", findings: [] }), delayMs: 5000 },
+      ],
+    });
+    const startedAt = Date.now();
+    await timed.runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(timed.runner.latestSummary("proj-1", "sess-1", timed.head)?.status).toBe("completed"), { timeout: 4000 });
+    const elapsedMs = Date.now() - startedAt;
+    const timedSnap = await timed.runner.snapshot("proj-1", "sess-1");
+    expect(elapsedMs).toBeLessThan(2500);
+    expect(timedSnap.latest?.status).toBe("completed");
+    expect(timedSnap.latest?.verdict).toBeNull();
+    expect(timedSnap.latest?.resultIssue).toContain("left out");
+    expect(timedSnap.latest?.summary).toBe("Prose findings before timeout.");
+    await timed.runner.dispose();
+
+    // 2. Cancel during repair turn transitions the run to canceled.
+    const canceled = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      reviewTimeoutMs: 10_000,
+      turns: [
+        { text: "Prose findings before cancel." },
+        { text: reply({ verdict: "approve", summary: "Late.", findings: [] }), delayMs: 5000 },
+      ],
+    });
+    await canceled.runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(canceled.readTurns()).toHaveLength(2), { timeout: 4000 });
+    canceled.runner.cancel("proj-1", "sess-1");
+    await vi.waitFor(() => expect(canceled.runner.latestSummary("proj-1", "sess-1", canceled.head)?.status).toBe("canceled"), { timeout: 4000 });
+    await canceled.runner.dispose();
+  });
+
+  it("still enforces blocker override and invalid-JSON safety rules on the repair turn", async () => {
+    const scriptDir = makeTempDir("meridian-safety-script-");
+    const scriptPath = createMultiTurnClaudeCli(scriptDir);
+
+    // 1. Repair emits approve + blocker + ship_merge -> downgraded to changes_requested and recommendation dropped.
+    const withBlocker = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      turns: [
+        { text: "Found a blocker in prose." },
+        {
+          text: [
+            "```meridian-review",
+            JSON.stringify({
+              verdict: "approve",
+              summary: "Mostly okay except one crash.",
+              findings: [blocker],
+              recommendation: { action: "ship_merge", reason: "Good enough." },
+            }),
+            "```",
+          ].join("\n"),
+        },
+      ],
+    });
+    await withBlocker.runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(withBlocker.runner.latestSummary("proj-1", "sess-1", withBlocker.head)?.status).toBe("completed"), { timeout: 5000 });
+    const blockerSnap = await withBlocker.runner.snapshot("proj-1", "sess-1");
+    expect(blockerSnap.latest?.verdict).toBe("changes_requested");
+    expect(blockerSnap.latest?.recommendation).toBeUndefined();
+    expect(blockerSnap.latest?.findings).toHaveLength(1);
+    await withBlocker.runner.dispose();
+
+    // 2. Repair emits duplicate keys / contradictory approval -> rejected cleanly, keeping No verdict.
+    const badRepair = setupRepairRunner({
+      model: "claude:claude-opus-4-6",
+      scriptPath,
+      turns: [
+        { text: "Prose review with missing block." },
+        {
+          text: '```meridian-review\n{"verdict":"comment","verdict":"approve","summary":"Do not merge.","findings":[]}\n```',
+        },
+      ],
+    });
+    await badRepair.runner.start("proj-1", "sess-1");
+    await vi.waitFor(() => expect(badRepair.runner.latestSummary("proj-1", "sess-1", badRepair.head)?.status).toBe("completed"), { timeout: 5000 });
+    const badSnap = await badRepair.runner.snapshot("proj-1", "sess-1");
+    expect(badSnap.latest?.verdict).toBeNull();
+    expect(badSnap.latest?.resultIssue).toContain("left out");
+    expect(badSnap.latest?.summary).toBe("Prose review with missing block.");
+    await badRepair.runner.dispose();
   });
 });

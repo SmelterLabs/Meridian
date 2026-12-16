@@ -32,6 +32,7 @@ export const SELECTED_TASK_KEY = "meridian.selectedTask";
 export const TASK_SIDEBAR_FILTER_KEY = "meridian.taskSidebarFilter";
 export const TASK_SIDEBAR_GROUP_BY_KEY = "meridian.taskSidebarGroupBy";
 export const TASK_SIDEBAR_SORT_BY_KEY = "meridian.taskSidebarSortBy";
+export const TASK_SIDEBAR_CATEGORY_PROJECTS_KEY = "meridian.taskSidebarCategoryProjects";
 export const TASK_DETAILS_OPEN_KEY = "meridian.taskDetailsOpen";
 export const DETAILS_WIDTH_KEY = "meridian.projectChat.detailsWidth";
 export const DETAILS_MIN_WIDTH = 240;
@@ -216,6 +217,14 @@ export function IconViewOptions() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
       <path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3" />
+    </svg>
+  );
+}
+
+export function IconFilter() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.25 3.25h11.5L9.5 8.2v4.05l-3 1.25V8.2L2.25 3.25Z" />
     </svg>
   );
 }

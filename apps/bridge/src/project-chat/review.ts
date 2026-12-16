@@ -1034,17 +1034,47 @@ function introducesExample(line: string): boolean {
     /^(?:quoting |(?:example|sample|template|quote) (?:of |from |for )|(?:previous|prior) review (?:said|returned)\b)[^:]*:$/i.test(label);
 }
 
+const WITHDRAWN_APPROVAL = "The reviewer contradicted the approval. Check the replies and re-review.";
+const CONFLICTING_DECISIONS = "The review contains conflicting or incomplete decisions. Re-review for one clear verdict.";
+const UNCLEAR_FOLLOWUP = "A later reply may change the verdict. Check the discussion and re-review for one clear decision.";
+
 /** Only a top-level terminal block can be the decision. A closed code sample
  * or quotation earlier in the message has no bearing on the following prose. */
-function reviewBlock(text: string): { decision: ParsedReviewVerdict } | { issue: string } {
+function reviewBlock(text: string, allowJsonFallback = false): { decision: ParsedReviewVerdict } | { issue: string } {
   const lines = text.trimEnd().split(/\r?\n/);
+  function parseBlock(startIndex: number, previous: string) {
+    if (introducesExample(previous)) return { issue: "The verdict appears to be a quote or example." };
+    const decision = parseReviewJson(lines.slice(startIndex + 1, -1).join("\n"));
+    if (!decision) return { issue: "The reviewer returned an invalid or incomplete verdict block." };
+    // A neutral lead-in cannot undo an opening withdrawal. Match only a
+    // direct opening so historical references to earlier rounds stay valid.
+    const opening = lines.find(line => line.trim())!.trim()
+      .replace(/^(?:actually,? |correction:? |on reflection,? |however,? )?(?:i )?/i, "");
+    if (decision.verdict === "approve" &&
+        (opening.search(contradictsApproval) === 0 || contradictsApproval.test(previous))) {
+      return { issue: WITHDRAWN_APPROVAL };
+    }
+    return { decision };
+  }
   let openFence = "";
+  let openJsonBlock: { startIndex: number; previous: string } | null = null;
+  let terminalJsonBlock: { startIndex: number; endIndex: number; previous: string } | null = null;
   let quoteDepth = 0;
   let previous = "";
   for (const [index, line] of lines.entries()) {
     const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (openFence) {
-      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) openFence = "";
+      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) {
+        if (openJsonBlock) {
+          terminalJsonBlock = {
+            startIndex: openJsonBlock.startIndex,
+            endIndex: index,
+            previous: openJsonBlock.previous,
+          };
+          openJsonBlock = null;
+        }
+        openFence = "";
+      }
       continue;
     }
     if (/^ {0,3}>/.test(line)) {
@@ -1053,22 +1083,17 @@ function reviewBlock(text: string): { decision: ParsedReviewVerdict } | { issue:
     }
     if (fence) {
       if (!quoteDepth && fence[1] === "```" && /^meridian-review[ \t]*$/i.test(fence[2]!)) {
-        if (introducesExample(previous)) return { issue: "The verdict appears to be a quote or example." };
         if (!/^ {0,3}```[ \t]*$/.test(lines.at(-1)!)) {
           return { issue: "The verdict block is unfinished or followed by more text." };
         }
-        const decision = parseReviewJson(lines.slice(index + 1, -1).join("\n"));
-        if (!decision) return { issue: "The reviewer returned an invalid or incomplete verdict block." };
-        // A neutral lead-in cannot undo an opening withdrawal. Match only a
-        // direct opening so historical references to earlier rounds stay valid.
-        const opening = lines.find(line => line.trim())!.trim()
-          .replace(/^(?:actually,? |correction:? |on reflection,? |however,? )?(?:i )?/i, "");
-        if (decision.verdict === "approve" &&
-            (opening.search(contradictsApproval) === 0 || contradictsApproval.test(previous))) {
-          return { issue: "The reviewer contradicted the approval. Check the replies and re-review." };
-        }
-        return { decision };
+        return parseBlock(index, previous);
       }
+      if (allowJsonFallback && !quoteDepth && fence[1] === "```" && /^json[ \t]*$/i.test(fence[2]!)) {
+        openJsonBlock = { startIndex: index, previous };
+      } else {
+        openJsonBlock = null;
+      }
+      terminalJsonBlock = null;
       openFence = fence[1]!;
       previous = "";
       continue;
@@ -1076,7 +1101,13 @@ function reviewBlock(text: string): { decision: ParsedReviewVerdict } | { issue:
     for (const [tag] of line.matchAll(/<\/?blockquote\b[^>]*>/gi)) {
       quoteDepth = tag.startsWith("</") ? Math.max(0, quoteDepth - 1) : quoteDepth + 1;
     }
-    if (line.trim()) previous = line;
+    if (line.trim()) {
+      previous = line;
+      terminalJsonBlock = null;
+    }
+  }
+  if (allowJsonFallback && terminalJsonBlock && terminalJsonBlock.endIndex === lines.length - 1) {
+    return parseBlock(terminalJsonBlock.startIndex, terminalJsonBlock.previous);
   }
   return { issue: "The verdict appears inside a quote or code sample." };
 }
@@ -1101,11 +1132,13 @@ function duplicateReviewKeys(json: string): boolean {
 const contradictsApproval = /\b(?:do not (?:merge|ship|approve)|not approved|cannot approve|approval (?:withdrawn|revoked)|(?:withdraw|revoke) (?:my )?approval|unable to (?:complete|finish) (?:the )?review)\b/i;
 
 /**
- * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present.
- * Returns `null` when no valid block is found.
+ * Extracts and validates the trailing ` ```meridian-review ... ``` ` JSON block if present,
+ * falling back to a trailing top-level ` ```json ... ``` ` block when no `meridian-review` fence
+ * is present. Returns `null` when no valid block is found.
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
-  const block = reviewBlock(assistantText);
+  const hasNamedFence = /```meridian-review/i.test(assistantText);
+  const block = reviewBlock(assistantText, !hasNamedFence);
   return "decision" in block ? block.decision : null;
 }
 
@@ -1242,7 +1275,24 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
   const marker = /```\s*meridian-review/i;
   const candidates = replies.flatMap((text, index) => marker.test(text) ? [index] : []);
   const lastIndex = candidates.at(-1);
-  if (lastIndex === undefined) return missing("The reviewer wrote a reply but left out the verdict block.");
+  if (lastIndex === undefined) {
+    const jsonMatches: Array<{ index: number; parsed: ParsedReviewVerdict }> = [];
+    for (let i = 0; i < replies.length; i++) {
+      const block = reviewBlock(replies[i]!, true);
+      if ("decision" in block) jsonMatches.push({ index: i, parsed: block.decision });
+      else if (block.issue === WITHDRAWN_APPROVAL) return missing(block.issue);
+    }
+    const jsonMatch = jsonMatches.at(-1);
+    if (!jsonMatch) return missing("The reviewer wrote a reply but left out the verdict block.");
+    if (jsonMatch.parsed.verdict === "approve" && jsonMatches.length > 1) {
+      return missing(CONFLICTING_DECISIONS);
+    }
+    const tail = replies.slice(jsonMatch.index + 1);
+    if (!tail.every(text => acknowledgesReview(text, jsonMatch.parsed))) {
+      return missing(UNCLEAR_FOLLOWUP);
+    }
+    return jsonMatch.parsed;
+  }
   const block = reviewBlock(replies[lastIndex]!);
   if ("issue" in block) return missing(block.issue);
   const parsed = block.decision;
@@ -1256,13 +1306,13 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
     if (fence >= 0) {
       // Any withdrawal after the first decision matters, even when followed by a repeat.
       if (i > firstIndex && parsed.verdict === "approve" && contradictsApproval.test(text.slice(0, fence))) {
-        return missing("The reviewer contradicted the approval. Check the replies and re-review.");
+        return missing(WITHDRAWN_APPROVAL);
       }
       if (i !== lastIndex && !isDeepStrictEqual(extractReviewVerdictBlock(text), parsed)) {
-        return missing("The review contains conflicting or incomplete decisions. Re-review for one clear verdict.");
+        return missing(CONFLICTING_DECISIONS);
       }
     } else if (!acknowledgesReview(text, parsed)) {
-      return missing("A later reply may change the verdict. Check the discussion and re-review for one clear decision.");
+      return missing(UNCLEAR_FOLLOWUP);
     }
   }
   return parsed;
@@ -1416,6 +1466,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "2. **Read-only:** NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
     "3. **Tests:** do not run whole-repository test suites, full builds or cold compiles. Run a test only when it settles a specific doubt about this change, and then only the test files that cover the changed code. Say in your summary which tests you ran and which you did not.",
     "4. **Commands:** combine related read-only commands into one invocation instead of running them one at a time.",
+    "5. **Verdict block:** your final reply MUST end with the fenced `meridian-review` JSON block specified under **Required Final Output** below — do not stop after prose findings or add text after the closing fence.",
   ];
 
   if (opts.requests) sections.push(...requestSection(opts.requests));
@@ -1537,41 +1588,64 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "Include `recommendation`: the one button the task's owner should press next, and one short plain-English sentence saying why, written for someone who is not an engineer (no file names, commit ids or code). Use `ship_merge` when nothing needs fixing before this merges, and `send_findings` when the author should fix your findings first. Never recommend `ship_merge` with a blocker open.",
     "Finish your reply with a fenced JSON block tagged `meridian-review` matching this exact schema:",
     "```meridian-review",
-    JSON.stringify(
-      {
-        verdict: "approve | changes_requested | comment",
-        riskLevel: "low | medium | high",
-        summary: "Concise overall review summary.",
-        changeGroups: [
-          {
-            title: "Short plain-English group title",
-            summary: "One-sentence explanation of what changed and why it matters.",
-            files: ["optional/path/to/file.ts"],
-          },
-        ],
-        findings: [
-          {
-            severity: "blocker | warning | nit",
-            file: "optional/path/to/file.ts",
-            line: 42,
-            title: "Short finding title",
-            detail: "The input or steps that trigger it, what happens, and what should happen.",
-            suggestedFix: "How to correct the problem.",
-          },
-        ],
-        recommendation: {
-          action: "ship_merge | send_findings",
-          reason: "One short plain-English sentence saying why.",
-        },
-        ...(opts.verifyUi ? { uiVerified: true, uiChecks: ["Verified flow X with zero console errors"] } : {}),
-      },
-      null,
-      2,
-    ),
+    reviewOutputSchemaJson(opts.verifyUi),
     "```",
   );
 
   return sections.join("\n");
+}
+
+function reviewOutputSchemaJson(verifyUi: boolean): string {
+  return JSON.stringify(
+    {
+      verdict: "approve | changes_requested | comment",
+      riskLevel: "low | medium | high",
+      summary: "Concise overall review summary.",
+      changeGroups: [
+        {
+          title: "Short plain-English group title",
+          summary: "One-sentence explanation of what changed and why it matters.",
+          files: ["optional/path/to/file.ts"],
+        },
+      ],
+      findings: [
+        {
+          severity: "blocker | warning | nit",
+          file: "optional/path/to/file.ts",
+          line: 42,
+          title: "Short finding title",
+          detail: "The input or steps that trigger it, what happens, and what should happen.",
+          suggestedFix: "How to correct the problem.",
+        },
+      ],
+      recommendation: {
+        action: "ship_merge | send_findings",
+        reason: "One short plain-English sentence saying why.",
+      },
+      ...(verifyUi ? { uiVerified: true, uiChecks: ["Verified flow X with zero console errors"] } : {}),
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Builds the single automatic in-session repair prompt sent when a reviewer finishes its initial
+ * review turn with prose but omits or breaks the trailing `meridian-review` JSON block.
+ */
+export function buildReviewVerdictRepairPrompt(opts: {
+  readonly resultIssue: string;
+  readonly verifyUi: boolean;
+}): string {
+  return [
+    "[Meridian Verdict Format Repair]",
+    `Your previous review reply could not be recorded as a verdict: ${opts.resultIssue}`,
+    "Do NOT re-audit the code, inspect files, or run any tools.",
+    "Based solely on the findings and verdict you already reached above, reply with ONLY the fenced `meridian-review` JSON block matching this exact schema — no text before or after the closing fence:",
+    "```meridian-review",
+    reviewOutputSchemaJson(opts.verifyUi),
+    "```",
+  ].join("\n");
 }
 
 function fencedBlock(text: string, lang: string): string {
@@ -3403,7 +3477,7 @@ export class TaskReviewRunner {
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
         if (!reply) {
-          if (active.replies.size >= MAX_MESSAGES) return;
+          if (active.replies.size >= MAX_MESSAGES || run.messages.length >= MAX_MESSAGES) return;
           reply = { id: randomUUID(), raw: "" };
           active.replies.set(replyKey, reply);
         }
@@ -3482,8 +3556,11 @@ export class TaskReviewRunner {
     active: ActiveReview,
     driver: ChatDriver,
     prompt: string,
+    timeoutOverrideMs?: number,
   ): Promise<"finished" | "interrupted" | "cut-short"> {
-    const timeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
+    const timeoutMs = timeoutOverrideMs !== undefined
+      ? Math.max(1, Math.floor(timeoutOverrideMs))
+      : resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -3602,14 +3679,67 @@ export class TaskReviewRunner {
         repoReviewRules,
       });
 
-      const outcome = await this.sendWithTimeout(active, driver, prompt);
+      const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
+      const reviewStartedAtMs = Date.now();
+      const outcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
       } else if (outcome === "cut-short") {
         finalStatus = "failed";
         run.error = "The reviewer stopped before finishing the review. Re-review for a complete decision.";
       } else {
-        Object.assign(run, parseReviewVerdictBlock(initialReplies(run.messages)));
+        const initialMessages = initialReplies(run.messages);
+        let parsed = parseReviewVerdictBlock(initialMessages);
+        const hitMessageLimit =
+          run.messages.length >= MAX_MESSAGES ||
+          initialMessages.length >= MAX_MESSAGES ||
+          initialMessages.some((reply) => reply.length >= MAX_MESSAGE_CHARS);
+        const remainingMs = reviewTimeoutMs - (Date.now() - reviewStartedAtMs);
+        if (
+          outcome === "finished" &&
+          !active.canceling &&
+          !active.timedOut &&
+          !this.disposed &&
+          parsed.verdict === null &&
+          parsed.resultIssue !== WITHDRAWN_APPROVAL &&
+          parsed.resultIssue !== CONFLICTING_DECISIONS &&
+          parsed.resultIssue !== UNCLEAR_FOLLOWUP &&
+          initialMessages.length > 0 &&
+          !hitMessageLimit &&
+          remainingMs > 0
+        ) {
+          const messageCountBeforeRepair = run.messages.length;
+          active.replies.clear();
+          const repairPrompt = buildReviewVerdictRepairPrompt({
+            resultIssue: parsed.resultIssue || "The verdict block was missing or invalid.",
+            verifyUi: ctx.shouldVerifyUi,
+          });
+          try {
+            const repairOutcome = await this.sendWithTimeout(active, driver, repairPrompt, remainingMs);
+            if (active.canceling || this.disposed) {
+              finalStatus = "canceled";
+              return;
+            }
+            if (repairOutcome === "finished") {
+              const repairReplies = initialReplies(run.messages.slice(messageCountBeforeRepair));
+              if (repairReplies.length > 0) {
+                const repaired = parseReviewVerdictBlock(repairReplies);
+                if (repaired.verdict !== null) {
+                  parsed = repaired;
+                }
+              }
+            }
+          } catch (repairErr) {
+            if (active.canceling || this.disposed) {
+              finalStatus = "canceled";
+              return;
+            }
+            this.deps.log?.(
+              `[review] verdict repair turn did not succeed for ${key}: ${repairErr instanceof Error ? repairErr.message : String(repairErr)}`,
+            );
+          }
+        }
+        Object.assign(run, parsed);
         finalStatus = "completed";
       }
     } catch (error) {
