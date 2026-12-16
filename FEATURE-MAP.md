@@ -126,8 +126,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
-- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved results followed by acknowledgements. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
-- See why a review returned no verdict and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
+- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved decisions repeated or confirmed after a denied tool. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
+- Get an update prompt when Claude Code rejects required read-only review options.
+- See why a review returned no verdict, including a withdrawn approval, and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
 - Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
 - Compare rounds against task replies and commits. Edit the findings draft before sending.
 - Track a send-back through working, fixes ready or a reply without new commits.
@@ -142,6 +143,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Git lifecycle](docs/chat.md) · [Worktree implementation](apps/bridge/src/sessions/worktree.ts) · [Details rail](apps/ui/src/chat/DetailsRail.tsx)
 
 - Attempt a task commit at turn end and report uncommitted work.
+- In Celestial and Dusk, compare the frosted Projects pane, Details cards and composer with the [Quick Task pop-out](apps/ui/src/theme/glass.css).
 - Details cards sit flush against the right edge. Resize the rail by dragging its left edge or using arrow keys on the focused separator. Double-click to reset its width.
 - Inspect the branch, copy, commits, changed paths and outstanding edits inside a collapsible Git details section (collapsed by default behind a compact summary line).
 - [Preview a task's web app](TECHNICAL-GUIDE.md#architecture) before shipping: one click runs the project's preview command (or a detected `dev`, `start` or `preview` script) in the task copy on its own free port, with a status pill, a clickable address and the startup output on failure. Verify: [runner tests](apps/bridge/src/project-chat/preview.test.ts), [route tests](apps/bridge/src/features/preview.test.ts), [rail control](apps/ui/src/chat/TaskPreview.test.tsx).
