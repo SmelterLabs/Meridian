@@ -1059,9 +1059,12 @@ function reviewBlock(text: string): { decision: ParsedReviewVerdict } | { issue:
         }
         const decision = parseReviewJson(lines.slice(index + 1, -1).join("\n"));
         if (!decision) return { issue: "The reviewer returned an invalid or incomplete verdict block." };
-        // Earlier lines can describe a previous round. Only the direct lead-in
-        // speaks for this block, regardless of how the sentence begins.
-        if (decision.verdict === "approve" && contradictsApproval.test(previous)) {
+        // A neutral lead-in cannot undo an opening withdrawal. Match only a
+        // direct opening so historical references to earlier rounds stay valid.
+        const opening = lines.find(line => line.trim())!.trim()
+          .replace(/^(?:actually,? |correction:? |on reflection,? |however,? )?(?:i )?/i, "");
+        if (decision.verdict === "approve" &&
+            (opening.search(contradictsApproval) === 0 || contradictsApproval.test(previous))) {
           return { issue: "The reviewer contradicted the approval. Check the replies and re-review." };
         }
         return { decision };

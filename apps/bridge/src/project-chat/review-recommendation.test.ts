@@ -587,6 +587,8 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       { ...unresolved, id: "truncated", revision: 4 },
       { ...unresolved, id: "tool", messages: [{ ...assistant, role: "tool" }, ack] },
       { ...unresolved, id: "evidence", findings: [blocker] },
+      { ...unresolved, id: "withdrawn", resultIssue: "Approval withdrawn. Re-review.",
+        messages: [{ ...assistant, text: "I withdraw my approval.\n" + valid }] },
     ];
     const first = create();
     writeFileSync(path, JSON.stringify(ambiguous));
@@ -634,7 +636,9 @@ describe("a reviewer's recommendation is saved with its review round", () => {
     "On reflection, I withdraw my approval.",
     "Reviewed the diff.\nI withdraw my approval.",
     "However, do not merge.",
-  ])("rejects a withdrawal immediately before the first approval (%s)", lead => {
+    "I withdraw my approval.\nReviewed the diff.",
+    "Actually, do not merge.\nReviewed the diff.",
+  ])("rejects a withdrawal in the lead-in to the first approval (%s)", lead => {
     const decision = { verdict: "approve", summary: "Clean.", findings: [] };
     const text = reply(decision).replace("Reviewed the diff.", lead);
     expect(extractReviewVerdictBlock(text)).toBeNull();
