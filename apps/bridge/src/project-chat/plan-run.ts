@@ -126,9 +126,15 @@ export function createPlanRun(inputs: readonly TaskPlanStepInput[]): TaskPlanRun
   };
 }
 
+/** Whether a saved plan was running when it was written: what a Bridge that stopped mid-plan leaves on disk. */
+export function persistedPlanWasRunning(raw: unknown): boolean {
+  return fields(raw)?.state === "running";
+}
+
 /** Reads and validates a persisted `TaskPlanRun` from `project-chat.json`.
- *  Any plan that was actively running when the Bridge stopped is recovered to `paused`
- *  (and any in-flight steps back to `pending`) so a restart never auto-runs behind the user's back. */
+ *  Any plan that was actively running when the Bridge stopped is read as `paused`, with its in-flight
+ *  steps back to `pending`: nothing in memory says a step is running when no CLI is. Whether the plan is
+ *  then started again is decided by the startup resume pass, from the row's `resumeOnRestart` mark. */
 export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
   const obj = fields(raw);
   if (!obj || !Array.isArray(obj.steps) || obj.steps.length < MIN_PLAN_STEPS || obj.steps.length > MAX_PLAN_STEPS) {

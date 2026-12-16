@@ -49,7 +49,7 @@ import {
 } from "./project-chat/cli-drivers.js";
 import {
   appendRestartNoticeIfMissing, compactLandedMessages, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
-  summarizeMessages, type PersistedMessage, type PersistedSessionMeta,
+  summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
 import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
@@ -107,7 +107,18 @@ type Turn = {
   /** Why the turn failed, as said to the person: a plan step that fails this way keeps the reason. */
   failure?: string;
 };
-type ToolRow = { message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
+/** Whether a turn the Bridge cut off may be started again without a person: never one that opens, merges
+ *  or repairs a pull request, which a second run could publish twice. */
+function resumableTurn(turn: Turn): boolean {
+  return !turn.pr && !turn.merge && !turn.publishing && !turn.resolvingConflicts;
+}
+/** What the transcript shows when a cut-off task or plan is started again after a restart. */
+export const RESTART_RESUME_TASK_NOTICE = "Resuming task automatically after Bridge restart.";
+export const RESTART_RESUME_PLAN_NOTICE = "Resuming plan automatically after Bridge restart.";
+/** What a resumed task's CLI is asked, in place of the notice the transcript shows. */
+export const RESTART_RESUME_PROMPT =
+  "[Meridian] The Bridge restarted while you were working. Check your worktree state (git status / git diff) and continue where you left off.";
+type ToolRow ={ message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
 type Conversation = {
   driver: ChatDriver;
   provider: ChatProvider;
@@ -221,6 +232,8 @@ export interface ProjectChatDeps {
   readonly findProcessesInFolder?: ProcessFinder | undefined;
   /** Base backoff delay in ms between locked worktree removal retries (default 500 ms). */
   readonly closeRetryDelayMs?: number | undefined;
+  /** How long after startup the tasks a Bridge stop cut off are resumed (default 1500 ms). */
+  readonly restartResumeDelayMs?: number | undefined;
   /** Override process-in-use check before pruning idle build caches (tests). */
   readonly isFolderInUse?: FolderInUseChecker | undefined;
   /** Notified when task worktrees are pruned or removed so disk-usage caches can refresh. */
@@ -839,6 +852,7 @@ export class ProjectChat {
   private readonly planners = new Map<string, AbortController>();
   private readonly draftPlans = new Map<string, { digest: string; plan: QuickPlan }>();
   private disposed = false;
+  private restartResumeTimer: NodeJS.Timeout | null = null;
   private prepareSessionReview?: ((project: string, session: string, head: string) => Promise<TaskReviewLane | null | undefined>) | undefined;
   private latestReviewProvider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined;
   private reviewHandoffContextProvider: ((projectKey: string, sessionId: string) => TaskHandoffReviewContext | null) | undefined;
@@ -2042,6 +2056,8 @@ export class ProjectChat {
     };
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
+    // Saved with the stamp below, so a Bridge that is killed mid-turn finds the mark when it starts again.
+    if (resumableTurn(turn)) this.markRestartResume(turnKey, turn.planStepIndex === undefined ? "task" : "plan");
     this.stampTurn(turnKey, turn.startedAt);
     this.cancelIdlePruneTimer(turnKey);
     this.cancelIdleDriverTimer(turnKey);
@@ -2465,6 +2481,7 @@ export class ProjectChat {
         turn.driver = null;
         state.turn = null;
         // The turn is over, however it ended: the row settles once, here.
+        this.clearRestartResume(key);
         this.stampTurn(key, new Date().toISOString());
         publish(state, { type: "turn", turnId: turn.id, state: terminal });
         if (uploadDir) await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
@@ -4822,6 +4839,7 @@ export class ProjectChat {
       delete step.error;
     }
     row.updatedAt = now;
+    this.markRestartResume(key, "plan");
     this.trySave();
     const labels = batch.map((idx) => `${idx + 1}. ${plan.steps[idx]!.title}`).join(" · ");
     this.appendPlanNotice(key, `Starting parallel wave (${batch.length} steps): ${labels}.`);
@@ -4998,7 +5016,11 @@ export class ProjectChat {
       }
       const map = this.parallelPlanWorkers.get(key);
       map?.delete(stepIndex);
-      if (map && map.size === 0) this.parallelPlanWorkers.delete(key);
+      if (map && map.size === 0) {
+        this.parallelPlanWorkers.delete(key);
+        // The wave is over; the next one, if the plan goes on, marks the row again.
+        this.clearRestartResume(key);
+      }
       const current = this.loadStore().get(key);
       if (current?.plan === plan) current.updatedAt = new Date().toISOString();
       this.trySave();
@@ -5186,6 +5208,8 @@ export class ProjectChat {
     if (plan.state === "completed") throw new ProjectChatError(409, "This plan is already complete.");
     if (plan.state !== "paused") {
       plan.state = "paused";
+      // A plan the person paused stays paused across a restart, even one that cuts its last step short.
+      if (row.resumeOnRestart === "plan") delete row.resumeOnRestart;
       row.updatedAt = new Date().toISOString();
       this.saveStoreOrThrow();
     }
@@ -5521,8 +5545,187 @@ export class ProjectChat {
     }
   }
 
+  /** Whether a row is a task whose cut-off work may be resumed: a started task that is not marked done,
+   *  not merged or landed, and not being closed. Project Chat tabs and drafts never are. */
+  private resumableRow(key: string, row: PersistedProject | undefined): row is PersistedProject & TaskPlace {
+    return Boolean(row?.project && this.isTask(key, row, row.project) && !row.closing && !this.closing.has(key) &&
+      !row.done && !isTaskMerged(row));
+  }
+
+  /** Marks a task's row as having work in flight. The caller saves. Work an automatic resume started is
+   *  not marked again: cut off a second time, it waits for the person. */
+  private markRestartResume(key: string, kind: RestartResume): void {
+    const row = this.loadStore().get(key);
+    if (!this.resumableRow(key, row) || row.restartResumed) return;
+    row.resumeOnRestart = kind;
+  }
+
+  /** The work in flight ended while the Bridge was running: nothing is left to resume. The caller saves.
+   *  A Bridge that is stopping leaves the marks, because its turns end by being cut off. */
+  private clearRestartResume(key: string): void {
+    if (this.disposed) return;
+    const row = this.loadStore().get(key);
+    if (!row) return;
+    delete row.resumeOnRestart;
+    delete row.restartResumed;
+  }
+
+  /** On the way down, before anything is stopped: every task with a turn or a Grouped Plan Run in flight is
+   *  marked on disk, so the next start can pick it up. A turn that opens or merges a pull request is unmarked. */
+  private markInterruptedWork(): void {
+    let changed = false;
+    for (const [key, row] of this.loadStore()) {
+      const turn = this.projects.get(key)?.turn;
+      let mark: RestartResume | undefined = row.resumeOnRestart;
+      if (turn && !resumableTurn(turn)) {
+        mark = undefined;
+      } else if (this.resumableRow(key, row) && !row.restartResumed && !turn?.interrupting) {
+        if (row.plan?.state === "running") mark = "plan";
+        else if (turn && turn.planStepIndex === undefined) mark = "task";
+      }
+      if (row.resumeOnRestart === mark) continue;
+      if (mark) row.resumeOnRestart = mark; else delete row.resumeOnRestart;
+      changed = true;
+    }
+    if (changed && !this.trySave()) {
+      this.deps.log?.("[project-chat] the tasks in flight could not be marked for resume; they will wait for Resume");
+    }
+  }
+
+  /** Runs the startup resume pass once, a moment after the Bridge starts. `dispose()` cancels it. */
+  scheduleRestartResume(delayMs: number = this.deps.restartResumeDelayMs ?? 1500): void {
+    if (this.disposed || this.restartResumeTimer) return;
+    this.restartResumeTimer = setTimeout(() => {
+      this.restartResumeTimer = null;
+      void this.resumeInterruptedTasks();
+    }, Math.max(0, delayMs));
+    this.restartResumeTimer.unref();
+  }
+
+  /** Starts again every task and Grouped Plan Run that the last Bridge stop cut off, and answers how many.
+   *  Each mark is taken off disk before its task is touched, so a resume that fails, or brings the Bridge
+   *  down, is never tried a second time. One task's failure is logged and the rest go on. */
+  resumeInterruptedTasks(): Promise<number> {
+    const pass = this.runRestartResume().catch((error: unknown) => {
+      this.deps.log?.(`[project-chat] restart resume failed: ${error instanceof Error ? error.message : String(error)}`);
+      return 0;
+    });
+    const tracked: Promise<void> = pass.then(() => {}).finally(() => this.operations.delete(tracked));
+    this.operations.add(tracked);
+    return pass;
+  }
+
+  private async runRestartResume(): Promise<number> {
+    if (this.disposed) return 0;
+    const due: { key: string; row: PersistedProject & TaskPlace; kind: RestartResume }[] = [];
+    let changed = false;
+    for (const [key, row] of this.loadStore()) {
+      const kind = row.resumeOnRestart;
+      if (!kind && !row.restartResumed) continue;
+      // Work that started since the Bridge did owns its own marks.
+      if (this.projects.get(key)?.turn || this.hasParallelPlanWorkers(key)) continue;
+      changed = true;
+      delete row.resumeOnRestart;
+      if (row.restartResumed) {
+        // The work an earlier resume started was cut off too: once is the limit.
+        delete row.restartResumed;
+        continue;
+      }
+      if (!kind || !this.resumableRow(key, row) || !existsSync(row.folder)) continue;
+      if (kind === "plan" && (!row.plan || row.plan.state === "completed")) continue;
+      row.restartResumed = true;
+      due.push({ key, row, kind });
+    }
+    if (!changed) return 0;
+    if (!this.trySave()) {
+      // Marks that cannot be taken off disk would be found again by the next start: nothing is resumed.
+      for (const { row } of due) delete row.restartResumed;
+      this.deps.log?.("[project-chat] restart resume skipped: the task list could not be saved");
+      return 0;
+    }
+    let resumed = 0;
+    for (const { key, row, kind } of due) {
+      let started = false;
+      try {
+        started = !this.disposed && this.loadStore().get(key) === row && this.resumableRow(key, row) &&
+          await this.resumeInterrupted(key, row, kind);
+      } catch (error) {
+        this.deps.log?.(`[project-chat] could not resume ${row.branch} after the restart: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (started) {
+        resumed++;
+        continue;
+      }
+      if (this.loadStore().get(key) !== row) continue;
+      // Nothing was started for this task. A Bridge that is stopping again hands it to the next start.
+      delete row.restartResumed;
+      if (this.disposed) row.resumeOnRestart = kind;
+      this.trySave();
+    }
+    return resumed;
+  }
+
+  /** Starts one cut-off task again; false when nothing was started. */
+  private async resumeInterrupted(key: string, row: PersistedProject & TaskPlace, kind: RestartResume): Promise<boolean> {
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) return false;
+    const project = { key: row.project!, folder: row.folder, session: row.session! };
+    if (kind === "task") {
+      this.send(project, RESTART_RESUME_TASK_NOTICE, [], { notice: true, instruction: RESTART_RESUME_PROMPT });
+      return true;
+    }
+    const plan = row.plan;
+    if (!plan) return false;
+    for (const index of runningPlanStepIndices(plan)) plan.steps[index]!.status = "pending";
+    if (plan.state === "running") plan.state = "paused";
+    await this.removeOrphanedPlanStepWorktrees(row);
+    if (this.disposed || this.loadStore().get(key) !== row || row.plan !== plan || !this.resumableRow(key, row)) return false;
+    if (readyPlanStepIndices(plan).length === 0) {
+      // Nothing is ready to run: the plan settles as finished, failed or paused, and no step is retried unasked.
+      this.dispatchPlanWave(project, key);
+      return false;
+    }
+    await this.note(key, RESTART_RESUME_PLAN_NOTICE);
+    if (this.disposed || this.loadStore().get(key) !== row || row.plan !== plan) return false;
+    this.startPlan({ key: project.key, folder: row.root }, project.session);
+    return true;
+  }
+
+  /** Removes the temporary worktrees and branches a killed Bridge left behind for a plan's parallel steps
+   *  (`<task branch>-p<step>-<suffix>`). The task's own worktree and branch are never touched. */
+  private async removeOrphanedPlanStepWorktrees(row: PersistedProject & TaskPlace): Promise<void> {
+    const git = this.deps.git ?? runGit;
+    const prefix = `${row.branch}-p`;
+    const isStepBranch = (branch: string) => branch.startsWith(prefix) && /^\d+-[0-9a-f]{6}$/.test(branch.slice(prefix.length));
+    const taken = new Set([...this.loadStore().values()].map((other) => other.branch));
+    await this.withProjectMergeLock(row.project!, async () => {
+      const refs = await git(["for-each-ref", "--format=%(refname:short)", "refs/heads/"], row.root);
+      if (refs.code !== 0) return;
+      const orphans = refs.stdout.split(/\r?\n/).map((line) => line.trim()).filter((branch) => isStepBranch(branch) && !taken.has(branch));
+      if (orphans.length === 0) return;
+      const folders = new Map<string, string>();
+      const list = await git(["worktree", "list", "--porcelain"], row.root);
+      let folder = "";
+      for (const line of list.code === 0 ? list.stdout.split(/\r?\n/) : []) {
+        if (line.startsWith("worktree ")) folder = line.slice(9);
+        else if (line.startsWith("branch refs/heads/")) folders.set(line.slice(18), folder);
+      }
+      for (const branch of orphans) {
+        const stepFolder = folders.get(branch) ??
+          join(dirname(row.folder), `${basename(row.folder)}-p${branch.slice(prefix.length)}`);
+        if (resolve(stepFolder) === resolve(row.folder) || resolve(stepFolder) === resolve(row.root)) continue;
+        await removePlanStepWorktree(row.root, stepFolder, branch, git);
+      }
+    });
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
+    if (this.restartResumeTimer) {
+      clearTimeout(this.restartResumeTimer);
+      this.restartResumeTimer = null;
+    }
+    this.markInterruptedWork();
     for (const pending of this.planners.values()) pending.abort();
     for (const key of [...this.saveTimers.keys()]) this.clearSaveTimer(key);
     for (const key of [...this.idlePruneTimers.keys()]) this.cancelIdlePruneTimer(key);

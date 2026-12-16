@@ -50,6 +50,11 @@ if (mode === "claude") {
       emitResult();
       return;
     }
+    // A turn that never ends on its own, whatever it was asked: what a Bridge stop cuts off.
+    if (process.env.MERIDIAN_FAKE_CLI_HANG === "1") {
+      writeLine({ type: "stream_event", api_message_id: "hang-msg", event: { type: "content_block_delta", delta: { type: "text_delta", text: "working" } } });
+      return;
+    }
     if (text === "exit") {
       process.stderr.write("PRIVATE CLAUDE STDERR\n");
       process.exit(3);

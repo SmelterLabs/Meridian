@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Tasks carry on after a restart.** A task that was mid-reply or a Grouped Plan Run that was mid-step when Meridian restarted now resumes by itself, once, instead of waiting for **Resume** on every task. Project Chat, plans you paused and pull request or merge steps are left for you.
+
 ## [0.3.2] - 2026-12-13
 
 ### Added

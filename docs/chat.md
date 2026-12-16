@@ -77,6 +77,8 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `recoverOrphanedRunningTools` runs on every first read of a transcript: `running`/`pending` tool rows
   become `interrupted`, a restart notice is appended once, and `reviewer-pending` notices become
   `reviewer-error`.
+* `resumeOnRestart` and `restartResumed` mark work a Bridge stop cut off (§5.3). A plan saved as
+  `running` is read as `paused` and, unless the task is finished or was already resumed, marked `"plan"`.
 * A draft may hold a `quickContext` flag (§8.5). Legacy `draftContext` text becomes an opt-in flag on load.
 * `refreshDraftWaits` runs on every index save and delete, so draft prerequisite evidence is refreshed
   in the same write that changes a PR state or removes a row.
@@ -197,6 +199,43 @@ A non-running conversation's CLI is closed silently after `idleDriverTimeoutMs` 
 `maxIdleDrivers` (4) idle drivers stay alive (LRU; sessions with no open stream go first). Closing
 detaches `state.conversation` before `driver.close()` so open streams get no error. `Reconnect`
 (`recover=1`) restarts only a driver whose last turn failed (`faulted`).
+
+### 5.3 Resume after a Bridge restart
+
+A task's turn or Grouped Plan Run that a Bridge stop cut off is started again once by the next Bridge.
+Two row fields carry it (`PersistedSessionMeta`):
+
+* `resumeOnRestart` (`"task"` | `"plan"`): work is in flight. `send` sets it before the turn's first
+  save (`"plan"` for a plan step's turn) and removes it in the turn's `finally`; `dispatchPlanWave` sets
+  it for a parallel wave and the last worker of the wave removes it. It is on disk while the work runs,
+  so a Bridge that is killed leaves it behind. `dispose()` runs `markInterruptedWork` before it stops
+  anything, and from then on nothing removes a mark. The store also sets `"plan"` on load for a plan
+  saved as `running`.
+* `restartResumed`: the work now in flight was started by the resume pass. While it is set the row is
+  not marked again.
+
+Not marked: Project Chat tabs and `main` sessions, drafts, rows that are `done`, merged, landed or
+closing, turns with `pr`, `merge`, `publishing` or `resolvingConflicts`, a turn being stopped, and a
+plan the person paused (`pausePlan` removes the mark).
+
+`scheduleRestartResume` (called when the server starts listening; default 1500 ms,
+`restartResumeDelayMs`) runs `resumeInterruptedTasks` once:
+
+1. For every row with either field and no live turn: delete `resumeOnRestart`. A row that still has
+   `restartResumed` was cut off a second time; the field is deleted and the row is left for the person.
+   A row that is not a resumable task, or whose folder is missing, is skipped.
+2. Set `restartResumed` on the rows to resume and save the index. If the save fails, nothing is resumed.
+3. Per row, with errors caught and logged:
+   * `"task"`: `send` with `notice: true` (`Resuming task automatically after Bridge restart.`) and the
+     continuation prompt as `instruction`. The turn resumes the CLI session, or briefs a new one.
+   * `"plan"`: running steps go back to `pending`; orphaned `<branch>-p<step>-<suffix>` branches and
+     their worktrees are removed under the project merge lock; the notice is recorded and `startPlan`
+     runs. With no ready step, `dispatchPlanWave` settles the plan and nothing is started.
+4. A row for which nothing was started loses `restartResumed`. If the Bridge is stopping, its
+   `resumeOnRestart` is put back for the next start.
+
+`dispose()` clears the timer. A resumed row reports `running` in `listSessions` and its stream like any
+other turn, so the sidebar and task view need nothing extra.
 
 ## 6. End-of-turn commit (`commitTaskWork`)
 
@@ -595,6 +634,8 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
     Every process tree is killed through `killProcessTreeAndWait` (never a bare `taskkill`), and
     each preview runs under a detached
     supervisor so a killed Bridge cannot leave a dev server behind.
+14. The restart resume takes a row's `resumeOnRestart` off disk before it starts anything for that row,
+    and never marks a pull request turn or a Project Chat tab (§5.3).
 
 ## 13. Tests
 
@@ -611,6 +652,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
+| Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |

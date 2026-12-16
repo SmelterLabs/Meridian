@@ -72,6 +72,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Steer a running turn with text and surface refused delivery.
 - Respond to exceptional permission requests; ordinary tool access may be automatic.
 - Stop a turn with Stop or Escape and resume interrupted work explicitly.
+- Tasks and running Grouped Plan Runs cut off by a Bridge restart [resume once on their own](docs/chat.md#53-resume-after-a-bridge-restart); Project Chat, paused plans and pull request turns wait for the person ([tests](apps/bridge/src/project-chat-restart-resume.test.ts)).
 - Reconnect a failed session and recover from an unusable provider resume.
 - Persist conversation metadata and transcripts; retire idle processes separately.
 

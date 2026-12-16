@@ -349,3 +349,63 @@ describe("compactLandedMessages", () => {
     expect(compactLandedMessages(compacted)).toEqual(compacted);
   });
 });
+
+describe("ProjectChatStore restart-resume marks", () => {
+  const base = { provider: "claude", model: "claude:claude-sonnet-5-5", sessionId: "s", messageCount: 0, lastAssistantMessageId: null };
+  const task = (id: string) => ({ ...base, project: "alpha", session: id, kind: "task", root: "/r", folder: `/t/${id}`, branch: `task/${id}` });
+  const plan = (state: string, first: string) => ({
+    state, currentStepIndex: 0,
+    steps: [{ id: "step-1", title: "One", prompt: "Do one", status: first }, { id: "step-2", title: "Two", prompt: "Do two", status: "pending" }],
+  });
+
+  function load(rows: Record<string, unknown>) {
+    const dir = tempDir();
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify(rows));
+    const store = new ProjectChatStore(dir);
+    return { dir, store, index: store.load() };
+  }
+
+  it("reads and saves the marks, and drops values it does not know", () => {
+    const { dir, store, index } = load({
+      a: { ...task("a"), resumeOnRestart: "task" },
+      b: { ...task("b"), resumeOnRestart: "plan", plan: plan("paused", "pending") },
+      c: { ...task("c"), restartResumed: true },
+      d: { ...task("d"), resumeOnRestart: true, restartResumed: "yes" },
+      // A plan mark with no plan left to run means nothing.
+      e: { ...task("e"), resumeOnRestart: "plan" },
+    });
+    expect(index.get("a")).toMatchObject({ resumeOnRestart: "task" });
+    expect(index.get("b")).toMatchObject({ resumeOnRestart: "plan" });
+    expect(index.get("c")).toMatchObject({ restartResumed: true });
+    expect(index.get("c")!.resumeOnRestart).toBeUndefined();
+    expect(index.get("d")!.resumeOnRestart).toBeUndefined();
+    expect(index.get("d")!.restartResumed).toBeUndefined();
+    expect(index.get("e")!.resumeOnRestart).toBeUndefined();
+
+    delete index.get("a")!.resumeOnRestart;
+    expect(store.saveIndex()).toBe(true);
+    const again = new ProjectChatStore(dir).load();
+    expect(again.get("a")!.resumeOnRestart).toBeUndefined();
+    expect(again.get("b")).toMatchObject({ resumeOnRestart: "plan" });
+    expect(again.get("c")).toMatchObject({ restartResumed: true });
+  });
+
+  it("marks a plan saved as running, which is what a killed Bridge leaves, unless the task is finished or already resumed", () => {
+    const running = () => plan("running", "running");
+    const { index } = load({
+      live: { ...task("live"), plan: running() },
+      landed: { ...task("landed"), plan: running(), landed: true },
+      done: { ...task("done"), plan: running(), done: true },
+      draft: { ...task("draft"), plan: running(), draft: true },
+      resumed: { ...task("resumed"), plan: running(), restartResumed: true },
+      // Paused by the person with its last step still running: it stays paused.
+      paused: { ...task("paused"), plan: plan("paused", "running") },
+    });
+    expect(index.get("live")).toMatchObject({ resumeOnRestart: "plan", plan: { state: "paused" } });
+    expect(index.get("live")!.plan!.steps[0]!.status).toBe("pending");
+    for (const key of ["landed", "done", "draft", "resumed", "paused"]) {
+      expect(index.get(key)!.resumeOnRestart).toBeUndefined();
+      expect(index.get(key)!.plan).toMatchObject({ state: "paused" });
+    }
+  });
+});
