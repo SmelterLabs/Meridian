@@ -216,7 +216,9 @@ Two row fields carry it (`PersistedSessionMeta`):
 
 Not marked: Project Chat tabs and `main` sessions, drafts, rows that are `done`, merged, landed or
 closing, turns with `pr`, `merge`, `publishing` or `resolvingConflicts`, a turn being stopped, and a
-plan the person paused (`pausePlan` removes the mark).
+plan the person paused (`pausePlan` removes the mark). `cancel` removes the mark and saves at once, and
+pauses the plan of a stopped plan step, so a Bridge that goes down before the stopped turn's cleanup ends
+does not resume it.
 
 `scheduleRestartResume` (called when the server starts listening; default 1500 ms,
 `restartResumeDelayMs`) runs `resumeInterruptedTasks` once:

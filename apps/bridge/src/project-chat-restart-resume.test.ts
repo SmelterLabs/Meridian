@@ -121,6 +121,33 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     expect(saved(shipping.id).resumeOnRestart).toBeUndefined();
   }, 60_000);
 
+  it("never resumes a turn the person stopped, even when the Bridge goes down before the turn has ended", async () => {
+    const { chat, task, plan } = await bridgeWithWorkInFlight();
+    const turnId = (id: string) =>
+      (chat as unknown as { projects: Map<string, { turn: { id: string } | null }> }).projects.get(`alpha\u0000${id}`)!.turn!.id;
+    chat.cancel({ key: "alpha", folder: task.folder!, session: task.id }, turnId(task.id));
+    chat.cancel({ key: "alpha", folder: plan.folder!, session: plan.id }, turnId(plan.id));
+
+    // Off disk at once, before the turns' own cleanup: what a Bridge killed right now leaves behind.
+    const killedIndex = readFileSync(indexPath(), "utf8");
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).plan).toMatchObject({ state: "paused" });
+
+    await chat.dispose();
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).resumeOnRestart).toBeUndefined();
+
+    for (const index of [readFileSync(indexPath(), "utf8"), killedIndex]) {
+      writeFileSync(indexPath(), index);
+      let spawned = 0;
+      const next = newChat({ onSpawn: () => spawned++ });
+      expect(await next.resumeInterruptedTasks()).toBe(0);
+      expect(spawned).toBe(0);
+      await next.dispose();
+    }
+  }, 60_000);
+
   it("removes the mark when a turn ends on its own, so a later restart resumes nothing", async () => {
     const chat = newChat();
     const task = await chat.createSession(project(), { title: "Quick task" });

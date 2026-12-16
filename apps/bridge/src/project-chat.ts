@@ -2896,6 +2896,7 @@ export class ProjectChat {
     if (!turn || turn.id !== turnId || turn.interrupting) throw new ProjectChatError(409, "That turn is no longer interruptible.");
     if (turn.publishing) throw new ProjectChatError(409, "The pull request is being opened, which cannot be stopped.");
     turn.interrupting = true;
+    this.forgetStoppedWork(storeKey(project.key, project.session), turn);
     publish(state, { type: "turn", turnId, state: "interrupting" });
     turn.driver?.cancel();
     if (turn.permission) this.clearPermission(state, null);
@@ -5570,6 +5571,26 @@ export class ProjectChat {
     delete row.restartResumed;
   }
 
+  /** The person stopped a turn: its mark comes off disk now, not when the turn's cleanup ends, so a Bridge
+   *  that goes down in between does not carry the work on. A stopped plan step pauses its plan here too,
+   *  as settling the step would, so a plan saved as running is not marked again on load. */
+  private forgetStoppedWork(key: string, turn: Turn): void {
+    const row = this.loadStore().get(key);
+    if (!row) return;
+    let changed = false;
+    if (row.resumeOnRestart) {
+      delete row.resumeOnRestart;
+      changed = true;
+    }
+    if (turn.planStepIndex !== undefined && row.plan?.state === "running") {
+      row.plan.state = "paused";
+      changed = true;
+    }
+    if (changed && !this.trySave()) {
+      this.deps.log?.("[project-chat] a stopped turn's resume mark could not be removed just now");
+    }
+  }
+
   /** On the way down, before anything is stopped: every task with a turn or a Grouped Plan Run in flight is
    *  marked on disk, so the next start can pick it up. A turn that opens or merges a pull request is unmarked. */
   private markInterruptedWork(): void {
@@ -5577,7 +5598,8 @@ export class ProjectChat {
     for (const [key, row] of this.loadStore()) {
       const turn = this.projects.get(key)?.turn;
       let mark: RestartResume | undefined = row.resumeOnRestart;
-      if (turn && !resumableTurn(turn)) {
+      if (turn && (!resumableTurn(turn) || turn.interrupting)) {
+        // Work the person stopped, or a pull request turn, is never picked up again.
         mark = undefined;
       } else if (this.resumableRow(key, row) && !row.restartResumed && !turn?.interrupting) {
         if (row.plan?.state === "running") mark = "plan";
