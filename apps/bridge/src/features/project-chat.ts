@@ -315,7 +315,8 @@ export function createProjectChatFeature(
           sendJson(res, 200, { ok: true, session: updated });
           return true;
         }
-        case "/project-chat/plan/retry": {
+        case "/project-chat/plan/retry":
+        case "/project-chat/plan/done": {
           let stepIndex: number | undefined;
           if (body.stepIndex !== undefined) {
             if (typeof body.stepIndex !== "number" || !Number.isInteger(body.stepIndex) || body.stepIndex < 0) {
@@ -323,7 +324,9 @@ export function createProjectChatFeature(
             }
             stepIndex = body.stepIndex;
           }
-          const updated = chat.retryPlanStep(root, session, stepIndex);
+          const updated = path === "/project-chat/plan/done"
+            ? chat.markPlanStepDone(root, session, stepIndex)
+            : chat.retryPlanStep(root, session, stepIndex);
           sendJson(res, 200, { ok: true, session: updated });
           return true;
         }

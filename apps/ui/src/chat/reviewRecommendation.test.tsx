@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatStatus, TaskPlanRun, TaskPlanStep } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewRun, TaskReviewSnapshot, TaskReviewSummary } from "../../../../shared/contracts/review";
 import * as httpTransport from "../transport/http";
 import * as modelFleetTransport from "../transport/modelFleet";
@@ -851,5 +851,100 @@ describe("recommended next action in the task rail", () => {
     expect(byTestId(container, "git-details-toggle").getAttribute("aria-expanded")).toBe("false");
     expect(byTestId(container, "git-details-body").hasAttribute("hidden")).toBe(true);
     expect(localStorage.getItem(GIT_DETAILS_EXPANDED_KEY)).toBe("false");
+  });
+});
+
+describe("an incomplete plan in the task rail", () => {
+  const step = (n: number, title: string, status: TaskPlanStep["status"]): TaskPlanStep => ({
+    id: `step-${n}`, title, prompt: `${title}.`, status, ...(status === "failed" ? { error: "Merge conflict in cart.ts" } : {}),
+  });
+  const failedPlan: TaskPlanRun = {
+    state: "failed",
+    currentStepIndex: 2,
+    steps: [step(1, "Schema", "done"), step(2, "Endpoints", "done"), step(3, "Cart page", "failed"), step(4, "Docs", "done")],
+  };
+  const dialog = () => findAll(container.ownerDocument.body, (n) => n.getAttribute("role") === "alertdialog")[0];
+  const inDialog = (className: string) => findOne(dialog()!, (n) => (n.getAttribute("class") ?? "").split(" ").includes(className));
+  const press = async (node: TestNode) => {
+    await act(async () => click(node));
+    await flush();
+  };
+  const sentence = "Plan incomplete (3/4): 1 step failed and is not finished on this branch — retry, mark done, or skip it before";
+
+  it("names the missing step beside the pull request and review buttons", async () => {
+    await mountRail({ task: makeTask({ plan: failedPlan }) });
+    const callout = byTestId(container, "pr-plan-incomplete");
+    expect(callout.textContent).toBe(`!${sentence} merging.`);
+    expect(findAll(byTestId(container, "right-rail-section-pr"), (n) => n === callout)).toHaveLength(1);
+    expect(byTestId(container, "review-plan-incomplete").textContent).toBe(`${sentence} spending a review round on this branch.`);
+    // The buttons stay usable: the warning asks, it does not lock.
+    expect(byTestId(container, "pr-ship-btn").disabled).toBe(false);
+    expect(byTestId(container, "review-run-btn").disabled).toBe(false);
+  });
+
+  it("asks before Ship & Merge, Open PR and Run Review, and does nothing when the answer is no", async () => {
+    const rail = await mountRail({ task: makeTask({ plan: failedPlan }) });
+
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Ship & merge an incomplete plan?");
+    expect(inDialog("meridian-confirm-detail").textContent)
+      .toBe("1 of this plan’s 4 steps is not finished on this branch. Merging now ships the branch without that work.");
+    expect(inDialog("meridian-confirm-path").textContent).toBe("Step 3/4: Cart page — failed");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(dialog()).toBeUndefined();
+    expect(rail.pressed()).toEqual([]);
+
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(inDialog("meridian-confirm-ok").textContent).toBe("Ship & merge anyway");
+    await press(inDialog("meridian-confirm-ok"));
+    expect(rail.pressed()).toEqual(["ship"]);
+
+    await press(button("Open PR")!);
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Open a pull request for an incomplete plan?");
+    expect(rail.pressed()).toEqual(["ship"]);
+    await press(inDialog("meridian-confirm-ok"));
+    expect(rail.pressed()).toEqual(["ship", "open"]);
+
+    await press(byTestId(container, "review-run-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Review an incomplete plan?");
+    expect(inDialog("meridian-confirm-path").textContent).toBe("Step 3/4: Cart page — failed");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(rail.pressed()).toEqual(["ship", "open"]);
+    await press(byTestId(container, "review-run-btn"));
+    await press(inDialog("meridian-confirm-ok"));
+    expect(rail.pressed()).toEqual(["ship", "open", "review"]);
+  });
+
+  it("asks before Merge PR on a paused plan with steps that have not run, listing each one", async () => {
+    const pr: ProjectChatPullRequest = { number: 18, url: "https://example.test/o/r/pull/18", state: "open", base: "main" };
+    const paused: TaskPlanRun = {
+      state: "paused",
+      currentStepIndex: 1,
+      steps: [step(1, "Schema", "done"), step(2, "Endpoints", "pending"), step(3, "Cart page", "pending")],
+    };
+    const rail = await mountRail({ task: makeTask({ plan: paused, pr }), status: makeStatus({ pr }) });
+    expect(byTestId(container, "pr-plan-incomplete").textContent)
+      .toBe("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
+
+    await press(byTestId(container, "pr-merge-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Merge an incomplete plan?");
+    expect(inDialog("meridian-confirm-path").textContent)
+      .toBe("Step 2/3: Endpoints — not run yet\nStep 3/3: Cart page — not run yet");
+    expect(rail.pressed()).toEqual([]);
+    await press(inDialog("meridian-confirm-ok"));
+    expect(rail.pressed()).toEqual(["ship"]);
+  });
+
+  it("stays out of the way once every step is done or skipped", async () => {
+    const settled: TaskPlanRun = {
+      state: "completed",
+      currentStepIndex: 3,
+      steps: [step(1, "Schema", "done"), step(2, "Endpoints", "skipped"), step(3, "Cart page", "done")],
+    };
+    const rail = await mountRail({ task: makeTask({ plan: settled }) });
+    expect(findAll(container, (n) => ["pr-plan-incomplete", "review-plan-incomplete"].includes(n.getAttribute("data-testid") ?? ""))).toHaveLength(0);
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(dialog()).toBeUndefined();
+    expect(rail.pressed()).toEqual(["ship"]);
   });
 });

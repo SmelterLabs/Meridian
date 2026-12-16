@@ -50,6 +50,8 @@ import {
   ToolGroupRow,
   groupTranscript,
 } from "./TranscriptView";
+import { useConfirmDialog } from "../components/ConfirmDialog";
+import { planGap, planGapConfirm, planGapSentence } from "./planGap";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import "./taskReviewPanel.css";
 
@@ -1066,6 +1068,7 @@ export function TaskReviewPanel({
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [lightbox, setLightbox] = useState<ShownImage | null>(null);
+  const { confirm: confirmStart, dialog: startConfirmDialog } = useConfirmDialog();
 
   const reducedMotion = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, prefersReducedMotion);
   const liveFeedRef = useRef<HTMLDivElement>(null);
@@ -1272,6 +1275,8 @@ export function TaskReviewPanel({
   }, [project, session, task.running, task.commits, turnKey, statusHead, refreshTick, pollKey, retry]);
 
   const isMerged = Boolean(merged || isTaskMerged(task));
+  // A plan with unfinished steps: said above the run button, and asked about before a review starts.
+  const planIncomplete = useMemo(() => (isMerged ? null : planGap(task.plan, task.draft)), [isMerged, task.plan, task.draft]);
 
   const disabledReason = task.landed
     ? (task.cleanupError ? "Merged task — leftover files remain in the task folder." : "Merged task — worktree removed.")
@@ -1290,6 +1295,7 @@ export function TaskReviewPanel({
   const handleStart = useCallback(async (overrideModel?: string) => {
     const targetModel = overrideModel ?? effectiveModel;
     if (isRunning || starting || isMerged || task.running || task.merging || task.commits === 0 || !targetModel) return;
+    if (planIncomplete && !(await confirmStart(planGapConfirm(planIncomplete, "review")))) return;
     setStarting(true);
     setActionError(null);
     setStreamError(null);
@@ -1309,7 +1315,7 @@ export function TaskReviewPanel({
     } finally {
       setStarting(false);
     }
-  }, [isRunning, starting, isMerged, task.running, task.merging, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane]);
+  }, [isRunning, starting, isMerged, task.running, task.merging, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane, planIncomplete, confirmStart]);
 
   const handleLaneChange = useCallback(async (nextLane: TaskReviewLane | null) => {
     if (isRunning || starting || savingLane || isMerged) return;
@@ -1596,6 +1602,11 @@ export function TaskReviewPanel({
   // Keep Stop above live activity and put the finished result before the next run's settings.
   const controls = (!isMerged || isRunning) && (
       <section className="task-review-controls" aria-label="Review controls">
+        {planIncomplete && !isRunning && (
+          <div className="task-review-banner task-review-banner-warn" data-testid="review-plan-incomplete" role="status">
+            <span className="task-review-banner-text">{planGapSentence(planIncomplete, "review")}</span>
+          </div>
+        )}
         <div className="task-review-field">
           <label className="task-review-label" htmlFor={modelSelectId}>Reviewer model</label>
           <select
@@ -2490,6 +2501,7 @@ export function TaskReviewPanel({
       <VisualProofStrip proof={visualProof} lane={effectiveLane} onOpenImage={openImage} />
 
       <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />
+      {startConfirmDialog}
     </div>
   );
 }

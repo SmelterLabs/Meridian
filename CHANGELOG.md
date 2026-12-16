@@ -4,6 +4,14 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Mark done for a failed plan step.** Beside **Retry step** and **Skip step**, **Mark done** counts a failed step as finished when you completed its work by hand. The plan completes once no step is failed or waiting, and the sidebar's **Plan step failed** clears.
+
+### Changed
+
+- **Incomplete plans are flagged in Details.** While a plan has a failed or unfinished step, the Pull Request and Review cards say how many steps are missing, and **Open PR**, **Ship & Merge**, **Merge PR**, **Run Review** and **Re-review** ask for confirmation first, listing the missing steps.
+
 ## [0.3.2] - 2026-12-13
 
 ### Added

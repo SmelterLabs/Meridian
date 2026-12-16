@@ -1,0 +1,114 @@
+import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
+import type { ConfirmOptions } from "../components/ConfirmDialog";
+
+/** What a Grouped Plan Run still owes its branch: every step that is not done or skipped. */
+export interface PlanGap {
+  total: number;
+  /** Steps that are done or skipped. */
+  finished: number;
+  failed: number;
+  running: number;
+  pending: number;
+  /** One line per unfinished step, in plan order: `Step 2/4: Wire UI — failed`. */
+  missing: string[];
+  /** `Plan incomplete (3/4): 1 step failed and is not finished on this branch`. */
+  summary: string;
+  /** What to do about it, to be followed by a "before …" clause: `retry, mark done, or skip it`. */
+  fix: string;
+}
+
+export type PlanGapAction = "open" | "ship" | "merge" | "review";
+
+const count = (n: number) => `${n} ${n === 1 ? "step" : "steps"}`;
+
+/**
+ * The unfinished part of a task's plan, or null when there is no plan, the plan is still a draft, or every
+ * step is done or skipped. It is read from the steps, not from the plan's state, so a plan whose state and
+ * steps disagree is still reported.
+ */
+export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): PlanGap | null {
+  if (!plan || draft) return null;
+  const total = plan.steps.length;
+  const missing: string[] = [];
+  let failed = 0;
+  let running = 0;
+  let pending = 0;
+  plan.steps.forEach((step, index) => {
+    if (step.status === "done" || step.status === "skipped") return;
+    if (step.status === "failed") failed += 1;
+    else if (step.status === "running") running += 1;
+    else pending += 1;
+    const state = step.status === "failed" ? "failed" : step.status === "running" ? "still running" : "not run yet";
+    missing.push(`Step ${index + 1}/${total}: ${step.title} — ${state}`);
+  });
+  if (missing.length === 0) return null;
+  const parts: string[] = [];
+  if (failed > 0) parts.push(`${count(failed)} failed and ${failed === 1 ? "is" : "are"} not finished on this branch`);
+  if (running > 0) parts.push(`${count(running)} ${running === 1 ? "is" : "are"} still running`);
+  if (pending > 0) parts.push(`${count(pending)} ${pending === 1 ? "has" : "have"} not run yet`);
+  const them = missing.length === 1 ? "it" : "them";
+  const fix = failed > 0
+    ? `retry, mark done, or skip ${them}`
+    : pending > 0 ? `run or skip ${them}` : `wait for ${them} to finish`;
+  const finished = total - missing.length;
+  return {
+    total, finished, failed, running, pending, missing, fix,
+    summary: `Plan incomplete (${finished}/${total}): ${parts.join(", ")}`,
+  };
+}
+
+/** The warning shown beside the buttons that would act on an incomplete plan's branch. */
+export function planGapSentence(gap: PlanGap, action: "merge" | "review"): string {
+  return `${gap.summary} — ${gap.fix} before ${action === "merge" ? "merging" : "spending a review round on this branch"}.`;
+}
+
+const CONFIRM: Record<PlanGapAction, { title: string; consequence: string; confirmLabel: string }> = {
+  open: {
+    title: "Open a pull request for an incomplete plan?",
+    consequence: "The pull request will not contain that work.",
+    confirmLabel: "Open PR anyway",
+  },
+  ship: {
+    title: "Ship & merge an incomplete plan?",
+    consequence: "Merging now ships the branch without that work.",
+    confirmLabel: "Ship & merge anyway",
+  },
+  merge: {
+    title: "Merge an incomplete plan?",
+    consequence: "Merging now ships the branch without that work.",
+    confirmLabel: "Merge anyway",
+  },
+  review: {
+    title: "Review an incomplete plan?",
+    consequence: "The review will cover the branch without that work, and it uses up a review round.",
+    confirmLabel: "Review anyway",
+  },
+};
+
+/** The question asked before a pull request or review action goes ahead on an incomplete plan. */
+export function planGapConfirm(gap: PlanGap, action: PlanGapAction): ConfirmOptions {
+  const { title, consequence, confirmLabel } = CONFIRM[action];
+  const n = gap.missing.length;
+  return {
+    title,
+    detail: `${n} of this plan’s ${gap.total} steps ${n === 1 ? "is" : "are"} not finished on this branch. ${consequence}`,
+    path: gap.missing.join("\n"),
+    confirmLabel,
+    cancelLabel: "Go back",
+    tone: "danger",
+  };
+}
+
+/** The incomplete-plan warning in the Pull Request card. */
+export function PlanGapCallout({ gap }: { gap: PlanGap }) {
+  return (
+    <div className="project-chat-pr-conflict" role="alert" data-testid="pr-plan-incomplete">
+      <div className="project-chat-pr-conflict-head">
+        <span className="project-chat-conflict-badge" aria-hidden="true">!</span>
+        <div className="project-chat-pr-conflict-summary">
+          <span>{planGapSentence(gap, "merge")}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

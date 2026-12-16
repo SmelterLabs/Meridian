@@ -288,6 +288,42 @@ describe("PlanProgressTrack", () => {
     expect(retrySpy).toHaveBeenCalledWith("meridian", "plan-1", 1);
   });
 
+  it("offers Mark done on a failed plan, and the completed plan it returns clears the sidebar's failure", async () => {
+    const plan = mixedPlan();
+    const finished: TaskPlanRun = {
+      state: "completed",
+      currentStepIndex: 3,
+      steps: plan.steps.map((step) => ({ id: step.id, title: step.title, prompt: step.prompt, status: "done" as const })),
+    };
+    const doneSpy = vi.spyOn(chatClient, "markPlanStepDone").mockResolvedValue(fakeSummary(finished));
+    const onPlanUpdated = vi.fn();
+    const render = (shown: TaskPlanRun) => act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={shown} runningTurn={false} onPlanUpdated={onPlanUpdated} onSelectStep={() => {}} />);
+    });
+    render(plan);
+    expect(chatClient.taskStatus(fakeSummary(plan))).toEqual({ kind: "failed", label: "Plan step failed" });
+
+    // The bar's button settles the first failed step; a failed row's own button names its step.
+    const named = (label: string) => findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === label);
+    expect(named("Retry step")).toHaveLength(1);
+    expect(named("Skip step")).toHaveLength(1);
+    expect(named("Mark done")).toHaveLength(2);
+    const rows = findAll(host, (n) => n.tagName === "LI");
+    const markIn = (row: TestNode) => findAll(row, (n) => n.tagName === "BUTTON" && n.textContent === "Mark done");
+    expect(rows.map((row) => markIn(row).length)).toEqual([0, 1, 0]);
+    await act(async () => { clickNode(markIn(rows[1]!)[0]!); });
+    expect(doneSpy).toHaveBeenLastCalledWith("meridian", "plan-1", 1);
+    await act(async () => { clickNode(named("Mark done")[0]!); });
+    expect(doneSpy).toHaveBeenLastCalledWith("meridian", "plan-1");
+
+    const updated = onPlanUpdated.mock.calls.at(-1)![0] as chatClient.ChatSessionSummary;
+    expect(chatClient.taskStatus(updated).label).not.toBe("Plan step failed");
+    expect(chatClient.taskStatus(updated).kind).not.toBe("failed");
+    render(updated.plan!);
+    expect(named("Mark done")).toHaveLength(0);
+    expect(host.textContent).toContain("All 3 steps finished");
+  });
+
   it("makes every step row a button that opens that step, and marks the open one", () => {
     const onSelectStep = vi.fn();
     const render = (selected: number | null) => act(() => {

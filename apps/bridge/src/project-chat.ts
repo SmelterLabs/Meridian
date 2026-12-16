@@ -36,7 +36,7 @@ import { draftDependency, refreshDraftWaits } from "./project-chat/draft-depende
 import {
   clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isParallelPlan, isPlanAllFinished,
   MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, planStepCommitMessage, readyPlanStepIndices,
-  runningPlanStepIndices,
+  runningPlanStepIndices, settlePlanAfterManualStep,
 } from "./project-chat/plan-run.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
@@ -5267,17 +5267,34 @@ export class ProjectChat {
     }
     step.status = "skipped";
     delete step.error;
-    if (isPlanAllFinished(plan)) {
-      plan.state = "completed";
-      plan.currentStepIndex = plan.steps.length;
-    } else {
-      const nextFailed = firstFailedPlanStepIndex(plan);
-      const ready = readyPlanStepIndices(plan);
-      plan.state = nextFailed !== -1 ? "failed" : "paused";
-      plan.currentStepIndex = nextFailed !== -1 ? nextFailed : (ready[0] ?? Math.max(0, nextPendingStepIndex(plan, 0)));
-    }
+    settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
     this.saveStoreOrThrow();
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Marks a failed step done without running it again: the person finished its work by hand on the
+   *  task's branch. With no index it is the first failed step. Nothing is run and nothing is committed;
+   *  the plan completes once no step is left failed or pending. */
+  markPlanStepDone(project: { key: string; folder: string }, session: string, stepIndex?: number): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
+      throw new ProjectChatError(409, "Wait for the current turn to finish before marking a step done.");
+    }
+    const targetIdx = stepIndex ?? firstFailedPlanStepIndex(plan);
+    const step = plan.steps[targetIdx];
+    if (stepIndex !== undefined && !step) throw new ProjectChatError(400, "Invalid plan step index.");
+    if (!step || step.status !== "failed") {
+      throw new ProjectChatError(409, "Only a failed step can be marked done.");
+    }
+    step.status = "done";
+    delete step.error;
+    settlePlanAfterManualStep(plan);
+    row.updatedAt = new Date().toISOString();
+    this.saveStoreOrThrow();
+    this.appendPlanNotice(key, `Step ${targetIdx + 1}/${plan.steps.length} (${step.title}) was marked done by hand; it was not run again.`);
     return this.summary(key, row, session, row.model);
   }
 

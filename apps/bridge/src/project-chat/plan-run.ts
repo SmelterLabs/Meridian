@@ -242,6 +242,21 @@ export function nextPendingStepIndex(plan: TaskPlanRun, fromIndex = 0): number {
   return -1;
 }
 
+/** Sets a plan's state after a person settled a step by hand (skipped it or marked it done): complete
+ *  when nothing is left, stopped on the next failed step, otherwise paused at the next step until resumed. */
+export function settlePlanAfterManualStep(plan: TaskPlanRun): void {
+  if (isPlanAllFinished(plan)) {
+    plan.state = "completed";
+    plan.currentStepIndex = plan.steps.length;
+    return;
+  }
+  const nextFailed = firstFailedPlanStepIndex(plan);
+  plan.state = nextFailed !== -1 ? "failed" : "paused";
+  plan.currentStepIndex = nextFailed !== -1
+    ? nextFailed
+    : (readyPlanStepIndices(plan)[0] ?? Math.max(0, nextPendingStepIndex(plan, 0)));
+}
+
 /** Builds the framed prompt sent to the task's CLI for a single plan step. */
 export function formatPlanStepPrompt(
   plan: TaskPlanRun,
