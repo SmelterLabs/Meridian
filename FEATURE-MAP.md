@@ -97,7 +97,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Preserve supplied titles, name untitled tasks and recover verifiable numbered titles.
 - Rename tasks by double-clicking their rows.
 - Enforce a per-project open-task limit separate from finished work and chats.
-- Search across projects and tasks; filter active, waiting, draft or idle work.
+- Search across projects and tasks; filter active, waiting, draft or idle work, and filter individual status, date or Done categories to a single project from each category header ([filter tests](apps/ui/src/chat/CategoryProjectFilter.test.tsx)).
 - Group by project, status, date or none; order independently and reset defaults.
 - Read the [sidebar status](TECHNICAL-GUIDE.md#sidebar-status-vocabulary) across tasks, plans, steps, pull requests and Project Chat. Green means ready, amber needs a choice, red signals a failure or conflict, blue or violet means active and grey means resting. Approved work with open warnings stays amber and offers both shipping and sending warnings in Review. Approval survives repeated base updates when every merge is clean and preserves the reviewed changes.
 - [Hear a short ding](TECHNICAL-GUIDE.md#browser-behavior) when a task moves into Needs you, also from a background tab; switch it off or play it under Settings → Appearance → Sound ([transition tests](apps/ui/src/chat/needsYou.test.ts), [sound tests](apps/ui/src/sound/ding.test.ts)). Verify by ear: let a task finish with the Meridian tab in the background.
