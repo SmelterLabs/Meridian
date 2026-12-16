@@ -9,13 +9,13 @@ import { dropPlacementAt, type DropPlacement } from "../components/reorder";
 import { openSettings } from "../settings/settingsStore";
 import {
   MAIN_SESSION, cleanupNotice, compareFinishedTasks, createChatSession, isProjectChatSession, isTaskDone, isTaskReviewing,
-  planProgressLabel, planStepTone, renameChatSession, setChatSessionDone, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
+  planProgressTitle, planStepTone, renameChatSession, setChatSessionDone, taskStatus, taskStatusText, taskStatusTone, retainedFiles,
   type ChatSessionSummary,
 } from "./chatClient";
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
-import { STEP_STATUS_LABELS, stepStatusGlyph } from "./PlanStepInspector";
+import { PlanProgressLabel, STEP_STATUS_LABELS, StepStatusGlyph, planProgressPillProps } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
   summarizeProjectChatAttention,
@@ -863,9 +863,10 @@ export function ProjectSidebar({
                           <span
                             className="project-chat-plan-badge"
                             data-state={plan.state}
-                            title={`Plan: ${planProgressLabel(plan)} (${plan.state})`}
+                            title={planProgressTitle(plan)}
+                            {...planProgressPillProps(plan)}
                           >
-                            {planProgressLabel(plan)}
+                            <PlanProgressLabel plan={plan} />
                           </span>
                         )}
                         {chatAttentionSummary && <ProjectChatAttentionBadges summary={chatAttentionSummary} />}
@@ -1020,7 +1021,7 @@ export function ProjectSidebar({
                       {plan.steps.map((step, idx) => {
                         const stepSummary = (
                           <>
-                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true">{stepStatusGlyph(step.status)}</span>
+                            <span className="project-chat-plan-drawer-glyph" aria-hidden="true"><StepStatusGlyph status={step.status} /></span>
                             <span className="project-chat-plan-drawer-num">{idx + 1}/{plan.steps.length}</span>
                             <span className="project-chat-plan-drawer-title" title={step.title}>{step.title}</span>
                           </>

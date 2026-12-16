@@ -38,6 +38,7 @@ const TASK_DRAFT = "task-receipt-email";
 const TASK_PLAN_DRAFT = "task-gift-cards";
 const TASK_PLAN_RUNNING = "task-saved-addresses";
 const TASK_PLAN_DONE = "task-order-history";
+const TASK_PLAN_PARALLEL = "task-wishlist";
 
 function session(id, title, extra = {}) {
   return {
@@ -99,6 +100,19 @@ const SESSIONS = [
     pr: { number: 215, url: "https://example.com/orchard/pull/215", state: "open", base: "main" },
     plan: plan("running", ["Address book API", "Address picker", "Default address"], 1),
   }),
+  session(TASK_PLAN_PARALLEL, "Wishlist with sharing", {
+    running: true, commits: 0, lastTurnAt: ago(1),
+    // Three independent steps of one wave running at once, and a fourth waiting on all of them.
+    plan: {
+      state: "running", currentStepIndex: 0,
+      steps: [
+        { id: "1a", title: "Wishlist model", prompt: "Wishlist model.", status: "running", dependsOn: [] },
+        { id: "1b", title: "Share link", prompt: "Share link.", status: "running", dependsOn: [] },
+        { id: "1c", title: "Heart button", prompt: "Heart button.", status: "running", dependsOn: [] },
+        { id: "2", title: "Wishlist page", prompt: "Wishlist page.", status: "pending", dependsOn: ["1a", "1b", "1c"] },
+      ],
+    },
+  }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
     pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
@@ -128,6 +142,10 @@ const TRANSCRIPTS = {
     { id: "c-1", role: "user", text: "Build the cart API: totals on the server and free shipping over the threshold." },
     { id: "c-2", role: "assistant", model: MODELS[0].id, text: "The cart endpoints return totals with each read, and orders over the threshold ship free. Tests cover a single item, several items and the threshold itself." },
     { id: "c-3", role: "notice", text: "Committed 6 files. Pull request #212 is open: https://example.com/orchard/pull/212" },
+  ],
+  [TASK_PLAN_PARALLEL]: [
+    { id: "w-1", role: "user", text: "Add a wishlist shoppers can share." },
+    { id: "w-2", role: "notice", status: "started", text: "Starting parallel wave (3 steps): 1. Wishlist model · 2. Share link · 3. Heart button." },
   ],
   [TASK_MERGED]: [
     { id: "p-1", role: "user", text: "Show prices in the shopper's currency." },
@@ -523,6 +541,33 @@ export const SHOTS = [
       // A right-click on a code block in a reply: the themed menu, most specific item first.
       await page.rightClick(".project-chat-codeblock pre");
       await page.waitFor(".ctx-menu [role='menuitem']");
+    },
+  },
+  {
+    // A parallel wave in flight: the pill on the row and on the track, the running steps, and the wave's notice.
+    file: "09-plan-parallel-wave.png",
+    width: 1040,
+    height: 560,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await openTask(page, "Wishlist with sharing");
+      await page.waitFor(".plan-track-pill[data-parallel]");
+      await page.click(".plan-track-toggle");
+      await page.waitFor(".plan-track-steps .project-chat-task-spinner");
+      await page.waitFor(".project-chat-record[data-status='started']");
+      await page.click(".project-chat-task:has(.project-chat-plan-badge[data-parallel]) .project-chat-plan-toggle");
+      await page.waitFor(".project-chat-plan-drawer .project-chat-task-spinner");
+      // Neither pill is taller than a plain one, and both say in words what they count.
+      const pills = await page.evaluate(`(() => {
+        const height = (el) => el.getBoundingClientRect().height;
+        const badges = [...document.querySelectorAll(".project-chat-plan-badge")];
+        const wave = badges.find((el) => el.dataset.parallel);
+        const plain = badges.find((el) => !el.dataset.parallel);
+        return { wave: height(wave), plain: height(plain), label: wave.getAttribute("aria-label"), track: document.querySelector(".plan-track-pill").title };
+      })()`);
+      if (pills.wave > pills.plain + 0.5) throw new Error(`The parallel pill is ${pills.wave}px tall; a plain one is ${pills.plain}px.`);
+      const words = "3 running in parallel · 0 of 4 done";
+      if (pills.label !== words || pills.track !== words) throw new Error(`The parallel pill reads "${pills.label}" / "${pills.track}".`);
     },
   },
   {

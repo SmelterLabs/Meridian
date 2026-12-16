@@ -649,19 +649,36 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
   return next;
 }
 
-/** Compact step progress label for a Grouped Plan Run (e.g. `2/4`, or `4∥ · 0/7` during a parallel wave). */
+/** The counts of a parallel wave in flight (two or more steps running at once), or null outside one. */
+export function planParallelProgress(plan: TaskPlanRun): { running: number; completed: number; total: number } | null {
+  if (plan.state !== "running") return null;
+  const running = plan.steps.filter((s) => s.status === "running").length;
+  if (running < 2) return null;
+  const completed = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+  return { running, completed, total: plan.steps.length };
+}
+
+/** Compact step progress label for a Grouped Plan Run (e.g. `2/4`). During a parallel wave it is the running
+ *  count, then done/total (`4 · 0/7`); the pill draws a spinner before it, and `planProgressTitle` spells it out. */
 export function planProgressLabel(plan: TaskPlanRun): string {
   const total = plan.steps.length;
   if (!total) return "0/0";
   if (plan.state === "completed") return `${total}/${total}`;
-  const completed = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
-  const runningCount = plan.steps.filter((s) => s.status === "running").length;
+  const parallel = planParallelProgress(plan);
+  if (parallel) return `${parallel.running} · ${parallel.completed}/${total}`;
   if (plan.state === "running") {
-    if (runningCount > 1) return `${runningCount}∥ · ${completed}/${total}`;
     const active = Math.min(total, Math.max(1, plan.currentStepIndex + 1));
     return `${active}/${total}`;
   }
+  const completed = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
   return `${completed}/${total}`;
+}
+
+/** The progress pill in words, for its tooltip and screen readers. */
+export function planProgressTitle(plan: TaskPlanRun): string {
+  const parallel = planParallelProgress(plan);
+  if (parallel) return `${parallel.running} running in parallel · ${parallel.completed} of ${parallel.total} done`;
+  return `Plan: ${planProgressLabel(plan)} (${plan.state})`;
 }
 
 /** Where a task's work stands: a word or two for its row, a sentence for the Pull Request rail, and what the

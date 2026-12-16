@@ -339,8 +339,11 @@ describe("ProjectChat plan step logs", () => {
     expect(replay(lateEvents, 0)).toEqual(chat.planStepLog("alpha", created.id, 0).messages.map((m) => m.text));
 
     // The transcript's notice quotes the closing reply only, spaced, on its own line.
-    const notices = new ProjectChatStore(root).getMessages(`alpha\0${created.id}`)
-      .filter((m) => m.role === "notice").map((m) => m.text);
+    const noticeRows = new ProjectChatStore(root).getMessages(`alpha\0${created.id}`).filter((m) => m.role === "notice");
+    const notices = noticeRows.map((m) => m.text);
+    // The line that announces the wave says work has begun; it is not a finished record.
+    expect(noticeRows.find((m) => m.text.startsWith("Starting parallel wave")))
+      .toMatchObject({ status: "started", text: "Starting parallel wave (2 steps): 1. Create file A · 2. Create file B." });
     expect(notices).toContain("Step 1/3 (Create file A) finished and merged.\nAll done with the step.");
     expect(notices.some((text) => text.includes("Looking around.All done"))).toBe(false);
   });

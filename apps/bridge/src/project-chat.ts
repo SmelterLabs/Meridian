@@ -4652,7 +4652,8 @@ export class ProjectChat {
     return { key, row };
   }
 
-  private appendPlanNotice(key: string, text: string, status?: "failed"): void {
+  /** `started` marks a notice that work has begun, so the transcript does not tick it like a finished step. */
+  private appendPlanNotice(key: string, text: string, status?: "failed" | "started"): void {
     const state = this.projects.get(key);
     const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
     if (state?.conversation) {
@@ -4824,7 +4825,7 @@ export class ProjectChat {
     row.updatedAt = now;
     this.trySave();
     const labels = batch.map((idx) => `${idx + 1}. ${plan.steps[idx]!.title}`).join(" · ");
-    this.appendPlanNotice(key, `Starting parallel wave (${batch.length} steps): ${labels}.`);
+    this.appendPlanNotice(key, `Starting parallel wave (${batch.length} steps): ${labels}.`, "started");
     for (const idx of batch) {
       const op = this.runParallelPlanStep(project, key, idx, context).finally(() => {
         this.operations.delete(op);

@@ -39,6 +39,8 @@ function fakeSummary(plan: TaskPlanRun): chatClient.ChatSessionSummary {
   };
 }
 
+const hasClass = (name: string) => (n: TestNode) => (n.getAttribute("class") ?? "").split(" ").includes(name);
+
 function clickNode(node: TestNode) {
   node.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
 }
@@ -208,7 +210,8 @@ describe("PlanProgressTrack", () => {
         { id: "2", title: "Combine", prompt: "Combine", status: "pending", dependsOn: ["1a", "1b"] },
       ],
     });
-    expect(chatClient.planProgressLabel(parallelPlan)).toBe("2\u2225 \u00b7 1/4");
+    expect(chatClient.planProgressLabel(parallelPlan)).toBe("2 \u00b7 1/4");
+    expect(chatClient.planProgressTitle(parallelPlan)).toBe("2 running in parallel \u00b7 1 of 4 done");
 
     act(() => {
       root.render(
@@ -225,6 +228,39 @@ describe("PlanProgressTrack", () => {
     expect(host.textContent).toContain("1/4 done");
     const pauseBtn = findAll(host, (n) => n.tagName === "BUTTON" && n.textContent === "Pause after wave")[0];
     expect(pauseBtn).toBeTruthy();
+
+    // The pill: a spinner, the running count, then done/total, and what that means in words.
+    const pill = findAll(host, hasClass("plan-track-pill"))[0]!;
+    expect(pill.textContent).toBe("2·1/4");
+    expect(findAll(pill, hasClass("project-chat-task-spinner"))).toHaveLength(1);
+    expect(pill.getAttribute("data-parallel")).toBe("true");
+    expect(pill.getAttribute("aria-label")).toBe("2 running in parallel · 1 of 4 done");
+    expect(pill.getAttribute("title")).toBe("2 running in parallel · 1 of 4 done");
+
+    // Each running step's row carries a spinner in place of a glyph; done and pending rows keep theirs.
+    act(() => clickNode(findAll(host, hasClass("plan-track-toggle"))[0]!));
+    const glyphs = findAll(host, hasClass("plan-track-step-glyph"));
+    expect(glyphs.map((g) => findAll(g, hasClass("project-chat-task-spinner")).length)).toEqual([0, 1, 1, 0]);
+    expect(glyphs.map((g) => g.textContent)).toEqual(["✓", "", "", "○"]);
+  });
+
+  it("keeps the plain pill outside a parallel wave", () => {
+    const plan = makePlan({
+      state: "running",
+      steps: [
+        { id: "step-1", title: "Build schema", prompt: "Create contract", status: "running" },
+        { id: "step-2", title: "Wire UI", prompt: "Render progress", status: "pending" },
+        { id: "step-3", title: "Update docs", prompt: "Write guide", status: "pending" },
+      ],
+    });
+    act(() => {
+      root.render(<PlanProgressTrack projectKey="meridian" sessionId="plan-1" plan={plan} runningTurn={true} />);
+    });
+    const pill = findAll(host, hasClass("plan-track-pill"))[0]!;
+    expect(pill.textContent).toBe("1/3");
+    expect(pill.getAttribute("data-parallel")).toBeNull();
+    expect(pill.getAttribute("aria-label")).toBeNull();
+    expect(findAll(pill, (n) => n.tagName === "SPAN" && n !== pill)).toHaveLength(0);
   });
 
   const mixedPlan = () => makePlan({

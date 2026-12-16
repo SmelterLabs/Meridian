@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskPlanRun, TaskPlanStep, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
-import { fetchPlanStep, retryPlanStep, type ChatSessionSummary } from "./chatClient";
+import {
+  fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, retryPlanStep, type ChatSessionSummary,
+} from "./chatClient";
 import { providerName } from "./ChatModelPicker";
 import { MessageRow, ToolGroupRow, groupTranscript } from "./TranscriptView";
 
@@ -20,6 +22,35 @@ export function stepStatusGlyph(status: TaskPlanStep["status"]): string {
     case "skipped": return "–";
     default: return "○";
   }
+}
+
+/** A step's status mark in a step list. A running step gets a small spinner, so it cannot be read as done. */
+export function StepStatusGlyph({ status }: { status: TaskPlanStep["status"] }) {
+  if (status === "running") return <span className="project-chat-task-spinner is-mini is-step" data-testid="plan-step-spinner" />;
+  return <>{stepStatusGlyph(status)}</>;
+}
+
+/** What a plan's progress pill shows: `2/4`, or during a parallel wave a small spinner, the number of steps
+ *  running, and done/total. The pill itself takes `planProgressPillProps`. */
+export function PlanProgressLabel({ plan }: { plan: TaskPlanRun }) {
+  const parallel = planParallelProgress(plan);
+  if (!parallel) return <>{planProgressLabel(plan)}</>;
+  return (
+    <>
+      <span className="project-chat-task-spinner is-mini" aria-hidden="true" />
+      <span>{parallel.running}</span>
+      <span aria-hidden="true">·</span>
+      <span>{parallel.completed}/{parallel.total}</span>
+    </>
+  );
+}
+
+/** Attributes for the element that wraps `PlanProgressLabel`: during a parallel wave, the layout hook and
+ *  the pill's meaning in words. */
+export function planProgressPillProps(plan: TaskPlanRun): { "data-parallel"?: "true"; role?: "img"; "aria-label"?: string; title?: string } {
+  if (!planParallelProgress(plan)) return {};
+  const title = planProgressTitle(plan);
+  return { "data-parallel": "true", role: "img", "aria-label": title, title };
 }
 
 const noop = () => {};

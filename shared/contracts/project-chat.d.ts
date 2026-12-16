@@ -33,7 +33,7 @@ export interface ProjectChatPermission {
  *  output or file diff, `status` is running, completed, failed, or interrupted. */
 export interface ProjectChatMessage {
   id: string;
-  /** `notice` is a line Meridian itself adds to a transcript (e.g. a task's changes were committed, the model was switched, or Bridge restarted mid-turn); `status: "failed"` reports a failure, `status: "model"` marks a model switch, and `status: "interrupted"` marks a turn interrupted by a Bridge restart. */
+  /** `notice` is a line Meridian itself adds to a transcript (e.g. a task's changes were committed, the model was switched, or Bridge restarted mid-turn); `status: "failed"` reports a failure, `status: "started"` says work has begun (a parallel wave) and is drawn without the tick of a finished record, `status: "model"` marks a model switch, and `status: "interrupted"` marks a turn interrupted by a Bridge restart. */
   role: "user" | "assistant" | "tool" | "notice";
   text: string;
   title?: string;
