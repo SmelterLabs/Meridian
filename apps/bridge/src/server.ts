@@ -74,6 +74,8 @@ export interface BridgeServerOptions {
   readonly findProcessesInFolder?: import("./sessions/worktree.js").ProcessFinder;
   /** Run startup/periodic task worktree reconciliation sweep in tests when explicitly enabled. */
   readonly taskSweepOnStart?: boolean;
+  /** Run the startup resume of tasks cut off by the last Bridge stop in tests when explicitly enabled. */
+  readonly restartResumeOnStart?: boolean;
   /** Preview process hooks; tests inject fakes instead of starting a real dev server. */
   readonly previewDeps?: import("./project-chat/preview.js").PreviewRunnerDeps;
   /** Test seam for visual proof: the clock its screenshots are stamped with. */
@@ -327,6 +329,10 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
   if (options.taskSweepOnStart === true || !process.env.VITEST) {
     server.once("listening", () => taskSweeper.start());
+  }
+  if (options.restartResumeOnStart === true || !process.env.VITEST) {
+    // Tasks the last stop cut off start again a moment after the Bridge can be reached.
+    server.once("listening", () => projectChat.chat.scheduleRestartResume());
   }
 
   return {

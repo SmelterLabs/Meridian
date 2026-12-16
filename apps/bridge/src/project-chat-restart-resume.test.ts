@@ -1,0 +1,354 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ProjectChat, RESTART_RESUME_PLAN_NOTICE, RESTART_RESUME_PROMPT, RESTART_RESUME_TASK_NOTICE,
+} from "./project-chat.js";
+import { parsePersistedMessages, transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
+import { runGit } from "./sessions/worktree.js";
+
+const fixture = fileURLToPath(new URL("./project-chat/fake-cli.mjs", import.meta.url));
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type SavedRow = {
+  resumeOnRestart?: string; restartResumed?: boolean; landed?: boolean; folder?: string; branch?: string;
+  plan?: { state: string; steps: { status: string }[] };
+};
+
+describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
+  let root: string;
+  let repo: string;
+  const chats: ProjectChat[] = [];
+  const project = () => ({ key: "alpha", folder: repo });
+  const indexPath = () => join(root, "project-chat.json");
+  const savedRows = () => JSON.parse(readFileSync(indexPath(), "utf8")) as Record<string, SavedRow>;
+  const saved = (id: string) => savedRows()[`alpha\u0000${id}`]!;
+  /** A task's transcript as saved on disk; empty when nothing was saved for it. */
+  const transcript = (id: string) => {
+    const file = join(root, TRANSCRIPTS_DIR_NAME, transcriptFileName(`alpha\u0000${id}`));
+    return existsSync(file) ? parsePersistedMessages(JSON.parse(readFileSync(file, "utf8"))) : [];
+  };
+
+  /** A Bridge's chat. With `hang`, every turn its CLIs are given runs until the Bridge stops. `asked` collects
+   *  what each CLI was sent, and `onSpawn` runs as each CLI starts. */
+  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; delayMs?: number } = {}): ProjectChat {
+    const chat = new ProjectChat(root, {
+      taskHome: join(root, "tasks"),
+      findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      closeRetryDelayMs: 0,
+      ...(opts.delayMs !== undefined ? { restartResumeDelayMs: opts.delayMs } : {}),
+      spawnCli: ({ provider, cwd, env }) => {
+        opts.onSpawn?.();
+        const child = spawn(process.execPath, [fixture, provider], {
+          cwd, stdio: ["pipe", "pipe", "pipe"],
+          env: { ...process.env, ...env, MERIDIAN_FAKE_CLI_HANG: opts.hang ? "1" : "" },
+        });
+        const write = child.stdin.write.bind(child.stdin) as (...args: unknown[]) => boolean;
+        child.stdin.write = ((...args: unknown[]) => {
+          opts.asked?.push(String(args[0]));
+          return write(...args);
+        }) as typeof child.stdin.write;
+        return child;
+      },
+    });
+    chats.push(chat);
+    return chat;
+  }
+
+  async function until(what: string, check: () => boolean | Promise<boolean>, timeoutMs = 15_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await check()) return;
+      await pause(30);
+    }
+    throw new Error(`Timed out waiting for ${what}`);
+  }
+
+  const session = async (chat: ProjectChat, id: string) => (await chat.listSessions("alpha")).find((item) => item.id === id)!;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "meridian-restart-resume-"));
+    repo = join(root, "repo");
+    await runGit(["init", "-b", "main", repo], root);
+    await runGit(["config", "user.name", "Test"], repo);
+    await runGit(["config", "user.email", "test@example.com"], repo);
+    await writeFile(join(repo, "README.md"), "# Demo\n");
+    await runGit(["add", "-A"], repo);
+    await runGit(["commit", "-m", "init"], repo);
+  });
+
+  afterEach(async () => {
+    for (const chat of chats.splice(0)) await chat.dispose();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  /** A Bridge with four things in flight: a task's turn, a Grouped Plan Run on its first step, a Project Chat
+   *  tab's turn, and a task's pull request turn. */
+  async function bridgeWithWorkInFlight() {
+    const chat = newChat({ hang: true });
+    const task = await chat.createSession(project(), { title: "Normal task" });
+    const plan = await chat.createSession(project(), {
+      title: "Grouped plan",
+      planSteps: [{ title: "One", prompt: "Do one" }, { title: "Two", prompt: "Do two" }],
+    });
+    const tab = await chat.createSession(project(), { title: "Planning tab", projectChat: true });
+    const shipping = await chat.createSession(project(), { title: "Shipping task" });
+    chat.send({ key: "alpha", folder: task.folder!, session: task.id }, "Build the thing", []);
+    chat.startPlan(project(), plan.id);
+    chat.send({ key: "alpha", folder: repo, session: tab.id }, "Think about it", []);
+    chat.send({ key: "alpha", folder: shipping.folder!, session: shipping.id }, "Open the pull request", [], { pr: true });
+    await until("four turns in flight", () => chat.activeTurns === 4);
+    return { chat, task, plan, tab, shipping };
+  }
+
+  it("marks a task's turn and a running plan when the Bridge stops, and never a Project Chat tab or a pull request turn", async () => {
+    const { chat, task, plan, tab, shipping } = await bridgeWithWorkInFlight();
+
+    // The marks are on disk while the work runs, so a Bridge that is killed leaves them behind too.
+    expect(saved(task.id).resumeOnRestart).toBe("task");
+    expect(saved(plan.id).resumeOnRestart).toBe("plan");
+    expect(saved(tab.id).resumeOnRestart).toBeUndefined();
+    expect(saved(shipping.id).resumeOnRestart).toBeUndefined();
+
+    await chat.dispose();
+    expect(saved(task.id).resumeOnRestart).toBe("task");
+    expect(saved(plan.id).resumeOnRestart).toBe("plan");
+    expect(saved(tab.id).resumeOnRestart).toBeUndefined();
+    expect(saved(shipping.id).resumeOnRestart).toBeUndefined();
+  }, 60_000);
+
+  it("never resumes a turn the person stopped, even when the Bridge goes down before the turn has ended", async () => {
+    const { chat, task, plan } = await bridgeWithWorkInFlight();
+    const turnId = (id: string) =>
+      (chat as unknown as { projects: Map<string, { turn: { id: string } | null }> }).projects.get(`alpha\u0000${id}`)!.turn!.id;
+    chat.cancel({ key: "alpha", folder: task.folder!, session: task.id }, turnId(task.id));
+    chat.cancel({ key: "alpha", folder: plan.folder!, session: plan.id }, turnId(plan.id));
+
+    // Off disk at once, before the turns' own cleanup: what a Bridge killed right now leaves behind.
+    const killedIndex = readFileSync(indexPath(), "utf8");
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).plan).toMatchObject({ state: "paused" });
+
+    await chat.dispose();
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(plan.id).resumeOnRestart).toBeUndefined();
+
+    for (const index of [readFileSync(indexPath(), "utf8"), killedIndex]) {
+      writeFileSync(indexPath(), index);
+      let spawned = 0;
+      const next = newChat({ onSpawn: () => spawned++ });
+      expect(await next.resumeInterruptedTasks()).toBe(0);
+      expect(spawned).toBe(0);
+      await next.dispose();
+    }
+  }, 60_000);
+
+  it("removes the mark when a turn ends on its own, so a later restart resumes nothing", async () => {
+    const chat = newChat();
+    const task = await chat.createSession(project(), { title: "Quick task" });
+    chat.send({ key: "alpha", folder: task.folder!, session: task.id }, "Say hello", []);
+    expect(saved(task.id).resumeOnRestart).toBe("task");
+    await until("the turn to end", () => chat.activeTurns === 0);
+    expect(saved(task.id).resumeOnRestart).toBeUndefined();
+    await chat.dispose();
+
+    let spawned = 0;
+    const next = newChat({ onSpawn: () => spawned++ });
+    expect(await next.resumeInterruptedTasks()).toBe(0);
+    expect(spawned).toBe(0);
+  }, 60_000);
+
+  it("resumes the task and the plan once the next Bridge starts, with the marks off disk before either is touched", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+    expect(saved(first.plan.id).plan!.steps[0]!.status).toBe("running");
+
+    const asked: string[] = [];
+    const marksAtSpawn: (string | undefined)[] = [];
+    const chat = newChat({
+      asked,
+      delayMs: 20,
+      onSpawn: () => marksAtSpawn.push(saved(first.task.id).resumeOnRestart, saved(first.plan.id).resumeOnRestart),
+    });
+    chat.scheduleRestartResume();
+    await until("the task and the plan to be resumed", async () =>
+      (await session(chat, first.task.id)).running || (await session(chat, first.plan.id)).running || marksAtSpawn.length > 0);
+
+    await until("the plan to complete", async () => {
+      const row = await session(chat, first.plan.id);
+      return row.plan?.state === "completed" && !row.running;
+    });
+    await until("the task's turn to end", async () => !(await session(chat, first.task.id)).running);
+
+    // No CLI was started while a mark was still on disk.
+    expect(marksAtSpawn.length).toBeGreaterThan(0);
+    expect(marksAtSpawn.every((mark) => mark === undefined)).toBe(true);
+
+    // The task's CLI was asked to carry on; its transcript shows Meridian's own line and the reply.
+    expect(asked.filter((line) => line.includes(RESTART_RESUME_PROMPT))).toHaveLength(1);
+    const taskTranscript = transcript(first.task.id);
+    expect(taskTranscript.some((m) => m.role === "notice" && m.text === RESTART_RESUME_TASK_NOTICE)).toBe(true);
+    expect(taskTranscript.at(-1)).toMatchObject({ role: "assistant" });
+
+    // The plan's cut-off step ran again from pending, and the plan went on to its end.
+    const planRow = await session(chat, first.plan.id);
+    expect(planRow.plan!.steps.map((step) => step.status)).toEqual(["done", "done"]);
+    expect(transcript(first.plan.id).some((m) => m.role === "notice" && m.text === RESTART_RESUME_PLAN_NOTICE)).toBe(true);
+
+    // Nothing was resumed for the tab or the pull request turn, and no mark is left anywhere.
+    expect((await session(chat, first.shipping.id)).running).toBe(false);
+    expect(transcript(first.shipping.id).some((m) => m.text === RESTART_RESUME_TASK_NOTICE)).toBe(false);
+    for (const row of Object.values(savedRows())) {
+      expect(row.resumeOnRestart).toBeUndefined();
+      expect(row.restartResumed).toBeUndefined();
+    }
+    expect(await chat.resumeInterruptedTasks()).toBe(0);
+  }, 90_000);
+
+  it("resumes after a Bridge that was killed, and clears a parallel step's leftover worktree without touching the task's", async () => {
+    const first = await bridgeWithWorkInFlight();
+    // What a killed Bridge leaves: the index as it was while the work ran, and a step's temporary worktree.
+    const killedIndex = readFileSync(indexPath(), "utf8");
+    await first.chat.dispose();
+    writeFileSync(indexPath(), killedIndex);
+    const planSaved = saved(first.plan.id);
+    expect(planSaved.plan).toMatchObject({ state: "running" });
+    const stepBranch = `${planSaved.branch}-p2-abc123`;
+    const stepFolder = join(dirname(planSaved.folder!), `${basename(planSaved.folder!)}-p2-abc123`);
+    expect((await runGit(["worktree", "add", "-b", stepBranch, stepFolder, planSaved.branch!], repo)).code).toBe(0);
+
+    const chat = newChat();
+    expect(await chat.resumeInterruptedTasks()).toBe(2);
+    // The sidebar's row is working again as soon as the pass has run.
+    expect((await session(chat, first.task.id)).running).toBe(true);
+    expect((await session(chat, first.plan.id)).plan).toMatchObject({ state: "running" });
+
+    expect(existsSync(stepFolder)).toBe(false);
+    expect((await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${stepBranch}`], repo)).code).not.toBe(0);
+    expect(existsSync(planSaved.folder!)).toBe(true);
+    expect((await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${planSaved.branch}`], repo)).code).toBe(0);
+
+    await until("the plan to complete", async () => (await session(chat, first.plan.id)).plan?.state === "completed");
+    await until("every turn to end", () => chat.activeTurns === 0);
+  }, 90_000);
+
+  it("resumes a plan and a task whose chats a browser has open again before the pass runs", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+
+    const chat = newChat();
+    // The page reconnects first: each stream opens its chat, whose saves replace the stored row object.
+    const streams: string[] = [];
+    for (const target of [first.plan, first.task]) {
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: false, writableLength: 0, writeHead: () => res, flushHeaders: () => {},
+        write: (chunk: string) => { streams.push(chunk); return true; }, end: () => {}, destroy: () => {},
+      });
+      await chat.stream({ key: "alpha", folder: target.folder!, session: target.id }, res as unknown as ServerResponse);
+    }
+    expect(streams.length).toBeGreaterThan(0);
+
+    expect(await chat.resumeInterruptedTasks()).toBe(2);
+    expect((await session(chat, first.plan.id)).plan).toMatchObject({ state: "running" });
+    expect((await session(chat, first.task.id)).running).toBe(true);
+    expect(transcript(first.plan.id).some((m) => m.role === "notice" && m.text === RESTART_RESUME_PLAN_NOTICE)).toBe(true);
+
+    await until("the plan to complete", async () => {
+      const row = await session(chat, first.plan.id);
+      return row.plan?.state === "completed" && !row.running;
+    });
+    await until("every turn to end", () => chat.activeTurns === 0);
+    for (const id of [first.plan.id, first.task.id]) {
+      expect(saved(id).resumeOnRestart).toBeUndefined();
+      expect(saved(id).restartResumed).toBeUndefined();
+    }
+  }, 90_000);
+
+  it("resumes one interruption once: work cut off a second time waits for the person", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+
+    // The second Bridge resumes both, and is stopped while they run.
+    const second = newChat({ hang: true });
+    expect(await second.resumeInterruptedTasks()).toBe(2);
+    await until("both to be in flight", () => second.activeTurns === 2);
+    expect(saved(first.task.id)).toMatchObject({ restartResumed: true });
+    expect(saved(first.task.id).resumeOnRestart).toBeUndefined();
+    await second.dispose();
+    expect(saved(first.task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(first.plan.id).resumeOnRestart).toBeUndefined();
+
+    let spawned = 0;
+    const third = newChat({ onSpawn: () => spawned++ });
+    expect(await third.resumeInterruptedTasks()).toBe(0);
+    expect(spawned).toBe(0);
+    expect(saved(first.task.id).restartResumed).toBeUndefined();
+    expect((await session(third, first.plan.id)).plan).toMatchObject({ state: "paused" });
+    expect((await session(third, first.plan.id)).plan!.steps[0]!.status).toBe("pending");
+  }, 90_000);
+
+  it("skips a task whose copy is gone and one that has landed, and forgets their marks", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+    await rm(saved(first.task.id).folder!, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    const rows = savedRows();
+    rows[`alpha\u0000${first.plan.id}`]!.landed = true;
+    writeFileSync(indexPath(), JSON.stringify(rows));
+
+    let spawned = 0;
+    const chat = newChat({ onSpawn: () => spawned++ });
+    expect(await chat.resumeInterruptedTasks()).toBe(0);
+    expect(spawned).toBe(0);
+    expect(chat.activeTurns).toBe(0);
+    for (const id of [first.task.id, first.plan.id]) {
+      expect(saved(id).resumeOnRestart).toBeUndefined();
+      expect(saved(id).restartResumed).toBeUndefined();
+    }
+    expect(await chat.resumeInterruptedTasks()).toBe(0);
+  }, 60_000);
+
+  it("goes on to the next task when one resume fails", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+
+    const logged: string[] = [];
+    const chat = new ProjectChat(root, {
+      taskHome: join(root, "tasks"),
+      log: (line) => logged.push(line),
+      spawnCli: ({ provider, cwd }) => spawn(process.execPath, [fixture, provider], { cwd, stdio: ["pipe", "pipe", "pipe"] }),
+    });
+    chats.push(chat);
+    const send = chat.send.bind(chat);
+    chat.send = (...args: Parameters<ProjectChat["send"]>) => {
+      if (args[0].session === first.task.id) throw new Error("no CLI today");
+      return send(...args);
+    };
+    expect(await chat.resumeInterruptedTasks()).toBe(1);
+    expect(logged.some((line) => line.includes("no CLI today"))).toBe(true);
+    expect(saved(first.task.id).resumeOnRestart).toBeUndefined();
+    expect(saved(first.task.id).restartResumed).toBeUndefined();
+    await until("the plan to complete", async () => (await session(chat, first.plan.id)).plan?.state === "completed");
+  }, 90_000);
+
+  it("cancels a pending startup resume when the Bridge stops first, and keeps the marks for the next start", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+
+    let spawned = 0;
+    const chat = newChat({ onSpawn: () => spawned++, delayMs: 60 });
+    chat.scheduleRestartResume();
+    await chat.dispose();
+    await pause(200);
+    expect(spawned).toBe(0);
+    expect(saved(first.task.id).resumeOnRestart).toBe("task");
+    expect(saved(first.plan.id).resumeOnRestart).toBe("plan");
+    expect(await chat.resumeInterruptedTasks()).toBe(0);
+  }, 60_000);
+});

@@ -13,7 +13,7 @@ import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
-import { readPersistedPlanRun } from "./plan-run.js";
+import { persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 
@@ -102,7 +102,16 @@ export interface PersistedSessionMeta {
   cleanupError?: string;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
   plan?: TaskPlanRun;
+  /** Set while a task's turn (`"task"`) or its Grouped Plan Run (`"plan"`) is in flight, and removed when that
+   *  work ends. A row still carrying it when the Bridge starts was cut off by the Bridge stopping, and is
+   *  resumed once. Never set for a Project Chat tab or for a turn that opens or merges a pull request. */
+  resumeOnRestart?: RestartResume;
+  /** The work now in flight was started by an automatic resume. Cut off again before it ends, it waits for
+   *  the person: one interruption is resumed once, so a Bridge that keeps stopping cannot loop on a task. */
+  restartResumed?: boolean;
 }
+
+export type RestartResume = "task" | "plan";
 
 export const MAX_MESSAGE = 64 * 1024;
 export const MAX_PERSISTED_MESSAGES = 200;
@@ -507,6 +516,15 @@ export class ProjectChatStore {
               if (obj.plan !== undefined) {
                 const plan = readPersistedPlanRun(obj.plan);
                 if (plan) row.plan = plan;
+              }
+              if (obj.restartResumed === true) row.restartResumed = true;
+              if (obj.resumeOnRestart === "task" || (obj.resumeOnRestart === "plan" && row.plan)) {
+                row.resumeOnRestart = obj.resumeOnRestart;
+              }
+              // A Bridge that was killed never got to mark the row: a plan saved as running says the same thing.
+              if (row.plan && persistedPlanWasRunning(obj.plan) && row.kind !== "project-chat" && !row.draft &&
+                  !row.landed && row.done !== true && !row.restartResumed) {
+                row.resumeOnRestart = "plan";
               }
               map.set(key, row);
             }

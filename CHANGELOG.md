@@ -6,6 +6,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Added
 
+- **Tasks carry on after a restart.** A task that was mid-reply or a Grouped Plan Run that was mid-step when Meridian restarted now resumes by itself, once, instead of waiting for **Resume** on every task. Project Chat, plans you paused and pull request or merge steps are left for you.
 - **Mark done for a failed plan step.** Beside **Retry step** and **Skip step**, **Mark done** counts a failed step as finished when you completed its work by hand. The plan completes once no step is failed or waiting, and the sidebar's **Plan step failed** clears.
 
 ### Changed
