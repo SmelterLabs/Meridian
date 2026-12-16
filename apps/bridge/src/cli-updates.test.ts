@@ -963,4 +963,88 @@ describe("CLI latest-version detection", () => {
       state: "current", detail: "Up to date", canUpdate: false, updateAvailable: false,
     });
   });
+
+  it("re-checks busy rows on getSnapshot and clears stale external-process and tile locks once idle", async () => {
+    const appdata = "C:\\Users\\test\\AppData\\Roaming";
+    const codexExe = `${appdata}\\npm\\node_modules\\@openai\\codex\\bin\\codex.js`;
+    let procs: { pid: number; executablePath?: string | null; commandLine?: string | null }[] | null = [
+      { pid: 111228, executablePath: "C:\\Program Files\\nodejs\\node.exe", commandLine: `node ${codexExe}` },
+    ];
+    let liveClaudeTiles = 1;
+
+    const manager = new CliUpdatesManager({
+      platform: "win32",
+      env: { APPDATA: appdata },
+      fs: emptyFs,
+      runner: fakeRunner,
+      termhostOrigin: "http://127.0.0.1:8750",
+      token: "test",
+      listSessions: async () => new Map(liveClaudeTiles > 0 ? [["claude", liveClaudeTiles]] : []),
+      externalProcessScanner: async () => procs,
+      detectInstalledClis: async () =>
+        ALL_CLI_IDS.map((id) => ({
+          id,
+          name: id,
+          version: "1.0.0",
+          previousVersion: null,
+          installation: `C:/cli/${id}`,
+          state: id === "codex" ? ("busy" as const) : ("ready" as const),
+          detail:
+            id === "codex"
+              ? "External process using this installation is running (PID 111228)"
+              : "Ready to update",
+          canUpdate: id !== "codex",
+          activeSessions: null,
+        })),
+      fetchLatestVersion: async (pkg) =>
+        pkg === "@openai/codex" || pkg === "@anthropic-ai/claude-code" ? "2.0.0" : "1.0.0",
+    });
+
+    const first = await manager.getSnapshot();
+    expect(first.rows.find((r) => r.id === "codex")).toMatchObject({
+      state: "busy",
+      canUpdate: false,
+      updateAvailable: true,
+      detail: "External process using this installation is running (PID 111228)",
+    });
+    expect(first.rows.find((r) => r.id === "claude")).toMatchObject({
+      state: "busy",
+      canUpdate: false,
+      updateAvailable: true,
+      detail: "1 active tile open",
+    });
+
+    // While process and tile are still active, getSnapshot keeps both busy.
+    const stillBusy = await manager.getSnapshot();
+    expect(stillBusy.rows.find((r) => r.id === "codex")?.state).toBe("busy");
+    expect(stillBusy.rows.find((r) => r.id === "claude")?.state).toBe("busy");
+
+    // Scanner failure fails closed while still busy.
+    procs = null;
+    const scanFailed = await manager.getSnapshot();
+    expect(scanFailed.rows.find((r) => r.id === "codex")).toMatchObject({
+      state: "busy",
+      canUpdate: false,
+      detail: "External process inspection failed; update blocked",
+    });
+
+    // Once external process exits and tile closes, getSnapshot clears both locks without manual refresh.
+    procs = [];
+    liveClaudeTiles = 0;
+    const cleared = await manager.getSnapshot();
+    expect(cleared.rows.find((r) => r.id === "codex")).toMatchObject({
+      state: "ready",
+      detail: "Ready to update",
+      canUpdate: true,
+      updateAvailable: true,
+      activeSessions: 0,
+    });
+    expect(cleared.rows.find((r) => r.id === "claude")).toMatchObject({
+      state: "ready",
+      detail: "Ready to update",
+      canUpdate: true,
+      updateAvailable: true,
+      activeSessions: 0,
+    });
+  });
 });

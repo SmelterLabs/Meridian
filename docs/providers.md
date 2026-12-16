@@ -219,7 +219,9 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
   `/pty/start` whose outcome the Bridge could not confirm, until the Bridge restarts (`pty_start_uncertain`).
 - Per CLI, the update is skipped as `busy` when the Runtime reports a live tile of that harness, when the
   Runtime's session list cannot be read, when another process runs from that installation (Windows process
-  scan), or when Muse's update lock exists.
+  scan), or when Muse's update lock exists. Subsequent `GET /cli-updates` reads re-check any cached `busy`
+  rows against live tiles, running processes and Muse's lock file so a finished process clears without
+  requiring a manual refresh.
 - While a run is active, `/pty/start`, `/models/catalog` and `POST /opencode/models` answer 503 and inventory
   writes answer 409.
 - After each update the version is read again; an unchanged version is `current` ("No version change").
