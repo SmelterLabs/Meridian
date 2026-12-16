@@ -471,9 +471,14 @@ the Review controls or jump straight there via the lane badge pill.
   `deps.reviewTimeoutMs` override). On timeout the driver is cancelled and closed and teardown waits at
   most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
-* Verdict: the last ```` ```meridian-review ```` JSON block in the last non-empty assistant message;
-  missing or malformed → `verdict: "comment"` with the text as summary; `approve` with any open
-  `blocker` becomes `changes_requested` (advisory `warning` and `nit` findings do not block approval);
+* Verdict: the last top-level terminal ```` ```meridian-review ```` JSON block (or, when no `meridian-review`
+  fence is present, a trailing top-level ```` ```json ```` block that strictly passes `parseReviewJson`);
+  when a finished initial turn produced non-empty prose below the message limits but omitted or broke the
+  verdict block, `executeReview` sends one automatic in-session format-repair turn on the same open driver
+  within the remaining review timeout budget (without appending a synthetic user message, preserving the
+  original prose in the transcript, and validating the repair reply in isolation under the same strict rules);
+  still missing or malformed → `verdict: null` with `resultIssue` and the prose as summary; `approve` with
+  any open `blocker` becomes `changes_requested` (advisory `warning` and `nit` findings do not block approval);
   the reviewer's recommendation is kept only when `reviewerRecommendationAllowed`.
 * After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
   a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
