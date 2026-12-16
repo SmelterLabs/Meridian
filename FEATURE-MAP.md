@@ -126,8 +126,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
-- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved results followed by acknowledgements. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
-- See why a review returned no verdict and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
+- [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved decisions repeated or confirmed after a denied tool. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
+- Get an update prompt when Claude Code rejects required read-only review options.
+- See why a review returned no verdict, including a withdrawn approval, and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
 - Ask the reviewer a follow-up in context and see clarification in the conversation without replacing the verdict.
 - Compare rounds against task replies and commits. Edit the findings draft before sending.
 - Track a send-back through working, fixes ready or a reply without new commits.

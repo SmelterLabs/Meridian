@@ -39,9 +39,12 @@ describe("claudeArgs", () => {
     expect(writableArgs[writableArgs.indexOf("--resume") + 1]).toBe("sess-1");
   });
 
-  it("passes --permission-mode plan when readOnly is true", () => {
+  it("limits read-only Claude to inspection without a plan handshake", () => {
     const roArgs = claudeArgs("claude-opus-4-6", "sess-ro", true);
-    expect(roArgs[roArgs.indexOf("--permission-mode") + 1]).toBe("plan");
+    expect(roArgs[roArgs.indexOf("--permission-mode") + 1]).toBe("manual");
+    expect(roArgs).toEqual(expect.arrayContaining(["--restricted", "--strict-mcp-config"]));
+    expect(roArgs[roArgs.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash,PowerShell");
+    expect(claudeArgs("opus")).not.toContain("--restricted");
     expect(roArgs[roArgs.indexOf("--model") + 1]).toBe("claude-opus-4-6");
     expect(roArgs[roArgs.indexOf("--resume") + 1]).toBe("sess-ro");
   });
@@ -275,6 +278,20 @@ describe("why a CLI ended reaches the chat", () => {
     expect(describeCliExit("Claude", { code: 3, stderr: "boom\n" })).toBe("Claude exited with code 3: boom");
     expect(describeCliExit("Codex", { code: 0 })).toBe("Codex exited with code 0.");
     expect(describeCliExit("Grok", { spawnError: "spawn grok ENOENT" })).toBe("Grok could not be started: spawn grok ENOENT");
+  });
+
+  it.each([
+    { readOnly: false, diagnostic: "unknown option '--restricted'" },
+    { readOnly: true, diagnostic: "unknown option '--effort'" },
+    { readOnly: true, diagnostic: "Invalid API key" },
+  ])("keeps unrelated Claude startup diagnostics ($diagnostic, readOnly=$readOnly)", async ({ readOnly, diagnostic }) => {
+    const driver = await createChatDriver(
+      { provider: "claude", cwd: makeTempDir(), env: process.env, modelId: "claude-test", readOnly },
+      runs(`process.stderr.write(${JSON.stringify(diagnostic)}); process.exitCode = 1;`),
+      callbacks([]),
+    );
+    await expect(driver.send("hi", [])).rejects.toMatchObject({ said: `Claude exited with code 1: ${diagnostic}` });
+    await driver.exited;
   });
 
   it("ClaudeDriver reports the exit code and stderr of a process that dies mid-turn", async () => {

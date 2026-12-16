@@ -462,8 +462,10 @@ the Review controls or jump straight there via the lane badge pill.
 
 ### 9.3 Running
 
-* `readOnly = !verifyUi`. Claude starts with `--permission-mode plan` when read-only; its permission
-  prompts that look mutating (`isMutatingPermissionRequest`) are rejected, others allowed once. Codex and
+* `readOnly = !verifyUi`. Read-only Claude uses `--restricted --strict-mcp-config --permission-mode manual`
+  with Read, Glob, Grep, Bash and PowerShell. This excludes plan transitions, direct edits and MCP
+  tools. Meridian denies mutating prompts (`isMutatingPermissionRequest`) and allows other requests
+  once. Chat and live UI verification retain `acceptEdits`. Codex and
   ACP reviewers start in their normal modes (Codex `sandbox: danger-full-access`).
 * Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
   worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
@@ -471,15 +473,16 @@ the Review controls or jump straight there via the lane badge pill.
   `deps.reviewTimeoutMs` override). On timeout the driver is cancelled and closed and teardown waits at
   most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
-* Verdict: the last top-level terminal ```` ```meridian-review ```` JSON block (or, when no `meridian-review`
-  fence is present, a trailing top-level ```` ```json ```` block that strictly passes `parseReviewJson`);
-  when a finished initial turn produced non-empty prose below the message limits but omitted or broke the
-  verdict block, `executeReview` sends one automatic in-session format-repair turn on the same open driver
-  within the remaining review timeout budget (without appending a synthetic user message, preserving the
-  original prose in the transcript, and validating the repair reply in isolation under the same strict rules);
-  still missing or malformed → `verdict: null` with `resultIssue` and the prose as summary; `approve` with
-  any open `blocker` becomes `changes_requested` (advisory `warning` and `nit` findings do not block approval);
-  the reviewer's recommendation is kept only when `reviewerRecommendationAllowed`.
+* A [structured verdict](../TECHNICAL-GUIDE.md#review-verdicts-and-findings) comes only from
+  initial assistant replies. Repeated equivalent decisions and consistent confirmations survive
+  a denied tool. Missing, conflicting or malformed approvals yield a null verdict with a reason.
+  A blocker forces changes even on approval. Warnings and nits remain advisory. The recommendation
+  must pass `reviewerRecommendationAllowed`. Loading history rechecks unresolved rounds without
+  treating later discussion as evidence or writing a replacement transcript.
+  A trailing top-level `json` fence can supply a validated decision when no `meridian-review`
+  fence is present. A finished reply with missing or malformed output can receive one format
+  repair on the same driver within the remaining timeout. The original prose stays visible.
+  The runner validates the repair separately and never retries a withdrawal or conflict.
 * After the run: screenshots collected (≤6, 4 MiB) and the temp folder removed; status and refs re-read;
   a new dirty path or a changed own ref fails a completed run (`violatedReadOnly`); pre-existing dirt
   only adds `dirtyWarning`. A failure classified by `isFallbackEligibleReviewError` gets
@@ -493,7 +496,7 @@ Only on a completed round, never while a review, author turn or PR post runs. Th
 pending notice are mirrored into the task transcript (`recordReviewerMessages`, which does not move
 `lastTurnAt`). The reviewer resumes its CLI session when the id still matches after start-up
 (Codex/ACP may silently start a new one); a failed resume is retried once without it unless the error
-looks like quota or billing. A follow-up never changes the verdict; integrity violations become the
+indicates quota, billing or unsupported read-only Claude options. A follow-up never changes the verdict; integrity violations become the
 answer's error. The pending notice is replaced by the answer or error by id.
 
 ### 9.5 Freshness

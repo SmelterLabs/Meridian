@@ -4119,6 +4119,37 @@ it("updates the sidebar and Details together when a completed parallel plan's co
   }]);
 });
 
+it("shows a current Standard approval in the sidebar and recommends Ship & Merge in Details without starting work", async () => {
+  const approved = {
+    id: "second", round: 2, commitSha: "aabbccd", verdict: "approve", status: "completed",
+    model: "claude:review", finishedAt: "2026-01-02T10:00:00Z", findingCount: 0, warningCount: 0, blockerCount: 0,
+    recommendation: { action: "ship_merge", reason: "All checks passed." },
+  };
+  const run = { ...approved, findings: [], summary: "Clean.", authorModel: null,
+    messages: [], screenshots: [], startedAt: approved.finishedAt, lane: "standard" };
+  const task = { id: "reviewed", title: "Reviewed change", model: "codex:task", provider: "codex", kind: "task",
+    branch: "task/reviewed", folder: "copy", running: false, commits: 1, pr: null, landed: false,
+    createdAt: null, updatedAt: null, latestReview: { ...approved, stale: false, headSha: run.commitSha } };
+  const chat = await mountMainWorkspace({
+    tasks: [task],
+    reviewSnapshot: { latest: run, history: [run], stale: false, headSha: run.commitSha, lane: "standard",
+      suggestedModel: run.model, authorModel: null, uiFilesTouched: false },
+    status: {
+      project: { key: "project-a", folder: "project", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: { ...task, headSha: run.commitSha, behindCount: 0, commits: [{ sha: run.commitSha, subject: "Change" }],
+        changedFiles: [], uncommitted: [] },
+    },
+    initialStorage: {
+      "meridian.selectedTask": JSON.stringify({ projectKey: "project-a", sessionId: task.id }),
+      "meridian.taskDetailsOpen": "1",
+    },
+  });
+  const row = chat.find(n => n.nodeName === "LI" && n.textContent.includes(task.title));
+  expect(row?.find(byClass("project-chat-task-stand"))?.textContent).toBe("Approved · ready to merge");
+  expect(chat.find(n => n.attributes.get("data-testid") === "next-action-recommendation")?.textContent).toContain("Ship & Merge");
+  expect(chat.requests.filter(r => /review\/start|ship|merge/.test(r.url))).toHaveLength(0);
+});
+
 it("keeps Round 2 on the row through an old poll, then follows a conflict merge without a change in count", async () => {
   const approved = {
     id: "second", round: 2, commitSha: "aabbccd", verdict: "approve", status: "completed",

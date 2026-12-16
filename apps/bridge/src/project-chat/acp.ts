@@ -218,7 +218,12 @@ export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolea
     "--output-format", "stream-json",
     "--verbose",
     "--include-partial-messages",
-    "--permission-mode", readOnly ? "plan" : "acceptEdits",
+    // Plan mode requires an approval handshake even when the deliverable is just text.
+    // Ignore ambient tool grants and expose only inspection and permission-checked shells.
+    ...(readOnly ? [
+      "--permission-mode", "manual", "--restricted", "--strict-mcp-config",
+      "--tools", "Read,Glob,Grep,Bash,PowerShell",
+    ] : ["--permission-mode", "acceptEdits"]),
     "--permission-prompt-tool", "stdio",
     "--model", modelId,
   ];
