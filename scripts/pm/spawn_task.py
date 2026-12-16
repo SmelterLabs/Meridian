@@ -173,7 +173,7 @@ def main(argv=None):
     parser.add_argument("--model", default="", help="Optional provider:model override (default: project task model, then Project Chat's current model)")
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")
-    parser.add_argument("--condition", action="append", help="Additional requirement to check manually before starting")
+    parser.add_argument("--condition", action="append", help="ONLY for an extra manual check that is not a task merge; it blocks automatic Ready status, so use --after alone for merge order")
     args = parser.parse_args(argv)
     use_utf8_output()
 
