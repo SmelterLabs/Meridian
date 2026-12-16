@@ -247,6 +247,28 @@ transcript message from the person.
 `{ resolveConflicts: true }` starts a turn whose visible line is a notice and whose prompt
 (`conflictBrief`) asks the CLI to merge `origin/<base>`; the end-of-turn commit and push update the PR.
 
+While that turn runs, `GET /project-chat/status` reports `resolvingConflicts` with a `phase`, and the Pull
+Request panel says only what the phase confirms. The rule: a stage is shown when the task's copy proves it,
+never because a list is empty. No unmerged file is how the copy looks before the merge starts as well as
+after it is resolved, so `remainingFiles` alone decides nothing.
+
+| Phase | Confirmed by | Panel |
+|---|---|---|
+| `starting` | The turn exists; no tool call yet | Neutral: the step line only |
+| `merging` | A tool call was seen; no unmerged file | Neutral: the step line only |
+| `resolving` | Unmerged files in the copy | The files still left |
+| `resolved` | No unmerged file, and this turn merged the base (`baseMergedThisTurn`) | "All conflicts resolved", waiting on the task's checks |
+| `committing` | The turn is over and the end-of-turn commit is running | "Updating pull request", the step line |
+| `pushing` | The branch moved and the push to the open PR is running | "Updating pull request", the step line |
+
+`baseMergedThisTurn` compares against where the copy stood when the turn began (`Turn.resolveStart`: HEAD and
+any `MERGE_HEAD`). It holds when a merge started in this turn has every file staged, or when HEAD is new,
+level with `origin/<base>`, and holds base commits the first HEAD lacked. A branch already level with a stale
+`origin/<base>`, or a merge left by an earlier attempt, is that attempt's result and is not counted; a retry
+that finishes a leftover merge is confirmed when the merge is committed. A clean merge is confirmed the same
+way, with no file ever listed. When the turn ends the report is gone, and an attempt that left the pull
+request conflicted shows the conflict notice again.
+
 ### 7.3 Landing (`landMergedTask`)
 
 Called with the merged PR record (from Ship & Merge, a chat-driven merge seen at turn end, Merge PR, or

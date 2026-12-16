@@ -294,10 +294,18 @@ export interface ProjectChatPrRevertResponse {
   conflictTask?: ProjectChatSessionSummary;
   message: string;
 }
+/** Where a conflict-resolution turn stands, as confirmed in the task's copy. `starting`: the task's session
+ *  has not acted yet. `merging`: it is working, and no conflict has been seen. `resolving`: unmerged files are
+ *  in the copy. `resolved`: this turn's merge of the base has no unmerged file left, or is committed.
+ *  `committing` and `pushing`: the turn is over and Meridian is committing, then pushing, the branch. */
+export type ProjectChatConflictPhase = "starting" | "merging" | "resolving" | "resolved" | "committing" | "pushing";
 /** Live progress while a conflict-resolution turn is running for a task. */
 export interface ProjectChatConflictResolution {
   active: boolean;
+  /** Only `resolved` says the conflicts are gone: an empty `remainingFiles` alone never does. */
+  phase: ProjectChatConflictPhase;
   step: string;
+  /** Files still unmerged in the task's copy. Empty before the merge starts as well as after it is resolved. */
   remainingFiles: string[];
 }
 /** Read-only snapshot returned by GET /project-chat/status for the right-side Details drawer. */

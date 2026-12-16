@@ -748,9 +748,14 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                 <div className="project-chat-pr-resolving" role="status" aria-live="polite">
                   <div className="project-chat-pr-resolving-head">
                     <span className="project-chat-task-spinner" aria-hidden="true" />
-                    <span>Resolving conflicts with {prBase}…</span>
+                    <span>
+                      {resolving.phase === "committing" || resolving.phase === "pushing"
+                        ? `Updating pull request${pr ? ` #${pr.number}` : ""}…`
+                        : `Resolving conflicts with ${prBase}…`}
+                    </span>
                   </div>
                   <div className="project-chat-pr-resolving-step">{resolving.step}</div>
+                  {/* No file listed is not success: it is also how the copy looks before the merge starts. */}
                   {resolving.remainingFiles.length > 0 ? (
                     <div className="project-chat-pr-resolving-files">
                       <span className="project-chat-pr-resolving-count">
@@ -765,9 +770,11 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                         )}
                       </ul>
                     </div>
-                  ) : (
-                    <div className="project-chat-pr-resolving-done">All conflicts resolved — verifying &amp; pushing…</div>
-                  )}
+                  ) : resolving.phase === "resolved" ? (
+                    <div className="project-chat-pr-resolving-done" data-testid="pr-resolving-done">
+                      All conflicts resolved. Waiting for the task to finish its checks…
+                    </div>
+                  ) : null}
                 </div>
               )}
               {!resolving && pr?.state === "open" && pr.conflicted && (
