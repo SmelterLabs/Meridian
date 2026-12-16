@@ -935,6 +935,73 @@ describe("an incomplete plan in the task rail", () => {
     expect(rail.pressed()).toEqual(["ship"]);
   });
 
+  const warnings = () =>
+    findAll(container, (n) => ["pr-plan-incomplete", "review-plan-incomplete"].includes(n.getAttribute("data-testid") ?? ""));
+
+  it("shows no standing warning while the plan is running normally, but still asks before acting", async () => {
+    const running: TaskPlanRun = {
+      state: "running",
+      currentStepIndex: 0,
+      steps: [step(1, "Schema", "running"), step(2, "Endpoints", "running"), step(3, "Cart page", "pending")],
+    };
+    const rail = await mountRail({ task: makeTask({ plan: running }) });
+    expect(warnings()).toHaveLength(0);
+
+    await press(byTestId(container, "pr-ship-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Ship & merge an incomplete plan?");
+    expect(inDialog("meridian-confirm-path").textContent)
+      .toBe("Step 1/3: Schema — still running\nStep 2/3: Endpoints — still running\nStep 3/3: Cart page — not run yet");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(rail.pressed()).toEqual([]);
+
+    await press(byTestId(container, "review-run-btn"));
+    expect(inDialog("meridian-confirm-title").textContent).toBe("Review an incomplete plan?");
+    await press(inDialog("meridian-confirm-cancel"));
+    expect(rail.pressed()).toEqual([]);
+  });
+
+  it("shows no standing warning between steps of a running plan", async () => {
+    const between: TaskPlanRun = {
+      state: "running",
+      currentStepIndex: 1,
+      steps: [step(1, "Schema", "done"), step(2, "Endpoints", "pending"), step(3, "Cart page", "pending")],
+    };
+    await mountRail({ task: makeTask({ plan: between }) });
+    expect(warnings()).toHaveLength(0);
+  });
+
+  it("warns about a failed step even when the plan's state says it is running or completed", async () => {
+    const withState = (state: TaskPlanRun["state"]): TaskPlanRun => ({
+      state,
+      currentStepIndex: 1,
+      steps: [step(1, "Schema", "failed"), step(2, "Endpoints", "running"), step(3, "Cart page", "done")],
+    });
+    const rail = await mountRail({ task: makeTask({ plan: withState("running") }) });
+    for (const state of ["running", "completed"] as const) {
+      await rail.show({ task: makeTask({ plan: withState(state) }) });
+      expect(byTestId(container, "pr-plan-incomplete").getAttribute("role")).toBe("alert");
+      expect(byTestId(container, "pr-plan-incomplete").textContent).toContain("Plan incomplete (1/3): 1 step failed");
+      expect(byTestId(container, "review-plan-incomplete").textContent).toContain("Plan incomplete (1/3): 1 step failed");
+    }
+  });
+
+  it("warns when the run stopped with steps left, whether paused or idle", async () => {
+    const withState = (state: TaskPlanRun["state"]): TaskPlanRun => ({
+      state,
+      currentStepIndex: 1,
+      steps: [step(1, "Schema", "done"), step(2, "Endpoints", "pending"), step(3, "Cart page", "pending")],
+    });
+    const rail = await mountRail({ task: makeTask({ plan: withState("running") }) });
+    expect(warnings()).toHaveLength(0);
+    for (const state of ["paused", "idle"] as const) {
+      await rail.show({ task: makeTask({ plan: withState(state) }) });
+      expect(byTestId(container, "pr-plan-incomplete").textContent)
+        .toBe("!Plan incomplete (1/3): 2 steps have not run yet — run or skip them before merging.");
+      expect(byTestId(container, "review-plan-incomplete").textContent)
+        .toBe("Plan incomplete (1/3): 2 steps have not run yet — run or skip them before spending a review round on this branch.");
+    }
+  });
+
   it("stays out of the way once every step is done or skipped", async () => {
     const settled: TaskPlanRun = {
       state: "completed",
@@ -942,7 +1009,7 @@ describe("an incomplete plan in the task rail", () => {
       steps: [step(1, "Schema", "done"), step(2, "Endpoints", "skipped"), step(3, "Cart page", "done")],
     };
     const rail = await mountRail({ task: makeTask({ plan: settled }) });
-    expect(findAll(container, (n) => ["pr-plan-incomplete", "review-plan-incomplete"].includes(n.getAttribute("data-testid") ?? ""))).toHaveLength(0);
+    expect(warnings()).toHaveLength(0);
     await press(byTestId(container, "pr-ship-btn"));
     expect(dialog()).toBeUndefined();
     expect(rail.pressed()).toEqual(["ship"]);

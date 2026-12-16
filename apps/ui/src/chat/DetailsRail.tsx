@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import { PlanGapCallout, planGap, planGapConfirm } from "./planGap";
+import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
@@ -367,6 +367,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const planInProgress = task?.plan && task.plan.state !== "completed";
   // Steps the plan has not finished: named beside the pull request buttons, and asked about before they act.
   const planIncomplete = task && !isMerged ? planGap(task.plan, task.draft) : null;
+  const planStalled = stalledPlanGap(planIncomplete);
   const recommendation = task && !planInProgress && !(pr?.state === "open" && pr.mergeError && !pr.conflicted) && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
@@ -813,7 +814,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {pr?.state === "open" && pr.mergeError && !pr.conflicted && !actionError && (
                 <p className="project-chat-sessions-error" role="alert">Merge failed · {pr.mergeError}</p>
               )}
-              {planIncomplete && <PlanGapCallout gap={planIncomplete} />}
+              {planStalled && <PlanGapCallout gap={planStalled} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}

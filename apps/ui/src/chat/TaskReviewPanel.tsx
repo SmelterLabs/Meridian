@@ -51,7 +51,7 @@ import {
   groupTranscript,
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
-import { planGap, planGapConfirm, planGapSentence } from "./planGap";
+import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import "./taskReviewPanel.css";
 
@@ -1277,6 +1277,7 @@ export function TaskReviewPanel({
   const isMerged = Boolean(merged || isTaskMerged(task));
   // A plan with unfinished steps: said above the run button, and asked about before a review starts.
   const planIncomplete = useMemo(() => (isMerged ? null : planGap(task.plan, task.draft)), [isMerged, task.plan, task.draft]);
+  const planStalled = stalledPlanGap(planIncomplete);
 
   const disabledReason = task.landed
     ? (task.cleanupError ? "Merged task — leftover files remain in the task folder." : "Merged task — worktree removed.")
@@ -1602,9 +1603,9 @@ export function TaskReviewPanel({
   // Keep Stop above live activity and put the finished result before the next run's settings.
   const controls = (!isMerged || isRunning) && (
       <section className="task-review-controls" aria-label="Review controls">
-        {planIncomplete && !isRunning && (
+        {planStalled && !isRunning && (
           <div className="task-review-banner task-review-banner-warn" data-testid="review-plan-incomplete" role="status">
-            <span className="task-review-banner-text">{planGapSentence(planIncomplete, "review")}</span>
+            <span className="task-review-banner-text">{planGapSentence(planStalled, "review")}</span>
           </div>
         )}
         <div className="task-review-field">
