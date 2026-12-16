@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { PlanGapCallout, planGap, planGapConfirm } from "./planGap";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
@@ -364,6 +365,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const canAct = Boolean(task && !task.running && !task.merging && !isMerged) && currentActing === null;
   // Advice only: which of this task's buttons to press next. It changes no button's behaviour.
   const planInProgress = task?.plan && task.plan.state !== "completed";
+  // Steps the plan has not finished: named beside the pull request buttons, and asked about before they act.
+  const planIncomplete = task && !isMerged ? planGap(task.plan, task.draft) : null;
   const recommendation = task && !planInProgress && !(pr?.state === "open" && pr.mergeError && !pr.conflicted) && currentLive && !currentLive.busy && statusCurrent && taskStatusData && !error
     ? recommendForTask({
       commits: task.commits,
@@ -460,6 +463,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const showRecommendationAtRailTop = Boolean(!advisory && recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
   async function act(action: PrAction) {
+    // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
+    if (planIncomplete && action !== "resolve" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
       ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
@@ -808,6 +813,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {pr?.state === "open" && pr.mergeError && !pr.conflicted && !actionError && (
                 <p className="project-chat-sessions-error" role="alert">Merge failed · {pr.mergeError}</p>
               )}
+              {planIncomplete && <PlanGapCallout gap={planIncomplete} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
               )}

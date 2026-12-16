@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { TaskPlanRun } from "../../../../shared/contracts/project-chat";
 import {
+  markPlanStepDone,
   pausePlanRun,
   retryPlanStep,
   skipPlanStep,
@@ -165,6 +166,15 @@ export function PlanProgressTrack({
                   type="button"
                   className="plan-track-btn"
                   disabled={busy !== null || runningTurn}
+                  title="The step’s work was finished by hand: count it as done without running it again"
+                  onClick={() => void runAction("done", () => markPlanStepDone(projectKey, sessionId))}
+                >
+                  {busy === "done" ? "Marking…" : "Mark done"}
+                </button>
+                <button
+                  type="button"
+                  className="plan-track-btn"
+                  disabled={busy !== null || runningTurn}
                   onClick={() => void runAction("skip", () => skipPlanStep(projectKey, sessionId))}
                 >
                   {busy === "skip" ? "Skipping…" : "Skip step"}
@@ -220,16 +230,27 @@ export function PlanProgressTrack({
                     {summary}
                   </button>
                 ) : <span className="plan-track-step-open">{summary}</span>}
-                {/* Only a failed step offers Retry here: a finished step is run again from its own view. */}
+                {/* Only a failed step offers Retry and Mark done here: a finished step is run again from its own view. */}
                 {!readOnly && !isDraft && !runningTurn && step.status === "failed" && (
-                  <button
-                    type="button"
-                    className="plan-track-step-retry"
-                    disabled={busy !== null}
-                    onClick={() => void runAction(`retry-${index}`, () => retryPlanStep(projectKey, sessionId, index))}
-                  >
-                    Retry
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="plan-track-step-retry"
+                      disabled={busy !== null}
+                      onClick={() => void runAction(`retry-${index}`, () => retryPlanStep(projectKey, sessionId, index))}
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      className="plan-track-step-retry"
+                      disabled={busy !== null}
+                      title="The step’s work was finished by hand: count it as done without running it again"
+                      onClick={() => void runAction(`done-${index}`, () => markPlanStepDone(projectKey, sessionId, index))}
+                    >
+                      Mark done
+                    </button>
+                  </>
                 )}
               </li>
             );

@@ -39,6 +39,7 @@ const TASK_PLAN_DRAFT = "task-gift-cards";
 const TASK_PLAN_RUNNING = "task-saved-addresses";
 const TASK_PLAN_DONE = "task-order-history";
 const TASK_PLAN_PARALLEL = "task-wishlist";
+const TASK_PLAN_FAILED = "task-coupons";
 
 function session(id, title, extra = {}) {
   return {
@@ -113,6 +114,19 @@ const SESSIONS = [
       ],
     },
   }),
+  session(TASK_PLAN_FAILED, "Coupons at checkout", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(6),
+    // A wave where one step could not be merged: three steps are on the branch and one is not.
+    plan: {
+      state: "failed", currentStepIndex: 1,
+      steps: [
+        { id: "1a", title: "Coupon model", prompt: "Coupon model.", status: "done", dependsOn: [] },
+        { id: "1b", title: "Apply at checkout", prompt: "Apply at checkout.", status: "failed", dependsOn: [], error: "Merge conflict in src/checkout/Checkout.tsx" },
+        { id: "1c", title: "Coupon admin", prompt: "Coupon admin.", status: "done", dependsOn: [] },
+        { id: "1d", title: "Expiry rules", prompt: "Expiry rules.", status: "done", dependsOn: [] },
+      ],
+    },
+  }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
     pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
@@ -142,6 +156,12 @@ const TRANSCRIPTS = {
     { id: "c-1", role: "user", text: "Build the cart API: totals on the server and free shipping over the threshold." },
     { id: "c-2", role: "assistant", model: MODELS[0].id, text: "The cart endpoints return totals with each read, and orders over the threshold ship free. Tests cover a single item, several items and the threshold itself." },
     { id: "c-3", role: "notice", text: "Committed 6 files. Pull request #212 is open: https://example.com/orchard/pull/212" },
+  ],
+  [TASK_PLAN_FAILED]: [
+    { id: "c-1", role: "user", text: "Add coupons to checkout." },
+    { id: "c-2", role: "notice", text: "Step 1/4 (Coupon model) finished and merged." },
+    { id: "c-3", role: "notice", status: "failed", text: "Parallel Step 2/4 (Apply at checkout) could not merge: Merge conflict in src/checkout/Checkout.tsx" },
+    { id: "c-4", role: "notice", status: "failed", text: "Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue." },
   ],
   [TASK_PLAN_PARALLEL]: [
     { id: "w-1", role: "user", text: "Add a wishlist shoppers can share." },
@@ -466,8 +486,7 @@ async function checkSidebarRows(page) {
 /**
  * The cockpit states captured, in order. `prepare` drives the page to the state and returns once
  * what the screenshot is for is on screen. A state marked `checkOnly` is driven and measured the same
- * way but leaves a picture only when it fails, which keeps the run to eight
- * pictures.
+ * way but leaves a picture only when it fails, which keeps the run short.
  */
 export const SHOTS = [
   {
@@ -568,6 +587,31 @@ export const SHOTS = [
       if (pills.wave > pills.plain + 0.5) throw new Error(`The parallel pill is ${pills.wave}px tall; a plain one is ${pills.plain}px.`);
       const words = "3 running in parallel · 0 of 4 done";
       if (pills.label !== words || pills.track !== words) throw new Error(`The parallel pill reads "${pills.label}" / "${pills.track}".`);
+    },
+  },
+  {
+    // A plan with a step that failed: the track offers Retry, Mark done and Skip, and Details says the branch is short a step.
+    file: "10-plan-incomplete.png",
+    async prepare(page) {
+      await openTask(page, "Coupons at checkout");
+      await page.waitFor("[data-testid='pr-plan-incomplete']");
+      await page.waitFor("[data-testid='review-plan-incomplete']");
+      const words = await page.evaluate(`document.querySelector("[data-testid='pr-plan-incomplete']").textContent`);
+      if (!words.includes("Plan incomplete (3/4): 1 step failed")) throw new Error(`The pull request warning reads "${words}".`);
+      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
+      if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The failed plan offers "${actions}".`);
+    },
+  },
+  {
+    // Ship & Merge on that plan asks first, naming the step the branch is missing.
+    file: "11-plan-incomplete-confirm.png",
+    async prepare(page) {
+      await openTask(page, "Coupons at checkout");
+      await page.waitFor("[data-testid='pr-plan-incomplete']");
+      await page.click("[data-testid='pr-ship-btn']");
+      await page.waitFor(".meridian-confirm-dialog");
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-path").textContent`);
+      if (asked !== "Step 2/4: Apply at checkout — failed") throw new Error(`The question lists "${asked}".`);
     },
   },
   {

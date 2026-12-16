@@ -421,4 +421,67 @@ describe("ProjectChat grouped plan runs", () => {
     expect(completed.plan?.currentStepIndex).toBe(3);
     expect(completed.commits).toBe(4);
   });
+
+  it("marks a failed step done by hand, then completes the plan once the remaining step has run", async () => {
+    const project = { key: "alpha", folder: repo };
+    const created = await chat.createSession(project, {
+      title: "Hand-finished step",
+      planSteps: [
+        { title: "First", prompt: "Do first" },
+        { title: "Second", prompt: "[fake:step-exit]" },
+        { title: "Third", prompt: "Do third" },
+      ],
+    });
+    chat.startPlan(project, created.id);
+    const failed = await waitForPlanState(created.id, "failed");
+    expect(failed.plan?.steps.map((s) => s.status)).toEqual(["done", "failed", "pending"]);
+    expect(failed.plan?.steps[1]!.error).toBeTruthy();
+
+    // Only a failed step can be marked done: not a finished one, a pending one, or one past the end.
+    expect(() => chat.markPlanStepDone(project, created.id, 0)).toThrow("Only a failed step can be marked done.");
+    expect(() => chat.markPlanStepDone(project, created.id, 2)).toThrow("Only a failed step can be marked done.");
+    expect(() => chat.markPlanStepDone(project, created.id, 9)).toThrow("Invalid plan step index.");
+
+    // A step is still pending, so the plan waits, paused, at that step: nothing runs by itself.
+    const marked = chat.markPlanStepDone(project, created.id);
+    expect(marked.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "pending"]);
+    expect(marked.plan?.steps[1]!.error).toBeUndefined();
+    expect(marked.plan?.state).toBe("paused");
+    expect(marked.plan?.currentStepIndex).toBe(2);
+    expect(marked.running).toBe(false);
+
+    chat.startPlan(project, created.id);
+    const completed = await waitForPlanState(created.id, "completed");
+    expect(completed.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "done"]);
+    expect(new ProjectChatStore(root).load().get(`alpha\0${created.id}`)?.plan?.state).toBe("completed");
+  });
+
+  it("completes a plan whose only unfinished steps failed once each is marked done or skipped", async () => {
+    const project = { key: "alpha", folder: repo };
+    const failing = (id: string) => ({ id, title: id, prompt: "[fake:step-exit]", dependsOn: [] });
+    const task = await chat.createSession(project, {
+      title: "Two failed siblings", planSteps: [parallelSteps[0]!, failing("b"), failing("c")],
+    });
+    chat.startPlan(project, task.id);
+    const failed = await waitForPlanState(task.id, "failed");
+    expect(failed.plan?.steps.map((s) => s.status)).toEqual(["done", "failed", "failed"]);
+
+    // One failed step is left, so the plan stays stopped on it.
+    const first = chat.markPlanStepDone(project, task.id, 2);
+    expect(first.plan?.steps.map((s) => s.status)).toEqual(["done", "failed", "done"]);
+    expect(first.plan?.state).toBe("failed");
+    expect(first.plan?.currentStepIndex).toBe(1);
+
+    const settled = chat.markPlanStepDone(project, task.id, 1);
+    expect(settled.plan?.steps.map((s) => s.status)).toEqual(["done", "done", "done"]);
+    expect(settled.plan?.steps.some((s) => s.error)).toBe(false);
+    expect(settled.plan?.state).toBe("completed");
+    expect(settled.plan?.currentStepIndex).toBe(3);
+
+    const saved = new ProjectChatStore(root).load().get(`alpha\0${task.id}`);
+    expect(saved?.plan?.state).toBe("completed");
+    expect(() => chat.markPlanStepDone(project, task.id)).toThrow("Only a failed step can be marked done.");
+    const listed = (await chat.listSessions("alpha")).find((s) => s.id === task.id);
+    expect(listed?.plan?.state).toBe("completed");
+  });
 });

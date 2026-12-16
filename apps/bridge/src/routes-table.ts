@@ -30,7 +30,7 @@ export const PROJECT_CHAT_PATHS = [
   "/project-chat/sessions", "/project-chat/status", "/project-chat/context", "/project-chat/session/create",
   "/project-chat/session/draft", "/project-chat/session/start",
   "/project-chat/session/rename", "/project-chat/session/done", "/project-chat/session/close",
-  "/project-chat/plan/start", "/project-chat/plan/pause", "/project-chat/plan/retry", "/project-chat/plan/skip",
+  "/project-chat/plan/start", "/project-chat/plan/pause", "/project-chat/plan/retry", "/project-chat/plan/skip", "/project-chat/plan/done",
   "/project-chat/plan/step",
   "/project-chat/pr", "/project-chat/pr/revert",
 ] as const;

@@ -998,6 +998,18 @@ export async function retryPlanStep(project: string, session: string, stepIndex?
   return normalizeSessionSummary(reply.session);
 }
 
+/** Marks a failed step done without running it again; with no index, the first failed step. */
+export async function markPlanStepDone(project: string, session: string, stepIndex?: number): Promise<ChatSessionSummary> {
+  const fallback = "Couldn’t mark the plan step done.";
+  const reply = await postSession(
+    "plan/done",
+    { project, session, ...(stepIndex !== undefined ? { stepIndex } : {}) },
+    fallback,
+  );
+  if (!object(reply) || !sessionSummary(reply.session)) throw new Error(fallback);
+  return normalizeSessionSummary(reply.session);
+}
+
 /** One step of a Grouped Plan Run in full: its brief and its latest attempt's output, tool calls and result. */
 export async function fetchPlanStep(project: string, session: string, stepIndex: number, signal?: AbortSignal): Promise<TaskPlanStepLog> {
   const fallback = "Couldn’t load this step.";
