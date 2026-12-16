@@ -779,4 +779,63 @@ describe("UpdatesIndicator", () => {
     expect(findButton(doc.body, /update/i)).toBeUndefined();
     sharedController.close();
   });
+
+  it("disables Update with a busy tooltip while locked and unlocks when reopening sees the lock cleared", async () => {
+    const busyCli = makeCliSnapshot({
+      codex: {
+        version: "0.177.4",
+        latestVersion: "0.178.0",
+        updateAvailable: true,
+        state: "busy",
+        detail: "External process using this installation is running (PID 111228)",
+        canUpdate: false,
+      },
+    });
+    const unlockedCli = makeCliSnapshot({
+      codex: {
+        version: "0.177.4",
+        latestVersion: "0.178.0",
+        updateAvailable: true,
+        state: "ready",
+        detail: "Ready to update",
+        canUpdate: true,
+      },
+    });
+
+    const getCliUpdates = vi
+      .fn<UpdatesIndicatorClient["getCliUpdates"]>()
+      .mockResolvedValueOnce(busyCli)
+      .mockResolvedValueOnce(busyCli)
+      .mockResolvedValueOnce(unlockedCli);
+
+    const client = makeClient({ getCliUpdates });
+
+    await act(async () => {
+      root.render(<UpdatesIndicator client={client} storage={storage} pollIntervalMs={0} />);
+    });
+    await flushMicrotasks();
+
+    const trigger = findButton(doc.body, "1 update available")!;
+    await act(async () => {
+      clickElement(trigger);
+    });
+    await flushMicrotasks();
+
+    const blockedBtn = findButton(doc.body, "Update Codex")!;
+    expect(blockedBtn.disabled).toBe(true);
+    expect(blockedBtn.getAttribute("title")).toContain("PID 111228");
+
+    // Close and reopen once the external process has exited
+    await act(async () => {
+      clickElement(trigger);
+    });
+    await act(async () => {
+      clickElement(trigger);
+    });
+    await flushMicrotasks();
+
+    const readyBtn = findButton(doc.body, "Update Codex")!;
+    expect(readyBtn.disabled).toBe(false);
+    expect(readyBtn.getAttribute("title")).toBeNull();
+  });
 });
