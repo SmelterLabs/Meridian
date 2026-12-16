@@ -2489,6 +2489,68 @@ a.project-chat-pill-btn { text-decoration: none; }
   background: var(--ok-soft);
 }
 
+.project-chat-group-filter {
+  width: 20px;
+  height: 20px;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+.project-chat-group-filter > svg {
+  flex: 0 0 auto;
+}
+
+.project-chat-group-filter:hover:enabled,
+.project-chat-group-filter:focus-visible,
+.project-chat-group-filter[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.project-chat-group-filter[aria-expanded="true"] {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.project-chat-group-filter[data-active="true"] {
+  width: auto;
+  max-width: 96px;
+  min-width: 0;
+  padding: 0 6px;
+  gap: 4px;
+  border-radius: 999px;
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 1;
+}
+
+.project-chat-group-filter[data-active="true"]:hover:enabled,
+.project-chat-group-filter[data-active="true"]:focus-visible,
+.project-chat-group-filter[data-active="true"][aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink);
+}
+
+.project-chat-group-filter-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.project-chat-bucket-empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 8px 4px 16px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
 .project-chat-group-pin {
   width: 20px;
   height: 20px;
@@ -2634,6 +2696,19 @@ a.project-chat-pill-btn { text-decoration: none; }
   margin: 4px 0 0;
   padding-top: 6px;
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.project-chat-completed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.project-chat-completed-head .project-chat-completed-toggle {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
 }
 
 .project-chat-groups .project-chat-completed-flat .project-chat-session-list {
