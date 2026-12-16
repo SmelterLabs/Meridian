@@ -550,11 +550,24 @@
   background: transparent;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions {
-  border-right-color: var(--glass-hairline);
-  background: var(--glass-panel);
-  box-shadow: inset 0 1px 0 var(--glass-sheen);
+/* Quick Task floats over content. Give the stationary panes a soft wash
+   of light where the only backdrop is the empty canvas. */
+:root:is([data-theme="dusk"], [data-theme="celestial"]) :is(.project-chat-sessions, .right-rail-section, .project-chat-composer-card) {
+  background: var(--glass-card);
   backdrop-filter: var(--g-blur-pane);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer .project-chat-composer-card {
+  background-image:
+    radial-gradient(95% 120% at 8% 0%, color-mix(in srgb, var(--glass-sheen) 52%, transparent), transparent 74%),
+    radial-gradient(85% 110% at 94% 100%, color-mix(in srgb, var(--glass-selected) 36%, transparent), transparent 78%);
+}
+
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions {
+  border-right-color: var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-sheen);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-sessions-head {
@@ -642,12 +655,10 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section {
   border-color: var(--glass-edge);
   border-radius: 15px 0 0 15px;
-  background: var(--glass-card);
   box-shadow:
     inset 0 1px 0 var(--glass-sheen),
     0 18px 38px -16px var(--glass-shadow),
     0 4px 12px -4px color-mix(in srgb, var(--glass-shadow) 50%, transparent);
-  backdrop-filter: var(--g-blur-pane);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .right-rail-section[data-highlighted="true"] {
@@ -902,9 +913,7 @@
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer-card {
   border-color: transparent;
-  background: var(--glass-card);
   box-shadow: var(--g-pane);
-  backdrop-filter: var(--g-blur-pane);
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-send-btn:enabled {
