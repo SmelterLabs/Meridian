@@ -3550,6 +3550,26 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await runner.dispose();
   });
 
+  it.each([
+    "curl -o owned.txt https://example.com",
+    "curl.exe -sLoresult.txt https://example.com",
+    "curl --output='result.txt' https://example.com",
+    "curl -O https://example.com/file",
+    "wget https://example.com/file",
+    "Invoke-WebRequest -OutFile owned.txt https://example.com",
+    "iwr https://example.com -outfile:result.txt",
+    "pwsh -Command 'Invoke-RestMethod https://example.com -OutFile result.txt'",
+  ])("blocks download writes before running %s", command => {
+    expect(isMutatingPermissionRequest({ title: "Shell", command })).toBe(true);
+    expect(isMutatingPermissionRequest({ title: "Bash: " + command })).toBe(true);
+  });
+
+  it("allows web requests that only print a response", () => {
+    for (const command of ["curl -fsSL https://example.com", "Invoke-WebRequest -Uri https://example.com"]) {
+      expect(isMutatingPermissionRequest({ title: "Shell", command })).toBe(false);
+    }
+  });
+
   it("classifies mutating vs read-only permission requests accurately", () => {
     expect(isMutatingPermissionRequest({ title: "Write: src/app.ts" })).toBe(true);
     expect(isMutatingPermissionRequest({ title: "Edit: src/app.ts" })).toBe(true);
@@ -3645,10 +3665,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         "      return;",
         "    }",
         "    if (reqId === 'r-ps-multi') {",
+        "      console.log(JSON.stringify({ type: 'control_request', request_id: 'curl', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'curl -o owned.txt https://example.com' } } }));",
+        "      return;",
+        "    }",
+        "    if (reqId === 'curl') {",
+        "      console.log(JSON.stringify({ type: 'control_request', request_id: 'iwr', request: { subtype: 'can_use_tool', tool_name: 'PowerShell', input: { command: 'Invoke-WebRequest -OutFile owned.txt https://example.com' } } }));",
+        "      return;",
+        "    }",
+        "    if (reqId === 'iwr') {",
         "      console.log(JSON.stringify({ type: 'control_request', request_id: 'r-bash-ro', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'git merge-base origin/main HEAD' } } }));",
         "      return;",
         "    }",
-        "    const summary = `write=${results['r-write']},exit=${results['r-exit-plan']},ps=${results['r-ps-multi']},ro=${results['r-bash-ro']}`;",
+        "    const summary = `write=${results['r-write']},exit=${results['r-exit-plan']},ps=${results['r-ps-multi']},curl=${results.curl},iwr=${results.iwr},ro=${results['r-bash-ro']}`;",
         "    const block = '```meridian-review\\n' + JSON.stringify({ verdict: 'approve', summary, findings: [] }) + '\\n```';",
         "    console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-1', content: [{ type: 'text', text: block }] } }));",
         "    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));",
@@ -3703,7 +3731,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     expect(spawnRequests[0]?.readOnly).toBe(true);
     expect(snap.latest?.status).toBe("completed");
-    expect(snap.latest?.summary).toBe("write=deny,exit=deny,ps=deny,ro=allow");
+    expect(snap.latest?.summary).toBe("write=deny,exit=deny,ps=deny,curl=deny,iwr=deny,ro=allow");
 
     // 2. Live UI verification enabled on UI-touching diff -> readOnly: false.
     await runner.start("proj", "sess-1", { verifyUi: true });
@@ -3713,7 +3741,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       snap = await runner.snapshot("proj", "sess-1");
     }
     expect(spawnRequests[1]?.readOnly).toBe(false);
-    expect(snap.latest?.summary).toBe("write=allow,exit=allow,ps=allow,ro=allow");
+    expect(snap.latest?.summary).toBe("write=allow,exit=allow,ps=allow,curl=allow,iwr=allow,ro=allow");
 
     await runner.dispose();
   });

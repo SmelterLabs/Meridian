@@ -624,8 +624,22 @@ describe("a reviewer's recommendation is saved with its review round", () => {
       recommendation: { action: "ship_merge", reason: "Approve, not changes_requested." } };
     const text = reply(approval).replace("Reviewed the diff.", summary);
     expect(extractReviewVerdictBlock(text)).toMatchObject(approval);
+    expect(parseReviewVerdictBlock("Round 1 said do not merge.\n" + text)).toEqual(approval);
     for (const previous of ["Here is an example:", "I checked the template.", "Previous review:", "Changes requested in Round 1.", "Round 1 said do not merge."]) {
       expect(parseReviewVerdictBlock([previous, text, "Done."])).toMatchObject(approval);
+    }
+  });
+
+  it.each([
+    "On reflection, I withdraw my approval.",
+    "Reviewed the diff.\nI withdraw my approval.",
+    "However, do not merge.",
+  ])("rejects a withdrawal immediately before the first approval (%s)", lead => {
+    const decision = { verdict: "approve", summary: "Clean.", findings: [] };
+    const text = reply(decision).replace("Reviewed the diff.", lead);
+    expect(extractReviewVerdictBlock(text)).toBeNull();
+    for (const replies of [[text], [text, reply(decision)]]) {
+      expect(parseReviewVerdictBlock(replies)).toMatchObject({ verdict: null, resultIssue: expect.stringMatching(/re-review/i) });
     }
   });
 

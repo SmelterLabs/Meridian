@@ -363,6 +363,7 @@ const MUTATING_SHELL_VERBS = new Set([
   "tee",
   "tee-object",
   "truncate",
+  "wget", // Saves downloads to disk by default.
 ]);
 
 const MUTATING_GIT_SUBCOMMANDS = new Set([
@@ -506,6 +507,15 @@ function isMutatingTokens(tokens: string[]): boolean {
   const verb = rest[0]!.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
   if (MUTATING_SHELL_VERBS.has(verb)) return true;
   if (verb === "git") return isMutatingGitTokens(rest);
+  // PowerShell also exposes web requests through aliases. Native curl can
+  // combine short flags (e.g. -sLo) or take the output path in the same token.
+  if (["invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl"].includes(verb)) {
+    if (rest.some(arg => /^-out(?:f|fi|fil|file)(?::|$)/i.test(arg))) return true;
+    if (verb === "curl") {
+      return rest.some(arg => /^-[a-zA-Z0-9#]*[oODc]/.test(arg) ||
+        /^--(?:output|output-dir|remote-name(?:-all)?|dump-header|cookie-jar|trace(?:-ascii)?|stderr|create-dirs)(?:=|$)/.test(arg));
+    }
+  }
   if (verb === "sed") {
     return rest.slice(1).some((arg) => /^(?:-[a-z]*i|--in-place(?:=|$))/i.test(arg));
   }
@@ -1026,7 +1036,7 @@ function introducesExample(line: string): boolean {
 
 /** Only a top-level terminal block can be the decision. A closed code sample
  * or quotation earlier in the message has no bearing on the following prose. */
-function reviewBlock(text: string): { json: string } | { issue: string } {
+function reviewBlock(text: string): { decision: ParsedReviewVerdict } | { issue: string } {
   const lines = text.trimEnd().split(/\r?\n/);
   let openFence = "";
   let quoteDepth = 0;
@@ -1047,7 +1057,14 @@ function reviewBlock(text: string): { json: string } | { issue: string } {
         if (!/^ {0,3}```[ \t]*$/.test(lines.at(-1)!)) {
           return { issue: "The verdict block is unfinished or followed by more text." };
         }
-        return { json: lines.slice(index + 1, -1).join("\n") };
+        const decision = parseReviewJson(lines.slice(index + 1, -1).join("\n"));
+        if (!decision) return { issue: "The reviewer returned an invalid or incomplete verdict block." };
+        // Earlier lines can describe a previous round. Only the direct lead-in
+        // speaks for this block, regardless of how the sentence begins.
+        if (decision.verdict === "approve" && contradictsApproval.test(previous)) {
+          return { issue: "The reviewer contradicted the approval. Check the replies and re-review." };
+        }
+        return { decision };
       }
       openFence = fence[1]!;
       previous = "";
@@ -1086,7 +1103,7 @@ const contradictsApproval = /\b(?:do not (?:merge|ship|approve)|not approved|can
  */
 export function extractReviewVerdictBlock(assistantText: string): ParsedReviewVerdict | null {
   const block = reviewBlock(assistantText);
-  return "json" in block ? parseReviewJson(block.json) : null;
+  return "decision" in block ? block.decision : null;
 }
 
 function parseReviewJson(json: string): ParsedReviewVerdict | null {
@@ -1225,8 +1242,7 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
   if (lastIndex === undefined) return missing("The reviewer wrote a reply but left out the verdict block.");
   const block = reviewBlock(replies[lastIndex]!);
   if ("issue" in block) return missing(block.issue);
-  const parsed = parseReviewJson(block.json);
-  if (!parsed) return missing("The reviewer returned an invalid or incomplete verdict block.");
+  const parsed = block.decision;
   // A later explicit non-approval remains authoritative. For approval verify
   // every intervening reply as well, including text between duplicate blocks.
   const firstIndex = candidates[0]!;
@@ -1235,9 +1251,8 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
     const text = replies[i]!;
     const fence = text.search(marker);
     if (fence >= 0) {
-      const introduction = text.slice(0, fence).trim();
-      if (parsed.verdict === "approve" && contradictsApproval.test(introduction) &&
-          (i > firstIndex || /^(?:actually,? |correction:? )?(?:i |do not |approval |cannot |not approved)/i.test(introduction))) {
+      // Any withdrawal after the first decision matters, even when followed by a repeat.
+      if (i > firstIndex && parsed.verdict === "approve" && contradictsApproval.test(text.slice(0, fence))) {
         return missing("The reviewer contradicted the approval. Check the replies and re-review.");
       }
       if (i !== lastIndex && !isDeepStrictEqual(extractReviewVerdictBlock(text), parsed)) {
