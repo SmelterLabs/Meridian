@@ -4,14 +4,27 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-16
+
 ### Added
 
+- **Quick Task context and solution planning.** Quick Task reuses relevant project knowledge and runs an isolated planning pass before handing a structured worker brief to the task session, across Claude, Codex and all ACP providers.
 - **Tasks carry on after a restart.** A task that was mid-reply or a Grouped Plan Run that was mid-step when Meridian restarted now resumes by itself, once, instead of waiting for **Resume** on every task. Project Chat, plans you paused and pull request or merge steps are left for you.
 - **Mark done for a failed plan step.** Beside **Retry step** and **Skip step**, **Mark done** counts a failed step as finished when you completed its work by hand. The plan completes once no step is failed or waiting, and the sidebar's **Plan step failed** clears.
+- **Per-category project filters in the tasks sidebar.** Filter each sidebar task category by project directly from its section header.
 
 ### Changed
 
 - **Incomplete plans are flagged in Details.** When a plan has stopped short (a step failed, or it is paused or stopped with steps left), the Pull Request and Review cards say how many steps are missing; a plan that is still running normally shows no warning. In every case, **Open PR**, **Ship & Merge**, **Merge PR**, **Run Review** and **Re-review** ask for confirmation first, listing the missing steps.
+- **Parallel plan progress indicators.** Clarified the parallel plan progress badge, running step icons and wave-start notices in the progress track, step inspector and sidebar.
+- **Details rail and glass layout.** Floated the right-side Details rail without a vertical divider, docked Details cards flush to the right edge with rounded left corners, tightened spacing between cards, matched pane backgrounds to Quick Task glass and added full task names on hover in the sidebar.
+
+### Fixed
+
+- **Review verdict recovery.** Meridian automatically repairs missing or malformed review verdict blocks across all providers and preserves valid Claude review verdicts after permission denials.
+- **PR conflict status.** Fixed a premature "All conflicts resolved" message in the Pull Request panel.
+- **CLI update pill.** Fixed alignment and update count on the CLI updates indicator.
+- **Draft handoff instructions.** Stopped instructing Project Chats to pass a redundant `--condition` flag on merge-ordered drafts.
 
 ## [0.3.2] - 2026-12-13
 
