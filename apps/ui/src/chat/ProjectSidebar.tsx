@@ -1238,7 +1238,7 @@ export function ProjectSidebar({
                 foldKey: string,
                 label: string,
                 items: TaskWithProject[],
-                headerAction?: ReactNode | ((visibleItems: TaskWithProject[]) => ReactNode),
+                headerAction?: ReactNode | ((visibleItems: TaskWithProject[], selectedProj: RegisteredProject | null) => ReactNode),
               ) => {
                 if (items.length === 0) return null;
                 const folded = !isSearching && collapsed.has(foldKey);
@@ -1249,7 +1249,7 @@ export function ProjectSidebar({
                   if (collapsed.has(foldKey)) toggleCollapsed(foldKey);
                 };
                 const filterBtn = renderCategoryFilterButton(foldKey, label, items, selectedProj, unfoldBucket);
-                const extraAction = typeof headerAction === "function" ? headerAction(filteredItems) : headerAction;
+                const extraAction = typeof headerAction === "function" ? headerAction(filteredItems, selectedProj) : headerAction;
                 return (
                   <section key={foldKey} className="project-chat-group project-chat-section-bucket" aria-label={label}>
                     <div className="project-chat-group-head">
@@ -1303,12 +1303,12 @@ export function ProjectSidebar({
                       "s:merged",
                       "Merged",
                       mergedTasks,
-                      (visibleMerged) => visibleMerged.length > 0 ? (
+                      (visibleMerged, selectedProj) => visibleMerged.length > 0 ? (
                         <button
                           type="button"
                           className="project-chat-icon-btn project-chat-group-clear-merged"
-                          aria-label="Mark all merged tasks done"
-                          title="Clear all merged"
+                          aria-label={selectedProj ? `Mark merged tasks in ${selectedProj.name} done` : "Mark all merged tasks done"}
+                          title={selectedProj ? `Clear merged in ${selectedProj.name}` : "Clear all merged"}
                           disabled={busy !== null}
                           onClick={(event) => {
                             event.stopPropagation();

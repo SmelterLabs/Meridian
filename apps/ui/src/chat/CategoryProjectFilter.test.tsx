@@ -211,13 +211,19 @@ describe("per-category project filter", () => {
     expect(filterButton("Done").getAttribute("data-active")).toBeNull();
   });
 
-  it("scopes Merged clear-all action to the filtered project", () => {
+  it("scopes Merged clear-all action and label to the filtered project", () => {
     mount();
+    const unfilteredClearBtn = findOptional(section("Merged"), byClass("project-chat-group-clear-merged"))!;
+    expect(unfilteredClearBtn.getAttribute("aria-label")).toBe("Mark all merged tasks done");
+    expect(unfilteredClearBtn.getAttribute("title")).toBe("Clear all merged");
+
     fire(filterButton("Merged"), "click");
     fire(menuItem("Alpha"), "click");
     expect(rowTitlesIn(section("Merged"))).toEqual(["Alpha merged"]);
 
     const clearBtn = findOptional(section("Merged"), byClass("project-chat-group-clear-merged"))!;
+    expect(clearBtn.getAttribute("aria-label")).toBe("Mark merged tasks in Alpha done");
+    expect(clearBtn.getAttribute("title")).toBe("Clear merged in Alpha");
     fire(clearBtn, "click");
     expect(onMarkTasksDone).toHaveBeenCalledTimes(1);
     const cleared = onMarkTasksDone.mock.calls[0]![0] as Array<{ proj: RegisteredProject; row: ChatSessionSummary }>;
