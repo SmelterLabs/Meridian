@@ -153,7 +153,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Undo a shipped PR in one click (with confirmation) via a clean revert PR, or open a conflict-resolution task on a `revert/*` branch when newer commits conflict.
 - Queue overlapping merges and warn when a review is still running.
 - Synchronize with the base and identify conflicts and remaining files.
-- Request conflict resolution and monitor verification and push progress.
+- Request conflict resolution and follow each stage as it is confirmed: starting, merging, files left, resolved, commit and push ([how each stage is confirmed](docs/chat.md)).
 - Reconcile an externally completed merge with task state.
 - Advance a clean main checkout when possible; report partial landing or cleanup. Meridian's own served checkout is left for its updater.
 - Clean up merged working copies and branches while keeping read-only task history.
