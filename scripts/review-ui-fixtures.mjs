@@ -38,6 +38,8 @@ const TASK_DRAFT = "task-receipt-email";
 const TASK_PLAN_DRAFT = "task-gift-cards";
 const TASK_PLAN_RUNNING = "task-saved-addresses";
 const TASK_PLAN_DONE = "task-order-history";
+const TASK_PLAN_PARALLEL = "task-wishlist";
+const TASK_PLAN_FAILED = "task-coupons";
 
 function session(id, title, extra = {}) {
   return {
@@ -99,6 +101,32 @@ const SESSIONS = [
     pr: { number: 215, url: "https://example.com/orchard/pull/215", state: "open", base: "main" },
     plan: plan("running", ["Address book API", "Address picker", "Default address"], 1),
   }),
+  session(TASK_PLAN_PARALLEL, "Wishlist with sharing", {
+    running: true, commits: 0, lastTurnAt: ago(1),
+    // Three independent steps of one wave running at once, and a fourth waiting on all of them.
+    plan: {
+      state: "running", currentStepIndex: 0,
+      steps: [
+        { id: "1a", title: "Wishlist model", prompt: "Wishlist model.", status: "running", dependsOn: [] },
+        { id: "1b", title: "Share link", prompt: "Share link.", status: "running", dependsOn: [] },
+        { id: "1c", title: "Heart button", prompt: "Heart button.", status: "running", dependsOn: [] },
+        { id: "2", title: "Wishlist page", prompt: "Wishlist page.", status: "pending", dependsOn: ["1a", "1b", "1c"] },
+      ],
+    },
+  }),
+  session(TASK_PLAN_FAILED, "Coupons at checkout", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(6),
+    // A wave where one step could not be merged: three steps are on the branch and one is not.
+    plan: {
+      state: "failed", currentStepIndex: 1,
+      steps: [
+        { id: "1a", title: "Coupon model", prompt: "Coupon model.", status: "done", dependsOn: [] },
+        { id: "1b", title: "Apply at checkout", prompt: "Apply at checkout.", status: "failed", dependsOn: [], error: "Merge conflict in src/checkout/Checkout.tsx" },
+        { id: "1c", title: "Coupon admin", prompt: "Coupon admin.", status: "done", dependsOn: [] },
+        { id: "1d", title: "Expiry rules", prompt: "Expiry rules.", status: "done", dependsOn: [] },
+      ],
+    },
+  }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
     pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
@@ -128,6 +156,16 @@ const TRANSCRIPTS = {
     { id: "c-1", role: "user", text: "Build the cart API: totals on the server and free shipping over the threshold." },
     { id: "c-2", role: "assistant", model: MODELS[0].id, text: "The cart endpoints return totals with each read, and orders over the threshold ship free. Tests cover a single item, several items and the threshold itself." },
     { id: "c-3", role: "notice", text: "Committed 6 files. Pull request #212 is open: https://example.com/orchard/pull/212" },
+  ],
+  [TASK_PLAN_FAILED]: [
+    { id: "c-1", role: "user", text: "Add coupons to checkout." },
+    { id: "c-2", role: "notice", text: "Step 1/4 (Coupon model) finished and merged." },
+    { id: "c-3", role: "notice", status: "failed", text: "Parallel Step 2/4 (Apply at checkout) could not merge: Merge conflict in src/checkout/Checkout.tsx" },
+    { id: "c-4", role: "notice", status: "failed", text: "Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue." },
+  ],
+  [TASK_PLAN_PARALLEL]: [
+    { id: "w-1", role: "user", text: "Add a wishlist shoppers can share." },
+    { id: "w-2", role: "notice", status: "started", text: "Starting parallel wave (3 steps): 1. Wishlist model · 2. Share link · 3. Heart button." },
   ],
   [TASK_MERGED]: [
     { id: "p-1", role: "user", text: "Show prices in the shopper's currency." },
@@ -448,8 +486,7 @@ async function checkSidebarRows(page) {
 /**
  * The cockpit states captured, in order. `prepare` drives the page to the state and returns once
  * what the screenshot is for is on screen. A state marked `checkOnly` is driven and measured the same
- * way but leaves a picture only when it fails, which keeps the run to eight
- * pictures.
+ * way but leaves a picture only when it fails, which keeps the run short.
  */
 export const SHOTS = [
   {
@@ -523,6 +560,58 @@ export const SHOTS = [
       // A right-click on a code block in a reply: the themed menu, most specific item first.
       await page.rightClick(".project-chat-codeblock pre");
       await page.waitFor(".ctx-menu [role='menuitem']");
+    },
+  },
+  {
+    // A parallel wave in flight: the pill on the row and on the track, the running steps, and the wave's notice.
+    file: "09-plan-parallel-wave.png",
+    width: 1040,
+    height: 560,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await openTask(page, "Wishlist with sharing");
+      await page.waitFor(".plan-track-pill[data-parallel]");
+      await page.click(".plan-track-toggle");
+      await page.waitFor(".plan-track-steps .project-chat-task-spinner");
+      await page.waitFor(".project-chat-record[data-status='started']");
+      await page.click(".project-chat-task:has(.project-chat-plan-badge[data-parallel]) .project-chat-plan-toggle");
+      await page.waitFor(".project-chat-plan-drawer .project-chat-task-spinner");
+      // Neither pill is taller than a plain one, and both say in words what they count.
+      const pills = await page.evaluate(`(() => {
+        const height = (el) => el.getBoundingClientRect().height;
+        const badges = [...document.querySelectorAll(".project-chat-plan-badge")];
+        const wave = badges.find((el) => el.dataset.parallel);
+        const plain = badges.find((el) => !el.dataset.parallel);
+        return { wave: height(wave), plain: height(plain), label: wave.getAttribute("aria-label"), track: document.querySelector(".plan-track-pill").title };
+      })()`);
+      if (pills.wave > pills.plain + 0.5) throw new Error(`The parallel pill is ${pills.wave}px tall; a plain one is ${pills.plain}px.`);
+      const words = "3 running in parallel · 0 of 4 done";
+      if (pills.label !== words || pills.track !== words) throw new Error(`The parallel pill reads "${pills.label}" / "${pills.track}".`);
+    },
+  },
+  {
+    // A plan with a step that failed: the track offers Retry, Mark done and Skip, and Details says the branch is short a step.
+    file: "10-plan-incomplete.png",
+    async prepare(page) {
+      await openTask(page, "Coupons at checkout");
+      await page.waitFor("[data-testid='pr-plan-incomplete']");
+      await page.waitFor("[data-testid='review-plan-incomplete']");
+      const words = await page.evaluate(`document.querySelector("[data-testid='pr-plan-incomplete']").textContent`);
+      if (!words.includes("Plan incomplete (3/4): 1 step failed")) throw new Error(`The pull request warning reads "${words}".`);
+      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
+      if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The failed plan offers "${actions}".`);
+    },
+  },
+  {
+    // Ship & Merge on that plan asks first, naming the step the branch is missing.
+    file: "11-plan-incomplete-confirm.png",
+    async prepare(page) {
+      await openTask(page, "Coupons at checkout");
+      await page.waitFor("[data-testid='pr-plan-incomplete']");
+      await page.click("[data-testid='pr-ship-btn']");
+      await page.waitFor(".meridian-confirm-dialog");
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-path").textContent`);
+      if (asked !== "Step 2/4: Apply at checkout — failed") throw new Error(`The question lists "${asked}".`);
     },
   },
   {

@@ -36,7 +36,7 @@ import { draftDependency, refreshDraftWaits } from "./project-chat/draft-depende
 import {
   clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isParallelPlan, isPlanAllFinished,
   MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, planStepCommitMessage, readyPlanStepIndices,
-  runningPlanStepIndices,
+  runningPlanStepIndices, settlePlanAfterManualStep,
 } from "./project-chat/plan-run.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
@@ -96,6 +96,13 @@ type Turn = {
   resolvingConflicts?: boolean;
   /** Latest human-readable action/phase while `resolvingConflicts` is true. */
   resolveStep?: string;
+  /** A tool call has been seen in this conflict-resolution turn: the task's session is at work. */
+  resolveActed?: boolean;
+  /** Where the task's copy stood when this conflict-resolution turn began: HEAD, and any merge already in
+   *  progress. Only a merge made after this counts as this turn's resolution. */
+  resolveStart?: { head: string; mergeHead: string };
+  /** Set once the turn is over and Meridian is committing, then pushing, the task's branch. */
+  resolveClosing?: "committing" | "pushing";
   /** First-turn auto-title state: captures and strips a leading `[TITLE: ...]` line from the first reply. */
   autoTitle?: {
     key: string;
@@ -543,6 +550,27 @@ function describeResolveStep(title: string, text: string, editPath?: string): st
   const clean = title.trim().slice(0, 80);
   if (!clean) return "Resolving conflicts…";
   return /[….]$/.test(clean) ? clean : `${clean}…`;
+}
+
+/** The commit being merged into `folder` right now (`MERGE_HEAD`), or "" when no merge is in progress. */
+async function mergeInProgress(folder: string, git: GitRunner): Promise<string> {
+  const res = await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], folder);
+  return res.code === 0 ? res.stdout.trim() : "";
+}
+
+/** Whether a conflict-resolution turn has, with no unmerged file left, merged the base since it began: a merge
+ *  started in this turn with every file staged, or a new HEAD that holds base commits the turn's first HEAD
+ *  lacked. A copy that merely has no unmerged file proves nothing: that is also how it looks before the merge
+ *  starts, and a merge or an up-to-date branch left by an earlier attempt is not this turn's work. */
+async function baseMergedThisTurn(
+  folder: string, base: string, start: Turn["resolveStart"], head: string | null, behind: number | undefined, git: GitRunner,
+): Promise<boolean> {
+  if (!start?.head || !head) return false;
+  const merging = await mergeInProgress(folder, git);
+  if (merging) return merging !== start.mergeHead;
+  if (head === start.head || behind !== 0) return false;
+  const lacked = await git(["rev-list", "--count", `${start.head}..origin/${base}`], folder, 30_000);
+  return lacked.code === 0 && Number(lacked.stdout.trim()) > 0;
 }
 
 /** What the task's CLI is asked when its open pull request conflicts with its base. */
@@ -2085,6 +2113,9 @@ export class ProjectChat {
           task, stand: await taskStand(task.folder, this.deps.git),
           tip: task.pr?.state === "open" ? await taskBranchTip(task, this.deps.git) : "",
         };
+        if (turn.resolvingConflicts) {
+          turn.resolveStart = { head: before.stand.head, mergeHead: await mergeInProgress(task.folder, this.deps.git ?? runGit) };
+        }
       }
       if (turn.interrupting) { terminal = "interrupted"; return; }
       const prepared: PreparedAttachment[] = [];
@@ -2264,9 +2295,8 @@ export class ProjectChat {
               ? planStepCommitMessage(currentTitle, currentRowForCommit.plan, turn.planStepIndex)
               : `${currentTitle} (work in progress)`;
             if (turn.resolvingConflicts) {
-              turn.resolveStep = task.pr?.state === "open"
-                ? `Committing & pushing to PR #${task.pr.number}…`
-                : "Committing resolved changes…";
+              turn.resolveClosing = "committing";
+              turn.resolveStep = "Committing this turn’s changes…";
             }
             const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git);
             const notices: ProjectChatMessage[] = [];
@@ -2298,7 +2328,10 @@ export class ProjectChat {
               const tip = await taskBranchTip(task, this.deps.git);
               const moved = before!.tip ? tip !== "" && tip !== before!.tip : Boolean(committed);
               if (moved) {
-                if (turn.resolvingConflicts) turn.resolveStep = `Pushing to PR #${open.number}…`;
+                if (turn.resolvingConflicts) {
+                  turn.resolveClosing = "pushing";
+                  turn.resolveStep = `Pushing to PR #${open.number}…`;
+                }
                 const refused = await pushTaskBranch(task, this.deps.git);
                 if (refused) return say(`${first ? `${first} ` : ""}The task's branch could not be pushed to pull request #${open.number}: ${refused}`, "failed");
                 pushedOpen = true;
@@ -2560,7 +2593,8 @@ export class ProjectChat {
         instruction: conflictBrief(base, task.branch),
         notice: true,
         resolvingConflicts: true,
-        resolveStep: `Merging origin/${base}…`,
+        // Nothing has been merged yet: the step names a merge only once the session runs one.
+        resolveStep: "Starting the task’s session…",
       });
       return;
     }
@@ -3083,6 +3117,7 @@ export class ProjectChat {
     if (state.conversation !== conversation || !turn?.driver) return;
     if (/\bgh\s+pr\b/i.test(title) || /\bgh\s+pr\b/i.test(text)) turn.sawGh = true;
     if (turn.resolvingConflicts && (title || opts?.editPath)) {
+      turn.resolveActed = true;
       turn.resolveStep = describeResolveStep(title, text, opts?.editPath);
     }
     if (turn.permission?.toolId === toolId && (status === "completed" || status === "failed")) {
@@ -3555,6 +3590,11 @@ export class ProjectChat {
         const resolvingConflicts: ProjectChatConflictResolution | null = activeTurn?.resolvingConflicts
           ? {
             active: true,
+            phase: activeTurn.resolveClosing ?? (unmergedFiles.length > 0
+              ? "resolving"
+              : copyExists && await baseMergedThisTurn(row.folder, base, activeTurn.resolveStart, headSha, behindCount, git)
+                ? "resolved"
+                : activeTurn.resolveActed ? "merging" : "starting"),
             step: activeTurn.resolveStep || `Resolving conflicts with ${base}…`,
             remainingFiles: unmergedFiles,
           }
@@ -4670,7 +4710,8 @@ export class ProjectChat {
     return { key, row };
   }
 
-  private appendPlanNotice(key: string, text: string, status?: "failed"): void {
+  /** `started` marks a notice that work has begun, so the transcript does not tick it like a finished step. */
+  private appendPlanNotice(key: string, text: string, status?: "failed" | "started"): void {
     const state = this.projects.get(key);
     const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) };
     if (state?.conversation) {
@@ -4843,7 +4884,7 @@ export class ProjectChat {
     this.markRestartResume(key, "plan");
     this.trySave();
     const labels = batch.map((idx) => `${idx + 1}. ${plan.steps[idx]!.title}`).join(" · ");
-    this.appendPlanNotice(key, `Starting parallel wave (${batch.length} steps): ${labels}.`);
+    this.appendPlanNotice(key, `Starting parallel wave (${batch.length} steps): ${labels}.`, "started");
     for (const idx of batch) {
       const op = this.runParallelPlanStep(project, key, idx, context).finally(() => {
         this.operations.delete(op);
@@ -5251,17 +5292,34 @@ export class ProjectChat {
     }
     step.status = "skipped";
     delete step.error;
-    if (isPlanAllFinished(plan)) {
-      plan.state = "completed";
-      plan.currentStepIndex = plan.steps.length;
-    } else {
-      const nextFailed = firstFailedPlanStepIndex(plan);
-      const ready = readyPlanStepIndices(plan);
-      plan.state = nextFailed !== -1 ? "failed" : "paused";
-      plan.currentStepIndex = nextFailed !== -1 ? nextFailed : (ready[0] ?? Math.max(0, nextPendingStepIndex(plan, 0)));
-    }
+    settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
     this.saveStoreOrThrow();
+    return this.summary(key, row, session, row.model);
+  }
+
+  /** Marks a failed step done without running it again: the person finished its work by hand on the
+   *  task's branch. With no index it is the first failed step. Nothing is run and nothing is committed;
+   *  the plan completes once no step is left failed or pending. */
+  markPlanStepDone(project: { key: string; folder: string }, session: string, stepIndex?: number): ChatSessionSummary {
+    const { key, row } = this.planRow(project.key, session);
+    const plan = row.plan!;
+    const state = this.projects.get(key);
+    if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) {
+      throw new ProjectChatError(409, "Wait for the current turn to finish before marking a step done.");
+    }
+    const targetIdx = stepIndex ?? firstFailedPlanStepIndex(plan);
+    const step = plan.steps[targetIdx];
+    if (stepIndex !== undefined && !step) throw new ProjectChatError(400, "Invalid plan step index.");
+    if (!step || step.status !== "failed") {
+      throw new ProjectChatError(409, "Only a failed step can be marked done.");
+    }
+    step.status = "done";
+    delete step.error;
+    settlePlanAfterManualStep(plan);
+    row.updatedAt = new Date().toISOString();
+    this.saveStoreOrThrow();
+    this.appendPlanNotice(key, `Step ${targetIdx + 1}/${plan.steps.length} (${step.title}) was marked done by hand; it was not run again.`);
     return this.summary(key, row, session, row.model);
   }
 
