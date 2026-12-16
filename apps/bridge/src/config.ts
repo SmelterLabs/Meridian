@@ -1,7 +1,7 @@
 import { isAbsolute, join, resolve } from "node:path";
 
 export const SERVICE_NAME = "meridian-bridge";
-export const SERVICE_VERSION = "0.3.2";
+export const SERVICE_VERSION = "0.3.3";
 declare const __MERIDIAN_BRIDGE_BUILD__:
   | { buildSha: string; buildDate: string; dirty: boolean; uiSourceSha: string; bridgeSourceSha: string }
   | undefined;
