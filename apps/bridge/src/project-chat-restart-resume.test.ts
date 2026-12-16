@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -235,6 +237,38 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
 
     await until("the plan to complete", async () => (await session(chat, first.plan.id)).plan?.state === "completed");
     await until("every turn to end", () => chat.activeTurns === 0);
+  }, 90_000);
+
+  it("resumes a plan and a task whose chats a browser has open again before the pass runs", async () => {
+    const first = await bridgeWithWorkInFlight();
+    await first.chat.dispose();
+
+    const chat = newChat();
+    // The page reconnects first: each stream opens its chat, whose saves replace the stored row object.
+    const streams: string[] = [];
+    for (const target of [first.plan, first.task]) {
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: false, writableLength: 0, writeHead: () => res, flushHeaders: () => {},
+        write: (chunk: string) => { streams.push(chunk); return true; }, end: () => {}, destroy: () => {},
+      });
+      await chat.stream({ key: "alpha", folder: target.folder!, session: target.id }, res as unknown as ServerResponse);
+    }
+    expect(streams.length).toBeGreaterThan(0);
+
+    expect(await chat.resumeInterruptedTasks()).toBe(2);
+    expect((await session(chat, first.plan.id)).plan).toMatchObject({ state: "running" });
+    expect((await session(chat, first.task.id)).running).toBe(true);
+    expect(transcript(first.plan.id).some((m) => m.role === "notice" && m.text === RESTART_RESUME_PLAN_NOTICE)).toBe(true);
+
+    await until("the plan to complete", async () => {
+      const row = await session(chat, first.plan.id);
+      return row.plan?.state === "completed" && !row.running;
+    });
+    await until("every turn to end", () => chat.activeTurns === 0);
+    for (const id of [first.plan.id, first.task.id]) {
+      expect(saved(id).resumeOnRestart).toBeUndefined();
+      expect(saved(id).restartResumed).toBeUndefined();
+    }
   }, 90_000);
 
   it("resumes one interruption once: work cut off a second time waits for the person", async () => {

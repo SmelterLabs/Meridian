@@ -5639,7 +5639,7 @@ export class ProjectChat {
 
   private async runRestartResume(): Promise<number> {
     if (this.disposed) return 0;
-    const due: { key: string; row: PersistedProject & TaskPlace; kind: RestartResume }[] = [];
+    const due: { key: string; kind: RestartResume }[] = [];
     let changed = false;
     for (const [key, row] of this.loadStore()) {
       const kind = row.resumeOnRestart;
@@ -5656,41 +5656,54 @@ export class ProjectChat {
       if (!kind || !this.resumableRow(key, row) || !existsSync(row.folder)) continue;
       if (kind === "plan" && (!row.plan || row.plan.state === "completed")) continue;
       row.restartResumed = true;
-      due.push({ key, row, kind });
+      due.push({ key, kind });
     }
     if (!changed) return 0;
     if (!this.trySave()) {
       // Marks that cannot be taken off disk would be found again by the next start: nothing is resumed.
-      for (const { row } of due) delete row.restartResumed;
+      for (const { key } of due) delete this.loadStore().get(key)?.restartResumed;
       this.deps.log?.("[project-chat] restart resume skipped: the task list could not be saved");
       return 0;
     }
     let resumed = 0;
-    for (const { key, row, kind } of due) {
+    for (const { key, kind } of due) {
       let started = false;
       try {
-        started = !this.disposed && this.loadStore().get(key) === row && this.resumableRow(key, row) &&
-          await this.resumeInterrupted(key, row, kind);
+        started = !this.disposed && Boolean(this.resumableLiveRow(key)) && await this.resumeInterrupted(key, kind);
       } catch (error) {
-        this.deps.log?.(`[project-chat] could not resume ${row.branch} after the restart: ${error instanceof Error ? error.message : String(error)}`);
+        const branch = this.loadStore().get(key)?.branch ?? key;
+        this.deps.log?.(`[project-chat] could not resume ${branch} after the restart: ${error instanceof Error ? error.message : String(error)}`);
       }
       if (started) {
         resumed++;
         continue;
       }
-      if (this.loadStore().get(key) !== row) continue;
       // Nothing was started for this task. A Bridge that is stopping again hands it to the next start.
-      delete row.restartResumed;
-      if (this.disposed) row.resumeOnRestart = kind;
+      // The row is read again: a save while this pass waited (an open chat's) replaces the stored object.
+      const current = this.loadStore().get(key);
+      if (!current) continue;
+      delete current.restartResumed;
+      if (this.disposed && this.resumableRow(key, current)) current.resumeOnRestart = kind;
       this.trySave();
     }
     return resumed;
   }
 
-  /** Starts one cut-off task again; false when nothing was started. */
-  private async resumeInterrupted(key: string, row: PersistedProject & TaskPlace, kind: RestartResume): Promise<boolean> {
+  /** A task's row as the store holds it now, when it may still be resumed and nothing is running in it.
+   *  Read again after every wait: saving an open chat replaces the stored row object (the plan inside it is
+   *  carried over), so a row read before the wait can be stale. */
+  private resumableLiveRow(key: string): (PersistedProject & TaskPlace) | undefined {
+    const row = this.loadStore().get(key);
+    if (!this.resumableRow(key, row)) return undefined;
     const state = this.projects.get(key);
-    if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) return false;
+    if (state?.turn || state?.editing || this.hasParallelPlanWorkers(key)) return undefined;
+    return row;
+  }
+
+  /** Starts one cut-off task again; false when nothing was started. */
+  private async resumeInterrupted(key: string, kind: RestartResume): Promise<boolean> {
+    const row = this.resumableLiveRow(key);
+    if (!row) return false;
     const project = { key: row.project!, folder: row.folder, session: row.session! };
     if (kind === "task") {
       this.send(project, RESTART_RESUME_TASK_NOTICE, [], { notice: true, instruction: RESTART_RESUME_PROMPT });
@@ -5701,15 +5714,16 @@ export class ProjectChat {
     for (const index of runningPlanStepIndices(plan)) plan.steps[index]!.status = "pending";
     if (plan.state === "running") plan.state = "paused";
     await this.removeOrphanedPlanStepWorktrees(row);
-    if (this.disposed || this.loadStore().get(key) !== row || row.plan !== plan || !this.resumableRow(key, row)) return false;
+    if (this.disposed || this.resumableLiveRow(key)?.plan !== plan) return false;
     if (readyPlanStepIndices(plan).length === 0) {
       // Nothing is ready to run: the plan settles as finished, failed or paused, and no step is retried unasked.
       this.dispatchPlanWave(project, key);
       return false;
     }
     await this.note(key, RESTART_RESUME_PLAN_NOTICE);
-    if (this.disposed || this.loadStore().get(key) !== row || row.plan !== plan) return false;
-    this.startPlan({ key: project.key, folder: row.root }, project.session);
+    const current = this.disposed ? undefined : this.resumableLiveRow(key);
+    if (current?.plan !== plan) return false;
+    this.startPlan({ key: project.key, folder: current.root }, project.session);
     return true;
   }
 
