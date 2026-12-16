@@ -615,6 +615,18 @@ export const SHOTS = [
     },
   },
   {
+    // A plan running normally has unfinished steps and no warning: the progress pill says it is running.
+    file: "12-plan-running-no-warning.png",
+    async prepare(page) {
+      await openTask(page, "Saved addresses for returning shoppers");
+      await page.waitFor(".plan-track-pill");
+      await page.waitFor("[data-testid='right-rail-section-pr'] button");
+      await page.waitFor("[data-testid='review-run-btn']");
+      const warnings = await page.evaluate(`document.querySelectorAll("[data-testid='pr-plan-incomplete'], [data-testid='review-plan-incomplete']").length`);
+      if (warnings !== 0) throw new Error(`A plan that is running normally shows ${warnings} incomplete-plan warning(s).`);
+    },
+  },
+  {
     file: "model-picker.png",
     checkOnly: true,
     storage: { "meridian.taskDetailsOpen": "0" },

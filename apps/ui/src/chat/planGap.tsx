@@ -15,6 +15,12 @@ export interface PlanGap {
   summary: string;
   /** What to do about it, to be followed by a "before …" clause: `retry, mark done, or skip it`. */
   fix: string;
+  /**
+   * True while the run is going normally: the plan says it is running and no step has failed. The standing
+   * warnings stay hidden then, because an unfinished step is expected and the plan's progress pill already
+   * says so. A failed step always counts as stopped short, whatever the plan's state claims.
+   */
+  progressing: boolean;
 }
 
 export type PlanGapAction = "open" | "ship" | "merge" | "review";
@@ -53,8 +59,14 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   const finished = total - missing.length;
   return {
     total, finished, failed, running, pending, missing, fix,
+    progressing: plan.state === "running" && failed === 0,
     summary: `Plan incomplete (${finished}/${total}): ${parts.join(", ")}`,
   };
+}
+
+/** The gap to warn about beside the buttons: one the plan has stopped short on, not one it is still closing. */
+export function stalledPlanGap(gap: PlanGap | null): PlanGap | null {
+  return gap && !gap.progressing ? gap : null;
 }
 
 /** The warning shown beside the buttons that would act on an incomplete plan's branch. */

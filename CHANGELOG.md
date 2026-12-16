@@ -11,7 +11,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
-- **Incomplete plans are flagged in Details.** While a plan has a failed or unfinished step, the Pull Request and Review cards say how many steps are missing, and **Open PR**, **Ship & Merge**, **Merge PR**, **Run Review** and **Re-review** ask for confirmation first, listing the missing steps.
+- **Incomplete plans are flagged in Details.** When a plan has stopped short (a step failed, or it is paused or stopped with steps left), the Pull Request and Review cards say how many steps are missing; a plan that is still running normally shows no warning. In every case, **Open PR**, **Ship & Merge**, **Merge PR**, **Run Review** and **Re-review** ask for confirmation first, listing the missing steps.
 
 ## [0.3.2] - 2026-12-13
 
