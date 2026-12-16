@@ -677,6 +677,7 @@ export function UpdatesIndicator({
                           type="button"
                           className="project-chat-updates-run-btn"
                           aria-label={`${isFailed ? "Retry" : "Update"} ${row.name}`}
+                          title={!canRunRow && row.state === "busy" ? row.detail : undefined}
                           disabled={!canRunRow}
                           onClick={() => void handleRunCliUpdates([row.id])}
                         >
