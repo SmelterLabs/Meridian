@@ -7,6 +7,7 @@ import {
   type ReviewNextAction,
   type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
+import { reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 
 /** A recommendation with the wording of the real button it points at. */
 export interface ShownRecommendation extends ReviewRecommendation {
@@ -14,6 +15,18 @@ export interface ShownRecommendation extends ReviewRecommendation {
   readonly label: string;
   /** The whole line, as shown and as the tooltip. */
   readonly text: string;
+  /** The worst finding the reviewed round left open, when the action is about those findings. */
+  readonly severity: ReviewSeverity;
+}
+
+/** The latest round in one line: what it found, and its top finding. */
+export interface ReviewRoundLead {
+  readonly round: number;
+  /** `1 new blocker`, `2 warnings still open`, or the verdict when nothing is listed. */
+  readonly headline: string;
+  readonly severity: ReviewSeverity;
+  readonly location?: string;
+  readonly title?: string;
 }
 
 /** Derived only from the latest full snapshot. Never copied from a list poll or a prior round. */
@@ -26,6 +39,9 @@ export interface ReviewEvidence {
   unanswered?: boolean;
   reviewer?: string;
   needsVerification?: boolean;
+  /** Display only: the newest round first, then how each earlier round ended. */
+  latestRound?: ReviewRoundLead;
+  earlierRounds?: readonly string[];
 }
 
 /** Explicit choices shown on the Escalation Decision Card when automated review stops at the round cap or deadlock. */
@@ -110,7 +126,7 @@ export function recommendedButtonLabel(
  *  that arrived with its finished review, and the shared rule decides whether that may stand. */
 export function recommendForTask(input: TaskRecommendationInput): ShownRecommendation | null {
   const review = input.review ?? null;
-  const hasBreakdown = review?.blockerCount !== undefined || review?.warningCount !== undefined;
+  const counts = review ? reviewFindingCounts(review) : { blockerCount: 0, warningCount: 0 };
   const recommendation = recommendNextAction({
     commits: input.commits,
     ...(input.lane ? { lane: input.lane } : {}),
@@ -133,13 +149,8 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
       ? {
         status: review.status,
         verdict: review.verdict,
-        // A summary from an older Bridge has one count only: read it as the review's verdict says.
-        blockerCount: hasBreakdown
-          ? (review.blockerCount ?? 0)
-          : (review.verdict === "changes_requested" ? review.findingCount : 0),
-        warningCount: hasBreakdown
-          ? (review.warningCount ?? 0)
-          : (review.verdict === "changes_requested" ? 0 : review.findingCount),
+        blockerCount: counts.blockerCount,
+        warningCount: counts.warningCount,
         nitCount: review.nitCount ?? 0,
         stale: review.stale,
         sentBack: Boolean(review.sentBackAt),
@@ -154,7 +165,9 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
   });
   if (!recommendation) return null;
   const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked));
-  return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}` };
+  const severity = recommendation.action === "decide" || recommendation.action === "send_findings"
+    ? reviewSeverity(review) : "none";
+  return { ...recommendation, label, text: `Recommended: ${label}. ${recommendation.reason}`, severity };
 }
 
 /** One visible decision, including when the target section is collapsed. */
@@ -173,6 +186,7 @@ export function RecommendationLine({
   const cls = className ? `project-chat-recommendation ${className}` : "project-chat-recommendation";
   const busy = Boolean(decisionActions?.busyAction);
   const actionsDisabled = Boolean(decisionActions?.disabled || busy);
+  const lead = evidence?.latestRound;
   return (
     <div
       role="status"
@@ -181,21 +195,38 @@ export function RecommendationLine({
       data-action={recommendation.action}
       data-source={recommendation.source}
       data-blocked={recommendation.blocked ? "true" : undefined}
+      data-severity={recommendation.severity}
       title={recommendation.text}
     >
       <span className="project-chat-recommendation-label">Recommended: {recommendation.label}.</span>
       {" "}
       <span className="project-chat-recommendation-reason">{recommendation.reason}</span>
       {recommendation.action === "decide" && (
-        <div className="task-review-deadlock" data-testid="review-deadlock-callout">
-          {evidence?.coder ? (
-            <p className="task-review-deadlock-body"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
+        <div className="task-review-deadlock" data-testid="review-deadlock-callout" data-severity={recommendation.severity}>
+          {/* Newest first: what the latest round found leads; earlier rounds and the reply to them follow, muted. */}
+          {lead ? (
+            <p className="task-review-deadlock-body" data-testid="review-round-lead">
+              {lead.severity !== "none" && (
+                <><span className="task-review-severity" data-severity={lead.severity}>{lead.severity}</span>{" "}</>
+              )}
+              <strong>Round {lead.round} · {lead.headline}</strong>
+              {(lead.location || lead.title) && ": "}
+              {lead.location && <><span className="task-review-finding-loc">{lead.location}</span>{" "}</>}
+              {lead.title}
+            </p>
           ) : (
-            <p className="task-review-deadlock-body"><strong>Reply history</strong> · {evidence?.unanswered
+            <p className="task-review-deadlock-body" data-testid="review-round-lead"><strong>Reviewer</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
+          )}
+          {evidence?.earlierRounds?.map((line) => (
+            <p key={line} className="task-review-deadlock-body task-review-deadlock-earlier" data-testid="review-round-earlier">{line}</p>
+          ))}
+          {evidence?.coder ? (
+            <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>{evidence.priorOnly ? "Coder on prior findings" : "Coder"}</strong> · {evidence.coder}</p>
+          ) : (
+            <p className="task-review-deadlock-body task-review-deadlock-earlier"><strong>Reply history</strong> · {evidence?.unanswered
               ? "No finished reply to the prior findings yet."
               : "Missing or ambiguous history for the prior findings."}</p>
           )}
-          <p className="task-review-deadlock-body"><strong>{evidence?.decision === "changed" ? "Reviewer · New finding this round" : "Reviewer"}</strong> · {evidence?.reviewer || "No specific finding is available."}</p>
           {decisionActions && (
             <div className="task-review-decision-actions" data-testid="review-decision-actions">
               <button

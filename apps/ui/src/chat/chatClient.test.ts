@@ -822,14 +822,14 @@ describe("a task's pull request", () => {
     const states = [
       { name: "not reviewed", latestReview: null, review: "none", label: "Not reviewed", prWord: "not reviewed" },
       { name: "approved", latestReview: approved, review: "approved", label: "Approved · ready to merge", prWord: "approved" },
-      { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested" },
+      { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested", severity: "blocker" },
       { name: "a stale approval", latestReview: { ...approved, stale: true }, review: "stale", label: "Review out of date · re-review", prWord: "review out of date · re-review" },
     ] as const;
 
     for (const state of states) {
       it(`${state.name}: on unshipped commits and on an open pull request`, () => {
-        expect(taskStatus({ ...task, latestReview: state.latestReview })).toEqual({ kind: "waiting", label: state.label, review: state.review });
-        expect(taskStatus({ ...task, pr, latestReview: state.latestReview })).toEqual({ kind: "pr", label: `PR #101 · ${state.prWord}`, review: state.review });
+        expect(taskStatus({ ...task, latestReview: state.latestReview })).toEqual({ kind: "waiting", label: state.label, review: state.review, ...("severity" in state ? { severity: state.severity } : {}) });
+        expect(taskStatus({ ...task, pr, latestReview: state.latestReview })).toEqual({ kind: "pr", label: `PR #101 · ${state.prWord}`, review: state.review, ...("severity" in state ? { severity: state.severity } : {}) });
       });
     }
 
@@ -848,7 +848,7 @@ describe("a task's pull request", () => {
 
     it("counts blockers, sent-back findings and a changes-requested verdict as changes requested", () => {
       // An approve verdict that still carries a blocker is not an approval.
-      expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested", severity: "blocker" });
       expect(taskReviewState({ ...changesRequested, sentBackAt: "2026-12-08T10:01:00.000Z" })).toEqual({ state: "sent", label: "Sent back to task" });
       expect(taskReviewState({ ...changesRequested, findingCount: 1, blockerCount: 0, warningCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
       expect(taskReviewState({ ...changesRequested, findingCount: 0, blockerCount: 0, warningCount: 0 })).toEqual({ state: "changes", label: "Changes requested" });
@@ -914,9 +914,12 @@ describe("a task's pull request", () => {
       ["PR #101 · approved", { latestReview: approved, pr }, "ready", "approved"],
       ["PR #101 · approved · check PR", { latestReview: approved, pr: { ...pr, mergeableHead: "other" } }, "attention", "approved"],
       ["PR #101 · review out of date · re-review", { pr, latestReview: { ...approved, round: 2, stale: true } }, "attention", "stale"],
-      ["Changes requested", { latestReview: changesRequested }, "attention", "issues"],
-      ["Changes requested · decide", { latestReview: { ...changesRequested, round: 2 } }, "attention", "issues"],
-      ["Changes requested", { latestReview: { ...changesRequested, round: 2, sameCommitRereview: true } }, "attention", "issues"],
+      ["Changes requested", { latestReview: changesRequested }, "failed", "issues"],
+      ["Blocker · decide", { latestReview: { ...changesRequested, round: 2 } }, "failed", "issues"],
+      ["2 blockers · decide", { latestReview: { ...changesRequested, round: 2, findingCount: 2, blockerCount: 2, warningCount: 0 } }, "failed", "issues"],
+      ["PR #101 · blocker · decide", { pr, latestReview: { ...changesRequested, round: 2 } }, "failed", "issues"],
+      ["Changes requested", { latestReview: { ...changesRequested, findingCount: 1, blockerCount: 0 } }, "attention", "warnings"],
+      ["Changes requested", { latestReview: { ...changesRequested, round: 2, sameCommitRereview: true } }, "failed", "issues"],
       ["Sent back to task", { latestReview: { ...changesRequested, sentBackAt: "time" } }, "rest", "sent_back"],
       ["Task replied · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", repliedAfterSendBack: true } }, "attention", "sent_back"],
       ["Fixes ready · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", stale: true } }, "attention", "fixes_ready"],

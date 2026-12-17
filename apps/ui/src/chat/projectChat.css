@@ -4180,6 +4180,13 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn-text);
 }
 
+/* An open blocker is red wherever the review's state is shown; amber is for warnings. */
+.project-chat-section-review-indicator[data-severity="blocker"] {
+  border-color: color-mix(in srgb, var(--err) 40%, var(--panel-border));
+  background: var(--err-soft);
+  color: var(--err-text);
+}
+
 .project-chat-section-review-indicator[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--panel-border));
   background: var(--accent-soft);
@@ -4199,6 +4206,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-section-review-dot:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
 .project-chat-section-review-dot[data-state="stale"],
 .project-chat-section-review-dot[data-state="warnings"] { background: var(--warn); }
+.project-chat-section-review-dot[data-severity="blocker"] { background: var(--err); }
 
 .project-chat-section-review-spinner {
   width: 10px;
@@ -4255,6 +4263,12 @@ a.project-chat-pill-btn { text-decoration: none; }
   border-color: color-mix(in srgb, var(--warn) 42%, var(--panel-border));
   background: var(--warn-soft);
   color: var(--warn-text);
+}
+
+.project-chat-review-pill[data-severity="blocker"] {
+  border-color: color-mix(in srgb, var(--err) 42%, var(--panel-border));
+  background: var(--err-soft);
+  color: var(--err-text);
 }
 
 .project-chat-review-pill[data-state="running"] {

@@ -153,7 +153,8 @@ function statusSortRank(row: ChatSessionSummary, unread = false): number {
   if (isTaskReviewing(row)) return 3;
   const status = taskStatus(row, { unread });
   if (status.kind === "done") return 8;
-  if (taskStatusTone(status) === "failed") return 4;
+  // An open review blocker is drawn red like a failure, but keeps its place among the waiting rows.
+  if (!status.severity && taskStatusTone(status) === "failed") return 4;
   if (status.kind === "waiting" || status.kind === "pr" || status.kind === "replied") return 5;
   if (status.kind === "draft") return 6;
   if (status.kind === "idle") return 7;

@@ -159,17 +159,38 @@
   flex: 0 0 auto;
 }
 
-/* Deadlock callout (repeated changes_requested rounds) */
+/* Decision card (round cap or repeated changes_requested rounds). Its colour is the worst finding the
+   latest round left open, never "a decision is needed": the wording and the buttons say that. */
 .task-review-deadlock {
   display: flex;
   flex-direction: column;
   gap: 5px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--panel-border));
+  border: 1px solid var(--panel-border);
   border-radius: 10px;
-  background: var(--warn-soft);
-  color: var(--warn-text);
+  background: var(--panel-subtle);
+  color: var(--text);
   min-width: 0;
+}
+
+.task-review-deadlock[data-severity="blocker"] {
+  border-color: color-mix(in srgb, var(--err) 55%, var(--panel-border));
+  background: var(--err-soft);
+}
+
+.task-review-deadlock[data-severity="warning"] {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--panel-border));
+  background: var(--warn-soft);
+}
+
+/* Earlier rounds, and the reply to them, sit under the latest round's line. */
+.task-review-deadlock-body.task-review-deadlock-earlier {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.task-review-lifecycle[data-tone="danger"] .task-review-round-step-current {
+  color: var(--err-text);
 }
 
 .task-review-deadlock-body {
@@ -955,6 +976,48 @@
 .task-review-severity[data-severity="warning"] {
   background: var(--warn-soft);
   color: var(--warn-text);
+}
+
+/* Compared with the round before: new this round, still open, or fixed. */
+.task-review-finding-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.task-review-finding-status[data-round-status="new"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+}
+
+.task-review-finding-status[data-round-status="fixed"] {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+/* A fixed finding is no longer open, so it carries no severity colour. */
+.task-review-finding-item[data-round-status="fixed"] {
+  gap: 2px;
+  padding: 5px 9px;
+  border-color: var(--line);
+  background: transparent;
+}
+
+.task-review-finding-item[data-round-status="fixed"] .task-review-severity {
+  background: var(--panel-subtle);
+  color: var(--text-dim);
+}
+
+.task-review-finding-item[data-round-status="fixed"] .task-review-finding-title {
+  font-weight: 500;
+  color: var(--text-dim);
 }
 
 .task-review-finding-loc {

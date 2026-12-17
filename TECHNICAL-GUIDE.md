@@ -379,8 +379,10 @@ Task buttons use the full displayed task name as their native tooltip so truncat
 | Approved, outstanding warnings | Approved · N warnings | Amber | Speech bubble | Approved with N advisory warnings, ship or send warnings |
 | Approved, only nits, medium or high risk, newer base commits or a note about tests not rerun | Same as the applicable approval above | Unchanged | Same | Context only. Risk and test notes stay in review evidence. Base updates stay in merge guidance |
 | Head changed since review | Review out of date · re-review | Amber | Speech bubble | New commits since Round N, Review updates |
-| Blockers or changes requested | Changes requested | Amber | Speech bubble | Issues or review findings, send to task |
-| Unresolved findings at the round cap or deadlock | Changes requested · decide | Amber | Speech bubble | Decision card. Same-work repeats do not advance the cap |
+| Open blockers | Changes requested | Red | Speech bubble | N blockers, review findings, send to task |
+| Changes requested, no open blocker | Changes requested | Amber | Speech bubble | Warnings or review notes, send to task |
+| Open blockers at the round cap or deadlock | Blocker · decide, or N blockers · decide | Red | Speech bubble | Decision card. Same-work repeats do not advance the cap |
+| Other unresolved findings at the round cap or deadlock | Changes requested · decide | Amber | Speech bubble | Decision card |
 | Findings sent, waiting for a reply | Sent back to task | Grey | Speech bubble | Sent back, no new commits |
 | Task answered findings without committing | Task replied · re-review | Amber | Speech bubble | Check reply, Review updates |
 | Commits after handoff | Fixes ready · re-review | Amber | Speech bubble | Fixes ready, Review fixes |
@@ -399,6 +401,17 @@ Only unreviewed work without an open PR adds the commit count. A read-only quest
 The review stream updates an open drawer and its row. List refreshes read the latest saved round even with Details closed. An older round or revision cannot replace newer evidence, and a changed head refreshes Details even with an unchanged commit count. A push or unknown mergeability invalidates green PR status until GitHub reports a matching mergeable head through the existing status read. See [Git regressions](apps/bridge/src/project-chat/review.test.ts), [status cases](apps/ui/src/chat/chatClient.test.ts), [mounted rows](apps/ui/src/chat/ProjectChat.test.tsx) and [review choices](apps/ui/src/chat/TaskReviewPanel.test.tsx).
 
 ### Review verdicts and findings
+
+**Review colour is severity.** Wherever a finished review's state is drawn (the decision card, the Review section's badge, the review pill beside the pull request, the round's status line and the task's sidebar row), the colour is the worst finding the latest round left open: red for a blocker, amber for a warning, green or neutral for none. [reviewSeverity](apps/ui/src/chat/reviewStatus.ts) answers it from the round's counts, and every surface reads that one answer. Rules, each with its reason:
+
+- *Amber never means "a decision is needed".* That is said by the wording (**Decide in chat**, **· decide**) and by the buttons. A colour that stood for both hid a blocker behind the same amber as a resolved warning.
+- *A blocker is named.* The badge and pills read **1 blocker** or **2 blockers**, not a count of issues that mixes blockers with warnings; warnings are added after it where there is room.
+- *Only open findings colour.* A round that was sent back, or that the task has since committed past, keeps its sent-back or out-of-date state: its findings are no longer known to be open.
+- *Newest first.* The [decision card](apps/ui/src/chat/reviewRecommendation.tsx) leads with the latest round's line (severity tag, **Round N**, what it found, the top finding's file and title) and follows with one muted line per earlier round and the task's reply to those rounds. A reply to round 1 placed first read as "all fixed" while round 2 had found a blocker.
+- *Findings are compared with the round before.* [compareRoundFindings](apps/ui/src/chat/TaskReviewPanel.tsx) tags each finding **new this round** or **still open**, lists the earlier round's blockers and warnings that were not raised again as **fixed**, and sorts open blockers first. Two findings match when their files do not differ and their titles are alike. A shared line is not a match, because a fix can put a new defect where the old one was; when unsure, a finding is new. A second look at the same commit marks nothing fixed, and the first round carries no tags. **Fixed** means the reviewer did not raise it again on changed work, not that Meridian checked the code.
+- *Display only.* Verdict parsing, the recommendation's action, the round cap and every button are unchanged. A red row keeps its place among the waiting rows in the sidebar's status order.
+
+Verify with the two-round and warning-only cases in the [rail tests](apps/ui/src/chat/reviewRecommendation.test.tsx) and `pnpm review:ui 02-task-review`, whose task has a round 1 approved with warnings and a round 2 that found a blocker.
 
 The [review runner](apps/bridge/src/project-chat/review.ts) resolves a completed run from its initial assistant messages, stopping at the first user question. Read-only Claude reviews and questions use restricted manual permissions with inspection tools and permission-checked shells. Plan mode would prompt for implementation approval after the review. The tool list excludes plan transitions, edits and delegated work. Meridian treats download destinations as writes, including curl output flags, PowerShell web requests with `-OutFile` and wget downloads. It denies mutating requests in its own name and checks the worktree and refs after the turn. Ordinary chat and live UI checks retain their normal tool configuration.
 
