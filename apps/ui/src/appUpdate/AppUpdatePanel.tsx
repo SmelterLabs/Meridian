@@ -86,7 +86,7 @@ export function updateIndicatorTooltip(status: AppUpdateStatus): string {
 function formatRestartList(status: AppUpdateStatus): string[] {
   const items: string[] = [];
   if (status.willRestart.ui) items.push("UI: rebuilds; reload the page to pick it up");
-  if (status.willRestart.bridge) items.push("Bridge: rebuilds and restarts once no chat, task or review is running");
+  if (status.willRestart.bridge) items.push("Bridge: rebuilds and restarts once Project Chat, reviews and pull request steps finish; running tasks resume afterwards");
   if (status.willRestart.runtime) items.push("Runtime: changed; it needs a manual restart, which closes open terminal tiles");
   if (items.length === 0) items.push("Nothing restarts: no UI, Bridge or Runtime code changes");
   return items;
