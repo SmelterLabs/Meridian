@@ -333,6 +333,8 @@ export const ToolActivity = memo(function ToolActivity({ tools }: { tools: Proje
   runningRef.current = running;
   const { shown, hidden } = shownTools(tools, ACTIVITY_RENDER_LIMIT + extraLines, running);
   const lastId = tools.at(-1)?.id;
+  // A call that fails out of view changes no height and adds no row: its count is what re-reads the edges.
+  const failedCount = tools.reduce((count, tool) => count + (toolState(tool) === "failed" ? 1 : 0), 0);
 
   /** The one-line part of every failed row (not its expanded output). */
   const errorLines = useCallback((): HTMLElement[] => {
@@ -382,7 +384,7 @@ export const ToolActivity = memo(function ToolActivity({ tools }: { tools: Proje
 
   useLayoutEffect(() => {
     settle();
-  }, [settle, tools.length, lastId, shown.length, running]);
+  }, [settle, tools.length, lastId, shown.length, running, failedCount]);
 
   // Height changes that are not new rows: an expanded output, the text size, the width of the chat.
   useEffect(() => {
