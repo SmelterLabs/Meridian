@@ -873,6 +873,11 @@ export const SHOTS = [
       await page.waitFor(".project-chat-earlier-body .project-chat-message");
       const read = await page.evaluate(`document.querySelector(".project-chat-earlier-body").textContent`);
       if (!read.includes("Three: the cart, the order summary and the payment page.")) throw new Error(`The earlier session reads "${read}".`);
+      // A message of the opened session can be copied from the right-click menu, like one of the chat's own.
+      await page.rightClick(".project-chat-earlier-body .project-chat-message[data-role='assistant'] .project-chat-prose");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      const first = await page.evaluate(`document.querySelector(".ctx-menu [role='menuitem']").textContent.trim()`);
+      if (first !== "Copy message") throw new Error(`The menu on an earlier message starts with "${first}".`);
     },
   },
   {

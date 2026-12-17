@@ -2228,6 +2228,10 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   }
 
   const hasDraft = Boolean(draft.trim() || files.length);
+  const earlierTexts = useRef(new Map<string, string>());
+  const noteEarlierMessages = useCallback((loaded: ReadonlyArray<{ id: string; text: string }>) => {
+    for (const message of loaded) earlierTexts.current.set(message.id, message.text);
+  }, []);
 
   // New session is Project Chat's: a task keeps one conversation, because its reviews read it.
   const canStartNewSession = !readOnly && (sessionId === MAIN_SESSION || Boolean(headerTabs));
@@ -2250,8 +2254,11 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
 
   // What Copy message copies: the message's text, as its own Copy button does. A message still streaming has
   // no Copy button yet and gets no item either.
+  // A message of an earlier session that has been opened is copied the same way; those are read on demand
+  // and held by their own view, so their text is noted here as each session loads.
   const messageTextForMenu = (id: string) =>
-    state.streaming?.id === id ? null : state.messages.find((message) => message.id === id)?.text ?? null;
+    state.streaming?.id === id ? null
+      : state.messages.find((message) => message.id === id)?.text ?? earlierTexts.current.get(id) ?? null;
 
   return (
     <div
@@ -2358,7 +2365,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
         openImage={setLightbox}
         onResume={resumeInterrupted}
         lead={state.earlier.length > 0 && (
-          <EarlierSessions projectKey={project.key} sessionId={sessionId} earlier={state.earlier} openImage={setLightbox} />
+          <EarlierSessions projectKey={project.key} sessionId={sessionId} earlier={state.earlier} openImage={setLightbox} onLoaded={noteEarlierMessages} />
         )}
       />
 

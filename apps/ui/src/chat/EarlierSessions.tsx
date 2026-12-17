@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectChatEarlierSession, ProjectChatMessage } from "../../../../shared/contracts/project-chat";
 import { fetchEarlierSession } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
@@ -30,17 +30,20 @@ export function earlierSessionLabel(entry: ProjectChatEarlierSession, now = new 
   return ["Earlier session", ended && `ended ${ended}`, count].filter(Boolean).join(" · ");
 }
 
-function EarlierSession({ projectKey, sessionId, entry, openImage }: {
+function EarlierSession({ projectKey, sessionId, entry, openImage, onLoaded }: {
   projectKey: string;
   sessionId: string;
   entry: ProjectChatEarlierSession;
   openImage: (image: ShownImage) => void;
+  onLoaded?: ((messages: ProjectChatMessage[]) => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ProjectChatMessage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const wanted = open && messages === null;
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
 
   // Read once, the first time it is opened; an earlier session never changes.
   useEffect(() => {
@@ -48,7 +51,11 @@ function EarlierSession({ projectKey, sessionId, entry, openImage }: {
     const controller = new AbortController();
     setError(null);
     fetchEarlierSession(projectKey, sessionId, entry.id, controller.signal).then(
-      (loaded) => { if (!controller.signal.aborted) setMessages(loaded); },
+      (loaded) => {
+        if (controller.signal.aborted) return;
+        setMessages(loaded);
+        onLoadedRef.current?.(loaded);
+      },
       (failure: unknown) => {
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Couldn’t load this earlier session.");
       },
@@ -119,17 +126,20 @@ function EarlierSession({ projectKey, sessionId, entry, openImage }: {
   );
 }
 
-export function EarlierSessions({ projectKey, sessionId, earlier, openImage }: {
+export function EarlierSessions({ projectKey, sessionId, earlier, openImage, onLoaded }: {
   projectKey: string;
   sessionId: string;
   earlier: readonly ProjectChatEarlierSession[];
   openImage: (image: ShownImage) => void;
+  /** Called with an earlier session's messages once they are read, so the conversation's right-click
+   *  menu can copy one of them as it copies its own. */
+  onLoaded?: ((messages: ProjectChatMessage[]) => void) | undefined;
 }) {
   if (earlier.length === 0) return null;
   return (
     <div className="project-chat-earlier" role="group" aria-label="Earlier sessions">
       {earlier.map((entry) => (
-        <EarlierSession key={entry.id} projectKey={projectKey} sessionId={sessionId} entry={entry} openImage={openImage} />
+        <EarlierSession key={entry.id} projectKey={projectKey} sessionId={sessionId} entry={entry} openImage={openImage} onLoaded={onLoaded} />
       ))}
     </div>
   );
