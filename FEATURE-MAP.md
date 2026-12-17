@@ -67,7 +67,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
-- Stream replies, render formatted messages and expand grouped tool activity.
+- Stream replies and render formatted messages.
+- Read each tool call as a compact one-line activity row (state, tool, key argument, duration), open one call's output with a click, and scroll a long run of calls inside its own ten-row window ([rules](TECHNICAL-GUIDE.md#browser-behavior), [row tests](apps/ui/src/chat/toolActivity.test.ts), [chat tests](apps/ui/src/chat/ProjectChat.test.tsx)).
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
 - Steer a running turn with text and surface refused delivery.

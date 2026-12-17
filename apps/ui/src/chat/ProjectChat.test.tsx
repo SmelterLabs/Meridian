@@ -177,6 +177,7 @@ class TestNode {
     else this.attributes.delete("disabled");
   }
   addEventListener() {}
+  removeEventListener() {}
   focus() { (this.ownerDocument as { activeElement?: TestNode }).activeElement = this; }
   getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   contains(other: TestNode | null): boolean { return Boolean(other && this.find((node) => node === other)); }
@@ -214,14 +215,14 @@ async function mountChat() {
   const frames = new Map<number, FrameRequestCallback>();
   let frameId = 0;
   let frameTime = 0;
-  let resizeCallback: (() => void) | undefined;
+  const resizeCallbacks: (() => void)[] = [];
   vi.stubGlobal("window", window);
   vi.stubGlobal("document", document);
   vi.stubGlobal("HTMLElement", TestNode);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("localStorage", { getItem: () => "C:/Projects/A" });
   vi.stubGlobal("ResizeObserver", class {
-    constructor(cb: () => void) { resizeCallback = cb; }
+    constructor(cb: () => void) { resizeCallbacks.push(cb); }
     observe() {}
     disconnect() {}
   });
@@ -266,7 +267,7 @@ async function mountChat() {
         callback?.(frameTime);
       }
     }),
-    resize: () => act(() => { resizeCallback?.(); }),
+    resize: () => act(() => { for (const callback of resizeCallbacks) callback(); }),
     /** The connection is cut: the stream ends, and every later request fails like a dead network. */
     drop: () => act(async () => {
       writer.close();
@@ -500,8 +501,8 @@ it("does not snap clicked tool-group expansions off-screen and re-locks when col
   chat.fire(transcript, "onScroll");
   expect(chat.find(byLabel("Jump to latest message"))).toBeUndefined();
 
-  // Schedule a pending tail frame, then click to expand the tool group (grows 65px).
-  const summaryBtn = chat.find(byClass("project-chat-tool-summary"))!;
+  // Schedule a pending tail frame, then click a tool row to show its output (grows 65px).
+  const summaryBtn = chat.find(byClass("project-chat-activity-line project-chat-activity-button"))!;
   await chat.emit(assistant("a1", "Working…"));
   chat.fire(reading, "onClickCapture", { target: summaryBtn });
   chat.click(summaryBtn);
@@ -512,7 +513,7 @@ it("does not snap clicked tool-group expansions off-screen and re-locks when col
   expect(transcript.scrollTop).toBe(600);
   expect(chat.find(byLabel("Jump to latest message"))).toBeDefined();
 
-  // Collapse the tool group back to distance 0: ResizeObserver re-locks and hides the jump button.
+  // Close the output again, back to distance 0: ResizeObserver re-locks and hides the jump button.
   chat.fire(reading, "onClickCapture", { target: summaryBtn });
   chat.click(summaryBtn);
   transcript.scrollHeight = 900;
@@ -813,35 +814,74 @@ it("previews a pasted image in the composer, opens it full size, and releases it
   expect(revoked).toHaveBeenCalledWith("blob:shot-2");
 });
 
-it("groups consecutive tool calls into a collapsed disclosure and reveals output only on click", async () => {
+it("shows each tool call as its own compact row and reveals one call's output only on click", async () => {
   const chat = await mountChat();
   await chat.emit({
     ...snapshot,
     turnId: null,
     messages: [
-      { id: "t1", role: "tool", title: "Read: C:/dev/Meridian/apps/ui/src/chat/ProjectChat.tsx", status: "completed", text: "line 1\nline 2" },
-      { id: "t2", role: "tool", title: "Bash: git status -sb", status: "completed", text: "$ git status -sb\n## main" },
+      { id: "t1", role: "tool", title: "Read: C:/projects/app/apps/ui/src/chat/ProjectChat.tsx", status: "completed", text: "line 1\nline 2", durationMs: 420 },
+      { id: "t2", role: "tool", title: "Bash: git status -sb", status: "completed", text: "$ git status -sb\n## main", durationMs: 72_000 },
+      { id: "t3", role: "tool", title: "Bash: pnpm test", status: "failed", text: "1 failed", durationMs: 9_400 },
+      { id: "t4", role: "tool", title: "Grep", status: "running", text: "" },
       { id: "a1", role: "assistant", text: "All clean." },
     ],
   });
 
-  // Tool output is hidden by default — no scrolling terminal boxes dumped in the transcript.
-  const summary = chat.find(byClass("project-chat-tool-summary"))!;
-  expect(summary.attributes.get("aria-expanded")).toBe("false");
-  expect(summary.textContent).toContain("2 tool calls");
+  // Every call is readable without a click: no summary card, one row each, in order.
+  const rows = [] as string[];
+  chat.find((node) => {
+    if (node.attributes.get("class") === "project-chat-activity-item") {
+      rows.push(`${node.attributes.get("data-status")}|${node.textContent}`);
+    }
+    return false;
+  });
+  expect(rows).toEqual([
+    "completed|Readdonechat/ProjectChat.tsx0.4s",
+    "completed|Bashdonegit status -sb1m 12s",
+    "failed|Bashfailedpnpm test9.4s",
+    "running|Greprunning",
+  ]);
+  expect(chat.text()).not.toContain("tool calls");
+  expect(chat.find(byClass("project-chat-tool-summary"))).toBeUndefined();
+  // Output stays out of the transcript until its row is clicked.
   expect(chat.text()).not.toContain("$ git status -sb");
   expect(chat.text()).toContain("All clean.");
 
-  // Expanding the group shows the compact tool rows, still without dumping raw output.
-  chat.click(summary);
-  expect(summary.attributes.get("aria-expanded")).toBe("true");
-  expect(chat.text()).toContain("chat/ProjectChat.tsx");
-  expect(chat.text()).not.toContain("$ git status -sb");
+  // A call with nothing to show is a plain line, not a button.
+  const grep = chat.find((node) => node.attributes.get("class") === "project-chat-activity-line" && node.textContent.includes("Grep"))!;
+  expect(grep.nodeName).toBe("DIV");
 
-  // Expanding an individual tool reveals its output inline.
-  const bashRow = chat.find((node) => node.attributes.get("class") === "project-chat-tool-item-row" && node.textContent.includes("git status"))!;
+  // Clicking one row shows that call's output inline, and only that call's.
+  const bashRow = chat.find((node) => node.nodeName === "BUTTON" && node.textContent.includes("git status"))!;
+  expect(bashRow.attributes.get("aria-expanded")).toBe("false");
   chat.click(bashRow);
-  expect(chat.text()).toContain("$ git status -sb");
+  expect(bashRow.attributes.get("aria-expanded")).toBe("true");
+  expect(chat.find(byClass("project-chat-tool-output"))!.textContent).toContain("$ git status -sb");
+  expect(chat.text()).not.toContain("line 1");
+  chat.click(bashRow);
+  expect(chat.find(byClass("project-chat-tool-output"))).toBeUndefined();
+});
+
+it("keeps a long run of tool calls to the rows it renders and adds more on request", async () => {
+  const chat = await mountChat();
+  const tools = Array.from({ length: 160 }, (_, index) => (
+    { id: `t${index}`, role: "tool" as const, title: `Read: file-${index}.ts`, status: "completed", text: "" }
+  ));
+  await chat.emit({ ...snapshot, turnId: null, messages: tools });
+  const count = () => {
+    let rows = 0;
+    chat.find((node) => { if (node.attributes.get("class") === "project-chat-activity-item") rows++; return false; });
+    return rows;
+  };
+  // A settled run starts at its first rows; the rest wait behind one line at the end.
+  expect(count()).toBe(150);
+  expect(chat.text()).toContain("file-0.ts");
+  expect(chat.text()).not.toContain("file-155.ts");
+  const more = chat.find((node) => node.nodeName === "BUTTON" && node.textContent === "Show 10 more lines (10 not shown)")!;
+  chat.click(more);
+  expect(count()).toBe(160);
+  expect(chat.text()).toContain("file-159.ts");
 });
 
 it("renders attached non-image file chips on sent user messages", async () => {
@@ -3254,7 +3294,7 @@ it("renders an interrupted-by-restart callout with a 1-click Resume button and s
     ],
   });
 
-  const toolGroup = chat.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-tool-group"))!;
+  const toolGroup = chat.find((n) => (n.attributes.get("class") ?? "").includes("project-chat-activity-item"))!;
   expect(toolGroup.attributes.get("data-status")).toBe("interrupted");
   expect(toolGroup.textContent).toContain("Interrupted");
   expect(toolGroup.textContent).not.toContain("Running");

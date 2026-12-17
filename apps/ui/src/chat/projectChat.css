@@ -958,189 +958,218 @@
 }
 
 /* ------------------------------------------------------------------ */
-/*  Collapsible Tool Groups (replaces nested scrolling terminal boxes) */
+/*  Tool activity: one compact row per call, no card                   */
 /* ------------------------------------------------------------------ */
 
-.project-chat-tool-group {
-  margin-block: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--panel-subtle) 65%, transparent);
-  overflow: hidden;
+/* The calls between two messages: quiet gray lines hanging off a hairline, indented under the
+   conversation column. */
+.project-chat-activity {
+  position: relative;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  color: var(--text-dim);
+  font-size: calc(11.5px + var(--density-offset, 0px));
+  line-height: 1.55;
 }
 
-.project-chat-tool-group[data-status="failed"] {
-  border-color: color-mix(in srgb, var(--err) 40%, var(--line));
+/* The rows grow to ten (ACTIVITY_WINDOW_ROWS; a row is one line at this text size) and scroll inside
+   their own window from there, so a long run of calls does not push the conversation away. Below the cap
+   nothing about the window shows: no scrollbar, no fade, no reserved space. */
+.project-chat-activity-window {
+  position: relative;
+  max-height: calc(10 * (1.55em + 2px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: auto;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
 
-.project-chat-tool-group[data-status="interrupted"] {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+/* The scrollbar shows only while the pointer or the focus is on the rows. */
+.project-chat-activity:is(:hover, :focus-within) > .project-chat-activity-window {
+  scrollbar-color: color-mix(in srgb, var(--text-dim) 45%, transparent) transparent;
 }
 
-.project-chat-tool-summary {
-  width: 100%;
+/* Rows fade out at an edge that has more rows beyond it. */
+.project-chat-activity-window[data-fade-top="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 2.25em);
+  mask-image: linear-gradient(to bottom, transparent 0, black 2.25em);
+}
+
+.project-chat-activity-window[data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 2.25em), transparent 100%);
+  mask-image: linear-gradient(to bottom, black calc(100% - 2.25em), transparent 100%);
+}
+
+.project-chat-activity-window[data-fade-top="true"][data-fade-bottom="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 2.25em, black calc(100% - 2.25em), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, black 2.25em, black calc(100% - 2.25em), transparent 100%);
+}
+
+.project-chat-activity-window:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.project-chat-activity-line {
   display: flex;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
+  /* One row: the unit the height cap of the window counts in. */
+  height: calc(1.55em + 2px);
+  padding: 1px 0;
   border: 0;
   background: transparent;
-  color: var(--text-dim);
+  color: inherit;
   font: inherit;
-  font-size: 12.5px;
   text-align: left;
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
 }
 
-.project-chat-tool-summary:hover {
-  background: var(--control-hover);
+.project-chat-activity-button {
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.project-chat-activity-button:hover {
   color: var(--text);
 }
 
-.project-chat-tool-indicator {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
+.project-chat-activity-button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.project-chat-activity-glyph {
   display: inline-flex;
-  align-items: center;
+  width: 12px;
+  flex: none;
   justify-content: center;
-  border-radius: 50%;
 }
 
-.project-chat-tool-indicator[data-status="completed"] { color: var(--ok); }
-.project-chat-tool-indicator[data-status="failed"] { color: var(--err); }
-.project-chat-tool-indicator[data-status="interrupted"] { color: var(--warn); }
-.project-chat-tool-indicator[data-status="running"] { color: var(--accent); }
-
-.project-chat-tool-pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: project-chat-pulse 1.2s ease-in-out infinite;
+.project-chat-activity-glyph svg {
+  width: 11px;
+  height: 11px;
 }
 
-.project-chat-tool-summary-text {
-  flex: 1 1 auto;
+.project-chat-activity-spinner {
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: project-chat-spin 0.8s linear infinite;
+}
+
+.project-chat-activity-name {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: calc(11px + var(--density-offset, 0px));
+  color: color-mix(in srgb, var(--text) 78%, var(--text-dim));
+}
+
+/* The state in words, for a screen reader: the glyph says it to the eye. */
+.project-chat-activity-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.project-chat-activity-summary {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
-  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(11px + var(--density-offset, 0px));
 }
 
-.project-chat-tool-summary-meta {
-  flex: 0 1 auto;
-  font-size: 11.5px;
-  color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.project-chat-activity-duration,
+.project-chat-activity-note {
+  flex: none;
+  margin-left: auto;
+  font-size: calc(10.5px + var(--density-offset, 0px));
+  opacity: 0.85;
 }
 
-.project-chat-tool-chevron {
-  flex: 0 0 auto;
-  display: inline-flex;
-  color: var(--text-dim);
-  transition: transform 0.15s ease;
+.project-chat-activity-duration {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
-.project-chat-tool-group[data-open="true"] > .project-chat-tool-summary .project-chat-tool-chevron {
-  transform: rotate(90deg);
+/* A failed call is tinted, name included. */
+.project-chat-activity-item[data-status="failed"] .project-chat-activity-line,
+.project-chat-activity-item[data-status="failed"] .project-chat-activity-name {
+  color: var(--err-text);
 }
 
-.project-chat-tool-list {
-  border-top: 1px solid var(--line);
-  padding: 4px 6px 6px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+/* A call cut off before its result: fainter than a finished one, in italics, and it says so. */
+.project-chat-activity-item[data-status="interrupted"] .project-chat-activity-line {
+  opacity: 0.72;
+  font-style: italic;
 }
 
-.project-chat-tool-item {
-  border-left: 1.5px solid var(--line);
-  padding-left: 10px;
+.project-chat-activity-item[data-status="interrupted"] .project-chat-activity-name {
+  color: inherit;
 }
 
-.project-chat-tool-item-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 6px;
+.project-chat-activity-more {
+  font-style: italic;
+  opacity: 0.85;
+}
+
+/* Failed rows scrolled out of view: a small count at that edge; a click scrolls there. */
+.project-chat-activity-jump {
+  position: absolute;
+  right: 0;
+  z-index: 1;
+  padding: 0 6px;
   border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 12px;
-  text-align: left;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  color: var(--err-text);
+  font: inherit;
+  font-size: calc(10.5px + var(--density-offset, 0px));
+  line-height: 1.5;
   cursor: pointer;
+  opacity: 0.9;
 }
 
-.project-chat-tool-item-row:hover {
-  background: var(--control-hover);
+.project-chat-activity-jump[data-side="above"] { top: 0; }
+.project-chat-activity-jump[data-side="below"] { bottom: 0; }
+
+.project-chat-activity-jump:hover {
+  opacity: 1;
+  text-decoration: underline;
 }
 
-.project-chat-tool-item-static {
-  cursor: default;
+.project-chat-activity-jump:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 
-.project-chat-tool-item-static:hover {
-  background: transparent;
+/* One call's command, output or diff, under its row. Inside the window it scrolls with the rows: no
+   third scroller. */
+.project-chat-activity .project-chat-tool-output {
+  margin: 2px 0 6px 20px;
+  font-style: normal;
 }
 
-.project-chat-tool-dot {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-dim);
+.project-chat-activity .project-chat-tool-output pre {
+  max-height: none;
+  overflow: visible;
 }
 
-.project-chat-tool-dot[data-status="completed"] { background: var(--ok); }
-.project-chat-tool-dot[data-status="failed"] { background: var(--err); }
-.project-chat-tool-dot[data-status="interrupted"] { background: var(--warn); }
-.project-chat-tool-dot[data-status="running"] {
-  background: var(--accent);
-  animation: project-chat-pulse 1.2s ease-in-out infinite;
-}
-
-.project-chat-tool-kind {
-  flex: 0 0 auto;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  color: var(--text-dim);
-}
-
-.project-chat-tool-detail {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-dim);
-}
-
-.project-chat-tool-item-chevron {
-  flex: 0 0 auto;
-  display: inline-flex;
-  color: var(--text-dim);
-  transition: transform 0.14s ease;
-}
-
-.project-chat-tool-item-chevron[data-open="true"] {
-  transform: rotate(90deg);
-}
 
 .project-chat-tool-output {
   margin: 4px 0 6px;
@@ -1903,8 +1932,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .project-chat-conn-dot,
-  .project-chat-tool-pulse,
-  .project-chat-tool-dot,
+  .project-chat-activity-spinner,
   .project-chat-working-dots span,
   .project-chat-message[data-streaming="true"] .project-chat-assistant-head h4::after {
     animation: none;

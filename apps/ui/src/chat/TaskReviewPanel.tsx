@@ -47,7 +47,7 @@ import {
 import {
   ImageLightbox,
   MessageRow,
-  ToolGroupRow,
+  ToolActivity,
   groupTranscript,
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
@@ -2044,7 +2044,7 @@ export function TaskReviewPanel({
               <p className="project-chat-details-muted">Starting reviewer session…</p>
             ) : (
               selectedRunItems.map((item) => item.kind === "tools" ? (
-                <ToolGroupRow key={item.id} tools={item.tools} />
+                <ToolActivity key={item.id} tools={item.tools} />
               ) : (
                 <MessageRow
                   key={item.message.id}
@@ -2381,7 +2381,7 @@ export function TaskReviewPanel({
               <p className="project-chat-details-muted">Sending follow-up…</p>
             ) : (
               followUpItems.map((item) => item.kind === "tools" ? (
-                <ToolGroupRow key={item.id} tools={item.tools} />
+                <ToolActivity key={item.id} tools={item.tools} />
               ) : (
                 <MessageRow
                   key={item.message.id}
@@ -2407,7 +2407,7 @@ export function TaskReviewPanel({
           <h5 className="task-review-subheading">Follow-up</h5>
           <div className="task-review-feed">
             {followUpItems.map((item) => item.kind === "tools" ? (
-              <ToolGroupRow key={item.id} tools={item.tools} />
+              <ToolActivity key={item.id} tools={item.tools} />
             ) : (
               <MessageRow
                 key={item.message.id}
@@ -2479,7 +2479,7 @@ export function TaskReviewPanel({
           {transcriptOpen && (
             <div className="task-review-feed task-review-feed-collapsed" data-testid="review-transcript-body">
               {selectedRunItems.map((item) => item.kind === "tools" ? (
-                <ToolGroupRow key={item.id} tools={item.tools} />
+                <ToolActivity key={item.id} tools={item.tools} />
               ) : (
                 <MessageRow
                   key={item.message.id}
