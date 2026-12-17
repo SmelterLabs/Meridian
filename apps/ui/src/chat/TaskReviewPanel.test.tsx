@@ -1917,6 +1917,9 @@ describe("Merge confirmation during active review", () => {
       vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus(null));
       const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
       expect(byTestIdOptional(container, "pr-commit-blocked")).toBeUndefined();
+      // Review follows the same read, so the two cards never disagree between list polls.
+      expect(byTestId(container, "review-disabled-reason").textContent).toBe("No commits to review yet.");
+      expect(container.textContent).toContain("No commits yet.");
       stream.close();
     });
   });

@@ -1016,6 +1016,9 @@ export interface TaskReviewPanelProps {
   readonly task: ChatSessionSummary;
   readonly merged?: boolean;
   readonly hasUncommitted?: boolean;
+  /** Whether the task's commits are refused, as the drawer resolved it from the newest status read, so this
+   *  card and the Pull Request card agree. Left out, the task's own list entry decides. */
+  readonly commitBlocked?: boolean;
   /** The task's one recommended next action, computed by the drawer from the whole task state.
    *  Shown above this panel's buttons when `showRecommendation` is true; the button it names gets a quiet emphasis. */
   readonly recommendation?: ShownRecommendation | null | undefined;
@@ -1035,6 +1038,7 @@ export function TaskReviewPanel({
   task,
   merged,
   hasUncommitted = false,
+  commitBlocked,
   advisoryShip,
   recommendation,
   showRecommendation = true,
@@ -1287,7 +1291,7 @@ export function TaskReviewPanel({
       : task.running
         ? "Wait for the active task turn to finish."
         : task.commits === 0
-          ? (task.commitFailure ? NOTHING_COMMITTED : "No commits to review yet.")
+          ? ((commitBlocked ?? Boolean(task.commitFailure)) ? NOTHING_COMMITTED : "No commits to review yet.")
           : !effectiveModel
             ? "No reviewer model available."
             : null;

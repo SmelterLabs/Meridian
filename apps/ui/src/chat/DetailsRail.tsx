@@ -1057,6 +1057,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           task={task}
           merged={isMerged}
           hasUncommitted={hasUncommitted}
+          commitBlocked={Boolean(commitFailure)}
           recommendation={recommendation}
           advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {
             label: recommendation.label,
