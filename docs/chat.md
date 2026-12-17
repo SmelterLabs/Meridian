@@ -36,8 +36,10 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`../shared/task-preview.js`](../shared/task-preview.js), [`../shared/review-recommendation.js`](../shared/review-recommendation.js) | Title preview and numbered-step parsing; send-back header, reviewer recommendation guard and next-action rule. |
 
 Wiring is in [`server.ts`](../apps/bridge/src/server.ts): `activeWork = projectChat.activeTurns + review.activeRuns`
-feeds `/health.chatTurns`, `/deploy/status.chatTurns` and `PostMergeDeploy`; both `ProjectChat` and
-`TaskReviewRunner` call `deploy.onChatIdle` when their own counts reach zero; the sweeper and the manual
+feeds `/health.chatTurns` and `/deploy/status.chatTurns`. `restartBlockers` (`projectChat.restartBlockers`
+plus `review.activeRuns`) is what `PostMergeDeploy` waits on, and feeds `/deploy/status.restartBlockers`
+and `/health.restartBlocking` (§11). `ProjectChat` calls `deploy.onChatIdle` whenever a turn or a parallel
+plan step ends, and `TaskReviewRunner` when its count reaches zero; the sweeper and the manual
 cache sweep are exposed through [`features/diagnostics.ts`](../apps/bridge/src/features/diagnostics.ts).
 
 ## 2. Session kinds and keys
@@ -236,6 +238,13 @@ does not resume it.
      runs. With no ready step, `dispatchPlanWave` settles the plan and nothing is started.
 4. A row for which nothing was started loses `restartResumed`. If the Bridge is stopping, its
    `resumeOnRestart` is put back for the next start.
+
+The same rule decides what a Bridge restart waits for. `restartMarkFor(key, row, turn)` answers the mark
+a row would carry across a stop; `markInterruptedWork` writes it, and `restartBlockers` counts every turn
+and parallel plan step for which it is undefined, as `shipping` (a pull request turn), `projectChats`
+(not a task row) or `tasks` (a task row: stopping, in a paused plan, or `restartResumed`).
+`markWorkForRestart` runs `markInterruptedWork` and always saves; `PostMergeDeploy` calls it before it
+launches a restart (§11).
 
 `dispose()` clears the timer. A resumed row reports `running` in `listSessions` and its stream like any
 other turn, so the sidebar and task view need nothing extra.
@@ -630,8 +639,13 @@ neutralised) is written to a temp file and posted with `gh pr comment --body-fil
 a task landing never moves the served checkout (§7.3). It classifies `git diff --name-only before..after`: `apps/ui/` or `shared/` → UI build,
 `apps/bridge/` or `shared/` → Bridge build, `apps/runtime/` → Runtime counted only. Builds run one at a
 time through one promise queue. A successful Bridge build auto-restarts the Bridge once the queue is
-empty and `chatTurns` is 0; a manual restart while turns run is queued; `restart-bridge` answers 409
-while any build runs. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
+empty and nothing holds the restart; a manual restart while something does is queued; `restart-bridge`
+answers 409 while any build runs. What holds it is `restartBlocking`, the total of `restartBlockers`
+(§5.3): Project Chat turns, reviews, pull request turns and task work with no resume mark. Task turns
+and plan steps that are marked do not; `prepareRestart` (`markWorkForRestart`) saves their marks just
+before the hand-off to `restart-service.ps1`, and a failed save holds the restart
+(`resume_marks_unsaved`, retried at the next `onChatIdle`). The script's own wait reads
+`/health.restartBlocking`. `restart-runtime` is explicit (stamped `cargo build --release --target-dir
 target-staging --locked`, then the swap script) because it closes every tile. `bridgeStale` compares
 the running build stamp with `apps/bridge/dist/build-info.json`.
 
@@ -661,6 +675,8 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
     supervisor so a killed Bridge cannot leave a dev server behind.
 14. The restart resume takes a row's `resumeOnRestart` off disk before it starts anything for that row,
     and never marks a pull request turn or a Project Chat tab (§5.3).
+15. What a Bridge restart waits for and what is marked to resume come from `restartMarkFor` alone. Work
+    is either marked, and cut off by a restart, or unmarked, and waited for; never neither.
 
 ## 13. Tests
 

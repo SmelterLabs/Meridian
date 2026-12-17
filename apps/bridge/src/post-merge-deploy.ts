@@ -37,6 +37,29 @@ export interface DeployStatus {
   readonly lastError: string | null;
 }
 
+/**
+ * The work in flight a Bridge restart waits for, by kind. Only work that would not start again by itself
+ * after the restart is counted: a task's turn or plan step that carries a resume mark is cut off and
+ * resumed by the next Bridge, so it holds nothing up.
+ */
+export interface RestartBlockers {
+  /** Project Chat turns: a conversation with a person, never resumed for them. */
+  readonly projectChats: number;
+  /** Review runs: a cut-off review is failed, not run again. */
+  readonly reviews: number;
+  /** Turns that open, merge or repair a pull request: a second run could publish twice. */
+  readonly shipping: number;
+  /** Task turns and plan steps with no resume mark: being stopped, the last step of a paused plan, or
+   *  work a restart already resumed once. */
+  readonly tasks: number;
+}
+
+export const NO_RESTART_BLOCKERS: RestartBlockers = { projectChats: 0, reviews: 0, shipping: 0, tasks: 0 };
+
+export function restartBlockerTotal(blockers: RestartBlockers): number {
+  return blockers.projectChats + blockers.reviews + blockers.shipping + blockers.tasks;
+}
+
 export interface LandedEvent {
   /** The project folder that was fast-forwarded. */
   readonly folder: string;
@@ -63,8 +86,12 @@ export interface PostMergeDeployDeps {
   readonly servedRepo?: string | null;
   /** Where the UI and Runtime counts survive a Bridge restart. Null keeps them in memory only. */
   readonly storePath?: string | null;
-  /** Active chat turns in flight; when supplied, a finished Bridge build auto-restarts once idle (0). */
-  readonly chatTurns?: () => number;
+  /** How much work in flight the restart waits for (`restartBlockerTotal`); when supplied, a finished
+   *  Bridge build auto-restarts once it is 0. */
+  readonly restartBlocking?: () => number;
+  /** Runs just before the restart is handed off: saves the resume marks of the tasks it cuts off. False
+   *  holds the restart, because that work would not resume. */
+  readonly prepareRestart?: () => boolean;
   /** The running Bridge's build stamp. Defaults to `BUILD_IDENTITY`. */
   readonly runningBuild?: BridgeBuildStamp | null;
   /** Reads the compiled Bridge's build stamp from disk for `servedRepo`. */
@@ -256,7 +283,8 @@ export class PostMergeDeploy {
   private readonly launch: NonNullable<PostMergeDeployDeps["launchDetached"]>;
   private readonly servedRepo: string | null;
   private readonly storePath: string | null;
-  private readonly chatTurns: (() => number) | null;
+  private readonly restartBlocking: (() => number) | null;
+  private readonly prepareRestart: (() => boolean) | null;
   private readonly runningBuild: BridgeBuildStamp | null;
   private readonly readDiskBuild: (servedRepo: string) => BridgeBuildStamp | null;
   private readonly log: (message: string) => void;
@@ -278,7 +306,8 @@ export class PostMergeDeploy {
     this.launch = deps.launchDetached ?? launchDetachedCommand;
     this.servedRepo = deps.servedRepo === undefined ? defaultServedRepo() : deps.servedRepo;
     this.storePath = deps.storePath ?? null;
-    this.chatTurns = deps.chatTurns ?? null;
+    this.restartBlocking = deps.restartBlocking ?? null;
+    this.prepareRestart = deps.prepareRestart ?? null;
     this.runningBuild = deps.runningBuild === undefined ? BUILD_IDENTITY : deps.runningBuild;
     this.readDiskBuild = deps.readDiskBuild ?? readDiskBridgeBuild;
     this.log = deps.log ?? (() => {});
@@ -324,12 +353,14 @@ export class PostMergeDeploy {
     this.save();
   }
 
-  /** Called by the project chat when active turns drop to zero so a waiting Bridge build can auto-restart. Never throws. */
+  /** Called when a turn, plan step or review ends, so a waiting Bridge restart can look again at what holds it up. Never throws. */
   onChatIdle = (): void => {
     this.maybeAutoRestartBridge();
   };
 
-  /** Queues a Bridge restart while chats/reviews are active, or hands it off immediately when idle. */
+  /** Queues a Bridge restart while work that would not resume is in flight (Project Chat, reviews, pull
+   *  request turns), or hands it off at once. Running tasks and plan steps do not hold it: their resume
+   *  marks are saved first, and the next Bridge starts them again. */
   restartBridge(): void {
     if (this.building.bridge) throw new DeployBusyError("A Bridge build is running. Restart when it finishes.", "bridge_building");
     if (this.busy) throw new DeployBusyError("A build is running. Restart the Bridge when it finishes.", "build_running");
@@ -337,11 +368,17 @@ export class PostMergeDeploy {
     const script = join(repo, "scripts", "restart-service.ps1");
     if (!existsSync(script)) throw new DeployBusyError("The restart script is not in this repository.", "restart_unavailable");
     if (this.lastError?.layer === "bridge") this.lastError = null;
-    if (this.activeChatTurns() > 0) {
+    if (this.blockingWork() > 0) {
       this.bridgeRestartPending = true;
       this.manualRestartQueued = true;
-      this.log("deploy: Bridge restart queued until active chats/reviews finish");
+      this.log("deploy: Bridge restart queued until Project Chat, reviews and pull request turns finish");
       return;
+    }
+    if (!this.resumeMarksSaved()) {
+      throw new DeployBusyError(
+        "The running tasks could not be marked to resume after the restart, so the Bridge was not restarted. Try again.",
+        "resume_marks_unsaved",
+      );
     }
     this.manualRestartQueued = false;
     this.autoRestartLaunched = true;
@@ -404,33 +441,49 @@ export class PostMergeDeploy {
     }
   }
 
-  private activeChatTurns(): number {
-    if (!this.chatTurns) return 0;
+  private blockingWork(): number {
+    if (!this.restartBlocking) return 0;
     try {
-      return this.chatTurns();
+      return this.restartBlocking();
     } catch {
       return 0;
     }
   }
 
+  private resumeMarksSaved(): boolean {
+    if (!this.prepareRestart) return true;
+    try {
+      return this.prepareRestart();
+    } catch {
+      return false;
+    }
+  }
+
   private maybeAutoRestartBridge(): void {
-    const wantRestart = this.manualRestartQueued || (Boolean(this.chatTurns) && this.pending.bridge > 0);
+    const wantRestart = this.manualRestartQueued || (Boolean(this.restartBlocking) && this.pending.bridge > 0);
     if (!wantRestart || this.busy || this.building.bridge || this.autoRestartLaunched) return;
-    let turns = 0;
-    if (this.chatTurns) {
+    let blocking = 0;
+    if (this.restartBlocking) {
       try {
-        turns = this.chatTurns();
+        blocking = this.restartBlocking();
       } catch {
         return;
       }
     }
-    if (turns !== 0) return;
+    if (blocking !== 0) return;
+    const manual = this.manualRestartQueued;
     this.autoRestartLaunched = true;
     this.manualRestartQueued = false;
     try {
       this.restartBridge();
     } catch (error) {
-      this.bridgeRestartPending = false;
+      if (error instanceof DeployBusyError && error.code === "resume_marks_unsaved") {
+        // Held, not dropped: the next turn that ends tries again.
+        this.autoRestartLaunched = false;
+        this.manualRestartQueued = manual;
+      } else {
+        this.bridgeRestartPending = false;
+      }
       this.log(`deploy: auto-restart Bridge skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

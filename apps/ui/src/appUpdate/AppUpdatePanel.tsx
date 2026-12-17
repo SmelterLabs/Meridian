@@ -109,7 +109,8 @@ function ActiveWorkNotice({ status }: { status: AppUpdateStatus }) {
   return (
     <div className="app-update-notice is-warn" role="status" data-testid="app-update-active-work">
       <strong>{active}.</strong>{" "}
-      The code is pulled and rebuilt now; the Bridge restart waits until they finish. A Runtime restart closes open terminal tiles.
+      The code is pulled and rebuilt now. The Bridge restart waits for Project Chat, reviews and pull request steps to finish;
+      running tasks and plan steps are interrupted by it and resume afterwards. A Runtime restart closes open terminal tiles.
     </div>
   );
 }

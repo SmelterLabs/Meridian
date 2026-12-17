@@ -1,13 +1,34 @@
 import { join } from "node:path";
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { DeployBusyError, PostMergeDeploy, type DeployLayer } from "../post-merge-deploy.js";
+import {
+  DeployBusyError, NO_RESTART_BLOCKERS, PostMergeDeploy, restartBlockerTotal, type DeployLayer, type RestartBlockers,
+} from "../post-merge-deploy.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const LAYERS: readonly DeployLayer[] = ["ui", "bridge", "runtime"];
 
+/** The work in flight as the deploy routes see it. */
+export interface DeployWork {
+  /** Every chat, task and plan turn plus every review in flight: the same number `/health` reports. */
+  readonly chatTurns: () => number;
+  /** The part of it a Bridge restart waits for, by kind. */
+  readonly restartBlockers?: () => RestartBlockers;
+  /** Saves the resume marks of the tasks a restart is about to cut off; false holds the restart. */
+  readonly prepareRestart?: () => boolean;
+}
+
 /** `/deploy/*`: what landed merges left to put live, and the explicit actions that put it live. */
-export function createDeployFeature({ config, options, requireAuth, log }: FeatureContext, chatTurns: () => number) {
-  const deploy = options.postMergeDeploy ?? new PostMergeDeploy({ storePath: join(config.appDataDir, "deploy-pending.json"), chatTurns, log });
+export function createDeployFeature({ config, options, requireAuth, log }: FeatureContext, work: DeployWork) {
+  const { chatTurns } = work;
+  const restartBlockers = work.restartBlockers ?? (() => NO_RESTART_BLOCKERS);
+  const deploy = options.postMergeDeploy ?? new PostMergeDeploy({
+    storePath: join(config.appDataDir, "deploy-pending.json"),
+    restartBlocking: () => restartBlockerTotal(restartBlockers()),
+    ...(work.prepareRestart ? { prepareRestart: work.prepareRestart } : {}),
+    log,
+  });
+  /** `chatTurns` stays for pages built before the breakdown existed. */
+  const workInFlight = () => ({ chatTurns: chatTurns(), restartBlockers: restartBlockers() });
 
   const handle: FeatureHandler = async (req, res, { method, path }) => {
     if (!requireAuth(req, res)) return true;
@@ -36,11 +57,11 @@ export function createDeployFeature({ config, options, requireAuth, log }: Featu
     try {
       switch (path) {
         case "/deploy/status":
-          sendJson(res, 200, { ...deploy.status(), chatTurns: chatTurns() });
+          sendJson(res, 200, { ...deploy.status(), ...workInFlight() });
           return true;
         case "/deploy/restart-bridge":
           deploy.restartBridge();
-          sendJson(res, 200, { ok: true, chatTurns: chatTurns() });
+          sendJson(res, 200, { ok: true, ...workInFlight() });
           return true;
         case "/deploy/restart-runtime":
           deploy.restartRuntime();

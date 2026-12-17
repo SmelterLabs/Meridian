@@ -44,9 +44,9 @@ if ($Service -eq 'bridge') {
           throw "Bridge restart handoff failed: Win32_Process.Create returned $($created.ReturnValue)."
         }
         if ($Force) {
-          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when active chat/review turns end, or in ten minutes (-Force)."
+          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when Project Chat, review and pull request turns end, or in ten minutes (-Force). Running tasks and plan steps are cut off and resume afterwards."
         } else {
-          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when active chat/review turns end (aborts safely after ten minutes if still active)."
+          Write-Host "Bridge restart handed off to PID $($created.ProcessId). It runs when Project Chat, review and pull request turns end (aborts safely after ten minutes if still active). Running tasks and plan steps are cut off and resume afterwards."
         }
         Write-Host 'End your turn now. Do not wait for the restart or run it again. Check /health on your next turn.'
         Write-Host "Log: $bridgeRestartLog"
@@ -67,7 +67,10 @@ function Write-RestartLog([string]$Message) {
 
 try {
   if ($logPath) {
-    Write-RestartLog 'Deferred Bridge restart started. Waiting up to ten minutes for active chat/review turns.'
+    # The wait is for work that would not start again by itself: Project Chat, review and pull request
+    # turns (restartBlocking). Task turns and plan steps are resumed by the next Bridge, so they are not
+    # waited for. A Bridge built before that count existed reports only chatTurns, every turn in flight.
+    Write-RestartLog 'Deferred Bridge restart started. Waiting up to ten minutes for Project Chat, review and pull request turns.'
     $healthUrl = $script:MeridianServices.bridge.HealthUrl
     $chatDeadline = (Get-Date).AddMinutes(10)
     $reason = 'the ten-minute wait expired'
@@ -85,12 +88,13 @@ try {
         $reason = 'Bridge health is unavailable'
         break
       }
-      if ($null -eq $health.chatTurns) {
+      $blocking = if ($null -ne $health.restartBlocking) { $health.restartBlocking } else { $health.chatTurns }
+      if ($null -eq $blocking) {
         $reason = 'Bridge health does not report chat turns'
         break
       }
-      if ($health.chatTurns -le 0) {
-        $reason = 'no chat or review turns are in flight'
+      if ($blocking -le 0) {
+        $reason = 'no Project Chat, review or pull request turns are in flight'
         break
       }
       $remainingMs = [Math]::Floor(($chatDeadline - (Get-Date)).TotalMilliseconds)
@@ -101,7 +105,7 @@ try {
       Start-Sleep -Milliseconds ([Math]::Min(3000, $remainingMs))
     }
     if ($timedOutWithActiveWork -and -not $Force) {
-      Write-RestartLog 'Deferred Bridge restart aborted: active chat/review turns are still running after 10 minutes.'
+      Write-RestartLog 'Deferred Bridge restart aborted: Project Chat, review or pull request turns are still running after 10 minutes.'
       return
     }
     Write-RestartLog "Restarting Bridge because $reason."

@@ -25,7 +25,20 @@ export interface DeployStatus {
   bridgeRestartPending: boolean;
   uiSha: string | null;
   lastError: string | null;
+  /** Every chat, task and plan turn plus every review in flight. */
   chatTurns: number;
+  /** What a Bridge restart waits for, by kind; null from a Bridge built before it reported them. */
+  restartBlockers: RestartBlockers | null;
+}
+
+/** Work in flight that would not start again by itself after a Bridge restart, so the restart waits for it. */
+export interface RestartBlockers {
+  projectChats: number;
+  reviews: number;
+  /** Turns that open, merge or repair a pull request. */
+  shipping: number;
+  /** Task turns and plan steps that would not resume: being stopped, in a paused plan, or resumed once already. */
+  tasks: number;
 }
 
 export interface DeployBannerProps {
@@ -49,6 +62,17 @@ function asNonNegativeInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? Math.floor(value)
     : 0;
+}
+
+function parseRestartBlockers(raw: unknown): RestartBlockers | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  return {
+    projectChats: asNonNegativeInt(obj.projectChats),
+    reviews: asNonNegativeInt(obj.reviews),
+    shipping: asNonNegativeInt(obj.shipping),
+    tasks: asNonNegativeInt(obj.tasks),
+  };
 }
 
 function parseDeployStatus(raw: unknown): DeployStatus | null {
@@ -77,18 +101,35 @@ function parseDeployStatus(raw: unknown): DeployStatus | null {
     uiSha: typeof obj.uiSha === "string" && obj.uiSha.trim() ? obj.uiSha.trim() : null,
     lastError: typeof obj.lastError === "string" && obj.lastError.trim() ? obj.lastError.trim() : null,
     chatTurns: asNonNegativeInt(obj.chatTurns),
+    restartBlockers: parseRestartBlockers(obj.restartBlockers),
   };
 }
 
-const BRIDGE_RESTART_WAITING_TITLE =
-  "Bridge restart is queued and will run automatically as soon as active chats finish.";
+export const BRIDGE_RESTART_RESUME_NOTE =
+  "Running tasks and plan steps do not hold the restart up: they are interrupted and resume by themselves after it.";
 
-function formatChatTurns(count: number): string {
-  return count === 1 ? "1 chat running" : `${count} chats running`;
-}
+export const BRIDGE_RESTART_WAITING_TITLE =
+  `The Bridge restart is queued and runs by itself as soon as these finish. ${BRIDGE_RESTART_RESUME_NOTE}`;
 
-function formatWaitingForChats(count: number): string {
-  return count === 1 ? "Waiting for 1 chat…" : `Waiting for ${count} chats…`;
+const BLOCKER_KINDS: readonly (readonly [keyof RestartBlockers, string, string])[] = [
+  ["projectChats", "Project Chat", "Project Chats"],
+  ["reviews", "review", "reviews"],
+  ["shipping", "pull request step", "pull request steps"],
+  ["tasks", "task that will not resume", "tasks that will not resume"],
+];
+
+/** What a Bridge restart is waiting for, in words ("1 Project Chat, 2 reviews"); null when nothing holds it.
+ *  Kinds with nothing running are left out. A Bridge that reports only a number is described as chats. */
+export function describeRestartBlockers(status: Pick<DeployStatus, "chatTurns" | "restartBlockers">): string | null {
+  if (!status.restartBlockers) {
+    if (status.chatTurns <= 0) return null;
+    return status.chatTurns === 1 ? "1 chat" : `${status.chatTurns} chats`;
+  }
+  const blockers = status.restartBlockers;
+  const parts = BLOCKER_KINDS
+    .filter(([kind]) => blockers[kind] > 0)
+    .map(([kind, one, many]) => `${blockers[kind]} ${blockers[kind] === 1 ? one : many}`);
+  return parts.length > 0 ? parts.join(", ") : null;
 }
 
 export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null {
@@ -280,7 +321,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
   const pendingRuntime = status?.pending.runtime ?? 0;
   const bridgeStale = Boolean(status?.bridgeStale);
   const isBridgeRestartPending = bridgeRestarting || Boolean(status?.bridgeRestartPending);
-  const chatTurns = status?.chatTurns ?? 0;
+  const waitingFor = status ? describeRestartBlockers(status) : null;
 
   const showStaleUiFallback = stale && !buildingUi && pendingUi === 0;
   const showStaleBridgeFallback = bridgeStale && !buildingBridge && pendingBridge === 0;
@@ -363,7 +404,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
               <span className="deploy-banner-label">Building Bridge…</span>
             </div>
           ) : isBridgeRestartPending ? (
-            chatTurns > 0 ? (
+            waitingFor ? (
               <div
                 className="deploy-banner-item deploy-banner-item--building"
                 data-testid="deploy-bridge-waiting"
@@ -380,7 +421,7 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
                   ) : null}
                 </span>
                 <span className="deploy-banner-note" data-testid="deploy-bridge-waiting-label">
-                  {formatWaitingForChats(chatTurns)}
+                  Waiting for {waitingFor}
                 </span>
               </div>
             ) : (
@@ -395,15 +436,16 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
                 Bridge restart{" "}
                 <span className="deploy-banner-count" data-testid="deploy-bridge-count">({pendingBridge})</span>
               </span>
-              {chatTurns > 0 ? (
+              {waitingFor ? (
                 <span className="deploy-banner-note" data-testid="deploy-chat-turns">
-                  {formatChatTurns(chatTurns)}
+                  {waitingFor} running
                 </span>
               ) : null}
               <button
                 type="button"
                 className="deploy-banner-btn"
                 data-testid="deploy-bridge-restart"
+                title={BRIDGE_RESTART_RESUME_NOTE}
                 disabled={busyAction !== null}
                 onClick={() => void handleRestartBridge()}
               >
@@ -413,15 +455,16 @@ export function DeployBanner(props: DeployBannerProps = {}): JSX.Element | null 
           ) : showStaleBridgeFallback ? (
             <div className="deploy-banner-item" data-testid="deploy-bridge-stale">
               <span className="deploy-banner-label">Bridge restart</span>
-              {chatTurns > 0 ? (
+              {waitingFor ? (
                 <span className="deploy-banner-note" data-testid="deploy-chat-turns">
-                  {formatChatTurns(chatTurns)}
+                  {waitingFor} running
                 </span>
               ) : null}
               <button
                 type="button"
                 className="deploy-banner-btn"
                 data-testid="deploy-bridge-restart"
+                title={BRIDGE_RESTART_RESUME_NOTE}
                 disabled={busyAction !== null}
                 onClick={() => void handleRestartBridge()}
               >

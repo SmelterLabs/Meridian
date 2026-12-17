@@ -32,6 +32,7 @@ import { createReviewFeature } from "./features/review.js";
 import { createPreviewFeature } from "./features/preview.js";
 import { createVisualProofFeature } from "./features/visual-proof.js";
 import { createDeployFeature } from "./features/deploy.js";
+import { restartBlockerTotal, type RestartBlockers } from "./post-merge-deploy.js";
 import { createAppUpdateFeature } from "./features/app-update.js";
 import { createGitHubFeature } from "./features/github.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "./project-registry.js";
@@ -137,7 +138,13 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const profiles = createProfiles(context, cliUpdatesManager);
   const projects = createProjects(context);
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
-  const deploy = createDeployFeature(context, activeWork);
+  /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
+  const restartBlockers = (): RestartBlockers => ({ ...projectChat.restartBlockers, reviews: review.activeRuns });
+  const deploy = createDeployFeature(context, {
+    chatTurns: activeWork,
+    restartBlockers,
+    prepareRestart: () => projectChat.chat.markWorkForRestart(),
+  });
   const appUpdate = createAppUpdateFeature(
     context,
     () => ({ chatTurns: projectChat.activeTurns, reviews: review.activeRuns }),
@@ -252,6 +259,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
         ...BUILD_IDENTITY,
         ready: true,
         chatTurns: activeWork(),
+        restartBlocking: restartBlockerTotal(restartBlockers()),
         ui: { served: isUiServed(uiDir), dir: uiDir },
         runtime: termhostOrigin,
       });

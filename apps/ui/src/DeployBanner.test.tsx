@@ -1,7 +1,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeployBanner, type DeployStatus } from "./DeployBanner";
+import {
+  BRIDGE_RESTART_RESUME_NOTE, BRIDGE_RESTART_WAITING_TITLE, DeployBanner, describeRestartBlockers, type DeployStatus,
+} from "./DeployBanner";
 import { resetModalFocusState } from "./components/useModalFocus";
 
 class TestNode {
@@ -65,6 +67,8 @@ function makeStatus(overrides: Partial<DeployStatus> = {}): DeployStatus {
     uiSha: overrides.uiSha ?? null,
     lastError: overrides.lastError ?? null,
     chatTurns: overrides.chatTurns ?? 0,
+    // Null is what a Bridge built before the breakdown answers: only the bare number.
+    restartBlockers: overrides.restartBlockers ?? null,
   };
 }
 
@@ -388,15 +392,13 @@ describe("DeployBanner", () => {
       const restartBtn = staleItem!.find(byTestId("deploy-bridge-restart"))!;
       expect(restartBtn.textContent).toBe("Restart Bridge");
 
-      // Click Restart Bridge while 1 chat is active: shows Waiting for 1 chat… (not Restarting…) and does not duplicate "1 chat running".
+      // Click Restart Bridge while 1 chat is active: shows Waiting for 1 chat (not Restarting…) and does not duplicate "1 chat running".
       await click(restartBtn);
       await flushMicrotasks();
       const waitingItem = container.find(byTestId("deploy-bridge-waiting"));
       expect(waitingItem).toBeDefined();
-      expect(waitingItem!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat…");
-      expect(waitingItem!.attributes.get("title")).toBe(
-        "Bridge restart is queued and will run automatically as soon as active chats finish.",
-      );
+      expect(waitingItem!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat");
+      expect(waitingItem!.attributes.get("title")).toBe(BRIDGE_RESTART_WAITING_TITLE);
       expect(waitingItem!.textContent).not.toContain("Restarting…");
       expect(waitingItem!.find(byTestId("deploy-chat-turns"))).toBeUndefined();
 
@@ -472,7 +474,110 @@ describe("DeployBanner", () => {
     }
   });
 
-  it("shows Waiting for N chats… when server reports bridgeRestartPending on mount/refresh and switches to Restarting Bridge… once idle", async () => {
+  it("says in words what a queued restart waits for, leaving out kinds with nothing running", () => {
+    const blockers = (over: Partial<NonNullable<DeployStatus["restartBlockers"]>>) =>
+      describeRestartBlockers({ chatTurns: 9, restartBlockers: { projectChats: 0, reviews: 0, shipping: 0, tasks: 0, ...over } });
+    expect(blockers({ projectChats: 1, reviews: 1 })).toBe("1 Project Chat, 1 review");
+    expect(blockers({ projectChats: 2, reviews: 3 })).toBe("2 Project Chats, 3 reviews");
+    expect(blockers({ shipping: 1 })).toBe("1 pull request step");
+    expect(blockers({ reviews: 1, shipping: 2 })).toBe("1 review, 2 pull request steps");
+    expect(blockers({ tasks: 1 })).toBe("1 task that will not resume");
+    expect(blockers({ projectChats: 1, tasks: 2 })).toBe("1 Project Chat, 2 tasks that will not resume");
+    // Nine turns in flight, none of them holding the restart: tasks and plan steps that resume.
+    expect(blockers({})).toBeNull();
+    // A Bridge that reports only the number.
+    expect(describeRestartBlockers({ chatTurns: 2, restartBlockers: null })).toBe("2 chats");
+    expect(describeRestartBlockers({ chatTurns: 0, restartBlockers: null })).toBeNull();
+  });
+
+  it("shows what a queued restart waits for by kind, says tasks resume, and restarts once only tasks are left", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 2, runtime: 0 },
+        bridgeRestartPending: true,
+        chatTurns: 5,
+        restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 },
+      });
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/deploy/status")) return jsonResponse(currentStatus);
+        if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+        return jsonResponse({ error: "not found" }, 404);
+      });
+
+      await act(async () => {
+        root.render(
+          <DeployBanner
+            fetchImpl={fetchMock as unknown as typeof fetch}
+            token="test-token"
+            buildSha="abc1234"
+            checkStale={async () => false}
+            pollMs={5_000}
+            stalePollMs={60_000}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      const waiting = container.find(byTestId("deploy-bridge-waiting"));
+      expect(waiting).toBeDefined();
+      expect(waiting!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 Project Chat, 1 review");
+      expect(waiting!.find(byTestId("deploy-bridge-count"))?.textContent).toBe("(2)");
+      expect(waiting!.attributes.get("title")).toBe(BRIDGE_RESTART_WAITING_TITLE);
+      expect(BRIDGE_RESTART_WAITING_TITLE).toContain("Running tasks and plan steps");
+      expect(BRIDGE_RESTART_WAITING_TITLE).toContain("resume by themselves after it");
+
+      // The Project Chat turn and the review end; three task turns still run. Nothing holds the restart now.
+      currentStatus = makeStatus({
+        pending: { ui: 0, bridge: 2, runtime: 0 },
+        bridgeRestartPending: true,
+        chatTurns: 3,
+        restartBlockers: { projectChats: 0, reviews: 0, shipping: 0, tasks: 0 },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await flushMicrotasks();
+      expect(container.find(byTestId("deploy-bridge-waiting"))).toBeUndefined();
+      expect(container.find(byTestId("deploy-bridge-restarting"))?.textContent).toContain("Restarting Bridge…");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("before a restart is asked for, names only the work that would hold it and says tasks resume", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/deploy/status")) {
+        return jsonResponse(makeStatus({
+          pending: { ui: 0, bridge: 1, runtime: 0 },
+          chatTurns: 4,
+          restartBlockers: { projectChats: 0, reviews: 2, shipping: 0, tasks: 0 },
+        }));
+      }
+      if (url.endsWith("/deploy/ui-loaded")) return jsonResponse({ ok: true, cleared: false });
+      return jsonResponse({ error: "not found" }, 404);
+    });
+    await act(async () => {
+      root.render(
+        <DeployBanner
+          fetchImpl={fetchMock as unknown as typeof fetch}
+          token="test-token"
+          buildSha="abc1234"
+          checkStale={async () => false}
+          pollMs={60_000}
+          stalePollMs={60_000}
+        />,
+      );
+    });
+    await flushMicrotasks();
+    const pending = container.find(byTestId("deploy-bridge-pending"));
+    expect(pending!.find(byTestId("deploy-chat-turns"))?.textContent).toBe("2 reviews running");
+    expect(pending!.find(byTestId("deploy-bridge-restart"))?.attributes.get("title")).toBe(BRIDGE_RESTART_RESUME_NOTE);
+  });
+
+  it("shows Waiting for N chats when an older Bridge reports bridgeRestartPending on mount/refresh and switches to Restarting Bridge… once idle", async () => {
     vi.useFakeTimers();
     try {
       let currentStatus = makeStatus({
@@ -501,14 +606,12 @@ describe("DeployBanner", () => {
       });
       await flushMicrotasks();
 
-      // Immediately after mount/refresh (without clicking): shows Waiting for 2 chats… with no duplicate chat-turns note.
+      // Immediately after mount/refresh (without clicking): shows Waiting for 2 chats with no duplicate chat-turns note.
       const waiting2 = container.find(byTestId("deploy-bridge-waiting"));
       expect(waiting2).toBeDefined();
-      expect(waiting2!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 2 chats…");
+      expect(waiting2!.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 2 chats");
       expect(waiting2!.find(byTestId("deploy-bridge-count"))?.textContent).toBe("(2)");
-      expect(waiting2!.attributes.get("title")).toBe(
-        "Bridge restart is queued and will run automatically as soon as active chats finish.",
-      );
+      expect(waiting2!.attributes.get("title")).toBe(BRIDGE_RESTART_WAITING_TITLE);
       expect(waiting2!.textContent).not.toContain("Restarting…");
       expect(waiting2!.find(byTestId("deploy-chat-turns"))).toBeUndefined();
 
@@ -522,7 +625,7 @@ describe("DeployBanner", () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
       await flushMicrotasks();
-      expect(container.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat…");
+      expect(container.find(byTestId("deploy-bridge-waiting-label"))?.textContent).toBe("Waiting for 1 chat");
 
       // Active chats drop to 0 while restart is still pending: shows Restarting Bridge… with pulsing dot.
       currentStatus = makeStatus({

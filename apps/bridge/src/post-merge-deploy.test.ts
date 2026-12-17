@@ -248,7 +248,7 @@ describe("PostMergeDeploy", () => {
       git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
       run: runner.run,
       servedRepo: repo,
-      chatTurns: () => 0,
+      restartBlocking: () => 0,
       log: (m) => logs.push(m),
       launchDetached: (_command, _args, _cwd, onFailure) => {
         callbacks.push(onFailure);
@@ -404,14 +404,14 @@ describe("PostMergeDeploy", () => {
   });
 
   describe("auto-restart Bridge when idle", () => {
-    it("automatically restarts the Bridge when a Bridge build finishes and chatTurns === 0", async () => {
+    it("automatically restarts the Bridge when a Bridge build finishes and nothing holds the restart", async () => {
       const launched: Array<{ command: string; args: readonly string[] }> = [];
       const runner = gatedRunner();
       const deploy = new PostMergeDeploy({
         git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
         run: runner.run,
         servedRepo: repo,
-        chatTurns: () => 0,
+        restartBlocking: () => 0,
         launchDetached: (command, args) => launched.push({ command, args }),
       });
       deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
@@ -423,7 +423,7 @@ describe("PostMergeDeploy", () => {
       expect(launched).toHaveLength(1);
     });
 
-    it("defers auto-restart while chatTurns > 0 and fires once onChatIdle() sees 0 turns", async () => {
+    it("defers auto-restart while work holds the restart and fires once onChatIdle() sees none", async () => {
       let turns = 2;
       const launched: Array<{ command: string; args: readonly string[] }> = [];
       const runner = gatedRunner();
@@ -431,7 +431,7 @@ describe("PostMergeDeploy", () => {
         git: fakeGit({ "a..b": ["apps/bridge/1.ts"], "b..c": ["apps/bridge/2.ts"] }),
         run: runner.run,
         servedRepo: repo,
-        chatTurns: () => turns,
+        restartBlocking: () => turns,
         launchDetached: (command, args) => launched.push({ command, args }),
       });
       deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
@@ -466,7 +466,7 @@ describe("PostMergeDeploy", () => {
         git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
         run: runner.run,
         servedRepo: other, // has no restart-service.ps1
-        chatTurns: () => 0,
+        restartBlocking: () => 0,
         launchDetached: () => { throw new Error("should not be reached"); },
         log: (m) => logs.push(m),
       });
@@ -480,13 +480,13 @@ describe("PostMergeDeploy", () => {
       expect(logs.filter((l) => l.includes("auto-restart Bridge skipped"))).toHaveLength(1);
     });
 
-    it("queues manual restartBridge() while chatTurns > 0 without launching, then launches when onChatIdle() sees 0", () => {
+    it("queues manual restartBridge() while work holds the restart without launching, then launches when onChatIdle() sees none", () => {
       let turns = 2;
       const logs: string[] = [];
       const launched: Array<{ command: string; args: readonly string[] }> = [];
       const deploy = new PostMergeDeploy({
         servedRepo: repo,
-        chatTurns: () => turns,
+        restartBlocking: () => turns,
         log: (m) => logs.push(m),
         launchDetached: (command, args) => launched.push({ command, args }),
       });
@@ -494,7 +494,7 @@ describe("PostMergeDeploy", () => {
       deploy.restartBridge();
       expect(launched).toHaveLength(0);
       expect(deploy.status().bridgeRestartPending).toBe(true);
-      expect(logs).toContain("deploy: Bridge restart queued until active chats/reviews finish");
+      expect(logs).toContain("deploy: Bridge restart queued until Project Chat, reviews and pull request turns finish");
 
       // Still active: stays queued and does not launch.
       turns = 1;
@@ -509,6 +509,67 @@ describe("PostMergeDeploy", () => {
       expect(launched[0]!.args.slice(-2)).toEqual([join(repo, "scripts", "restart-service.ps1"), "bridge"]);
       expect(deploy.status().bridgeRestartPending).toBe(true);
 
+      deploy.onChatIdle();
+      expect(launched).toHaveLength(1);
+    });
+
+    it("saves the resume marks of running tasks before it hands the restart off", () => {
+      const order: string[] = [];
+      const deploy = new PostMergeDeploy({
+        servedRepo: repo,
+        restartBlocking: () => 0,
+        prepareRestart: () => { order.push("marks"); return true; },
+        launchDetached: () => { order.push("launch"); },
+      });
+      deploy.restartBridge();
+      expect(order).toEqual(["marks", "launch"]);
+    });
+
+    it("does not save marks for a restart that is only queued", () => {
+      let prepared = 0;
+      let blocking = 1;
+      const launched: string[] = [];
+      const deploy = new PostMergeDeploy({
+        servedRepo: repo,
+        restartBlocking: () => blocking,
+        prepareRestart: () => { prepared++; return true; },
+        launchDetached: (command) => launched.push(command),
+      });
+      deploy.restartBridge();
+      expect(prepared).toBe(0);
+      expect(launched).toHaveLength(0);
+      blocking = 0;
+      deploy.onChatIdle();
+      expect(prepared).toBe(1);
+      expect(launched).toHaveLength(1);
+    });
+
+    it("holds the restart when the resume marks cannot be saved, and tries again when the next turn ends", async () => {
+      let saved = false;
+      const logs: string[] = [];
+      const launched: string[] = [];
+      const runner = gatedRunner();
+      const deploy = new PostMergeDeploy({
+        git: fakeGit({ "a..b": ["apps/bridge/1.ts"] }),
+        run: runner.run,
+        servedRepo: repo,
+        restartBlocking: () => 0,
+        prepareRestart: () => saved,
+        launchDetached: (command) => launched.push(command),
+        log: (m) => logs.push(m),
+      });
+
+      // By hand: refused with a reason, nothing launched.
+      expect(() => deploy.restartBridge()).toThrowError(expect.objectContaining({ code: "resume_marks_unsaved" }));
+      expect(launched).toHaveLength(0);
+
+      // After a Bridge build: skipped and logged, not launched.
+      deploy.onLanded({ folder: repo, beforeSha: "a", afterSha: "b" });
+      await runner.releaseAll(deploy);
+      expect(launched).toHaveLength(0);
+      expect(logs.some((l) => l.includes("auto-restart Bridge skipped"))).toBe(true);
+
+      saved = true;
       deploy.onChatIdle();
       expect(launched).toHaveLength(1);
     });
@@ -600,7 +661,10 @@ describe("/deploy routes", () => {
         return false;
       },
     } as unknown as FeatureContext;
-    const feature = createDeployFeature(context, () => 2);
+    const feature = createDeployFeature(context, {
+      chatTurns: () => 5,
+      restartBlockers: () => ({ projectChats: 1, reviews: 1, shipping: 0, tasks: 0 }),
+    });
     server = createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://x");
       void feature.handle(req, res, { method: req.method ?? "GET", path: url.pathname, url }).then((handled) => {
@@ -618,13 +682,15 @@ describe("/deploy routes", () => {
   const call = (path: string, init: RequestInit = {}, auth = true) =>
     fetch(base + path, { ...init, headers: { ...(auth ? { authorization: "Bearer t" } : {}), "content-type": "application/json" } });
 
-  it("GET /deploy/status needs the bearer and reports building, pending, chat turns and the last error", async () => {
+  it("GET /deploy/status needs the bearer and reports building, pending, the work in flight and the last error", async () => {
     expect((await call("/deploy/status", {}, false)).status).toBe(401);
     const idle = await call("/deploy/status");
     expect(idle.status).toBe(200);
     expect(await idle.json()).toEqual({
       building: { ui: false, bridge: false, runtime: false }, pending: { ui: 0, bridge: 0, runtime: 0 },
-      bridgeStale: false, bridgeRestartPending: false, uiSha: null, lastError: null, chatTurns: 2,
+      bridgeStale: false, bridgeRestartPending: false, uiSha: null, lastError: null,
+      // Every turn in flight, for older pages, and beside it only what the restart waits for.
+      chatTurns: 5, restartBlockers: { projectChats: 1, reviews: 1, shipping: 0, tasks: 0 },
     });
     expect((await call("/deploy/status", { method: "POST", body: "{}" })).status).toBe(405);
   });
