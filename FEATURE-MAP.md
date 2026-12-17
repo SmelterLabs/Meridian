@@ -137,6 +137,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Track a send-back through working, fixes ready or a reply without new commits.
 - Re-review changed work with Round 2+ locked to verifying prior blockers and direct regressions.
 - Cap automated review at 2 rounds and present a 4-action Decision Card (One more targeted fix, Switch model & fix, Ship anyway, Stop & rethink) instead of looping.
+- Read a review's severity from its colour: red for an open blocker, amber for warnings, in the decision card, the Review badge, the round status and the sidebar row. See the latest round first, and each finding tagged new this round, still open or fixed. [Review colour is severity](TECHNICAL-GUIDE.md#review-verdicts-and-findings); verify with `pnpm review:ui 02-task-review`.
 - Detect outdated results, unchanged work and recurring disagreements.
 - Recommend a next action using current lane, review, task and conflict evidence.
 - Post a completed review to an open GitHub PR by explicit choice.

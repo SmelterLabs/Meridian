@@ -69,10 +69,24 @@ function plan(state, titles, done = 0) {
   };
 }
 
+// Two rounds: the first approved with warnings, and the fix for them brought in a blocker.
+const REVIEW_ROUND_1 = {
+  id: "review-cart-1", revision: 1, round: 1, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The cart endpoints work. Two things to tidy before this grows.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
+    { severity: "warning", file: "api/cart/shipping.ts", line: 9, title: "The shipping threshold is a magic number", detail: "Read it from the store settings." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(120), finishedAt: ago(116), sentBackAt: ago(110), error: null,
+};
+
 const REVIEW_RUN = {
-  id: "review-cart-1", revision: 1, round: 1, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  id: "review-cart-2", revision: 1, round: 2, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
-  summary: "The cart endpoints work for the cases covered, but an empty cart is priced as free shipping eligible.",
+  summary: "Both warnings are fixed, but the new settings read lets an empty cart through as free shipping eligible.",
+  coderReply: "Both review findings are fixed: totals are rounded once on the order, and the threshold comes from the store settings.",
   riskLevel: "medium", lane: "standard", effort: "standard",
   changeGroups: [
     { title: "Cart totals", summary: "Totals are computed on the server and returned with each cart read.", files: ["api/cart/totals.ts"] },
@@ -80,14 +94,13 @@ const REVIEW_RUN = {
   ],
   findings: [
     { severity: "blocker", file: "api/cart/shipping.ts", line: 18, title: "An empty cart qualifies for free shipping", detail: "The threshold check runs before the empty-cart guard, so a cart with no items reports free shipping." },
-    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
   ],
   screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
 };
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
-  verdict: "changes_requested", findingCount: 2, blockerCount: 1, warningCount: 1, nitCount: 0, round: 1,
+  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 2,
   stale: false, finishedAt: REVIEW_RUN.finishedAt,
 };
 
@@ -253,7 +266,7 @@ function reviewSnapshot(id) {
   const ui = id === TASK_UI;
   return {
     latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN] : [],
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed ? REVIEW_RUN.commitSha : null,

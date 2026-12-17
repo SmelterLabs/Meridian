@@ -273,7 +273,7 @@ describe("TaskReviewPanel helpers", () => {
     })).toMatchObject({ kind: "approved", pillLabel: "Approved · Round 1", shortLabel: "Approved" });
     expect(describeReviewStatus({
       id: "r1", commitSha: "aaa", model: "codex:x", status: "completed", verdict: "changes_requested", findingCount: 2, blockerCount: 1, warningCount: 1, round: 1, stale: false, finishedAt: "t",
-    })).toMatchObject({ kind: "issues", pillLabel: "Reviewed · 2 issues", shortLabel: "2 issues" });
+    })).toMatchObject({ kind: "issues", pillLabel: "Reviewed · 1 blocker · 1 warning", shortLabel: "1 blocker", severity: "blocker" });
     expect(describeReviewStatus({
       id: "r1", commitSha: "aaa", model: "codex:x", status: "completed", verdict: "changes_requested", findingCount: 2, blockerCount: 0, warningCount: 2, round: 1, stale: false, finishedAt: "t",
     })).toMatchObject({ kind: "warnings", pillLabel: "Reviewed · 2 warnings", shortLabel: "2 warnings" });
@@ -318,7 +318,7 @@ describe("TaskReviewPanel helpers", () => {
       count: 1,
       blockerCount: 1,
       warningCount: 0,
-      label: "1 issue",
+      label: "1 blocker",
     });
 
     // Blocker + warning + nit => RED (danger), count = 2 (blocker + warning, nit excluded)
@@ -331,7 +331,7 @@ describe("TaskReviewPanel helpers", () => {
       count: 2,
       blockerCount: 1,
       warningCount: 1,
-      label: "2 issues",
+      label: "1 blocker · 1 warning",
     });
 
     // Warning-only (+ nit) => YELLOW/AMBER (warn), NEVER red, nit excluded
@@ -555,7 +555,7 @@ describe("TaskDetailsDrawer stacked sections and advisory pill", () => {
 
     // Advisory pill appears in Pull Request section (1 blocker; nit excluded!) and Ship & Merge stays enabled (never blocked!)
     const pill = byTestId(container, "pr-review-pill");
-    expect(pill.textContent).toContain("Reviewed · 1 issue");
+    expect(pill.textContent).toContain("Reviewed · 1 blocker");
     expect(pill.getAttribute("data-state")).toBe("issues");
     const shipBtn = findOne(container, (n) => n.tagName === "BUTTON" && n.textContent === "Ship & Merge");
     expect(shipBtn.disabled).toBe(false);
@@ -2021,7 +2021,7 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
     const stream = createNdjsonStream();
     vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
 
-    // 1. Blocker + nit => RED findings pill counting only blocker (1 issue)
+    // 1. Blocker + nit => RED findings pill counting only blocker (1 blocker)
     const blockerRun = makeRun({
       id: "r-blocker",
       verdict: "changes_requested",
@@ -2045,8 +2045,8 @@ describe("Review findings severity pill & lifecycle banner rendering", () => {
 
     const blockerPill = byTestId(container, "review-findings-pill");
     expect(blockerPill.getAttribute("data-tone")).toBe("danger");
-    expect(blockerPill.textContent).toBe("1 issue");
-    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("warn");
+    expect(blockerPill.textContent).toBe("1 blocker");
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("danger");
 
     // 2. Warning-only + nit => AMBER/YELLOW findings pill (warn), NEVER red
     const warningRun = makeRun({
