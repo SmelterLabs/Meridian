@@ -138,6 +138,27 @@ const SESSIONS = [
   }),
 ];
 
+/** A long run of reads and searches with one failure in the middle: more rows than the activity window shows at once. */
+const UI_SURVEY = [
+  ["Read", "/work/orchard/src/checkout/Checkout.tsx", 320],
+  ["Read", "/work/orchard/src/cart/useCart.ts", 280],
+  ["Grep", "shippingThreshold", 840],
+  ["Read", "/work/orchard/src/cart/totals.ts", 260],
+  ["Glob", "src/checkout/**/*.test.tsx", 410],
+  ["Read", "/work/orchard/src/checkout/Checkout.test.tsx", 300],
+  ["Bash", "pnpm ls --depth 0 --filter @orchard/web", 2_300],
+  ["Read", "/work/orchard/src/checkout/legacy/Summary.tsx", 0, "failed"],
+  ["Grep", "formatMoney\\(", 760],
+  ["Read", "/work/orchard/src/lib/money.ts", 240],
+  ["Read", "/work/orchard/src/checkout/checkout.css", 290],
+  ["Grep", "@media \\(max-width", 910],
+  ["Read", "/work/orchard/src/theme/breakpoints.ts", 250],
+  ["Bash", "git log --oneline -5 -- src/checkout", 1_100],
+].map(([name, arg, durationMs, status = "completed"], index) => ({
+  id: `ui-survey-${index}`, role: "tool", title: `${name}: ${arg}`, status, durationMs,
+  text: status === "failed" ? "File does not exist." : name === "Bash" ? `$ ${arg}` : "",
+}));
+
 const TRANSCRIPTS = {
   main: [
     { id: "m-1", role: "user", text: "Plan the checkout work. Keep each step small enough to review on its own." },
@@ -147,8 +168,14 @@ const TRANSCRIPTS = {
   ],
   [TASK_UI]: [
     { id: "ui-1", role: "user", text: "Add the order summary panel to checkout: line items, shipping, tax and the total, with the total always visible on a phone." },
-    { id: "ui-2", role: "tool", title: "Edit src/checkout/OrderSummary.tsx", text: "+ export function OrderSummary({ cart }: { cart: Cart }) {\n+   return (\n+     <aside className=\"order-summary\" aria-label=\"Order summary\">", status: "completed" },
-    { id: "ui-3", role: "tool", title: "pnpm test src/checkout", text: "Test Files  3 passed (3)\n     Tests  14 passed (14)", status: "completed" },
+    { id: "ui-1a", role: "assistant", model: MODELS[0].id, text: "I'll read how the cart is loaded before adding the panel." },
+    ...UI_SURVEY,
+    { id: "ui-1b", role: "assistant", model: MODELS[0].id, text: "The cart read already carries shipping and tax. Adding the panel and its test." },
+    { id: "ui-2", role: "tool", title: "Edit: /work/orchard/src/checkout/OrderSummary.tsx", text: "@@ line 1\n+ export function OrderSummary({ cart }: { cart: Cart }) {\n+   return (\n+     <aside className=\"order-summary\" aria-label=\"Order summary\">", status: "completed", durationMs: 310 },
+    { id: "ui-2a", role: "tool", title: "Bash: pnpm test src/checkout", text: "$ pnpm test src/checkout\n FAIL  src/checkout/OrderSummary.test.tsx > shows Free over the threshold\nAssertionError: expected '$0.00' to be 'Free'\n[exit 1]", status: "failed", durationMs: 9_400 },
+    { id: "ui-2b", role: "tool", title: "Edit: /work/orchard/src/checkout/shipping.ts", text: "@@ line 12\n- return formatMoney(0);\n+ return \"Free\";", status: "completed", durationMs: 240 },
+    { id: "ui-2c", role: "tool", title: "Bash: pnpm dev --port 5199", text: "$ pnpm dev --port 5199", status: "interrupted" },
+    { id: "ui-3", role: "tool", title: "Bash: pnpm test src/checkout", text: "$ pnpm test src/checkout\nTest Files  3 passed (3)\n     Tests  14 passed (14)", status: "completed", durationMs: 72_000 },
     { id: "ui-4", role: "assistant", model: MODELS[0].id, text: "The order summary panel is in.\n\n- **Line items** come from the cart read, with quantity and line total.\n- **Shipping and tax** are separate rows; shipping reads \"Free\" over the threshold.\n- **The total** sticks to the bottom of the screen on a phone.\n\nRun the checkout tests with:\n\n```sh\npnpm test src/checkout\n```\n\nTests pass. The screenshots in Review show the panel wide and narrow." },
     { id: "ui-5", role: "notice", text: "Committed 4 files." },
   ],
@@ -624,6 +651,27 @@ export const SHOTS = [
       await page.waitFor("[data-testid='review-run-btn']");
       const warnings = await page.evaluate(`document.querySelectorAll("[data-testid='pr-plan-incomplete'], [data-testid='review-plan-incomplete']").length`);
       if (warnings !== 0) throw new Error(`A plan that is running normally shows ${warnings} incomplete-plan warning(s).`);
+    },
+  },
+  {
+    // Tool calls as compact rows: a run long enough to scroll in its own window, a failed call, an
+    // interrupted one, and one call opened to its output.
+    file: "13-tool-activity.png",
+    width: 1040,
+    height: 980,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-activity-window[data-scrollable='true']");
+      const rows = await page.evaluate(`(() => {
+        const first = document.querySelector(".project-chat-activity");
+        const line = first.querySelector(".project-chat-activity-line").getBoundingClientRect().height;
+        const win = first.querySelector(".project-chat-activity-window").getBoundingClientRect().height;
+        return { cards: document.querySelectorAll(".project-chat-tool-group, .project-chat-tool-summary").length, visible: win / line };
+      })()`);
+      if (rows.cards) throw new Error("A tool call is drawn as a summary card.");
+      if (Math.abs(rows.visible - 10) > 0.2) throw new Error(`The activity window shows ${rows.visible.toFixed(1)} rows; it is capped at 10.`);
+      await page.click(".project-chat-activity-item[data-status='failed'] .project-chat-activity-button[title^='pnpm test']");
+      await page.waitFor(".project-chat-tool-output");
     },
   },
   {

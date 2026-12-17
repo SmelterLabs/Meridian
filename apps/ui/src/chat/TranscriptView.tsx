@@ -1,5 +1,5 @@
 import {
-  memo, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type TouchEvent, type UIEvent, type WheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -11,69 +11,18 @@ import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import type { ChatSession, ChatSessionSummary } from "./chatClient";
 import { ProviderIcon, providerName } from "./ChatModelPicker";
 import {
-  IconCheck, IconChevron, IconClose, IconCopy, IconError, IconFile, IconInterrupted, IconMerge,
-  isInterruptedNotice, shortenPath,
+  IconCheck, IconClose, IconCopy, IconError, IconFile, IconInterrupted, IconMerge,
+  isInterruptedNotice,
   type ShownImage,
 } from "./chatShared";
+import {
+  ACTIVITY_RENDER_LIMIT, ACTIVITY_RENDER_STEP, NO_SCROLL_EDGES, WHEEL_GESTURE_MS,
+  canScrollBy, formatToolDuration, hiddenErrorsLabel, hiddenLines, isAtActivityEnd, moreLinesLabel, nextFollowing,
+  parseToolTitle, scrollEdges, shownTools, toolState, wheelDeltaPx,
+  type ScrollEdges, type ScrollMetrics, type ToolState,
+} from "./toolActivity";
 
 export type { ShownImage };
-
-function parseToolTitle(title: string | undefined): { kind: string; detail: string; fullDetail: string } {
-  const raw = (title ?? "Tool").trim();
-  const colon = raw.indexOf(":");
-  if (colon <= 0) return { kind: raw || "Tool", detail: "", fullDetail: "" };
-  const kind = raw.slice(0, colon).trim();
-  const fullDetail = raw.slice(colon + 1).trim();
-  const isPath = /[\\/]/.test(fullDetail) && !/\s/.test(fullDetail);
-  const detail = isPath ? shortenPath(fullDetail) : fullDetail;
-  return { kind, detail, fullDetail };
-}
-
-function toolBucket(kind: string): "read" | "edit" | "command" | "search" | "other" {
-  const lower = kind.toLowerCase();
-  if (lower === "read" || lower === "read_file" || lower === "view_file") return "read";
-  if (lower === "edit" || lower === "write" || lower === "multiedit" || lower === "edit_file" || lower === "write_file" || lower.startsWith("edit")) return "edit";
-  if (lower === "bash" || lower === "shell" || lower === "run_command") return "command";
-  if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find" || lower.includes("search")) return "search";
-  return "other";
-}
-
-function summarizeToolGroup(tools: ProjectChatMessage[]): { primary: string; meta: string; status: "running" | "failed" | "interrupted" | "completed" } {
-  const running = [...tools].reverse().find((t) => t.status === "running");
-  const failedCount = tools.filter((t) => t.status === "failed").length;
-  const interruptedCount = tools.filter((t) => t.status === "interrupted").length;
-  if (running) {
-    const { kind, detail } = parseToolTitle(running.title);
-    const primary = detail ? `${kind}: ${detail}` : kind;
-    const prior = tools.length - 1;
-    return { primary, meta: prior > 0 ? `+${prior} prior` : "Running…", status: "running" };
-  }
-  const status: "failed" | "interrupted" | "completed" =
-    failedCount > 0 ? "failed" : interruptedCount > 0 ? "interrupted" : "completed";
-  if (tools.length === 1) {
-    const { kind, detail } = parseToolTitle(tools[0]!.title);
-    return {
-      primary: detail ? `${kind}: ${detail}` : kind,
-      meta: failedCount > 0 ? "Failed" : interruptedCount > 0 ? "Interrupted" : "",
-      status,
-    };
-  }
-  const counts = { read: 0, edit: 0, command: 0, search: 0, other: 0 };
-  for (const tool of tools) counts[toolBucket(parseToolTitle(tool.title).kind)]++;
-  const parts: string[] = [];
-  if (counts.read) parts.push(`${counts.read} ${counts.read === 1 ? "read" : "reads"}`);
-  if (counts.edit) parts.push(`${counts.edit} ${counts.edit === 1 ? "edit" : "edits"}`);
-  if (counts.command) parts.push(`${counts.command} ${counts.command === 1 ? "command" : "commands"}`);
-  if (counts.search) parts.push(`${counts.search} ${counts.search === 1 ? "search" : "searches"}`);
-  if (counts.other) parts.push(`${counts.other} ${counts.other === 1 ? "tool" : "tools"}`);
-  if (failedCount > 0) parts.push(`${failedCount} failed`);
-  if (interruptedCount > 0) parts.push(`${interruptedCount} interrupted`);
-  return {
-    primary: `${tools.length} tool calls`,
-    meta: parts.join(" · "),
-    status,
-  };
-}
 
 export type TranscriptItem =
   | { kind: "message"; message: ProjectChatMessage; showProvider: boolean }
@@ -266,96 +215,296 @@ export function FirstMessageSent({
   );
 }
 
-export const ToolGroupRow = memo(function ToolGroupRow({ tools }: { tools: ProjectChatMessage[] }) {
-  const [open, setOpen] = useState(false);
-  const [expandedTools, setExpandedTools] = useState<ReadonlySet<string>>(() => new Set());
-  const summary = useMemo(() => summarizeToolGroup(tools), [tools]);
+/* ------------------------------------------------------------------ */
+/*  Tool activity: one compact row per call                            */
+/* ------------------------------------------------------------------ */
 
-  const toggleTool = (id: string) => {
-    setExpandedTools((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+const STATE_LABEL: Record<ToolState, string> = {
+  running: "running",
+  failed: "failed",
+  interrupted: "interrupted",
+  completed: "done",
+};
 
+/** One tool call as a single line: state, tool name, key argument and how long it took. A click shows the
+ *  call's command, output or diff underneath. */
+const ToolActivityLine = memo(function ToolActivityLine({
+  tool,
+  expanded,
+  onToggle,
+}: {
+  tool: ProjectChatMessage;
+  expanded: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const { kind, detail, fullDetail } = parseToolTitle(tool.title);
+  const state = toolState(tool);
+  const expandable = Boolean(tool.text);
+  const duration = state === "running" || state === "interrupted" ? "" : formatToolDuration(tool.durationMs);
+  const line = (
+    <>
+      <span className="project-chat-activity-glyph" aria-hidden="true">
+        {state === "running" ? <span className="project-chat-activity-spinner" />
+          : state === "failed" ? <IconError />
+          : state === "interrupted" ? <IconInterrupted />
+          : <IconCheck />}
+      </span>
+      <span className="project-chat-activity-name">{kind}</span>
+      {state !== "interrupted" && <span className="project-chat-activity-sr">{STATE_LABEL[state]}</span>}
+      <span className="project-chat-activity-summary">{detail}</span>
+      {state === "interrupted" && <span className="project-chat-activity-note">Interrupted</span>}
+      {duration && <span className="project-chat-activity-duration">{duration}</span>}
+    </>
+  );
   return (
-    <section className="project-chat-tool-group" data-status={summary.status} data-open={open ? "true" : "false"}>
-      <button
-        type="button"
-        className="project-chat-tool-summary"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="project-chat-tool-indicator" data-status={summary.status} aria-hidden="true">
-          {summary.status === "running" ? <span className="project-chat-tool-pulse" />
-            : summary.status === "failed" ? <IconError />
-            : summary.status === "interrupted" ? <IconInterrupted />
-            : <IconCheck />}
-        </span>
-        <span className="project-chat-tool-summary-text" title={summary.primary}>{summary.primary}</span>
-        {summary.meta && <span className="project-chat-tool-summary-meta">{summary.meta}</span>}
-        <span className="project-chat-tool-chevron" aria-hidden="true"><IconChevron /></span>
-      </button>
-      {open && (
-        <div className="project-chat-tool-list">
-          {tools.map((tool) => {
-            const { kind, detail, fullDetail } = parseToolTitle(tool.title);
-            const hasOutput = Boolean(tool.text);
-            const isExpanded = expandedTools.has(tool.id);
-            const status = tool.status === "running" ? "running"
-              : tool.status === "failed" ? "failed"
-              : tool.status === "interrupted" ? "interrupted"
-              : "completed";
-            return (
-              <div key={tool.id} className="project-chat-tool-item" data-status={status}>
-                {hasOutput ? (
-                  <button
-                    type="button"
-                    className="project-chat-tool-item-row"
-                    aria-expanded={isExpanded}
-                    onClick={() => toggleTool(tool.id)}
-                    title={fullDetail || kind}
-                  >
-                    <span className="project-chat-tool-dot" data-status={status} aria-hidden="true" />
-                    <span className="project-chat-tool-kind">{kind}</span>
-                    {detail && <span className="project-chat-tool-detail">{detail}</span>}
-                    <span className="project-chat-tool-item-chevron" data-open={isExpanded ? "true" : "false"} aria-hidden="true">
-                      <IconChevron />
-                    </span>
-                  </button>
-                ) : (
-                  <div className="project-chat-tool-item-row project-chat-tool-item-static" title={fullDetail || kind}>
-                    <span className="project-chat-tool-dot" data-status={status} aria-hidden="true" />
-                    <span className="project-chat-tool-kind">{kind}</span>
-                    {detail && <span className="project-chat-tool-detail">{detail}</span>}
-                  </div>
-                )}
-                {hasOutput && isExpanded && (
-                  <div className="project-chat-tool-output">
-                    <div className="project-chat-tool-output-bar">
-                      <span>{fullDetail || kind}</span>
-                      <CopyButton text={tool.text} label="Copy tool output" />
-                    </div>
-                    <pre>
-                      {tool.text.split("\n").map((line, index) => (
-                        <span
-                          key={index}
-                          data-line={!tool.text.startsWith("@@ line ") ? undefined :
-                            line.startsWith("+ ") ? "added" : line.startsWith("- ") ? "removed" : undefined}
-                        >
-                          {line + "\n"}
-                        </span>
-                      ))}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+    <div className="project-chat-activity-item" data-status={state}>
+      {expandable ? (
+        <button
+          type="button"
+          className="project-chat-activity-line project-chat-activity-button"
+          aria-expanded={expanded}
+          title={fullDetail || kind}
+          onClick={() => onToggle(tool.id)}
+        >
+          {line}
+        </button>
+      ) : (
+        <div className="project-chat-activity-line" title={fullDetail || kind}>{line}</div>
+      )}
+      {expandable && expanded && (
+        <div className="project-chat-tool-output">
+          <div className="project-chat-tool-output-bar">
+            <span>{fullDetail || kind}</span>
+            <CopyButton text={tool.text} label="Copy tool output" />
+          </div>
+          <pre>
+            {tool.text.split("\n").map((text, index) => (
+              <span
+                key={index}
+                data-line={!tool.text.startsWith("@@ line ") ? undefined :
+                  text.startsWith("+ ") ? "added" : text.startsWith("- ") ? "removed" : undefined}
+              >
+                {text + "\n"}
+              </span>
+            ))}
+          </pre>
         </div>
       )}
+    </div>
+  );
+});
+
+function scrollMetrics(el: HTMLElement): ScrollMetrics {
+  return { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+}
+
+/** The nearest element above `el` that scrolls vertically: the transcript the window sits in. */
+function scrollParent(el: HTMLElement): HTMLElement | null {
+  if (typeof getComputedStyle !== "function") return null;
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) return node;
+  }
+  return null;
+}
+
+/**
+ * The tool calls between two messages, as consecutive one-line rows with no card around them.
+ *
+ * The rows grow to `ACTIVITY_WINDOW_ROWS`; from there the list is a window with its own scroll, so a long
+ * run of calls does not push the conversation away. While a call is running the window follows its newest
+ * row, until the reader scrolls back inside it. Failed rows scrolled out of view are counted at that edge.
+ */
+export const ToolActivity = memo(function ToolActivity({ tools }: { tools: ProjectChatMessage[] }) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [extraLines, setExtraLines] = useState(0);
+  const [edges, setEdges] = useState<ScrollEdges>(NO_SCROLL_EDGES);
+  const [hiddenErrors, setHiddenErrors] = useState({ above: 0, below: 0 });
+  const windowRef = useRef<HTMLDivElement>(null);
+  const linesRef = useRef<HTMLDivElement>(null);
+  /** The window keeps its newest row in view until the reader scrolls back inside it. */
+  const following = useRef(true);
+  const lastScrollTop = useRef(0);
+  /** Time of the last wheel event that belongs to a gesture scrolling this window. */
+  const lastWheelInside = useRef(Number.NEGATIVE_INFINITY);
+
+  const running = tools.some((tool) => toolState(tool) === "running");
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  const { shown, hidden } = shownTools(tools, ACTIVITY_RENDER_LIMIT + extraLines, running);
+  const lastId = tools.at(-1)?.id;
+  // A call that fails out of view changes no height and adds no row: its count is what re-reads the edges.
+  const failedCount = tools.reduce((count, tool) => count + (toolState(tool) === "failed" ? 1 : 0), 0);
+
+  /** The one-line part of every failed row (not its expanded output). */
+  const errorLines = useCallback((): HTMLElement[] => {
+    const lines = linesRef.current;
+    if (!lines || typeof lines.querySelectorAll !== "function") return [];
+    return Array.from(lines.querySelectorAll<HTMLElement>(
+      ':scope > [data-status="failed"] > .project-chat-activity-line',
+    ));
+  }, []);
+
+  const lineBoxes = useCallback((els: HTMLElement[]) => {
+    const top = windowRef.current?.getBoundingClientRect().top ?? 0;
+    return els.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { top: rect.top - top, height: rect.height };
+    });
+  }, []);
+
+  /** Reads where the window stands: whether it scrolls, the fades, the failed rows out of view. */
+  const measure = useCallback(() => {
+    const el = windowRef.current;
+    if (!el) return;
+    const next = scrollEdges(scrollMetrics(el));
+    setEdges((prev) => prev.scrollable === next.scrollable && prev.above === next.above && prev.below === next.below
+      ? prev : next);
+    let above = 0;
+    let below = 0;
+    if (next.scrollable) {
+      const out = hiddenLines(lineBoxes(errorLines()), el.clientHeight);
+      above = out.above.length;
+      below = out.below.length;
+    } else {
+      following.current = true;
+    }
+    setHiddenErrors((prev) => prev.above === above && prev.below === below ? prev : { above, below });
+  }, [errorLines, lineBoxes]);
+
+  /** Follows the newest row of a running call; otherwise only re-reads the position. */
+  const settle = useCallback(() => {
+    const el = windowRef.current;
+    if (el && runningRef.current && following.current) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+    }
+    measure();
+  }, [measure]);
+
+  useLayoutEffect(() => {
+    settle();
+  }, [settle, tools.length, lastId, shown.length, running, failedCount]);
+
+  // Height changes that are not new rows: an expanded output, the text size, the width of the chat.
+  useEffect(() => {
+    const el = windowRef.current;
+    const lines = linesRef.current;
+    if (!el || !lines || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(settle);
+    observer.observe(el);
+    observer.observe(lines);
+    return () => observer.disconnect();
+  }, [settle]);
+
+  // The wheel scrolls the window while it can move that way. At either end a new wheel gesture scrolls the
+  // conversation by itself; a gesture that began inside the window stays attached to it by the browser, so
+  // its remaining events are passed on here. Attached by hand because it may cancel the event.
+  const scrollable = edges.scrollable;
+  useEffect(() => {
+    const el = windowRef.current;
+    if (!el || !scrollable) return;
+    const onWheel = (event: globalThis.WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      if (canScrollBy(scrollMetrics(el), event.deltaY)) {
+        lastWheelInside.current = event.timeStamp;
+        // Reading back inside the window is not scrolling back in the conversation.
+        event.stopPropagation();
+        return;
+      }
+      if (event.timeStamp - lastWheelInside.current > WHEEL_GESTURE_MS) return;
+      const scroller = scrollParent(el);
+      if (!scroller) return;
+      lastWheelInside.current = event.timeStamp;
+      if (event.cancelable) event.preventDefault();
+      scroller.scrollTop += wheelDeltaPx(event.deltaY, event.deltaMode, scroller.clientHeight);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [scrollable]);
+
+  const handleScroll = () => {
+    const el = windowRef.current;
+    if (!el) return;
+    const metrics = scrollMetrics(el);
+    following.current = nextFollowing(following.current, metrics, lastScrollTop.current);
+    lastScrollTop.current = metrics.scrollTop;
+    measure();
+  };
+
+  /** Brings the nearest failed row on that side into the middle of the window. */
+  const jumpToError = (side: "above" | "below") => {
+    const el = windowRef.current;
+    if (!el) return;
+    const els = errorLines();
+    const boxes = lineBoxes(els);
+    const out = hiddenLines(boxes, el.clientHeight);
+    const index = side === "above" ? out.above.at(-1) : out.below[0];
+    const box = index === undefined ? undefined : boxes[index];
+    if (index === undefined || !box) return;
+    el.scrollTop += box.top - (el.clientHeight - box.height) / 2;
+    lastScrollTop.current = el.scrollTop;
+    if (!isAtActivityEnd(scrollMetrics(el))) following.current = false;
+    measure();
+    els[index]?.focus({ preventScroll: true });
+  };
+
+  const toggle = useCallback((id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) {
+        next.add(id);
+        // Opening a call's output is reading: a running list stops following.
+        if (runningRef.current) following.current = false;
+      }
+      return next;
+    });
+  }, []);
+
+  const moreLines = hidden > 0 && (
+    <button
+      type="button"
+      className="project-chat-activity-line project-chat-activity-button project-chat-activity-more"
+      onClick={() => setExtraLines((count) => count + ACTIVITY_RENDER_STEP)}
+    >
+      {moreLinesLabel(hidden, running)}
+    </button>
+  );
+
+  return (
+    <section className="project-chat-activity" data-running={running ? "true" : undefined}>
+      <div
+        ref={windowRef}
+        className="project-chat-activity-window"
+        role="group"
+        aria-label={`Tool activity, ${tools.length} ${tools.length === 1 ? "call" : "calls"}`}
+        tabIndex={scrollable ? 0 : undefined}
+        data-scrollable={scrollable ? "true" : undefined}
+        data-fade-top={edges.above ? "true" : undefined}
+        data-fade-bottom={edges.below ? "true" : undefined}
+        onScroll={handleScroll}
+      >
+        <div ref={linesRef} className="project-chat-activity-lines">
+          {running && moreLines}
+          {shown.map((tool) => (
+            <ToolActivityLine key={tool.id} tool={tool} expanded={expanded.has(tool.id)} onToggle={toggle} />
+          ))}
+          {!running && moreLines}
+        </div>
+      </div>
+      {(["above", "below"] as const).map((side) => hiddenErrors[side] > 0 && (
+        <button
+          key={side}
+          type="button"
+          className="project-chat-activity-jump"
+          data-side={side}
+          title="Scroll to the failed call"
+          onClick={() => jumpToError(side)}
+        >
+          <span aria-hidden="true">{side === "above" ? "↑" : "↓"}</span> {hiddenErrorsLabel(hiddenErrors[side], side)}
+        </button>
+      ))}
     </section>
   );
 });
@@ -589,7 +738,7 @@ export function TranscriptView({
           </div>
         )}
         {items.map((item) => item.kind === "tools" ? (
-          <ToolGroupRow key={item.id} tools={item.tools} />
+          <ToolActivity key={item.id} tools={item.tools} />
         ) : (
           <MessageRow
             key={item.message.id}

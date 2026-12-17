@@ -6,7 +6,9 @@ import {
   ARCHIVE_TRIM_SUFFIX,
   compactLandedMessages,
   MAX_ARCHIVED_TOOL_TEXT,
+  parsePersistedMessages,
   ProjectChatStore,
+  settleToolDuration,
   transcriptFileName,
   type PersistedMessage,
 } from "./store.js";
@@ -407,5 +409,38 @@ describe("ProjectChatStore restart-resume marks", () => {
       expect(index.get(key)!.resumeOnRestart).toBeUndefined();
       expect(index.get(key)!.plan).toMatchObject({ state: "paused" });
     }
+  });
+});
+
+describe("a tool row's duration", () => {
+  it("is recorded once, when the call is first seen completed or failed", () => {
+    const row: PersistedMessage = { id: "t", role: "tool", text: "", status: "running" };
+    settleToolDuration(row, 1_000, 1_400);
+    expect(row.durationMs).toBeUndefined();
+    row.status = "completed";
+    settleToolDuration(row, 1_000, 3_250.4);
+    expect(row.durationMs).toBe(2_250);
+    // A later update of the same finished row does not move it.
+    settleToolDuration(row, 1_000, 9_000);
+    expect(row.durationMs).toBe(2_250);
+
+    const failed: PersistedMessage = { id: "f", role: "tool", text: "", status: "failed" };
+    // A clock that went backwards never gives a negative time.
+    settleToolDuration(failed, 5_000, 4_000);
+    expect(failed.durationMs).toBe(0);
+
+    const interrupted: PersistedMessage = { id: "i", role: "tool", text: "", status: "interrupted" };
+    settleToolDuration(interrupted, 0, 500);
+    expect(interrupted.durationMs).toBeUndefined();
+  });
+
+  it("survives a save and load on tool rows only, and a malformed value is dropped", () => {
+    const loaded = parsePersistedMessages([
+      { id: "t1", role: "tool", text: "", status: "completed", durationMs: 1234.6 },
+      { id: "t2", role: "tool", text: "", status: "completed", durationMs: -5 },
+      { id: "t3", role: "tool", text: "", status: "completed", durationMs: "12" },
+      { id: "a1", role: "assistant", text: "hi", durationMs: 50 },
+    ]);
+    expect(loaded.map((message) => message.durationMs)).toEqual([1235, undefined, undefined, undefined]);
   });
 });

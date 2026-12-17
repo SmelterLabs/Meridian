@@ -49,7 +49,7 @@ import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./p
 import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
-  ImageLightbox, LandedFooter, MessageRow, ToolGroupRow, TranscriptView, groupTranscript,
+  ImageLightbox, LandedFooter, MessageRow, ToolActivity, TranscriptView, groupTranscript,
   type ShownImage, type TranscriptItem,
 } from "./TranscriptView";
 import {
@@ -64,7 +64,7 @@ import {
 import "./projectChat.css";
 
 export {
-  ImageLightbox, MessageRow, TaskDetailsDrawer, ToolGroupRow, groupTranscript,
+  ImageLightbox, MessageRow, TaskDetailsDrawer, ToolActivity, groupTranscript,
   prefersReducedMotion, shortModel, subscribeReducedMotion,
   type ShownImage, type TranscriptItem,
 };

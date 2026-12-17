@@ -170,7 +170,8 @@ reports through the stream.
    the same message is sent once more with the handoff; a notice says so. Only once per turn.
 9. **Stream.** Deltas update the reply in place; the leading `[TITLE: …]` line is buffered and stripped
    (`extractLeadingTitle`); tool rows open on first sight and are diffed against the file before the
-   edit (`lineDiff`, files ≤512 KiB). A 2 s throttled save checkpoints the conversation.
+   edit (`lineDiff`, files ≤512 KiB). A tool row records `durationMs` once, when it is first seen
+   completed or failed (`settleToolDuration`); the reviewer's rows do the same. A 2 s throttled save checkpoints the conversation.
    Permission requests are answered at once with the CLI's `allow_always`, else `allow_once`; only a
    request with neither reaches the browser.
 10. **End.** Steers are drained. If the task still has the placeholder title, the first line of the

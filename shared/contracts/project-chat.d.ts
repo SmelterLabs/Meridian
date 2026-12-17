@@ -44,6 +44,9 @@ export interface ProjectChatMessage {
   status?: string;
   /** Model id (`<provider>:<modelId>`) that produced an assistant message or was switched to in a model-switch notice. */
   model?: string;
+  /** Tool rows only: how long the call ran, in milliseconds, from the Bridge first seeing it to its
+   *  result. Absent while it runs, on an interrupted call, and on rows saved before the field existed. */
+  durationMs?: number;
   images?: ProjectChatAttachment[];
   files?: ProjectChatFileRef[];
 }

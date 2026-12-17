@@ -180,6 +180,16 @@ export function transcriptFileName(key: string): string {
   return `${safePrefix}-${hash}.json`;
 }
 
+/** Longest tool call a row records: a day. A larger value is a clock change, not a call. */
+const MAX_TOOL_DURATION_MS = 24 * 60 * 60 * 1000;
+
+/** Records on a tool row how long the call ran, once: the first time it is seen completed or failed. */
+export function settleToolDuration(message: ProjectChatMessage, startedAt: number, now = Date.now()): void {
+  if (message.durationMs !== undefined) return;
+  if (message.status !== "completed" && message.status !== "failed") return;
+  message.durationMs = Math.min(MAX_TOOL_DURATION_MS, Math.max(0, Math.round(now - startedAt)));
+}
+
 export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
   if (!Array.isArray(raw)) return [];
   const out: PersistedMessage[] = [];
@@ -190,6 +200,10 @@ export function parsePersistedMessages(raw: unknown): PersistedMessage[] {
     const msg: PersistedMessage = { id: obj.id, role: obj.role, text: obj.text.slice(0, MAX_MESSAGE) };
     if (typeof obj.title === "string") msg.title = obj.title.slice(0, 1024);
     if (typeof obj.status === "string") msg.status = obj.status.slice(0, 64);
+    if (msg.role === "tool" && typeof obj.durationMs === "number" && Number.isFinite(obj.durationMs) &&
+        obj.durationMs >= 0 && obj.durationMs <= MAX_TOOL_DURATION_MS) {
+      msg.durationMs = Math.round(obj.durationMs);
+    }
     if (msg.role === "user" && limitedString(obj.reviewId, 128)) msg.reviewId = obj.reviewId;
     if (limitedString(obj.model, 512)) msg.model = obj.model;
     if (msg.role === "user" && Array.isArray(obj.images)) {

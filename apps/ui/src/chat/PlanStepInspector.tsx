@@ -4,7 +4,7 @@ import {
   fetchPlanStep, planParallelProgress, planProgressLabel, planProgressTitle, retryPlanStep, type ChatSessionSummary,
 } from "./chatClient";
 import { providerName } from "./ChatModelPicker";
-import { MessageRow, ToolGroupRow, groupTranscript } from "./TranscriptView";
+import { MessageRow, ToolActivity, groupTranscript } from "./TranscriptView";
 
 export const STEP_STATUS_LABELS: Record<TaskPlanStep["status"], string> = {
   pending: "Pending",
@@ -259,7 +259,7 @@ export function PlanStepInspector({
           {items.length === 0 ? (
             <p className="plan-step-note" role="status">{emptyText}</p>
           ) : items.map((item) => item.kind === "tools" ? (
-            <ToolGroupRow key={item.id} tools={item.tools} />
+            <ToolActivity key={item.id} tools={item.tools} />
           ) : (
             <MessageRow
               key={item.message.id}

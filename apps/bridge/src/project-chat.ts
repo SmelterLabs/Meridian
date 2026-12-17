@@ -48,7 +48,7 @@ import {
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
 } from "./project-chat/cli-drivers.js";
 import {
-  appendRestartNoticeIfMissing, compactLandedMessages, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
+  appendRestartNoticeIfMissing, compactLandedMessages, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore, settleToolDuration,
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
 import {
@@ -125,7 +125,7 @@ export const RESTART_RESUME_PLAN_NOTICE = "Resuming plan automatically after Bri
 /** What a resumed task's CLI is asked, in place of the notice the transcript shows. */
 export const RESTART_RESUME_PROMPT =
   "[Meridian] The Bridge restarted while you were working. Check your worktree state (git status / git diff) and continue where you left off.";
-type ToolRow ={ message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined };
+type ToolRow = { message: ProjectChatMessage; start: string; path: string | undefined; before: string | undefined; startedAt: number };
 type Conversation = {
   driver: ChatDriver;
   provider: ChatProvider;
@@ -742,12 +742,14 @@ function applyToolCall(
       start: text,
       path,
       before: path === undefined ? undefined : fileText(path),
+      startedAt: Date.now(),
     };
     tools.set(toolId, tool);
   }
   const created = !existing;
   if (title) tool.message.title = title.slice(0, 1024);
   if (status) tool.message.status = status;
+  settleToolDuration(tool.message, tool.startedAt);
   if (existing && tool.path === undefined && opts?.editPath && tool.before === undefined && tool.message.status === "running") {
     tool.path = opts.editPath;
     tool.before = fileText(opts.editPath);

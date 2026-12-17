@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Changed
+
+- **Tool calls are compact one-line rows.** In every conversation (tasks, Project Chat, reviewer runs and plan step output) each tool call is now one quiet line showing its state, the tool, what it was called on and how long it took, in place of a boxed "N tool calls" card you had to open. Click a line to see that call's output. A run of more than ten calls scrolls inside its own short list, and failed calls stand out in the error colour.
+
 ## [0.3.3] - 2026-12-16
 
 ### Added

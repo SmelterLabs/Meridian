@@ -43,6 +43,7 @@ import {
 } from "../review-settings.js";
 import { commentPullRequest, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
+import { settleToolDuration } from "./store.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
 import {
   ClaudeReviewOptionsError,
@@ -2156,6 +2157,8 @@ interface ActiveReview {
   readonly run: TaskReviewRun;
   readonly replies: Map<string, { id: string; raw: string }>;
   readonly tools: Map<string, ProjectChatMessage>;
+  /** When each tool row was first seen, for the duration its row records. */
+  readonly toolStarts: WeakMap<ProjectChatMessage, number>;
   readonly children: Set<ChildProcessWithoutNullStreams>;
   driver: ChatDriver | null;
   cancelEscalationTimer: ReturnType<typeof setTimeout> | null;
@@ -3221,6 +3224,7 @@ export class TaskReviewRunner {
         run,
         replies: new Map(),
         tools: new Map(),
+        toolStarts: new WeakMap(),
         children: new Set(),
         driver: null,
         cancelEscalationTimer: null,
@@ -3391,6 +3395,7 @@ export class TaskReviewRunner {
       run,
       replies: new Map(),
       tools: new Map(),
+      toolStarts: new WeakMap(),
       children: new Set(),
       driver: null,
       cancelEscalationTimer: null,
@@ -3511,6 +3516,7 @@ export class TaskReviewRunner {
         if (existing) {
           if (title) existing.title = title;
           if (status) existing.status = status;
+          settleToolDuration(existing, active.toolStarts.get(existing) ?? Date.now());
           if (text) {
             existing.text = toolOpts?.append
               ? (existing.text + text).slice(-MAX_TOOL_TEXT_CHARS)
@@ -3528,6 +3534,8 @@ export class TaskReviewRunner {
           text: text.slice(0, MAX_TOOL_TEXT_CHARS),
         };
         active.tools.set(toolId, message);
+        active.toolStarts.set(message, Date.now());
+        settleToolDuration(message, Date.now());
         run.messages.push(message);
         this.publish(key, { type: "message", reviewId: run.id, message: { ...message }, mode: "replace" });
       },
