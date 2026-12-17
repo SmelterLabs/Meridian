@@ -8,7 +8,7 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
-import { describeReviewStatus } from "./reviewStatus";
+import { countNoun, describeReviewStatus, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
 import { requestBridge } from "../transport/http";
@@ -782,23 +782,33 @@ export function planStepTone(status: TaskPlanStep["status"]): RowTone {
   return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
 }
 
-export type TaskStatus = { kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean };
+export type TaskStatus = {
+  kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean;
+  /** Set to `blocker` while the latest review round has an open blocker: the row is drawn red. */
+  severity?: ReviewSeverity;
+};
 
 export function taskReviewState(
   latestReview: ChatSessionSummary["latestReview"],
   recommendation: ShownRecommendation | null = recommendForTask({
     commits: 1, review: latestReview, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
   }),
-): { state: TaskReviewState; label: string } {
+): { state: TaskReviewState; label: string; severity?: ReviewSeverity } {
   const badge = describeReviewStatus(latestReview);
   const action = recommendation?.action;
-  if (action === "decide") return { state: "decision", label: "Changes requested · decide" };
+  if (action === "decide") {
+    if (reviewSeverity(latestReview) !== "blocker") return { state: "decision", label: "Changes requested · decide" };
+    const blockers = latestReview ? reviewFindingCounts(latestReview).blockerCount : 0;
+    return { state: "decision", label: `${blockers > 1 ? countNoun(blockers, "blocker") : "Blocker"} · decide`, severity: "blocker" };
+  }
   switch (badge?.kind) {
     case "approved": return { state: "approved", label: "Approved" };
     case "advisory": return { state: "advisory", label: badge.shortLabel };
     case "stale": return { state: "stale", label: "Review out of date · re-review" };
     case "fixes_ready": return { state: "stale", label: "Fixes ready · re-review" };
-    case "issues": return { state: "changes", label: "Changes requested" };
+    case "issues": return badge.severity === "blocker"
+      ? { state: "changes", label: "Changes requested", severity: "blocker" }
+      : { state: "changes", label: "Changes requested" };
     case "sent_back": return action === "re_review"
       ? { state: "reply", label: "Task replied · re-review" }
       : { state: "sent", label: "Sent back to task" };
@@ -813,10 +823,12 @@ export function taskReviewState(
   }
 }
 
-/** One semantic colour for every status-bearing element, including PR and step chips. */
-export function taskStatusTone({ kind, review, cleanupFailed }: TaskStatus): RowTone {
+/** One semantic colour for every status-bearing element, including PR and step chips. A review's colour is
+ *  the worst finding it left open: red for a blocker, amber otherwise. */
+export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskStatus): RowTone {
   if (kind === "working" || kind === "reviewing" || kind === "merging") return "active";
   if (cleanupFailed || kind === "failed" || review === "failed" || (kind === "pr" && !review)) return "failed";
+  if (severity === "blocker") return "failed";
   if (kind === "done" || kind === "draft" || kind === "idle" || review === "sent") return "rest";
   if (review === "approved" || review === "fast") return "ready";
   return "attention";
@@ -856,16 +868,17 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const action = recommendation?.action;
     if (action === "check_work" || row.workUnknown) return { kind: "waiting", label: "Check task changes" };
     const review = taskReviewState(latestReview, recommendation);
+    const severity = review.severity ? { severity: review.severity } : {};
     if (open) {
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
       }
       if (!latestReview && lane === "fast") return { kind: "pr", label: `PR #${open.number} · Fast · check PR`, review: "check" };
-      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state, ...severity };
     }
     if (!latestReview && action === "ship_merge") return { kind: "waiting", label: "Fast · ready to ship", review: "fast" };
-    return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state };
+    return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state, ...severity };
   }
   if (opts?.unread) return { kind: "replied", label: "Replied" };
   return { kind: "idle", label: "Idle" };

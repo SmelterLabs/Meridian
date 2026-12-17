@@ -22,6 +22,39 @@ export interface ReviewStatusBadge {
   readonly kind: ReviewStatusKind;
   readonly pillLabel: string;
   readonly shortLabel: string;
+  /** Set while the latest round's findings are the open ones: the colour the badge takes. */
+  readonly severity?: ReviewSeverity;
+}
+
+/** The worst finding the latest review round left open. Colour follows this, and nothing else: that a
+ *  person has to decide something is said by the wording and the buttons. */
+export type ReviewSeverity = "blocker" | "warning" | "none";
+
+/** `1 blocker`, `2 warnings`. */
+export function countNoun(count: number, noun: "blocker" | "warning"): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/** Blockers and warnings of a review summary. A summary from an older Bridge has one count only: it is
+ *  read as the review's verdict says. */
+export function reviewFindingCounts(
+  summary: Pick<TaskReviewSummary, "verdict" | "findingCount" | "blockerCount" | "warningCount">,
+): { blockerCount: number; warningCount: number } {
+  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
+  return {
+    blockerCount: hasBreakdown
+      ? (summary.blockerCount ?? 0)
+      : (summary.verdict === "changes_requested" ? summary.findingCount : 0),
+    warningCount: hasBreakdown
+      ? (summary.warningCount ?? 0)
+      : (summary.verdict === "changes_requested" ? 0 : summary.findingCount),
+  };
+}
+
+export function reviewSeverity(summary: TaskReviewSummary | null | undefined): ReviewSeverity {
+  if (!summary || summary.status !== "completed") return "none";
+  const { blockerCount, warningCount } = reviewFindingCounts(summary);
+  return blockerCount > 0 ? "blocker" : warningCount > 0 ? "warning" : "none";
 }
 
 /** A review of commits the task has since moved past is reported as `stale` or `fixes_ready` before its
@@ -58,23 +91,21 @@ export function describeReviewStatus(
     return { kind: "sent_back", pillLabel: "Sent back to task", shortLabel: "Sent back" };
   }
 
-  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
-  const blockerCount = hasBreakdown
-    ? (summary.blockerCount ?? 0)
-    : (summary.verdict === "changes_requested" ? summary.findingCount : 0);
-  const warningCount = hasBreakdown
-    ? (summary.warningCount ?? 0)
-    : (summary.verdict === "changes_requested" ? 0 : summary.findingCount);
-  const actionableCount = blockerCount + warningCount;
+  const { blockerCount, warningCount } = reviewFindingCounts(summary);
 
   if (blockerCount >= 1) {
-    const label = `${actionableCount} ${actionableCount === 1 ? "issue" : "issues"}`;
-    return { kind: "issues", pillLabel: `Reviewed · ${label}`, shortLabel: label };
+    const label = countNoun(blockerCount, "blocker");
+    return {
+      kind: "issues",
+      pillLabel: `Reviewed · ${label}${warningCount ? ` · ${countNoun(warningCount, "warning")}` : ""}`,
+      shortLabel: label,
+      severity: "blocker",
+    };
   }
   if (summary.verdict === "approve") {
     if (warningCount && !summary.sentBackAt) {
-      const label = `Approved · ${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
-      return { kind: "advisory", pillLabel: label, shortLabel: label };
+      const label = `Approved · ${countNoun(warningCount, "warning")}`;
+      return { kind: "advisory", pillLabel: label, shortLabel: label, severity: "warning" };
     }
     return { kind: "approved", pillLabel: `Approved · Round ${round}`, shortLabel: "Approved" };
   }
@@ -82,8 +113,8 @@ export function describeReviewStatus(
     return { kind: "issues", pillLabel: `Changes requested · Round ${round}`, shortLabel: "Changes requested" };
   }
   if (warningCount >= 1) {
-    const label = `${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`;
-    return { kind: "warnings", pillLabel: `Reviewed · ${label}`, shortLabel: label };
+    const label = countNoun(warningCount, "warning");
+    return { kind: "warnings", pillLabel: `Reviewed · ${label}`, shortLabel: label, severity: "warning" };
   }
   if (!summary.verdict) return { kind: "comment", pillLabel: "No verdict · re-review", shortLabel: "No verdict" };
   return { kind: "comment", pillLabel: "Reviewed · Comment", shortLabel: "Comment" };
