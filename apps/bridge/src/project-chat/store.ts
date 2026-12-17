@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { replaceFileAtomicSync } from "../atomic-file.js";
 import type {
   ProjectChatAttachment,
+  ProjectChatEarlierSession,
   ProjectChatFileRef,
   ProjectChatMessage,
   ProjectChatSessionKind,
@@ -117,6 +118,9 @@ export interface PersistedSessionMeta {
   /** The work now in flight was started by an automatic resume. Cut off again before it ends, it waits for
    *  the person: one interruption is resumed once, so a Bridge that keeps stopping cannot loop on a task. */
   restartResumed?: boolean;
+  /** A Project Chat's earlier sessions, oldest first: each transcript that New session set aside, kept in
+   *  its own file under `project-chat-earlier/`. */
+  earlier?: ProjectChatEarlierSession[];
 }
 
 export type RestartResume = "task" | "plan";
@@ -136,6 +140,10 @@ export const MAX_ARCHIVED_TOOL_TEXT = 2 * 1024;
 export const ARCHIVE_TRIM_SUFFIX = "\n… (trimmed on archive)";
 export const TRANSCRIPTS_DIR_NAME = "project-chat-messages";
 export const STEP_LOGS_DIR_NAME = "project-chat-step-logs";
+export const EARLIER_DIR_NAME = "project-chat-earlier";
+/** How many earlier sessions one chat lists. Past it New session is refused; nothing is dropped to make room. */
+export const MAX_EARLIER_SESSIONS = 200;
+const EARLIER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Ceiling for one plan step's log file; the log itself is bounded well below this in characters. */
 export const MAX_STEP_LOG_BYTES = 4 * 1024 * 1024;
 export const RESTART_NOTICE = "Interrupted by Bridge restart. Send a message or click Resume to continue where this left off.";
@@ -551,6 +559,18 @@ export class ProjectChatStore {
                 if (plan) row.plan = plan;
               }
               if (obj.restartResumed === true) row.restartResumed = true;
+              if (Array.isArray(obj.earlier)) {
+                const earlier = obj.earlier.flatMap((item): ProjectChatEarlierSession[] => {
+                  const entry = fields(item);
+                  if (!entry || typeof entry.id !== "string" || !EARLIER_ID.test(entry.id) || !limitedString(entry.endedAt, 64) ||
+                      typeof entry.messageCount !== "number" || !Number.isInteger(entry.messageCount) || entry.messageCount < 0) return [];
+                  return [{
+                    id: entry.id, endedAt: entry.endedAt, messageCount: entry.messageCount,
+                    ...(limitedString(entry.model, 512) ? { model: entry.model } : {}),
+                  }];
+                }).slice(-MAX_EARLIER_SESSIONS);
+                if (earlier.length) row.earlier = earlier;
+              }
               if (obj.resumeOnRestart === "task" || (obj.resumeOnRestart === "plan" && row.plan)) {
                 row.resumeOnRestart = obj.resumeOnRestart;
               }
@@ -715,10 +735,69 @@ export class ProjectChatStore {
     return true;
   }
 
-  /** Deletes the per-session transcript file, its cache entry and the session's plan step logs (ignoring ENOENT). */
+  /** Where a chat's earlier sessions are kept, one file each: `project-chat-earlier/<session>/<id>.json`. */
+  earlierDir(key: string): string {
+    return join(this.dataDir, EARLIER_DIR_NAME, transcriptFileName(key).replace(/\.json$/, ""));
+  }
+
+  /** Sets a transcript aside as an earlier session of its chat: written to its own file, then listed on the
+   *  chat's row in memory (the caller saves the index). Returns undefined, with nothing listed, when the chat
+   *  has no row, already lists the most it may, or the file cannot be written. */
+  archiveEarlier(key: string, messages: readonly PersistedMessage[], model: string): ProjectChatEarlierSession | undefined {
+    const row = this.load().get(key);
+    if (!row || (row.earlier?.length ?? 0) >= MAX_EARLIER_SESSIONS) return undefined;
+    const serialized = serializeTranscript(messages, {
+      ...(this.opts.maxSessionImageBytes !== undefined ? { maxImageBytes: this.opts.maxSessionImageBytes } : {}),
+      ...(this.opts.maxSessionTranscriptBytes !== undefined ? { maxBytes: this.opts.maxSessionTranscriptBytes } : {}),
+    });
+    if (!serialized) return undefined;
+    const entry: ProjectChatEarlierSession = {
+      id: randomUUID(), endedAt: new Date().toISOString(), messageCount: serialized.persisted.length, model,
+    };
+    try {
+      atomicWriteFile(join(this.earlierDir(key), `${entry.id}.json`), serialized.json);
+    } catch {
+      return undefined;
+    }
+    row.earlier = [...(row.earlier ?? []), entry];
+    return entry;
+  }
+
+  /** Takes back an earlier session whose New session did not go through: the conversation it copied is
+   *  still the chat's own, so only a duplicate is removed. The caller saves the index. */
+  unarchiveEarlier(key: string, id: string): void {
+    const row = this.load().get(key);
+    if (!row?.earlier?.some((entry) => entry.id === id)) return;
+    const rest = row.earlier.filter((entry) => entry.id !== id);
+    if (rest.length) row.earlier = rest;
+    else delete row.earlier;
+    try { rmSync(join(this.earlierDir(key), `${id}.json`), { force: true }); } catch { /* A leftover copy is harmless. */ }
+  }
+
+  /** The messages of one earlier session the chat's row lists, or undefined when it lists no such session
+   *  or its file cannot be read. Only a listed id is ever turned into a path. */
+  readEarlier(key: string, id: string): PersistedMessage[] | undefined {
+    if (!this.load().get(key)?.earlier?.some((entry) => entry.id === id)) return undefined;
+    const filePath = join(this.earlierDir(key), `${id}.json`);
+    try {
+      const maxRead = Math.max(this.opts.maxSessionTranscriptBytes ?? MAX_SESSION_TRANSCRIPT_BYTES, MAX_SESSION_TRANSCRIPT_BYTES);
+      if (statSync(filePath).size > maxRead) return undefined;
+      return parsePersistedMessages(JSON.parse(readFileSync(filePath, "utf8")));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Deletes the per-session transcript file, its cache entry, the session's plan step logs and its earlier
+   *  sessions (ignoring ENOENT). */
   deleteTranscriptFile(key: string): void {
     this.transcriptCache.delete(key);
     this.deleteDraftFiles(key);
+    try {
+      rmSync(this.earlierDir(key), { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of the earlier sessions.
+    }
     try {
       rmSync(this.transcriptPath(key), { force: true });
     } catch {

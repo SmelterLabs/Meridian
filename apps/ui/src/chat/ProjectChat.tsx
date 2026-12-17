@@ -47,6 +47,7 @@ import { PlanProgressTrack } from "./PlanProgressTrack";
 import { PlanStepInspector } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./planStepSelection";
 import { useSessionContextMenu, type SessionContextMenuHandler } from "./sessionMenus";
+import { EarlierSessions } from "./EarlierSessions";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
   ImageLightbox, LandedFooter, MessageRow, ToolActivity, TranscriptView, groupTranscript,
@@ -2227,17 +2228,45 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   }
 
   const hasDraft = Boolean(draft.trim() || files.length);
+  const earlierTexts = useRef(new Map<string, string>());
+  const noteEarlierMessages = useCallback((loaded: ReadonlyArray<{ id: string; text: string }>) => {
+    for (const message of loaded) earlierTexts.current.set(message.id, message.text);
+  }, []);
+
+  // New session is Project Chat's: a task keeps one conversation, because its reviews read it.
+  const canStartNewSession = !readOnly && (sessionId === MAIN_SESSION || Boolean(headerTabs));
+  /** The header's New session button and the right-click item both come here. An empty conversation has
+   *  nothing to archive, so it is not asked about. */
+  async function startNewSession() {
+    if (!idle) return;
+    if (state.messages.length > 0 && !(await confirm({
+      title: `Start a new session in ${project.name}?`,
+      detail: [
+        "This conversation is archived, not deleted: it stays at the top of the chat as an earlier session you can open and read.",
+        "The CLI starts again with an empty context and remembers nothing said here.",
+        "The project's files and its tasks are not touched.",
+      ].join("\n\n"),
+      confirmLabel: "Start new session",
+    }))) return;
+    snapToBottom();
+    void session.act({ route: "new" });
+  }
 
   // What Copy message copies: the message's text, as its own Copy button does. A message still streaming has
   // no Copy button yet and gets no item either.
+  // A message of an earlier session that has been opened is copied the same way; those are read on demand
+  // and held by their own view, so their text is noted here as each session loads.
   const messageTextForMenu = (id: string) =>
-    state.streaming?.id === id ? null : state.messages.find((message) => message.id === id)?.text ?? null;
+    state.streaming?.id === id ? null
+      : state.messages.find((message) => message.id === id)?.text ?? earlierTexts.current.get(id) ?? null;
 
   return (
     <div
       className="project-chat-shell"
       data-dragging={dragging ? "true" : undefined}
-      onContextMenu={onSessionContextMenu ? (event) => onSessionContextMenu(event, messageTextForMenu) : undefined}
+      onContextMenu={onSessionContextMenu ? (event) => onSessionContextMenu(event, messageTextForMenu, canStartNewSession
+        ? { onNewSession: () => void startNewSession(), newSessionDisabled: !idle }
+        : undefined) : undefined}
       {...dragHandlers}
     >
       <Header
@@ -2263,24 +2292,20 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </button>
         )}
         {headerActions}
-        {!readOnly && (
+        {canStartNewSession && (
           <button
             type="button"
             className="project-chat-new-btn"
             disabled={!idle}
-            title="Start a new conversation for this project"
-            onClick={async () => {
-              if (state.messages.length === 0 || await confirm({
-                title: `Start a new conversation for ${project.name}?`,
-                confirmLabel: "Start new conversation",
-              })) {
-                snapToBottom();
-                void session.act({ route: "new" });
-              }
-            }}
+            title={turnId !== null
+              ? "A new session can start once this turn ends"
+              : "Start a new session: archive this conversation and start the CLI with an empty context"}
+            aria-label="New session"
+            onClick={() => void startNewSession()}
           >
             <IconPlus />
-            <span>New</span>
+            {/* The second word gives way on a phone, where the header has no room for it. */}
+            <span>New<span className="project-chat-new-btn-rest"> session</span></span>
           </button>
         )}
       </Header>
@@ -2339,6 +2364,9 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
         scrollToTail={scrollToTail}
         openImage={setLightbox}
         onResume={resumeInterrupted}
+        lead={state.earlier.length > 0 && (
+          <EarlierSessions projectKey={project.key} sessionId={sessionId} earlier={state.earlier} openImage={setLightbox} onLoaded={noteEarlierMessages} />
+        )}
       />
 
       <div className="project-chat-bottom">

@@ -101,6 +101,14 @@ export function createProjectChatFeature(
         sendJson(res, 200, { ok: true, step: chat.planStepLog(key, stepSession, Number(rawStep)) });
         return true;
       }
+      if (path === "/project-chat/earlier") {
+        const earlierSession = url.searchParams.get("session");
+        const id = url.searchParams.get("id");
+        if (earlierSession !== null && !limitedString(earlierSession, 64)) throw new ProjectChatError(400, "Invalid session id.");
+        if (!limitedString(id, 64)) throw new ProjectChatError(400, "An earlier session id is required.");
+        sendJson(res, 200, { ok: true, messages: chat.earlierSession(key, earlierSession ?? undefined, id) });
+        return true;
+      }
       const assertTaskHomeOutsideProjects = () => {
         // A task's copy is never made inside a project's folder, whatever the task home is set to. Judged by
         // where this project's copies would go: `<task home>\<key>` can itself be a project's folder.

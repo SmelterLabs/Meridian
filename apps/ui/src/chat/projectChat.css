@@ -703,6 +703,14 @@
   cursor: default;
 }
 
+.project-chat-new-btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .project-chat-new-btn-rest { display: none; }
+}
+
 .project-chat-pill-btn {
   display: inline-flex;
   align-items: center;
@@ -3903,6 +3911,95 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 1 1 0;
   height: 1px;
   background: var(--line);
+}
+
+/* A Project Chat's earlier sessions, above the current conversation: one folded divider each. */
+.project-chat-earlier {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.project-chat-earlier-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.project-chat-earlier-line {
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.project-chat-earlier-toggle {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-subtle);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.project-chat-earlier-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.project-chat-earlier-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.project-chat-earlier-chevron {
+  display: inline-flex;
+  transition: transform 0.12s ease;
+}
+
+.project-chat-earlier-toggle[aria-expanded="true"] .project-chat-earlier-chevron {
+  transform: rotate(90deg);
+}
+
+/* Read, not live: set back a little from the conversation the CLI is in. */
+.project-chat-earlier-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px + 2 * var(--density-offset, 0px));
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  opacity: 0.86;
+}
+
+.project-chat-earlier-note {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.project-chat-earlier-error {
+  color: var(--err-text);
+}
+
+@media (pointer: coarse) {
+  .project-chat-earlier-toggle { min-height: 36px; padding: 6px 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-chat-earlier-chevron { transition: none; }
 }
 
 .project-chat-model-switch-pill {

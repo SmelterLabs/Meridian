@@ -32,7 +32,7 @@ In **Settings → Appearance**, try **Compact** for more conversation on screen 
 
 Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands, and many permission requests are allowed automatically.
 
-Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New** starts over in the current conversation; use another tab instead if you need both. Closing an extra tab removes that conversation after confirmation.
+Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New session** starts the current chat over when a long conversation has filled the CLI's memory: it asks first, then archives the conversation on screen and starts the CLI with an empty context that remembers nothing said before. The archived conversation is not deleted. It stays at the top of the chat as **Earlier session** with the time it ended; click it to read it, and click again to fold it away. The project's files and tasks are not touched. The button is unavailable while a reply is running, and the same action is in the chat's right-click menu. Tasks have no New session, because a task's reviews read its conversation: to give a task a fresh CLI session, change its model. Use another tab instead if you want two conversations side by side. Closing an extra tab removes that conversation after confirmation.
 
 ## Choose a model and reasoning effort
 
@@ -113,7 +113,7 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 | A project in the sidebar | **Quick Task**, **New task**, **Open Project Chat**, **Open Terminals**, **Pin to top** or **Unpin**, **Move up**, **Move down**, **Copy folder path**, **Project settings…** and **Remove from Meridian…**. The project's actions button opens the same menu. |
 | A task in the sidebar | **Rename**, **Preview** (when the project has a preview command saved), **Copy branch name**, **Mark done** or **Reopen**, and **Close task**. |
 | A draft in the sidebar | **Start draft**, **Edit** and **Discard draft**. |
-| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Task** and **Show Details panel** or **Hide Details panel**. |
+| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Task** and **Show Details panel** or **Hide Details panel**. In Project Chat, **New session…** comes last. |
 | Elsewhere in the Tasks view, including the Details panel | **Copy selection** and **Copy link address** when they apply, **Quick Task** and the Details panel item. |
 | The title bar | **Open Terminals** or **Show Tasks & Chat**, and **Open Settings** or **Close Settings**. |
 | Settings, dialogs and other areas | **Copy selection** and **Copy link address** when they apply. Where there is nothing to offer, no menu opens. |

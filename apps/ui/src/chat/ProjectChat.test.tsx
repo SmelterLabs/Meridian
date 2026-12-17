@@ -11,7 +11,7 @@ import { HOME_BASE_FOLDER } from "../mc/homeBase";
 import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
 import type { ChatSession } from "./chatClient";
-import { drafts } from "./chatShared";
+import { drafts, SESSION_KEY_PREFIX as SAVED_SESSION_KEY_PREFIX } from "./chatShared";
 
 const fixture = vi.hoisted(() => ({
   mounted: false,
@@ -190,6 +190,11 @@ class TestNode {
   }
 }
 
+/** Every node under `root` (itself included) that matches, in document order. */
+function findAllNodes(root: TestNode, predicate: (node: TestNode) => boolean): TestNode[] {
+  return [...(predicate(root) ? [root] : []), ...root.children.flatMap((child) => findAllNodes(child, predicate))];
+}
+
 const snapshot: Extract<ProjectChatEvent, { type: "snapshot" }> = {
   type: "snapshot", messages: [], models: [], model: "codex:gpt",
   turnId: "turn-1", interrupting: false, permission: null,
@@ -199,7 +204,8 @@ function assistant(id: string, text: string): ProjectChatEvent {
   return { type: "message", mode: "append", message: { id, role: "assistant", text } };
 }
 
-async function mountChat() {
+/** `mainSession` opens the project's own chat; without it the saved selection names a session the list does not have. */
+async function mountChat(opts: { mainSession?: boolean } = {}) {
   fixture.mounted = true;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const document = Object.assign(new EventTarget(), {
@@ -220,7 +226,10 @@ async function mountChat() {
   vi.stubGlobal("document", document);
   vi.stubGlobal("HTMLElement", TestNode);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("localStorage", { getItem: () => "C:/Projects/A" });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => opts.mainSession && key.startsWith(SAVED_SESSION_KEY_PREFIX) ? null : "C:/Projects/A",
+    setItem: () => {},
+  });
   vi.stubGlobal("ResizeObserver", class {
     constructor(cb: () => void) { resizeCallbacks.push(cb); }
     observe() {}
@@ -765,18 +774,26 @@ it("shows a sent image as a thumbnail that opens full size and closes by button,
   expect(chat.dialog()).toBeUndefined();
 });
 
-it("asks in the themed confirm dialog, not the browser's, before New starts a new conversation", async () => {
-  const chat = await mountChat();
+it("asks in the themed confirm dialog, saying what a new session keeps and what it forgets, before starting one", async () => {
+  const chat = await mountChat({ mainSession: true });
   const confirmSpy = vi.fn(() => true);
   vi.stubGlobal("confirm", confirmSpy);
   await chat.emit({ ...snapshot, turnId: null, messages: [{ id: "hello", role: "user", text: "Hello" }] });
   vi.mocked(fetch).mockResolvedValue(Response.json({}));
   const newCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/new"));
   const ask = () => chat.find((node) => node.attributes.get("role") === "alertdialog");
-  const newButton = chat.find((node) => node.attributes.get("title") === "Start a new conversation for this project")!;
+  const newButton = chat.find(byClass("project-chat-new-btn"))!;
+  expect(newButton.textContent).toBe("New session");
+  expect(newButton.attributes.get("title")).toBe("Start a new session: archive this conversation and start the CLI with an empty context");
 
   await act(async () => chat.click(newButton));
-  expect(ask()?.find(byClass("meridian-confirm-title"))?.textContent).toBe("Start a new conversation for Project A?");
+  expect(ask()?.find(byClass("meridian-confirm-title"))?.textContent).toBe("Start a new session in Project A?");
+  const detail = ask()!.find(byClass("meridian-confirm-detail"))!.textContent;
+  expect(detail).toContain("This conversation is archived, not deleted");
+  expect(detail).toContain("earlier session you can open and read");
+  expect(detail).toContain("The CLI starts again with an empty context");
+  expect(detail).toContain("The project's files and its tasks are not touched.");
+  expect(ask()!.find(byClass("meridian-confirm-ok"))!.textContent).toBe("Start new session");
   await act(async () => chat.click(ask()!.find(byClass("meridian-confirm-cancel"))!));
   expect(ask()).toBeUndefined();
   expect(newCalls()).toHaveLength(0);
@@ -786,6 +803,82 @@ it("asks in the themed confirm dialog, not the browser's, before New starts a ne
   expect(ask()).toBeUndefined();
   expect(newCalls()).toHaveLength(1);
   expect(confirmSpy).not.toHaveBeenCalled();
+});
+
+it("keeps New session disabled while a turn is running or waiting for approval, and starts an empty chat unasked", async () => {
+  const chat = await mountChat({ mainSession: true });
+  vi.mocked(fetch).mockResolvedValue(Response.json({ ok: true }));
+  const newCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/new"));
+  const button = () => chat.find(byClass("project-chat-new-btn"))!;
+  const said = [{ id: "hello", role: "user" as const, text: "Hello" }];
+
+  await chat.emit({ ...snapshot, turnId: "turn-1", messages: said });
+  expect(button().disabled).toBe(true);
+  expect(button().attributes.get("title")).toBe("A new session can start once this turn ends");
+  await act(async () => chat.click(button()));
+  expect(chat.find((node) => node.attributes.get("role") === "alertdialog")).toBeUndefined();
+  expect(newCalls()).toHaveLength(0);
+
+  await chat.emit({ type: "turn", turnId: "turn-1", state: "finished" });
+  expect(button().disabled).toBe(false);
+  await chat.emit({ ...snapshot, turnId: null, messages: said, permission: { id: "p", title: "Allow?", options: [] } });
+  expect(button().disabled).toBe(true);
+
+  // An empty conversation has nothing to archive: no question is asked.
+  await chat.emit({ ...snapshot, turnId: null, messages: [] });
+  expect(button().disabled).toBe(false);
+  await act(async () => chat.click(button()));
+  expect(chat.find((node) => node.attributes.get("role") === "alertdialog")).toBeUndefined();
+  expect(newCalls()).toHaveLength(1);
+});
+
+it("lists a chat's earlier sessions above the conversation and reads one from the Bridge when it is opened", async () => {
+  const chat = await mountChat({ mainSession: true });
+  const earlier = [
+    { id: "e-1", endedAt: "2026-03-04T15:42:00.000Z", messageCount: 2, model: "codex:gpt" },
+    { id: "e-2", endedAt: "2026-03-05T09:00:00.000Z", messageCount: 1 },
+  ];
+  await chat.emit({ ...snapshot, turnId: null, messages: [], earlier });
+  const toggles = () => findAllNodes(chat.find(byClass("project-chat-earlier"))!, (node) =>
+    node.attributes.get("class") === "project-chat-earlier-toggle" && node.attributes.has("aria-expanded"));
+  // Oldest first, folded, above the empty conversation's greeting.
+  expect(toggles().map((node) => node.attributes.get("aria-expanded"))).toEqual(["false", "false"]);
+  expect(toggles()[0]!.textContent).toMatch(/^Earlier session · ended .+ · 2 messages$/);
+  expect(toggles()[1]!.textContent).toMatch(/^Earlier session · ended .+ · 1 message$/);
+  const reading = chat.find(byClass("project-chat-reading"))!.textContent;
+  expect(reading.indexOf("Earlier session")).toBeLessThan(reading.indexOf("Ask the PM anything"));
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/project-chat/earlier"))).toBe(false);
+
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: true, messages: [
+    { id: "old-u", role: "user", text: "What did we decide?" },
+    { id: "old-a", role: "assistant", text: "To ship on Friday." },
+  ] }));
+  await act(async () => chat.click(toggles()[0]!));
+  const read = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/project-chat/earlier"));
+  expect(read).toHaveLength(1);
+  expect(read[0]).toContain("project=project-a");
+  expect(read[0]).toContain("id=e-1");
+  expect(read[0]).not.toContain("session=");
+  expect(toggles()[0]!.attributes.get("aria-expanded")).toBe("true");
+  const body = chat.find(byClass("project-chat-earlier-body"))!;
+  expect(body.textContent).toContain("What did we decide?");
+  expect(body.textContent).toContain("To ship on Friday.");
+  expect(body.textContent).toContain("End of earlier session · Hide");
+
+  // Folding and opening again reads nothing twice; a new snapshot without the list removes it.
+  await act(async () => chat.click(toggles()[0]!));
+  expect(chat.find(byClass("project-chat-earlier-body"))).toBeUndefined();
+  await act(async () => chat.click(toggles()[0]!));
+  expect(chat.find(byClass("project-chat-earlier-body"))!.textContent).toContain("To ship on Friday.");
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/project-chat/earlier"))).toHaveLength(1);
+
+  // A session that cannot be read says so and offers another try.
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "That earlier session is not available." }, { status: 404 }));
+  await act(async () => chat.click(toggles()[1]!));
+  expect(chat.find(byClass("project-chat-earlier-note project-chat-earlier-error"))!.textContent).toContain("Try again");
+
+  await chat.emit({ ...snapshot, turnId: null, messages: [] });
+  expect(chat.find(byClass("project-chat-earlier"))).toBeUndefined();
 });
 
 it("previews a pasted image in the composer, opens it full size, and releases its object URL", async () => {
@@ -1534,8 +1627,11 @@ it("keeps PR controls in the right-side Pull Request rail, not above the compose
   expect(badge?.textContent).toBe("!");
   expect(chat.find((node) => node.attributes.get("class") === "project-chat-task-stand" && node.textContent.includes("conflict"))?.textContent).toBe("PR #42 · conflict");
 
+  // Project Chat offers New session; a task does not, because its reviews read its one conversation.
+  expect(chat.find(byClass("project-chat-new-btn"))?.textContent).toBe("New session");
   // Open the task: no Ship & Merge bar above the composer.
   await chat.click(chat.find((node) => node.attributes.get("class") === "project-chat-session" && node.textContent.includes("Fix rail"))!);
+  expect(chat.find(byClass("project-chat-new-btn"))).toBeUndefined();
   const isButton = (text: string) => (node: TestNode) =>
     node.nodeName === "BUTTON" && node.textContent === text;
   expect(chat.find(isButton("Ship & Merge"))).toBeUndefined();
