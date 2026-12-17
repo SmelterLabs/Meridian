@@ -399,17 +399,3 @@ Shell v2 B Left Rail Nav */
   background: var(--chrome-active-bg);
   box-shadow: inset 3px 0 0 var(--chrome-active-line);
 }
-
-@keyframes atlas-attention-pulse {
-  0%, 100% {
-    opacity: 0.45;
-    transform: scale(0.9);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-}

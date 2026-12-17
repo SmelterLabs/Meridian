@@ -18,6 +18,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Set Compact, Default or Comfortable text and spacing for chat and text size for terminals in [Settings → Appearance](TECHNICAL-GUIDE.md#appearance). Open terminals refit in place.
 - Choose a code and terminal font or enter a locally installed family. Preview the result in [Appearance](apps/ui/src/settings/AppearanceControls.tsx).
 - Pick one of six [accent colors](apps/ui/src/theme/contrast.test.ts) or return to the theme default. Choices follow theme switches and [survive reloads](apps/ui/src/theme/theme.test.ts).
+- With the system's reduced-motion setting on, decorative motion stops while [activity indicators keep a calm fade](TECHNICAL-GUIDE.md#browser-behavior). Verify with the [style test](apps/ui/src/styles.behavior.test.ts).
 - Navigate modal dialogs with focus containment, Escape and focus return.
 - Check build identity, stale page notices and the UTC and Central clocks.
 

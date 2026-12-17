@@ -2054,12 +2054,16 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .project-chat-conn-dot,
+  /* Activity keeps a calm pulse (motion.css): the ring stands still and fades, and the three dots
+     fade one after another without leaving their line. */
+  .project-chat-conn-dot:is([data-state="working"], [data-state="merging"], [data-state="loading"], [data-state="reconnecting"]),
   .project-chat-activity-spinner,
   .project-chat-working-dots span,
   .project-chat-message[data-streaming="true"] .project-chat-assistant-head h4::after {
-    animation: none;
+    animation: var(--activity-calm);
   }
+  .project-chat-working-dots span:nth-child(2) { animation-delay: 0.3s; }
+  .project-chat-working-dots span:nth-child(3) { animation-delay: 0.6s; }
   .project-chat-details,
   .right-rail-section,
   .right-rail-section-chevron,
@@ -3563,15 +3567,14 @@ a.project-chat-pill-btn { text-decoration: none; }
   to { transform: rotate(360deg); }
 }
 
-/* Without motion the ring stands still; its one bright arc and the word beside it still say Working. */
+/* Without motion the ring stands still and its bright arc fades in and out, so it still reads as running
+   (the calm pulse in motion.css). The pulsing marks keep pulsing, at the same calm pace. */
 @media (prefers-reduced-motion: reduce) {
   .project-chat-task-spinner,
-  .project-chat-task-status[data-kind="merging"],
-  .project-chat-task-status[data-kind="reviewing"],
-  .project-chat-group-summary > span[data-kind="merging"] > svg,
-  .project-chat-group-summary > span[data-kind="reviewing"] > svg,
-  .project-chat-session-dot[data-merging="true"],
-  .project-chat-session-dot[data-reviewing="true"] { animation: none; }
+  .project-chat-task-status:is([data-kind="merging"], [data-kind="reviewing"]),
+  .project-chat-group-summary > span:is([data-kind="merging"], [data-kind="reviewing"]) > svg {
+    animation: var(--activity-calm);
+  }
   .project-chat-group-toggle > svg { transition: none; }
   .project-chat-details-disclosure > svg { transition: none; }
 }
@@ -3673,6 +3676,9 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 [data-tone="active"] .project-chat-session-dot {
   animation: project-chat-pulse 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-tone="active"] .project-chat-session-dot { animation: var(--activity-calm); }
 }
 
 .project-chat-session-text {

@@ -1,0 +1,15 @@
+/* Activity under reduced motion. A spinner, a pulsing dot or the working dots say "something is running";
+   standing still they say "hung". So when the system asks for reduced motion, an activity indicator is not
+   switched off: it trades its own animation for this one, a slow change of opacity with nothing moving,
+   turning or changing size. Use it as `animation: var(--activity-calm)` inside a file's own
+   `prefers-reduced-motion: reduce` block, on the same selector that animates the indicator. Decoration
+   (entrances, slides, theme effects, hover easing) gets `animation: none` there instead.
+   It lives here, outside the theme files, because it is the same in every theme. */
+:root {
+  --activity-calm: activity-calm 1.8s ease-in-out infinite;
+}
+
+@keyframes activity-calm {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}

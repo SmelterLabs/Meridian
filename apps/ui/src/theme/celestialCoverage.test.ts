@@ -50,6 +50,7 @@ function references(input: string): string[] {
 
 const localRuntimeVariables = new Map<string, string>([
   ["--density-offset", "theme/appearance.ts sets the chat and terminal size adjustment"],
+  ["--activity-calm", "motion.css defines the reduced-motion activity pulse once, the same in every theme"],
 ]);
 
 const libraryVariablePrefixes = ["--dv-", "--gs-", "--gridstack-"];
