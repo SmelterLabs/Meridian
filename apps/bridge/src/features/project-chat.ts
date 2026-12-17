@@ -358,6 +358,7 @@ export function createProjectChatFeature(
     chat,
     handle,
     get activeTurns() { return chat.activeTurns; },
+    get restartBlockers() { return chat.restartBlockers; },
     onAccountPolicyChanged: (previous: AccountPolicyDocument, next: AccountPolicyDocument) =>
       chat.handleAccountPolicyChanged(previous, next),
     stop: () => chat.dispose(),

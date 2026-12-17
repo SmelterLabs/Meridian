@@ -231,7 +231,8 @@ export interface ProjectChatDeps {
   /** Meridian's own served checkout changes only through its updater. A landing whose project folder `is`
    *  that checkout leaves it where it is and calls `onMerged` (an update check) in place of the pull. */
   readonly servedRepo?: { is(folder: string): boolean; onMerged(): void } | undefined;
-  /** Told when a turn finishes and no active chat turns remain (auto-restart pending Bridge builds). Must not throw. */
+  /** Told whenever a turn or a parallel plan step ends, so a Bridge restart that was waiting can look again
+   *  at what still holds it up (`restartBlockers`). Must not throw. */
   readonly onChatIdle?: (() => void) | undefined;
   /** Delay before retrying `gh pr merge` once after a clean base-branch sync push (default 1500 ms). */
   readonly mergeRetryDelayMs?: number | undefined;
@@ -1437,6 +1438,36 @@ export class ProjectChat {
     return count;
   }
 
+  /** The work in flight that a Bridge restart waits for, by kind: whatever would not start again by itself
+   *  afterwards. A task's turn or plan step that carries a resume mark is not counted; the restart cuts it
+   *  off and the next Bridge resumes it. `tasks` are task turns and parallel plan steps with no mark: one
+   *  being stopped, the last step of a plan the person paused, or work a restart already resumed once. */
+  get restartBlockers(): { projectChats: number; shipping: number; tasks: number } {
+    const store = this.loadStore();
+    let projectChats = 0;
+    let shipping = 0;
+    let tasks = 0;
+    for (const [key, state] of this.projects) {
+      const turn = state.turn;
+      if (!turn) continue;
+      const row = store.get(key);
+      if (this.restartMarkFor(key, row, turn)) continue;
+      if (!resumableTurn(turn)) shipping++;
+      else if (row?.project && this.isTask(key, row, row.project)) tasks++;
+      else projectChats++;
+    }
+    for (const [key, workers] of this.parallelPlanWorkers) {
+      if (workers.size > 0 && !this.restartMarkFor(key, store.get(key), null)) tasks += workers.size;
+    }
+    return { projectChats, shipping, tasks };
+  }
+
+  /** A turn or parallel plan step ended: whoever waits on the work in flight may look again. */
+  private notifyWorkEnded(): void {
+    if (this.disposed || !this.deps.onChatIdle) return;
+    try { this.deps.onChatIdle(); } catch { /* Never break teardown. */ }
+  }
+
   constructor(
     private readonly dataDir: string,
     private readonly deps: ProjectChatDeps = {},
@@ -2545,9 +2576,7 @@ export class ProjectChat {
             // still ends its log; one already ended above is left as it is.
             this.settlePlanStepLog(key, turn.planStepIndex);
           }
-          if (!this.disposed && this.activeTurns === 0 && this.deps.onChatIdle) {
-            try { this.deps.onChatIdle(); } catch { /* Never break turn teardown. */ }
-          }
+          this.notifyWorkEnded();
           // Schedule automatic idle build-cache pruning after a grace period so rapid
           // follow-up turns avoid cold rebuilds and background post-commit autopush hooks
           // finish first; cancelled immediately if a new turn, PR action, or close starts.
@@ -5070,6 +5099,7 @@ export class ProjectChat {
       this.trySave();
       this.settlePlanStepLog(key, stepIndex);
       if (current?.plan === plan && !isTaskMerged(current)) this.onParallelWaveStepSettled(project, key);
+      this.notifyWorkEnded();
     }
   }
 
@@ -5651,27 +5681,42 @@ export class ProjectChat {
     }
   }
 
-  /** On the way down, before anything is stopped: every task with a turn or a Grouped Plan Run in flight is
-   *  marked on disk, so the next start can pick it up. A turn that opens or merges a pull request is unmarked. */
-  private markInterruptedWork(): void {
+  /** The mark a row carries across a Bridge stop: what the next Bridge starts again by itself. Undefined
+   *  means a stop ends the row's work for good. This is the one rule for what resumes: the marks written on
+   *  the way down and the work a restart waits for (`restartBlockers`) are both read from it. */
+  private restartMarkFor(key: string, row: PersistedProject | undefined, turn: Turn | null | undefined): RestartResume | undefined {
+    // Work the person stopped, or a pull request turn, is never picked up again.
+    if (turn && (!resumableTurn(turn) || turn.interrupting)) return undefined;
+    // Neither is a row that is not a live task, or work a restart already resumed once.
+    if (!this.resumableRow(key, row) || row.restartResumed) return undefined;
+    if (row.plan?.state === "running") return "plan";
+    if (turn && turn.planStepIndex === undefined) return "task";
+    // Nothing new in flight: a mark the startup pass has not taken yet is kept for the next start.
+    return row.resumeOnRestart;
+  }
+
+  /** Every task with a turn or a Grouped Plan Run in flight is marked on disk, so the next start can pick it
+   *  up, and every other mark comes off. False when the marks did not reach disk. `always` saves even when
+   *  no mark changed, for a caller that must know they are on disk. */
+  private markInterruptedWork(always = false): boolean {
     let changed = false;
     for (const [key, row] of this.loadStore()) {
-      const turn = this.projects.get(key)?.turn;
-      let mark: RestartResume | undefined = row.resumeOnRestart;
-      if (turn && (!resumableTurn(turn) || turn.interrupting)) {
-        // Work the person stopped, or a pull request turn, is never picked up again.
-        mark = undefined;
-      } else if (this.resumableRow(key, row) && !row.restartResumed && !turn?.interrupting) {
-        if (row.plan?.state === "running") mark = "plan";
-        else if (turn && turn.planStepIndex === undefined) mark = "task";
-      }
+      const mark = this.restartMarkFor(key, row, this.projects.get(key)?.turn);
       if (row.resumeOnRestart === mark) continue;
       if (mark) row.resumeOnRestart = mark; else delete row.resumeOnRestart;
       changed = true;
     }
-    if (changed && !this.trySave()) {
-      this.deps.log?.("[project-chat] the tasks in flight could not be marked for resume; they will wait for Resume");
-    }
+    if ((!changed && !always) || this.trySave()) return true;
+    this.deps.log?.("[project-chat] the tasks in flight could not be marked for resume; they will wait for Resume");
+    return false;
+  }
+
+  /** Called just before a Bridge restart is launched while tasks are still running. The restart kills the
+   *  Bridge without `dispose()`, so the marks of the work it cuts off are written and saved here. False
+   *  when they could not be saved: the caller holds the restart, or that work would wait for Resume. */
+  markWorkForRestart(): boolean {
+    if (this.disposed) return true;
+    return this.markInterruptedWork(true);
   }
 
   /** Runs the startup resume pass once, a moment after the Bridge starts. `dispose()` cancels it. */

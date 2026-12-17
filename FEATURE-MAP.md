@@ -215,5 +215,5 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Receive merged changes to Meridian itself as **Update available**, never as a silent pull and rebuild; a checkout moved ahead of the running build is still offered. Verify with the [updater](apps/bridge/src/app-updater.test.ts) and [landing](apps/bridge/src/project-chat.test.ts) tests.
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.
-- Reload the UI, defer Bridge restart for active work or separately confirm Runtime replacement.
+- Reload the UI, or separately confirm Runtime replacement. A Bridge restart [waits only for Project Chat, reviews and pull request steps](TECHNICAL-GUIDE.md#updates-and-service-boundaries), named in the banner; running tasks and plan steps are cut off and resume ([deploy](apps/bridge/src/post-merge-deploy.test.ts), [resume](apps/bridge/src/project-chat-restart-resume.test.ts) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
 - Inspect, retry or dismiss build errors and recheck running versions.

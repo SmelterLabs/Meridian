@@ -197,7 +197,7 @@ describe("pre-update dialog", () => {
     expect(shown).toContain("Running Meridian v0.2.0+1 · 6f07f06a → Target Meridian v0.2.1");
     expect(shown).toContain("Pulls release v0.2.1, rebuilds what changed and relaunches it");
     expect(shown).toContain("UI: rebuilds");
-    expect(shown).toContain("Bridge: rebuilds and restarts once no chat, task or review is running");
+    expect(shown).toContain("Bridge: rebuilds and restarts once Project Chat, reviews and pull request steps finish; running tasks resume afterwards");
     expect(shown).not.toContain("Runtime:");
     expect(shown).toContain("2 chat or task turns and 1 review running.");
     expect(shown).toContain("Release notes Bug fixes");

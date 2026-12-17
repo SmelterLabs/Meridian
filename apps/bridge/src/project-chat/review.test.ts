@@ -1967,7 +1967,7 @@ describe("Bridge /review/settings HTTP routes", () => {
     const launched: Array<{ command: string; args: readonly string[] }> = [];
     const postMergeDeploy = new PostMergeDeploy({
       servedRepo: meridianRepoDir,
-      chatTurns: () => activeCountRef(),
+      restartBlocking: () => activeCountRef(),
       launchDetached: (command, args) => launched.push({ command, args }),
     });
 
@@ -2044,6 +2044,9 @@ describe("Bridge /review/settings HTTP routes", () => {
       expect(healthBusy.chatTurns).toBe(1);
       const deployBusy = await (await fetch(`${base}/deploy/status`, { headers })).json();
       expect(deployBusy.chatTurns).toBe(1);
+      // A review would not start again after a restart, so it is one of the things a restart waits for.
+      expect(healthBusy.restartBlocking).toBe(1);
+      expect(deployBusy.restartBlockers).toEqual({ projectChats: 0, reviews: 1, shipping: 0, tasks: 0 });
 
       // Wire activeCountRef to reflect the running review so postMergeDeploy sees 1 -> 0 transition via server's review.onIdle -> deploy.onChatIdle!
       activeCountRef = () => 1;

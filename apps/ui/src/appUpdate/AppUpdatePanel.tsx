@@ -86,7 +86,7 @@ export function updateIndicatorTooltip(status: AppUpdateStatus): string {
 function formatRestartList(status: AppUpdateStatus): string[] {
   const items: string[] = [];
   if (status.willRestart.ui) items.push("UI: rebuilds; reload the page to pick it up");
-  if (status.willRestart.bridge) items.push("Bridge: rebuilds and restarts once no chat, task or review is running");
+  if (status.willRestart.bridge) items.push("Bridge: rebuilds and restarts once Project Chat, reviews and pull request steps finish; running tasks resume afterwards");
   if (status.willRestart.runtime) items.push("Runtime: changed; it needs a manual restart, which closes open terminal tiles");
   if (items.length === 0) items.push("Nothing restarts: no UI, Bridge or Runtime code changes");
   return items;
@@ -109,7 +109,8 @@ function ActiveWorkNotice({ status }: { status: AppUpdateStatus }) {
   return (
     <div className="app-update-notice is-warn" role="status" data-testid="app-update-active-work">
       <strong>{active}.</strong>{" "}
-      The code is pulled and rebuilt now; the Bridge restart waits until they finish. A Runtime restart closes open terminal tiles.
+      The code is pulled and rebuilt now. The Bridge restart waits for Project Chat, reviews and pull request steps to finish;
+      running tasks and plan steps are interrupted by it and resume afterwards. A Runtime restart closes open terminal tiles.
     </div>
   );
 }

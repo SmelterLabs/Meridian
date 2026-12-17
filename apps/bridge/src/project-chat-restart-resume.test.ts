@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ProjectChat, RESTART_RESUME_PLAN_NOTICE, RESTART_RESUME_PROMPT, RESTART_RESUME_TASK_NOTICE,
 } from "./project-chat.js";
+import { PostMergeDeploy, restartBlockerTotal } from "./post-merge-deploy.js";
 import { parsePersistedMessages, transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
 import { runGit } from "./sessions/worktree.js";
 
@@ -37,8 +38,9 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
 
   /** A Bridge's chat. With `hang`, every turn its CLIs are given runs until the Bridge stops. `asked` collects
    *  what each CLI was sent, and `onSpawn` runs as each CLI starts. */
-  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; delayMs?: number } = {}): ProjectChat {
+  function newChat(opts: { hang?: boolean; asked?: string[]; onSpawn?: () => void; delayMs?: number; onChatIdle?: () => void } = {}): ProjectChat {
     const chat = new ProjectChat(root, {
+      ...(opts.onChatIdle ? { onChatIdle: opts.onChatIdle } : {}),
       taskHome: join(root, "tasks"),
       findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
       closeRetryDelayMs: 0,
@@ -121,6 +123,97 @@ describe("ProjectChat: resuming tasks a Bridge restart cut off", () => {
     expect(saved(plan.id).resumeOnRestart).toBe("plan");
     expect(saved(tab.id).resumeOnRestart).toBeUndefined();
     expect(saved(shipping.id).resumeOnRestart).toBeUndefined();
+  }, 60_000);
+
+  it("holds a Bridge restart only for work that would not resume: Project Chat and pull request turns, never a task or plan step", async () => {
+    const { chat, task, plan, tab, shipping } = await bridgeWithWorkInFlight();
+    const turnId = (id: string) =>
+      (chat as unknown as { projects: Map<string, { turn: { id: string } | null }> }).projects.get(`alpha\u0000${id}`)!.turn!.id;
+    expect(chat.restartBlockers).toEqual({ projectChats: 1, shipping: 1, tasks: 0 });
+
+    chat.cancel({ key: "alpha", folder: repo, session: tab.id }, turnId(tab.id));
+    await until("the Project Chat turn to end", () => chat.restartBlockers.projectChats === 0);
+    expect(chat.restartBlockers).toEqual({ projectChats: 0, shipping: 1, tasks: 0 });
+    chat.cancel({ key: "alpha", folder: shipping.folder!, session: shipping.id }, turnId(shipping.id));
+    await until("the pull request turn to end", () => chat.restartBlockers.shipping === 0);
+
+    // The task's turn and the plan's step still run, and hold nothing.
+    expect(chat.activeTurns).toBe(2);
+    expect(chat.restartBlockers).toEqual({ projectChats: 0, shipping: 0, tasks: 0 });
+    expect(chat.markWorkForRestart()).toBe(true);
+    expect(saved(task.id).resumeOnRestart).toBe("task");
+    expect(saved(plan.id).resumeOnRestart).toBe("plan");
+
+    // A turn the person is stopping would not resume, so the restart waits the moment it takes to end.
+    chat.cancel({ key: "alpha", folder: task.folder!, session: task.id }, turnId(task.id));
+    if (chat.activeTurns === 2) expect(chat.restartBlockers.tasks).toBe(1);
+    await until("the stopped turn to end", () => chat.activeTurns === 1);
+    expect(chat.restartBlockers).toEqual({ projectChats: 0, shipping: 0, tasks: 0 });
+  }, 60_000);
+
+  it("launches a queued Bridge restart while a task's turn and a parallel plan wave still run, once the Project Chat turn ends, with their marks on disk", async () => {
+    // Wired as the server wires them: the restart waits on the chat's blockers, saves the marks before it
+    // launches, and looks again whenever a turn ends.
+    const served = join(root, "served");
+    mkdirSync(join(served, "scripts"), { recursive: true });
+    writeFileSync(join(served, "scripts", "restart-service.ps1"), "");
+    const launched: string[] = [];
+    let marksAtLaunch: (string | undefined)[] = [];
+    const deployRef: { current?: PostMergeDeploy } = {};
+    const chat = newChat({ hang: true, onChatIdle: () => deployRef.current?.onChatIdle() });
+    const task = await chat.createSession(project(), { title: "Normal task" });
+    const plan = await chat.createSession(project(), {
+      title: "Parallel plan",
+      planSteps: ["a", "b"].map((id) => ({ id, title: id, prompt: `Add ${id}`, dependsOn: [] })),
+    });
+    const tab = await chat.createSession(project(), { title: "Planning tab", projectChat: true });
+    const deploy = new PostMergeDeploy({
+      servedRepo: served,
+      restartBlocking: () => restartBlockerTotal({ ...chat.restartBlockers, reviews: 0 }),
+      prepareRestart: () => chat.markWorkForRestart(),
+      launchDetached: (command) => {
+        marksAtLaunch = [saved(task.id).resumeOnRestart, saved(plan.id).resumeOnRestart];
+        launched.push(command);
+      },
+    });
+    deployRef.current = deploy;
+
+    chat.send({ key: "alpha", folder: task.folder!, session: task.id }, "Build the thing", []);
+    chat.startPlan(project(), plan.id);
+    chat.send({ key: "alpha", folder: repo, session: tab.id }, "Think about it", []);
+    // One task turn, two parallel plan steps, one Project Chat turn.
+    await until("four pieces of work in flight", () => chat.activeTurns === 4);
+    expect(chat.restartBlockers).toEqual({ projectChats: 1, shipping: 0, tasks: 0 });
+
+    // The Project Chat turn would not resume: the restart is queued, nothing is launched.
+    deploy.restartBridge();
+    expect(launched).toHaveLength(0);
+    expect(deploy.status().bridgeRestartPending).toBe(true);
+
+    const tabTurn = (chat as unknown as { projects: Map<string, { turn: { id: string } | null }> })
+      .projects.get(`alpha\u0000${tab.id}`)!.turn!.id;
+    chat.cancel({ key: "alpha", folder: repo, session: tab.id }, tabTurn);
+    await until("the queued restart to launch", () => launched.length === 1);
+
+    // The task's turn and both plan steps were still running when it launched, marked to resume.
+    expect(chat.activeTurns).toBe(3);
+    expect(marksAtLaunch).toEqual(["task", "plan"]);
+    expect(saved(tab.id).resumeOnRestart).toBeUndefined();
+  }, 60_000);
+
+  it("holds a restart for the last wave of a plan the person paused, which would not resume", async () => {
+    const chat = newChat({ hang: true });
+    const plan = await chat.createSession(project(), {
+      title: "Parallel plan",
+      planSteps: ["a", "b"].map((id) => ({ id, title: id, prompt: `Add ${id}`, dependsOn: [] })),
+    });
+    chat.startPlan(project(), plan.id);
+    await until("both steps in flight", () => chat.activeTurns === 2);
+    expect(chat.restartBlockers).toEqual({ projectChats: 0, shipping: 0, tasks: 0 });
+    chat.pausePlan(project(), plan.id);
+    expect(chat.restartBlockers).toEqual({ projectChats: 0, shipping: 0, tasks: 2 });
+    expect(chat.markWorkForRestart()).toBe(true);
+    expect(saved(plan.id).resumeOnRestart).toBeUndefined();
   }, 60_000);
 
   it("never resumes a turn the person stopped, even when the Bridge goes down before the turn has ended", async () => {

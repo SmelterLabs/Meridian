@@ -46,6 +46,7 @@ $global:CimDenied = $false
 $global:RestartStarted = $false
 $global:DrainHealthUnavailable = $false
 $global:ChatTurns = [System.Collections.Generic.Queue[int]]::new()
+$global:RestartBlocking = $null
 function global:Get-Date { $global:Clock }
 function global:Get-NetTCPConnection { [CmdletBinding()] param([string]$State, [int[]]$LocalPort)
   $global:Calls.Add('Get-NetTCPConnection')
@@ -77,7 +78,8 @@ function global:Invoke-WebRequest { [CmdletBinding()] param([string]$Uri, [switc
     if ($global:DrainHealthUnavailable) { throw "connection refused: $Uri" }
     if ($global:ChatTurns.Count) {
       $turns = if ($global:ChatTurns.Count -gt 1) { $global:ChatTurns.Dequeue() } else { $global:ChatTurns.Peek() }
-      return [pscustomobject]@{ StatusCode = 200; Content = '{"chatTurns":' + $turns + '}' }
+      $blocking = if ($null -ne $global:RestartBlocking) { ',"restartBlocking":' + $global:RestartBlocking } else { '' }
+      return [pscustomobject]@{ StatusCode = 200; Content = '{"chatTurns":' + $turns + $blocking + '}' }
     }
   }
   if ($global:Health.ContainsKey($Uri)) { return [pscustomobject]@{ StatusCode = 200; Content = $global:Health[$Uri] } }
@@ -126,6 +128,7 @@ class Scenario:
         self.cim_denied = False
         self.drain_health_unavailable = False
         self.chat_turns = []
+        self.restart_blocking = None  # what a newer Bridge reports beside chatTurns
 
     def runtime_healthy(self):
         self.listeners = [(8750, 111), (8850, 111)]
@@ -154,6 +157,7 @@ class Scenario:
             f"$global:CimDenied = ${str(self.cim_denied).lower()}",
             f"$global:DrainHealthUnavailable = ${str(self.drain_health_unavailable).lower()}",
             *[f"$global:ChatTurns.Enqueue({turns})" for turns in self.chat_turns],
+            *([] if self.restart_blocking is None else [f"$global:RestartBlocking = {self.restart_blocking}"]),
             f"$identity = Get-MeridianServiceIdentity -Service {self.service}",
             "$global:Health = @{}",
         ]
@@ -383,7 +387,24 @@ class BridgeRestartHandoffTest(unittest.TestCase):
     def test_deferred_restart_waits_until_chat_is_idle(self):
         scenario = Scenario().bridge_healthy()
         scenario.chat_turns = [2, 1, 0]
-        self.assert_deferred_restart(scenario, 6, 3, "no chat or review turns are in flight")
+        self.assert_deferred_restart(scenario, 6, 3, "no Project Chat, review or pull request turns are in flight")
+
+    def test_deferred_restart_does_not_wait_for_tasks_that_resume(self):
+        # Three turns in flight, none of them holding the restart: tasks and plan steps resume afterwards.
+        scenario = Scenario().bridge_healthy()
+        scenario.chat_turns = [3]
+        scenario.restart_blocking = 0
+        self.assert_deferred_restart(scenario, 0, 1, "no Project Chat, review or pull request turns are in flight")
+
+    def test_deferred_restart_waits_for_work_that_would_not_resume(self):
+        scenario = Scenario().bridge_healthy()
+        scenario.chat_turns = [3]
+        scenario.restart_blocking = 1
+        code, out, result, calls = run_script(scenario, f"{ps_quote(RESTART)} bridge -DeferredBridgeRestart")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(result["elapsed"], 600, out)
+        self.assertFalse(any(call.startswith(("Stop-ScheduledTask", "Start-ScheduledTask", "Stop-Process"))
+                             for call in calls), calls)
 
     def test_deferred_restart_aborts_safely_after_ten_minutes_when_active(self):
         scenario = Scenario().bridge_healthy()
@@ -398,7 +419,7 @@ class BridgeRestartHandoffTest(unittest.TestCase):
         log_lines = [call for call in calls if call.startswith("Add-Content ")]
         self.assertEqual(len(log_lines), 2, log_lines)
         self.assertIn(
-            "Deferred Bridge restart aborted: active chat/review turns are still running after 10 minutes.",
+            "Deferred Bridge restart aborted: Project Chat, review or pull request turns are still running after 10 minutes.",
             log_lines[1],
         )
 
