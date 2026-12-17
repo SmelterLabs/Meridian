@@ -1965,6 +1965,125 @@ it("keeps a task told when its running CLI gives the session a new id, and tells
   }
 });
 
+it("keeps a refused commit on the task, tells the task with the person's next message, and forgets it once a commit goes through", async () => {
+  await gitRepo(alpha);
+  await runGit(["config", "user.name", "t"], alpha);
+  await runGit(["config", "user.email", "t@t"], alpha);
+  const data = join(root, "store-commit-refused");
+  const hookPath = join(alpha, ".git", "hooks", "pre-commit");
+  await mkdir(join(alpha, ".git", "hooks"), { recursive: true });
+  let work: (cwd: string) => Promise<unknown> = async () => {};
+  const prompts: string[] = [];
+  const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
+    const { id, method } = frame;
+    if (method === "initialize") { emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }); return; }
+    if (method === "session/new") { emit({ jsonrpc: "2.0", id, result: { sessionId: "cli-session" } }); return; }
+    if (method === "session/prompt") {
+      prompts.push((frame.params as { prompt: Array<{ text: string }> }).prompt[0]!.text);
+      void work(req.cwd).then(() => emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }));
+      return;
+    }
+    if (id !== undefined) emit({ jsonrpc: "2.0", id, result: {} });
+  });
+  const chat = new ProjectChat(data, { spawnCli });
+  const say = async (project: { key: string; folder: string; session?: string }, text: string) => {
+    const chunks: string[] = [];
+    await chat.stream(project, mockStreamRes(chunks) as never);
+    chat.send(project, text, []);
+    for (let attempt = 0; !/"state":"(finished|interrupted|failed)"/.test(chunks.join("")); attempt++) {
+      if (attempt > 500) throw new Error("The turn did not end.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  try {
+    const task = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Refused", model: "grok:grok-4.7" });
+    const inTask = { key: "alpha", folder: task.folder!, session: task.id };
+    const key = `alpha\u0000${task.id}`;
+    const listed = async () => (await chat.listSessions("alpha")).find(({ id }) => id === task.id)!;
+    const detail = async () => (await chat.projectStatus({ key: "alpha", folder: alpha }, task.id)).task!;
+    const saved = async () => (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { lastCommitFailure?: unknown }>)[key]!.lastCommitFailure;
+
+    // The project's pre-commit hook refuses, writing to both streams.
+    await writeFile(hookPath, "#!/bin/sh\necho 'private-terms check'\necho 'secret.txt: matches a private term' >&2\nexit 1\n", { mode: 0o755 });
+    work = async (cwd) => { await writeFile(join(cwd, "secret.txt"), "x"); await writeFile(join(cwd, "fine.txt"), "y"); };
+    await say(inTask, "write two files");
+    expect(prompts[0]).not.toContain("did not put your changes");
+    expect((await readTranscript(data, key)).at(-1)).toMatchObject({
+      role: "notice", status: "failed", text: "This reply's changes could not be committed: secret.txt: matches a private term",
+    });
+    // The record: when, which hook, the whole output, how many files. The list carries it without the output.
+    const row = await listed();
+    expect(row.commits).toBe(0);
+    expect(row.commitFailure).toEqual({ at: expect.any(String), step: "pre-commit", reason: "secret.txt: matches a private term", files: 2 });
+    const failure = (await detail()).commitFailure!;
+    expect(failure).toMatchObject({ step: "pre-commit", files: 2 });
+    expect(failure.output).toContain("private-terms check");
+    expect(failure.output).toContain("secret.txt: matches a private term");
+    expect(await saved()).toMatchObject({ step: "pre-commit", files: 2 });
+
+    // Nothing is sent to the task unasked. The person's next message carries the note, once, before it.
+    expect(prompts).toHaveLength(1);
+    work = async () => {};
+    await say(inTask, "what is the problem?");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toMatch(/^\[Meridian\] The commit Meridian makes when your reply ends did not put your changes on the task's branch\. The project's pre-commit check refused the last commit, so 2 changed files are not on the branch\./);
+    expect(prompts[1]).toContain("    private-terms check\n    secret.txt: matches a private term");
+    expect(prompts[1]).toContain("Fix the cause in the changed files; do not edit or bypass the check (no --no-verify).");
+    expect(prompts[1]!.endsWith("\n\nwhat is the problem?")).toBe(true);
+    // The transcript shows what the person wrote, not the note.
+    expect((await readTranscript(data, key)).filter(({ role }) => role === "user").at(-1)!.text).toBe("what is the problem?");
+    // Refused again at the end of that turn: still on the task, and it survives a restart of the Bridge.
+    expect((await listed()).commitFailure).toMatchObject({ step: "pre-commit", files: 2 });
+    await chat.dispose();
+    const restarted = new ProjectChat(data, { spawnCli });
+    try {
+      expect((await restarted.listSessions("alpha")).find(({ id }) => id === task.id)!.commitFailure).toMatchObject({ step: "pre-commit", files: 2 });
+      expect((await restarted.projectStatus({ key: "alpha", folder: alpha }, task.id)).task!.commitFailure!.output).toContain("private-terms check");
+    } finally {
+      await restarted.dispose();
+    }
+  } finally {
+    await chat.dispose();
+  }
+
+  // On a new Bridge: the task fixes the cause, the commit goes through, and the record is gone.
+  const chat2 = new ProjectChat(data, { spawnCli });
+  const say2 = async (project: { key: string; folder: string; session?: string }, text: string) => {
+    const chunks: string[] = [];
+    await chat2.stream(project, mockStreamRes(chunks) as never);
+    chat2.send(project, text, []);
+    for (let attempt = 0; !/"state":"(finished|interrupted|failed)"/.test(chunks.join("")); attempt++) {
+      if (attempt > 500) throw new Error("The turn did not end.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  try {
+    const task = (await chat2.listSessions("alpha")).find(({ kind, id }) => kind === "task" && id !== "main")!;
+    const inTask = { key: "alpha", folder: task.folder!, session: task.id };
+    const listed = async () => (await chat2.listSessions("alpha")).find(({ id }) => id === task.id)!;
+    await rm(hookPath);
+    const before = prompts.length;
+    await say2(inTask, "fixed it");
+    expect(prompts[before]).toContain("did not put your changes on the task's branch");
+    expect((await listed()).commitFailure).toBeUndefined();
+    expect((await listed()).commits).toBe(1);
+    expect((await chat2.projectStatus({ key: "alpha", folder: alpha }, task.id)).task!.commitFailure).toBeUndefined();
+    await say2(inTask, "anything else?");
+    expect(prompts.at(-1)).toBe("anything else?");
+
+    // A copy left with no changes also settles it, without a turn: here the person throws the changes away.
+    await writeFile(hookPath, "#!/bin/sh\necho 'no' >&2\nexit 1\n", { mode: 0o755 });
+    work = async (cwd) => { await writeFile(join(cwd, "again.txt"), "z"); };
+    await say2(inTask, "one more file");
+    expect((await listed()).commitFailure).toMatchObject({ step: "pre-commit", files: 1 });
+    await runGit(["reset", "-q", "--hard"], task.folder!);
+    await runGit(["clean", "-fdq"], task.folder!);
+    expect((await listed()).commitFailure).toBeUndefined();
+  } finally {
+    await chat2.dispose();
+  }
+});
+
 it("commits what each task turn leaves in its copy, says so in the transcript, and saves a turn that failed", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);

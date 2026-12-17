@@ -3,11 +3,13 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync,
-  symlinkSync, unlinkSync, writeFileSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { lstat, readdir, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { clipCommitOutput } from "../../../../shared/commit-failure.js";
+import type { TaskCommitFailureStep } from "../../../../shared/contracts/project-chat.js";
 
 /** Every task works in its own git worktree, and every one of them is under one folder, the task home:
  *  `<task home>\<project key>\<slug>-<id8>`, on branch `task/<slug>-<id8>` of the project's repository,
@@ -278,10 +280,27 @@ export function readStatus(stdout: string): { head: string; ref: string; entries
   };
 }
 
+/** What refused a task's commit, for the record kept on the task: which part, everything the commit wrote,
+ *  and how many changed files are left loose in the copy. */
+export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number }
+
+/** Where a worktree's commit hooks and its commit message file are, as git names them (`core.hooksPath`
+ *  included). Null when git cannot say. */
+async function commitPaths(folder: string, git: GitRunner): Promise<{ hooks: string; message: string } | null> {
+  const read = await git(["rev-parse", "--git-path", "hooks", "--git-path", "COMMIT_EDITMSG"], folder);
+  const [hooks, message] = read.code === 0 ? read.stdout.split(/\r?\n/).map((line) => line.trim()) : [];
+  return hooks && message ? { hooks: resolve(folder, hooks), message: resolve(folder, message) } : null;
+}
+
+const writtenAt = (path: string): number => {
+  try { return statSync(path).mtimeMs; } catch { return 0; }
+};
+
 /** Commits everything a turn left in a task's copy (edits and new files; never what git ignores), so a copy
  *  never holds loose work. The project's own commit hooks run. Returns how many files the turn's commits
  *  changed, or the reason it could not be done, which includes changes that are still there afterwards (a hook
- *  that rewrites files once they are staged; a submodule's own changes).
+ *  that rewrites files once they are staged; a submodule's own changes). When changes were left loose because
+ *  the commit was refused or did not take them all, `blocked` says what refused and everything it wrote.
  *
  *  The count is of commits made during the turn, not of where the copy ended up. When the copy is where it
  *  began the turn (on the same branch, or still on none), and has only moved forward, and by commits no older
@@ -294,7 +313,7 @@ export function readStatus(stdout: string): { head: string; ref: string; entries
  *  `git add` would record the conflict-marked files as the resolution and throw the conflict's stages away.
  *
  *  A turn that changed nothing costs two git calls. */
-export async function commitTaskWork(folder: string, before: TaskStand, message: string, git: GitRunner = runGit): Promise<{ files: number } | { failed: string }> {
+export async function commitTaskWork(folder: string, before: TaskStand, message: string, git: GitRunner = runGit): Promise<{ files: number } | { failed: string; blocked?: CommitBlock }> {
   const failed = (step: { stderr: string }) => ({ failed: lastLine(step.stderr) });
   if (!await ownWorktree(folder, git)) return { failed: "its folder is no longer the task's own copy of the project, so nothing was staged." };
   const first = await git(STATUS, folder, 120_000);
@@ -313,17 +332,38 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
     const pending = await git(["diff", "--cached", "--quiet", "--ignore-submodules=none"], folder);
     if (pending.code !== 0 && pending.code !== 1) return failed(pending);
     own = pending.code === 1;
+    let said = "";
     if (own) {
+      const paths = await commitPaths(folder, git);
+      const messageBefore = paths ? writtenAt(paths.message) : 0;
       const done = await git(["commit", "-q", "-m", message], folder, 300_000);
-      if (done.code !== 0) return failed(done);
+      // A hook's verdict can be on either stream, so both are kept.
+      said = [done.stdout, done.stderr].map((text) => text.trim()).filter(Boolean).join("\n");
+      if (done.code !== 0) {
+        // Git runs pre-commit before it writes the message file, and commit-msg after: whether that file
+        // was written during this commit says which of the two refused.
+        const passedPreCommit = paths !== null && writtenAt(paths.message) !== messageBefore;
+        const has = (hook: string) => paths !== null && existsSync(join(paths.hooks, hook));
+        const step: TaskCommitFailureStep = !passedPreCommit && has("pre-commit") ? "pre-commit"
+          : passedPreCommit && has("commit-msg") ? "commit-msg" : "other";
+        const left = await git(STATUS, folder, 120_000);
+        return {
+          failed: lastLine(done.stderr || done.stdout),
+          blocked: { step, output: clipCommitOutput(said), files: left.code === 0 ? readStatus(left.stdout).entries.length : 0 },
+        };
+      }
     }
     const last = await git(STATUS, folder, 120_000);
     if (last.code !== 0) return failed(last);
     now = readStatus(last.stdout);
     if (now.entries.length) {
-      return { failed: own
+      const reason = own
         ? "the commit went through, but files are still changed after it (a commit hook may have rewritten them)."
-        : "there are changes git did not stage (inside a submodule, for one)." };
+        : "there are changes git did not stage (inside a submodule, for one).";
+      return {
+        failed: reason,
+        blocked: { step: own ? "left-changed" : "other", output: clipCommitOutput(said || reason), files: now.entries.length },
+      };
     }
   }
   let grew = before.head !== "" && now.ref === before.ref && now.head !== before.head &&

@@ -1418,6 +1418,32 @@ a.project-chat-pill-btn { text-decoration: none; }
   opacity: 0.85;
 }
 
+/* What a refused commit wrote, folded under the "Commits blocked" notice. */
+.project-chat-commit-blocked-output summary {
+  cursor: pointer;
+  font-size: 11.5px;
+}
+
+.project-chat-commit-blocked-output pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.project-chat-pr-conflict > .project-chat-pr-actions {
+  margin: 0;
+}
+
 .project-chat-pr-file-list {
   margin: 0;
   padding: 0;

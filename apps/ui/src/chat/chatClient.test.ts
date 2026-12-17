@@ -870,6 +870,7 @@ describe("a task's pull request", () => {
     ] as const)("colours a %s plan step independently of its parent", (step, tone) => {
       expect(planStepTone(step)).toBe(tone);
     });
+    const refused = { at: "2026-01-01T00:00:00Z", step: "pre-commit", reason: "no", files: 3 } as const;
     const table: [string, Partial<ChatSessionSummary>, string, string | null, boolean?][] = [
       ["Idle", { commits: 0 }, "rest", null],
       ["Replied", { commits: 0 }, "attention", null, true],
@@ -892,6 +893,12 @@ describe("a task's pull request", () => {
       ["Start plan", { plan: plan("idle") }, "attention", null],
       ["Plan paused · resume", { plan: plan("paused") }, "attention", null],
       ["Plan step failed", { plan: plan("failed") }, "failed", null],
+      ["Commit blocked", { commits: 0, commitFailure: refused }, "failed", null],
+      ["Commit blocked", { commitFailure: refused, plan: plan("failed") }, "failed", null],
+      ["Commit blocked", { commitFailure: refused, latestReview: approved }, "failed", "approved"],
+      ["Merge conflict", { commitFailure: refused, hasLocalConflicts: true }, "failed", null],
+      ["Working", { commitFailure: refused, running: true }, "active", null],
+      ["Merged", { commitFailure: refused, landed: true }, "rest", null],
       ["Running plan", { plan: plan("running") }, "active", null],
       ["Not reviewed · 1 commit", { suggestedLane: "standard" }, "attention", null],
       ["Not reviewed · 1 commit", { suggestedLane: "fast", reviewLaneOverride: "deep" }, "attention", null],

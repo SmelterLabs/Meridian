@@ -10,8 +10,9 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
+  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
+import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from "../../../shared/commit-failure.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
@@ -594,6 +595,18 @@ function pullRequestBrief({ base, branch }: { base?: string | undefined; branch:
     "It is read by people outside the project: product terms only, no names of people, machines or folders, nothing about who asked or how the work was done, and no signature or generated-by line.",
     "Change no files. Meridian pushes your branch and opens the pull request with what you write.",
   ].join("\n") + "\n\n";
+}
+
+/** What a task's session is told, before the person's next message, about the commit that was refused when
+ *  its last reply ended. Without it the session does not know its work never reached the branch, and asked
+ *  what is wrong it can only guess. */
+function commitFailureNote(failure: TaskCommitFailure): string {
+  return `[Meridian] The commit Meridian makes when your reply ends did not put your changes on the task's branch. ${commitFailureMessage(failure)}\n\n`;
+}
+
+/** The record as the task list carries it: the output is read with the task's status, not on every poll. */
+function withoutOutput({ at, step, reason, files }: TaskCommitFailure): TaskCommitFailure {
+  return { at, step, reason, files };
 }
 
 function sessionKind(session: string, row?: PersistedProject): ProjectChatSessionKind {
@@ -2226,7 +2239,12 @@ export class ProjectChat {
             ? taskBriefing(project.key, before.task, project.session ? ensureVisualProofDropDir(this.dataDir, project.key, project.session) : null, live.gateCommand)
             : projectChatBriefing(project.key, project.folder))
           : "";
-        const prefix = opening + handoff + (shouldAutoTitle ? autoTitleInstruction() : "");
+        // A task whose last commit was refused is told so with the person's next message, and only then:
+        // nothing is sent to it unasked. Not in a turn that writes a pull request or resolves conflicts,
+        // whose reply has another job, nor in one Meridian started itself after a restart.
+        const refused = before && !turn.pr && !turn.resolvingConflicts && !opts.notice
+          ? this.loadStore().get(turnKey)?.lastCommitFailure : undefined;
+        const prefix = opening + handoff + (refused ? commitFailureNote(refused) : "") + (shouldAutoTitle ? autoTitleInstruction() : "");
         const ended = await live.driver.send(prefix + asked, prepared);
         this.flushPendingAutoTitle(state, live, turn);
         // Only a turn that ran to its end is counted as told; after anything else the note goes again.
@@ -2337,6 +2355,9 @@ export class ProjectChat {
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
             const committedChanges = !("failed" in done) && done.files > 0;
             if ("failed" in done) commitFailed = true;
+            /** What refused this turn's commit, when changes were left loose behind it. */
+            const refusedCommit: TaskCommitFailure | undefined = "failed" in done && done.blocked
+              ? { at: new Date().toISOString(), reason: done.failed, ...done.blocked } : undefined;
             // A merge can bring in older base commits or leave an identical tree. Neither
             // counts as files committed by the turn, but both move the review head.
             if (!("failed" in done)) {
@@ -2513,6 +2534,16 @@ export class ProjectChat {
               changed = true;
             }
             if (row && commits !== undefined && row.commits !== commits) { row.commits = commits; changed = true; }
+            // Kept on the row until a commit goes through: the Pull Request and Review sections, the task's
+            // row and the task's own next prompt all read it from there. A commit that went through leaves
+            // the copy clean, so whatever was refused before is settled.
+            if (row && refusedCommit) {
+              row.lastCommitFailure = refusedCommit;
+              changed = true;
+            } else if (row?.lastCommitFailure && !("failed" in done)) {
+              delete row.lastCommitFailure;
+              changed = true;
+            }
             if (row && opened) {
               row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : opened;
               if (mergedPr) mergedPr = row.pr;
@@ -3244,6 +3275,7 @@ export class ProjectChat {
         latestReview: row?.project ? (this.latestReviewProvider?.(row.project, session, row.lastCommitSha ?? null) ?? null) : null,
         ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
+        ...(row?.lastCommitFailure && !isTaskMerged(row) ? { commitFailure: withoutOutput(row.lastCommitFailure) } : {}),
         ...(row?.plan ? { plan: clonePlanRun(row.plan) } : {}),
       } : {}),
       createdAt: row?.createdAt ?? null,
@@ -3472,17 +3504,22 @@ export class ProjectChat {
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
     const prepare = this.prepareSessionReview;
-    if (prepare) {
+    const reviewable = (row: ChatSessionSummary) => Boolean(prepare && (row.commits || row.latestReview || row.pr?.state === "open"));
+    {
       const pending = tasks.filter((row) => row.folder && !row.landed && !row.draft && !row.running && !row.merging &&
-        row.pr?.state !== "merged" && (row.commits || row.latestReview || row.pr?.state === "open"));
+        row.pr?.state !== "merged" && (reviewable(row) || row.commitFailure));
       const readNext = async () => {
         for (let row = pending.pop(); row; row = pending.pop()) {
           const status = await (this.deps.git ?? runGit)(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
           const { head, entries } = readStatus(status.stdout);
           if (status.code !== 0 || !head) {
-            row.workUnknown = true;
+            if (reviewable(row)) row.workUnknown = true;
             continue;
           }
+          // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
+          // got there (the changes were committed by hand, or thrown away).
+          if (!entries.length && row.commitFailure && this.clearCommitFailure(storeKey(projectKey, row.id))) delete row.commitFailure;
+          if (!prepare || !reviewable(row)) continue;
           if (entries.length) row.hasUncommitted = true;
           if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
           const lane = await prepare(projectKey, row.id, head);
@@ -3585,6 +3622,8 @@ export class ProjectChat {
             if (head.code === 0) headSha = head.stdout.trim() || null;
             rawCopyStatus = copyStatus.stdout;
             taskUncommitted = rawCopyStatus.split(/\r?\n/).filter(Boolean).slice(0, 40);
+            // Nothing left to commit: the refused commit is settled (see `listSessions`).
+            if (!rawCopyStatus.trim() && row.lastCommitFailure && !this.projects.get(key)?.turn) this.clearCommitFailure(key);
           }
         }
         // An open pull request's mergeability is GitHub's: asked here, and kept on the row so the task list
@@ -3645,6 +3684,7 @@ export class ProjectChat {
           ...(conflictingFiles && conflictingFiles.length > 0 ? { conflictingFiles } : {}),
           resolvingConflicts,
           ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
+          ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
         };
       }
     }
@@ -3894,6 +3934,16 @@ export class ProjectChat {
       });
     }
     return { rows, heldByTask: this.heldByTask };
+  }
+
+  /** Forgets a task's refused commit once its copy has no changes left. True when there was one. A turn in
+   *  flight is left alone: its own commit settles the record when it ends. */
+  private clearCommitFailure(key: string): boolean {
+    const row = this.loadStore().get(key);
+    if (!row?.lastCommitFailure || this.projects.get(key)?.turn) return false;
+    delete row.lastCommitFailure;
+    this.trySave();
+    return true;
   }
 
   /** Records or clears `cleanupError` on a task row so failed worktree cleanups stay visible in the UI. */
@@ -5038,8 +5088,14 @@ export class ProjectChat {
       const committed = await commitTaskWork(subFolder, beforeStand, commitMsg, this.deps.git);
       if ("failed" in committed) {
         step.status = "failed";
-        step.error = `Could not commit parallel step changes: ${committed.failed}`;
-        this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) failed: ${step.error}`, "failed");
+        // The step's own copy is removed below, so nothing stays blocked on the task: the step's error is
+        // where the refusal is kept, with what the commit wrote, and the transcript gets the short form.
+        const short = `Could not commit parallel step changes: ${committed.failed}`;
+        const { blocked } = committed;
+        step.error = blocked
+          ? `Could not commit parallel step changes. ${commitFailureSentence(blocked)}\n${clipCommitOutput(blocked.output, 700)}`
+          : short;
+        this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) failed: ${short}`, "failed");
         return;
       }
 

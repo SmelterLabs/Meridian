@@ -3,6 +3,7 @@ import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
+import { CommitBlockedCallout, NOTHING_COMMITTED, isCommitFailure } from "./commitBlocked";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
@@ -274,7 +275,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const currentLive = live?.sessionKey === sessionKey ? live : null;
   const round = currentLive?.summary;
   const statusKey = JSON.stringify([
-    sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, tick,
+    sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, task?.commitFailure?.at, tick,
     round?.id, round?.status, round?.revision, round?.finishedAt, task?.latestReview?.headSha,
   ]);
   const status = statusRead?.data.project.key === project.key && statusRead.data.task?.id === (task ? sessionId : undefined)
@@ -342,6 +343,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   );
 
   const cleanupError = taskStatusData ? (taskStatusData.cleanupError ?? null) : (task?.cleanupError ?? null);
+  // The status read has the commit's output; the list's copy stands in until that read is back.
+  const readFailure = isCommitFailure(taskStatusData?.commitFailure) ? taskStatusData.commitFailure : null;
+  const commitFailure = isMerged ? null : statusCurrent ? readFailure : readFailure ?? task?.commitFailure ?? null;
   const resolving = taskStatusData?.resolvingConflicts?.active ? taskStatusData.resolvingConflicts : null;
   const behindCount = taskStatusData?.behindCount;
   const conflictingFiles = taskStatusData?.conflictingFiles ?? [];
@@ -814,6 +818,12 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {pr?.state === "open" && pr.mergeError && !pr.conflicted && !actionError && (
                 <p className="project-chat-sessions-error" role="alert">Merge failed · {pr.mergeError}</p>
               )}
+              {commitFailure && (
+                <CommitBlockedCallout
+                  failure={commitFailure}
+                  onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
+                />
+              )}
               {planStalled && <PlanGapCallout gap={planStalled} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
@@ -969,7 +979,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     storageKey={COMMITS_EXPANDED_KEY}
                     title="Commits"
                     count={status.task.commits.length}
-                    emptyText={isMerged ? "Merged." : "No commits yet."}
+                    emptyText={isMerged ? "Merged." : commitFailure ? NOTHING_COMMITTED : "No commits yet."}
                     testId="commits"
                   >
                     {status.task.commits.map((c) => (
@@ -1047,6 +1057,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           task={task}
           merged={isMerged}
           hasUncommitted={hasUncommitted}
+          commitBlocked={Boolean(commitFailure)}
           recommendation={recommendation}
           advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {
             label: recommendation.label,
