@@ -1,5 +1,6 @@
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatFileRef, ProjectChatInterrupt,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
+  ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
   ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog,
@@ -8,7 +9,7 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
-import { describeReviewStatus } from "./reviewStatus";
+import { countNoun, describeReviewStatus, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
 import { requestBridge } from "../transport/http";
@@ -68,9 +69,20 @@ function planStepLog(value: unknown, withMessages: boolean): boolean {
     (!withMessages || (Array.isArray(value.messages) && value.messages.every(message)));
 }
 
+/** A context reading as the Bridge sends it. */
+function contextUsage(value: unknown): value is ProjectChatContextUsage {
+  const count = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  return object(value) && count(value.used) && (value.window === null || (count(value.window) && (value.window as number) > 0)) &&
+    (value.basis === "request" || value.basis === "gauge") && string(value.model) && string(value.at) &&
+    [value.input, value.cacheRead, value.cacheWrite].every((part) => part === undefined || count(part)) &&
+    (value.windowAssumed === undefined || typeof value.windowAssumed === "boolean");
+}
+
 function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
   if (!object(value)) return false;
   switch (value.type) {
+    case "context":
+      return value.context === null || contextUsage(value.context);
     case "plan-step":
       return planStepLog(value.step, true);
     case "plan-step-settled":
@@ -83,7 +95,8 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
         Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
         (value.effort === undefined || string(value.effort)) &&
         (value.turnId === null || string(value.turnId)) &&
-        typeof value.interrupting === "boolean" && permission(value.permission);
+        typeof value.interrupting === "boolean" && permission(value.permission) &&
+        (value.context === undefined || value.context === null || contextUsage(value.context));
     case "message":
       return message(value.message) && (value.mode === "append" || value.mode === "replace");
     case "model":
@@ -128,6 +141,8 @@ async function readChat(
 ): Promise<void> {
   // Only a task can hold a Grouped Plan Run: its stream also asks for each running step's own output.
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
+  // Context readings are asked for by name: a page from before them must not be sent an event it rejects.
+  query.set("context", "1");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
   const response = await requestBridge(
@@ -222,6 +237,9 @@ const initialState = {
   turnNotice: null as string | null,
   /** Plan steps this stream has seen run, by step index: the latest attempt's output, live while it runs. */
   planSteps: {} as Record<number, TaskPlanStepLog>,
+  /** What the session's CLI last said about its context window: `null` when it has said nothing yet,
+   *  `undefined` until a snapshot arrives and from a Bridge that does not send the field. */
+  context: undefined as ProjectChatContextUsage | null | undefined,
 };
 
 /**
@@ -355,6 +373,8 @@ export class ChatSession {
 
   private apply(event: ProjectChatStreamEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
     switch (event.type) {
+      case "context":
+        return { context: event.context };
       case "plan-step":
         return { planSteps: { ...state.planSteps, [event.step.stepIndex]: event.step } };
       case "plan-step-message": {
@@ -389,7 +409,7 @@ export class ChatSession {
           earlier: Array.isArray(event.earlier) ? event.earlier.filter(earlierSession) : [],
           models: event.models, model: event.model, effort: event.effort, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
-          pending: null,
+          pending: null, context: event.context,
           // Every step running now is sent again after the snapshot; one that ended meanwhile is read on demand.
           planSteps: {},
           // What the CLI said about this turn is not in the snapshot: a quiet reopen must not wipe it.
@@ -771,23 +791,33 @@ export function planStepTone(status: TaskPlanStep["status"]): RowTone {
   return status === "running" ? "active" : status === "failed" ? "failed" : "rest";
 }
 
-export type TaskStatus = { kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean };
+export type TaskStatus = {
+  kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean;
+  /** Set to `blocker` while the latest review round has an open blocker: the row is drawn red. */
+  severity?: ReviewSeverity;
+};
 
 export function taskReviewState(
   latestReview: ChatSessionSummary["latestReview"],
   recommendation: ShownRecommendation | null = recommendForTask({
     commits: 1, review: latestReview, repliedAfterSendBack: latestReview?.repliedAfterSendBack,
   }),
-): { state: TaskReviewState; label: string } {
+): { state: TaskReviewState; label: string; severity?: ReviewSeverity } {
   const badge = describeReviewStatus(latestReview);
   const action = recommendation?.action;
-  if (action === "decide") return { state: "decision", label: "Changes requested · decide" };
+  if (action === "decide") {
+    if (reviewSeverity(latestReview) !== "blocker") return { state: "decision", label: "Changes requested · decide" };
+    const blockers = latestReview ? reviewFindingCounts(latestReview).blockerCount : 0;
+    return { state: "decision", label: `${blockers > 1 ? countNoun(blockers, "blocker") : "Blocker"} · decide`, severity: "blocker" };
+  }
   switch (badge?.kind) {
     case "approved": return { state: "approved", label: "Approved" };
     case "advisory": return { state: "advisory", label: badge.shortLabel };
     case "stale": return { state: "stale", label: "Review out of date · re-review" };
     case "fixes_ready": return { state: "stale", label: "Fixes ready · re-review" };
-    case "issues": return { state: "changes", label: "Changes requested" };
+    case "issues": return badge.severity === "blocker"
+      ? { state: "changes", label: "Changes requested", severity: "blocker" }
+      : { state: "changes", label: "Changes requested" };
     case "sent_back": return action === "re_review"
       ? { state: "reply", label: "Task replied · re-review" }
       : { state: "sent", label: "Sent back to task" };
@@ -802,10 +832,12 @@ export function taskReviewState(
   }
 }
 
-/** One semantic colour for every status-bearing element, including PR and step chips. */
-export function taskStatusTone({ kind, review, cleanupFailed }: TaskStatus): RowTone {
+/** One semantic colour for every status-bearing element, including PR and step chips. A review's colour is
+ *  the worst finding it left open: red for a blocker, amber otherwise. */
+export function taskStatusTone({ kind, review, cleanupFailed, severity }: TaskStatus): RowTone {
   if (kind === "working" || kind === "reviewing" || kind === "merging") return "active";
   if (cleanupFailed || kind === "failed" || review === "failed" || (kind === "pr" && !review)) return "failed";
+  if (severity === "blocker") return "failed";
   if (kind === "done" || kind === "draft" || kind === "idle" || review === "sent") return "rest";
   if (review === "approved" || review === "fast") return "ready";
   return "attention";
@@ -845,16 +877,17 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
     const action = recommendation?.action;
     if (action === "check_work" || row.workUnknown) return { kind: "waiting", label: "Check task changes" };
     const review = taskReviewState(latestReview, recommendation);
+    const severity = review.severity ? { severity: review.severity } : {};
     if (open) {
       const head = latestReview?.headSha ?? latestReview?.commitSha;
       if (review.state === "approved" && (!head || open.mergeableHead !== head)) {
         return { kind: "pr", label: `PR #${open.number} · approved · check PR`, review: "check" };
       }
       if (!latestReview && lane === "fast") return { kind: "pr", label: `PR #${open.number} · Fast · check PR`, review: "check" };
-      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state };
+      return { kind: "pr", label: `PR #${open.number} · ${review.label.charAt(0).toLowerCase()}${review.label.slice(1)}`, review: review.state, ...severity };
     }
     if (!latestReview && action === "ship_merge") return { kind: "waiting", label: "Fast · ready to ship", review: "fast" };
-    return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state };
+    return { kind: "waiting", label: review.state === "approved" ? "Approved · ready to merge" : review.label, review: review.state, ...severity };
   }
   if (opts?.unread) return { kind: "replied", label: "Replied" };
   return { kind: "idle", label: "Idle" };

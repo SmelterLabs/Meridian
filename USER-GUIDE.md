@@ -144,6 +144,7 @@ Open **Details** and expand the sections you need. **Refresh details** rechecks 
 - **Preview** (in **Pull Request**, on a task that has not merged) runs the project's web app from that task's copy so you can click through the change before shipping. The pill shows **Starting on port …**, then the address; click it to open the app in a new tab. **Stop preview** ends it. Closing or merging the task, or restarting Meridian, ends it too. If it fails, read the reason and expand **Output**. The address opens only in a browser on the computer that runs Meridian. A preview shows the web page only; an app that needs its own backend still needs it running.
 - The project section shows the main folder and branch, outstanding changes and stray task folders. A clean task does not imply a clean main folder.
 - A recommendation suggests a next step from the current review, commits and conflicts. It is advice, not an action. It may disappear while work runs or there is nothing to decide.
+- A review's colour is how serious its open findings are: **red** for a blocker, **amber** for warnings, green when nothing is open. The Review badge, the task's row and the decision card all use it, and a blocker is named (**1 blocker**, **Blocker · decide**). When a review needs your decision, the card's first line is the latest round and its top finding; earlier rounds and the task's reply to them follow in smaller text. In the findings list each finding is tagged **new this round**, **still open** or **fixed** against the round before, with open blockers first. **Fixed** means the reviewer did not raise it again; it is not a separate check.
 
 ## Review a change
 
@@ -197,6 +198,18 @@ Switch projects in the rail. Expand a project to find its terminals and select a
 
 Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
 
+## See how full the context window is
+
+The small ring beside the model button shows how much of the model's context window this conversation is using. It is on Project Chat and on every task.
+
+- **Reading the ring.** It fills clockwise as the conversation grows. Green is under half, amber is from 50% and red is from 80%. An empty grey ring means the figure is not known yet, not that the window is empty.
+- **The detail.** Point at the ring, or move to it with Tab, to see the percent, the tokens in context out of the window, what is left, and which model's window it is. Click it (or press Enter) to keep the detail open; Escape, a click elsewhere or a second click closes it. On a touchscreen, tap the ring. Hold the pointer over a shortened figure such as **76.8k** for the exact number.
+- **What counts.** For Claude, Codex and Grok the figure is everything sent in the latest model request: new input plus what was read from and written to the cache. The reply and earlier requests are not added on top, so it is the size of the conversation as the model sees it, not what the turn cost. Antigravity, OpenCode and Muse report one figure of their own, and the detail says **Counted by** that tool.
+- **When it updates.** After each model request, so it can move several times during one reply, and it is kept when you reload the page or Meridian restarts. A new conversation, or a switch to another tool or account, starts a fresh session and empties the ring until its first reply.
+- **`~` before the percent.** Claude names a model's window only when a reply ends. During a session's first reply Meridian uses the window Claude last reported for that model and marks the percent with `~` until the reply ends.
+- **Not known.** If a tool has reported nothing yet, the detail says the figure appears after its next reply. If a tool reports tokens and no window size, the detail gives the tokens and the ring stays empty. Meridian never fills in a number the tool did not report.
+- **Not your account's limit.** The ring is one conversation's context window. Your account's allowance is the **Quota** panel in Terminals (below).
+
 ## Accounts, models and usage
 
 Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
@@ -230,6 +243,7 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
 - **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
+- **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Phone and tablet
 

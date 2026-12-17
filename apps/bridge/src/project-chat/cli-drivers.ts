@@ -4,6 +4,10 @@ import { pathToFileURL } from "node:url";
 import type { ProjectChatPermission } from "../../../../shared/contracts/project-chat.js";
 import type { TokenCounts } from "../../../../shared/contracts/diagnostics.js";
 import { CodexTurnUsage, turnCounts } from "../usage/cli-usage.js";
+import {
+  GrokModelWindows, acpGaugeContext, claudeContextWindow, claudeRequestContext, codexContext, grokRequestContext,
+  type ContextReading,
+} from "../usage/context-usage.js";
 import { addCounts } from "../usage/tokens.js";
 import {
   ChatBackendError, ChatExitError, JsonRpcStdio, OutputTail, configureAcpModel, describeCliExit, fields, limitedString,
@@ -30,6 +34,9 @@ export interface PreparedAttachment {
 
 export interface ChatDriverCallbacks {
   onUsage?(counts: TokenCounts): void;
+  /** What the CLI last said about this session's context window (`usage/context-usage.ts`). It can arrive
+   *  several times in a turn, once per model request, and outside one. */
+  onContext?(reading: ContextReading): void;
   onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
   onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
   onPermission(req: {
@@ -172,6 +179,11 @@ export class ClaudeDriver implements ChatDriver {
   /** The running process: whether it was started with `--resume`, whether it has sent any frame but a
    *  failed result, and whether it said it would not resume. */
   private launch = { resumed: false, spoke: false, refused: false };
+  /** The latest main-loop request's context reading, the model that served it, and the window Claude last
+   *  named for this session's model. */
+  private contextRequest: ContextReading | null = null;
+  private contextModel: string | undefined;
+  private contextWindow: number | null = null;
 
   constructor(
     private readonly cwd: string,
@@ -319,6 +331,15 @@ export class ClaudeDriver implements ChatDriver {
       const msg = fields(frame.message);
       const content = Array.isArray(msg?.content) ? msg.content : [];
       const msgId = limitedString(msg?.id, 256) ? msg.id : randomUUID();
+      // A subagent's request (`parent_tool_use_id`) fills the subagent's window, not this session's.
+      if (frame.parent_tool_use_id === null || frame.parent_tool_use_id === undefined) {
+        const reading = claudeRequestContext(msg?.usage, this.contextWindow);
+        if (reading) {
+          this.contextRequest = reading;
+          this.contextModel = limitedString(msg?.model, 256) ? msg.model : undefined;
+          this.cb.onContext?.(reading);
+        }
+      }
       for (const raw of content) {
         const block = fields(raw);
         if (!block) continue;
@@ -421,6 +442,12 @@ export class ClaudeDriver implements ChatDriver {
         // In streaming input mode result.usage is per turn. modelUsage is session-wide.
         const usage = turnCounts(frame.usage);
         if (usage && !refused) this.cb.onUsage?.(usage);
+        // Claude names the model's window only here, when the reply ends: the request it belongs to came earlier.
+        const window = refused ? null : claudeContextWindow(frame.modelUsage, this.contextModel);
+        if (window !== null) {
+          this.contextWindow = window;
+          if (this.contextRequest) this.cb.onContext?.({ ...this.contextRequest, window });
+        }
         if (failed && !turn.interrupted) {
           const reason = said || "Claude turn failed.";
           if (unsupported) turn.reject(new ClaudeReviewOptionsError());
@@ -470,6 +497,13 @@ export class ClaudeDriver implements ChatDriver {
   }
 
   async setModel(modelId: string, effort?: string): Promise<void> {
+    // Another model has another window, which the next reply's result names. The last request was the old
+    // model's: it must not be sent again paired with the new model's window.
+    if (modelId !== this.modelId) {
+      this.contextWindow = null;
+      this.contextRequest = null;
+      this.contextModel = undefined;
+    }
     this.modelId = modelId;
     this.effort = effort;
     // Restart idle child so the next turn launches with --model <modelId> --resume <sessionId>.
@@ -605,7 +639,10 @@ export class CodexDriver implements ChatDriver {
 
   private onNotification(method: string, params: Fields): void {
     if (method === "thread/tokenUsage/updated") {
-      if (params.threadId !== this.threadId || !limitedString(params.turnId, 256)) return;
+      if (params.threadId !== this.threadId) return;
+      const reading = codexContext(params.tokenUsage);
+      if (reading) this.cb.onContext?.(reading);
+      if (!limitedString(params.turnId, 256)) return;
       if (this.activeTurn?.turnId && this.activeTurn.turnId !== params.turnId) return;
       this.usage.update(params.turnId, params.tokenUsage, !!this.activeTurn);
       return;
@@ -803,6 +840,8 @@ export class AcpDriver implements ChatDriver {
   private readonly steers = new Set<Promise<void>>();
   private replySegment = 0;
   private replyEmitted = false;
+  /** Grok reports context its own way: a request's tokens in one notice, each model's window in another. */
+  private readonly grokWindows = new GrokModelWindows();
 
   protected constructor(
     readonly provider: AcpProvider,
@@ -811,7 +850,10 @@ export class AcpDriver implements ChatDriver {
   ) {
     this.rpc = new JsonRpcStdio(
       child,
-      (method, params) => { if (method === "session/update") this.onUpdate(params); },
+      (method, params) => {
+        if (method === "session/update") this.onUpdate(params);
+        else if (provider === "grok") this.onGrokNotice(method, params);
+      },
       (id, method, params) => this.onRequest(id, method, params),
       (exit) => this.cb.onClose(exit?.said || `${ACP_LABELS[provider]} connection closed.`),
       ACP_LABELS[provider],
@@ -845,8 +887,10 @@ export class AcpDriver implements ChatDriver {
       let sid = "";
       if (resumeId) {
         try {
-          await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId });
+          const loaded = fields(await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }));
           sid = resumeId;
+          // A resumed session names its models here too; it may send no separate model notice.
+          driver.grokWindows.update(loaded?.models);
         } catch {
           sid = "";
         }
@@ -855,6 +899,7 @@ export class AcpDriver implements ChatDriver {
         const created = fields(await driver.rpc.request("session/new", { cwd, mcpServers: [] }));
         if (!limitedString(created?.sessionId, 256)) throw new Error(`${ACP_LABELS[provider]} did not return a session id.`);
         sid = created.sessionId;
+        driver.grokWindows.update(created.models);
       }
       driver.sessionId = sid;
       cb.onSessionId(sid);
@@ -883,6 +928,11 @@ export class AcpDriver implements ChatDriver {
     const update = fields(params.update);
     if (!update) return;
     const kind = update.sessionUpdate;
+    if (kind === "usage_update") {
+      const reading = acpGaugeContext(update);
+      if (reading) this.cb.onContext?.(reading);
+      return;
+    }
     if (kind === "agent_message_chunk") {
       const content = fields(update.content);
       if (content?.type === "text" && typeof content.text === "string" && content.text) {
@@ -915,6 +965,22 @@ export class AcpDriver implements ChatDriver {
       const editPath = update.kind === "edit" && limitedString(location?.path, 4096) ? location.path : undefined;
       this.cb.onToolCall(update.toolCallId, title, status, said, { editPath });
     }
+  }
+
+  /** Grok sends no `usage_update`. Its vendor notices carry the same two facts apart. */
+  private onGrokNotice(method: string, params: Fields): void {
+    if (method === "_x.ai/models/update") {
+      this.grokWindows.update(params);
+      return;
+    }
+    if (method !== "_x.ai/session_notification" || params.sessionId !== this.sessionId) return;
+    const update = fields(params.update);
+    if (update?.sessionUpdate === "model_changed") {
+      this.grokWindows.select(update.model_id);
+      return;
+    }
+    const reading = grokRequestContext(update, this.grokWindows.window());
+    if (reading) this.cb.onContext?.(reading);
   }
 
   private onRequest(id: number | string, method: string, params: Fields): void {

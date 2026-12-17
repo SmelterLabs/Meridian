@@ -204,8 +204,3 @@
   background: var(--accent-soft);
   border-color: var(--accent);
 }
-@media (prefers-reduced-motion: reduce) {
-  .mc-usage-strip {
-    animation: none;
-  }
-}

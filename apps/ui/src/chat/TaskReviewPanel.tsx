@@ -42,6 +42,7 @@ import {
   recommendForTask,
   type DecisionCardActions,
   type ReviewEvidence,
+  type ReviewRoundLead,
   type ShownRecommendation,
 } from "./reviewRecommendation";
 import {
@@ -60,6 +61,7 @@ import "./taskReviewPanel.css";
 /*  Pure helpers (exported for unit tests and TaskDetailsDrawer)       */
 /* ------------------------------------------------------------------ */
 
+import { countNoun, type ReviewSeverity } from "./reviewStatus";
 export { describeReviewStatus, type ReviewStatusBadge, type ReviewStatusKind } from "./reviewStatus";
 
 export interface ActionableFindingsCount {
@@ -109,7 +111,9 @@ export function describeFindingsPill(findings: readonly TaskReviewFinding[]): Fi
       count: actionableCount,
       blockerCount,
       warningCount,
-      label: `${actionableCount} ${actionableCount === 1 ? "issue" : "issues"}`,
+      label: warningCount
+        ? `${countNoun(blockerCount, "blocker")} · ${countNoun(warningCount, "warning")}`
+        : countNoun(blockerCount, "blocker"),
     };
   }
   return {
@@ -117,7 +121,7 @@ export function describeFindingsPill(findings: readonly TaskReviewFinding[]): Fi
     count: warningCount,
     blockerCount: 0,
     warningCount,
-    label: `${warningCount} ${warningCount === 1 ? "warning" : "warnings"}`,
+    label: countNoun(warningCount, "warning"),
   };
 }
 
@@ -367,14 +371,11 @@ export function describeReviewLifecycle(
   }
 
   if (latest.verdict === "changes_requested" || counts.actionableCount > 0) {
-    const tone = "warn";
+    // The colour is the worst open finding. Amber never stands for "a decision is needed".
+    const tone = counts.blockerCount > 0 ? "danger" : "warn";
     const summaryParts: string[] = [];
-    if (counts.blockerCount > 0) {
-      summaryParts.push(`${counts.blockerCount} ${counts.blockerCount === 1 ? "blocker" : "blockers"}`);
-    }
-    if (counts.warningCount > 0) {
-      summaryParts.push(`${counts.warningCount} ${counts.warningCount === 1 ? "warning" : "warnings"}`);
-    }
+    if (counts.blockerCount > 0) summaryParts.push(countNoun(counts.blockerCount, "blocker"));
+    if (counts.warningCount > 0) summaryParts.push(countNoun(counts.warningCount, "warning"));
     return {
       stage: "changes_requested",
       tone,
@@ -486,6 +487,97 @@ function findingsOverlap(a: TaskReviewFinding, b: TaskReviewFinding): boolean {
   }
   const unionSize = titleTokensA.size + titleTokensB.size - titleShared;
   return titleShared >= 2 && unionSize > 0 && titleShared / unionSize >= 0.65;
+}
+
+export type FindingRoundStatus = "new" | "open" | "fixed";
+
+export interface RoundFindings {
+  /** This round's findings, open blockers first, each compared with the round before. `status` is null
+   *  when there is no earlier round to compare with. */
+  readonly current: readonly { readonly finding: TaskReviewFinding; readonly status: "new" | "open" | null }[];
+  /** Blockers and warnings of the round before that this round, on changed work, did not raise again. */
+  readonly fixed: readonly TaskReviewFinding[];
+}
+
+const SEVERITY_RANK: Record<TaskReviewFinding["severity"], number> = { blocker: 0, warning: 1, nit: 2 };
+
+/**
+ * Sorts a round's findings and labels each against the completed round before it. Display only. The match
+ * is `findingsOverlap`: the files must not differ and the titles must be alike. A shared line alone is not
+ * a match, because a fix can put a new defect where the old one was; when unsure a finding is new.
+ */
+export function compareRoundFindings(run: TaskReviewRun, previous: TaskReviewRun | null | undefined): RoundFindings {
+  const sorted = [...run.findings].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  if (!previous || run.status !== "completed") {
+    return { current: sorted.map((finding) => ({ finding, status: null })), fixed: [] };
+  }
+  return {
+    current: sorted.map((finding) => ({
+      finding,
+      status: previous.findings.some((prior) => findingsOverlap(finding, prior)) ? "open" as const : "new" as const,
+    })),
+    // The same work reviewed twice changed nothing, so a finding left out was not fixed.
+    fixed: reviewedSameWork(run, previous)
+      ? []
+      : actionableFindings(previous.findings).filter((prior) => !run.findings.some((finding) => findingsOverlap(finding, prior))),
+  };
+}
+
+/** The completed round before the one at `index` (history is newest first). */
+export function previousCompletedRound(history: readonly TaskReviewRun[], index: number): TaskReviewRun | null {
+  if (index < 0) return null;
+  return history.slice(index + 1).find((run) => run.status === "completed") ?? null;
+}
+
+function findingCountPhrase(
+  findings: RoundFindings["current"],
+  severity: "blocker" | "warning",
+): string {
+  const mine = findings.filter((item) => item.finding.severity === severity);
+  if (mine.length === 0) return "";
+  const fresh = mine.filter((item) => item.status === "new").length;
+  if (mine[0]!.status === null) return countNoun(mine.length, severity);
+  if (fresh === mine.length) return `${mine.length} new ${severity}${mine.length === 1 ? "" : "s"}`;
+  if (fresh === 0) return `${countNoun(mine.length, severity)} still open`;
+  return `${countNoun(mine.length, severity)} (${fresh} new)`;
+}
+
+/**
+ * The review's rounds for the recommendation card, newest first: the latest round's verdict and top
+ * finding, then one line per earlier round with how it ended (`Round 1 · 2 warnings, fixed`).
+ */
+export function describeReviewRounds(
+  history: readonly TaskReviewRun[],
+  top?: TaskReviewFinding,
+): { latestRound: ReviewRoundLead; earlierRounds: string[] } | null {
+  const latest = history[0];
+  if (!latest || latest.status !== "completed") return null;
+  const compared = compareRoundFindings(latest, previousCompletedRound(history, 0));
+  const finding = top ?? compared.current.find((item) => item.finding.severity !== "nit")?.finding;
+  const headline = [findingCountPhrase(compared.current, "blocker"), findingCountPhrase(compared.current, "warning")]
+    .filter(Boolean).join(", ") || verdictLabel(latest.verdict);
+  const location = finding ? findingLocation(finding) : "";
+  const title = excerpt(finding ? (finding.title || finding.detail) : latest.summary, 140);
+  const severity: ReviewSeverity = finding?.severity === "blocker" ? "blocker" : finding?.severity === "warning" ? "warning" : "none";
+  const latestOpen = actionableFindings(latest.findings);
+  const earlierRounds = history.slice(1, 3).map((run, offset) => {
+    const label = `Round ${runRoundNumber(run, history, offset + 1)}`;
+    if (run.status !== "completed") return `${label} · ${run.status === "failed" ? "Failed" : "Canceled"}`;
+    const { blockerCount, warningCount } = countActionableFindings(run.findings);
+    const counts = [blockerCount ? countNoun(blockerCount, "blocker") : "", warningCount ? countNoun(warningCount, "warning") : ""]
+      .filter(Boolean).join(", ");
+    if (!counts) return `${label} · ${verdictLabel(run.verdict)}`;
+    const stillOpen = actionableFindings(run.findings)
+      .filter((prior) => latestOpen.some((finding) => findingsOverlap(finding, prior))).length;
+    const outcome = stillOpen === 0
+      ? (reviewedSameWork(run, latest) ? "not raised again" : "fixed")
+      : stillOpen === blockerCount + warningCount ? "still open" : `${stillOpen} still open`;
+    return `${label} · ${counts}, ${outcome}`;
+  });
+  return {
+    latestRound: { round: runRoundNumber(latest, history, 0), headline, severity, ...(location ? { location } : {}), ...(title ? { title } : {}) },
+    earlierRounds,
+  };
 }
 
 /** True when two review rounds looked at the same work: the same commit, or the same feature diff (a head
@@ -603,7 +695,8 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
   const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
   const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
-  if (!deadlock && !capped) return { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}) };
+  const rounds = describeReviewRounds(snapshot.history, finding) ?? {};
+  if (!deadlock && !capped) return { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}), ...rounds };
   const tokens = normalizeFindingTokens(finding?.title ?? "");
   const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
     .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
@@ -627,6 +720,7 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
     priorOnly: !matched,
     unanswered: run.coderReplyStatus === "unanswered",
     reviewer: excerpt(finding ? [finding.title, finding.detail].filter(Boolean).join(" — ") : run.summary, 160),
+    ...rounds,
   };
 }
 
@@ -693,7 +787,35 @@ export function pickAlternateModel(
   return candidates[0] ?? null;
 }
 
-function ReviewFindings({ run, round, earlier }: { run: TaskReviewRun; round: number; earlier: boolean }) {
+const FINDING_STATUS_LABEL: Record<FindingRoundStatus, string> = { new: "new this round", open: "still open", fixed: "fixed" };
+
+function FindingItem({ finding, status, title }: { finding: TaskReviewFinding; status: FindingRoundStatus | null; title?: string }) {
+  return (
+    <li className="task-review-finding-item" data-severity={finding.severity} data-round-status={status ?? undefined}>
+      <div className="task-review-finding-head">
+        <span className="task-review-severity" data-severity={finding.severity}>{finding.severity}</span>
+        {status && (
+          <span className="task-review-finding-status" data-round-status={status} data-testid="review-finding-status" title={title}>
+            {FINDING_STATUS_LABEL[status]}
+          </span>
+        )}
+        <span className="task-review-finding-loc">{findingLocation(finding)}</span>
+      </div>
+      <div className="task-review-finding-title">{finding.title}</div>
+      {status !== "fixed" && finding.detail && finding.detail !== finding.title && (
+        <p className="task-review-finding-detail">{finding.detail}</p>
+      )}
+      {status !== "fixed" && finding.suggestedFix && (
+        <p className="task-review-finding-detail"><strong>Suggested fix</strong> · {finding.suggestedFix}</p>
+      )}
+    </li>
+  );
+}
+
+function ReviewFindings({ run, round, earlier, previous }: {
+  run: TaskReviewRun; round: number; earlier: boolean; previous: TaskReviewRun | null;
+}) {
+  const compared = useMemo(() => compareRoundFindings(run, previous), [run, previous]);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   // Quote every line, including embedded newlines. Pasting this into a draft
   // must never match a send-back header, even for another round on the same SHA.
@@ -711,20 +833,16 @@ function ReviewFindings({ run, round, earlier }: { run: TaskReviewRun; round: nu
   }
   const list = (
     <ul className="task-review-finding-list">
-      {run.findings.map((finding, idx) => (
-        <li key={idx} className="task-review-finding-item" data-severity={finding.severity}>
-          <div className="task-review-finding-head">
-            <span className="task-review-severity" data-severity={finding.severity}>{finding.severity}</span>
-            <span className="task-review-finding-loc">{findingLocation(finding)}</span>
-          </div>
-          <div className="task-review-finding-title">{finding.title}</div>
-          {finding.detail && finding.detail !== finding.title && (
-            <p className="task-review-finding-detail">{finding.detail}</p>
-          )}
-          {finding.suggestedFix && (
-            <p className="task-review-finding-detail"><strong>Suggested fix</strong> · {finding.suggestedFix}</p>
-          )}
-        </li>
+      {compared.current.map(({ finding, status }, idx) => (
+        <FindingItem key={idx} finding={finding} status={status} />
+      ))}
+    </ul>
+  );
+  // Last round's findings this round no longer raises: one dimmed line each, after the open ones.
+  const fixed = compared.fixed.length > 0 && (
+    <ul className="task-review-finding-list" data-testid="review-findings-fixed" aria-label="Fixed since the round before">
+      {compared.fixed.map((finding, idx) => (
+        <FindingItem key={idx} finding={finding} status="fixed" title={`Raised in the round before, not raised again in Round ${round}`} />
       ))}
     </ul>
   );
@@ -748,6 +866,7 @@ function ReviewFindings({ run, round, earlier }: { run: TaskReviewRun; round: nu
           {list}
         </details>
       ) : list}
+      {fixed}
     </div>
   );
 }
@@ -2209,7 +2328,8 @@ export function TaskReviewPanel({
               <p className="task-review-summary" data-testid="review-summary">{selectedRun.summary}</p>
             ))}
             {selectedRun.findings.length > 0 && (
-              <ReviewFindings key={selectedRun.id} run={selectedRun} round={selectedRound} earlier={!isViewingLatest} />
+              <ReviewFindings key={selectedRun.id} run={selectedRun} round={selectedRound} earlier={!isViewingLatest}
+                previous={previousCompletedRound(history, selectedRunIndex)} />
             )}
 
             {selectedRun.changeGroups && selectedRun.changeGroups.length > 0 && (

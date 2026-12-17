@@ -140,6 +140,13 @@ With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines
 is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
 (`TaskPlanStepLog`).
 
+The snapshot also carries `context`, the session's latest context reading (`ProjectChatContextUsage`, or
+`null` when its CLI has reported none). With `context=1` the stream is sent a `context` event each time the
+reading changes, which can be once per model request during a turn. A reading that stops describing the
+session (New conversation, another CLI or account, a refused resume) is cleared by the snapshot that
+follows the new session. How each CLI's figure is read, and why it is the latest request and not the
+turn's total, is in the [technical guide](../TECHNICAL-GUIDE.md#context-usage-ring).
+
 Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carries the run),
 `error`. At most 8 per task.
 
@@ -738,6 +745,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Open-task limit | [`project-chat-open-task-limit.test.ts`](../apps/bridge/src/project-chat-open-task-limit.test.ts) |
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
+| Context reading: stream, save, restart, replaced session | [`project-chat-context.test.ts`](../apps/bridge/src/project-chat-context.test.ts); per-CLI extraction in [`usage/context-usage.test.ts`](../apps/bridge/src/usage/context-usage.test.ts) and [`project-chat/cli-drivers-context.test.ts`](../apps/bridge/src/project-chat/cli-drivers-context.test.ts) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |

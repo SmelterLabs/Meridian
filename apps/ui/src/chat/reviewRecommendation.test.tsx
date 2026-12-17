@@ -11,6 +11,7 @@ import * as visualProofTransport from "../transport/visualProof";
 import * as chatClient from "./chatClient";
 import { GIT_DETAILS_EXPANDED_KEY, TaskDetailsDrawer } from "./DetailsRail";
 import { recommendForTask, recommendedButtonLabel } from "./reviewRecommendation";
+import { compareRoundFindings, summaryFromSnapshot } from "./TaskReviewPanel";
 import { findAll, findOne, installTestDom, type TestNode } from "./testDom";
 
 function byTestId(root: TestNode, id: string): TestNode {
@@ -441,7 +442,7 @@ describe("recommended next action in the task rail", () => {
     expect(advice()).toContain("Decide in chat. Round 4 still flags “Missing retry limit”");
     expect(advice()).toContain("disputed behavior");
     expect(advice()).toContain("Coder · I disagree about the missing retry limit.");
-    expect(advice()).toContain("Reviewer · Missing retry limit — Requests can loop.");
+    expect(advice()).toContain("Round 4 · 1 blocker still open: Missing retry limit");
     expect(advice()).not.toContain("Resend");
     expect(recommended()).toHaveLength(0);
     expect(byTestId(container, "review-lifecycle-send-back-btn").getAttribute("data-prominence")).toBe("secondary");
@@ -452,7 +453,7 @@ describe("recommended next action in the task rail", () => {
     expect(advice()).toContain("raised a different issue");
     expect(advice()).toContain("Lost preferences");
     expect(advice()).not.toContain("still flags");
-    expect(advice()).toContain("New finding this round");
+    expect(advice()).toContain("Round 4 · 1 new blocker: Lost preferences");
     expect(advice()).toContain("Coder on prior findings");
     expect(advice()).not.toContain("disputed behavior");
     await rail.push({ ...revised, revision: 4, coderReply: "Summary\nDone. Added retry limits. Tests passed." });
@@ -666,7 +667,7 @@ describe("recommended next action in the task rail", () => {
     expect(advice).toContain("Decide in chat");
     expect(advice).toContain("Still unresolved after 2 rounds");
     expect(advice).toContain("Added empty-string check before parsing.");
-    expect(advice).toContain("Reviewer · Still throws on null payload");
+    expect(advice).toContain("Round 2 · 1 new blocker: src/parser.ts:42 Still throws on null payload");
 
     // 1. One more targeted fix inserts targeted blocker prompt with reviewId.
     click(byTestId(container, "decision-targeted-fix"));
@@ -1013,5 +1014,103 @@ describe("an incomplete plan in the task rail", () => {
     await press(byTestId(container, "pr-ship-btn"));
     expect(dialog()).toBeUndefined();
     expect(rail.pressed()).toEqual(["ship"]);
+  });
+});
+
+describe("review colour follows the worst open finding of the latest round", () => {
+  const attr = (name: string, value: string) => (n: TestNode) => n.getAttribute(name) === value;
+  const tags = () => findAll(container, attr("data-testid", "review-finding-status")).map((n) => n.textContent);
+  const sidebar = (snapshot: TaskReviewSnapshot) => {
+    const status = chatClient.taskStatus(makeTask({ latestReview: summaryFromSnapshot(snapshot) }));
+    return { label: status.label, tone: chatClient.taskStatusTone(status) };
+  };
+
+  it("draws a blocker found in round 2 red and leads with it, after a round 1 that approved with warnings", async () => {
+    const r1 = makeRun({
+      id: "r1", round: 1, commitSha: "1111111aaaaaaa", verdict: "approve", sentBackAt: "2026-12-08T10:10:00Z",
+      findings: [
+        { severity: "warning", file: "src-tauri/src/microphone.rs", line: 40, title: "Reply channel is never closed on error", detail: "Close it." },
+        { severity: "warning", file: "src/ui/Recorder.tsx", line: 12, title: "Recording state can go stale", detail: "Reset it." },
+      ],
+    });
+    const r2 = makeRun({
+      id: "r2", round: 2, commitSha: HEAD, verdict: "changes_requested",
+      coderReply: "Both review findings are fixed and committed.",
+      findings: [
+        { severity: "nit", title: "Rename the helper", detail: "Prefer take_reply." },
+        { severity: "blocker", file: "src-tauri/src/microphone.rs", line: 52, title: "reply.borrow_mut().take() drops the sender on success", detail: "The reply is never sent." },
+      ],
+    });
+    const snapshot = makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] });
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot });
+
+    // The card: red, newest round first, then the earlier round and the reply to it.
+    const card = byTestId(container, "review-deadlock-callout");
+    expect(lines()[0]!.getAttribute("data-severity")).toBe("blocker");
+    expect(card.getAttribute("data-severity")).toBe("blocker");
+    const lead = byTestId(card, "review-round-lead");
+    expect(lead.textContent).toBe(
+      "blocker Round 2 · 1 new blocker: src-tauri/src/microphone.rs:52 reply.borrow_mut().take() drops the sender on success",
+    );
+    expect(findOne(lead, (n) => (n.getAttribute("class") ?? "") === "task-review-severity").getAttribute("data-severity")).toBe("blocker");
+    const text = card.textContent ?? "";
+    const order = ["Round 2 · 1 new blocker", "Round 1 · 2 warnings, fixed", "Coder on prior findings · Both review findings are fixed"]
+      .map((part) => text.indexOf(part));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(findAll(card, attr("data-testid", "review-round-earlier")).map((n) => n.textContent)).toEqual(["Round 1 · 2 warnings, fixed"]);
+
+    // The Review header badge, the pill beside the pull request and the round's status line.
+    const badge = findOne(container, (n) => (n.getAttribute("class") ?? "") === "project-chat-section-review-indicator");
+    expect(badge.textContent).toBe("1 blocker");
+    expect(badge.getAttribute("data-severity")).toBe("blocker");
+    expect(byTestId(container, "pr-review-pill").getAttribute("data-severity")).toBe("blocker");
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("danger");
+    expect(byTestId(container, "review-findings-pill").textContent).toBe("1 blocker");
+
+    // The findings: the open blocker first, then the nit, then what the round before raised and this one did not.
+    const items = findAll(container, (n) => (n.getAttribute("class") ?? "") === "task-review-finding-item");
+    expect(items.map((n) => `${n.getAttribute("data-severity")}:${n.getAttribute("data-round-status")}`))
+      .toEqual(["blocker:new", "nit:new", "warning:fixed", "warning:fixed"]);
+    expect(tags()).toEqual(["new this round", "new this round", "fixed", "fixed"]);
+
+    expect(sidebar(snapshot)).toEqual({ label: "Blocker · decide", tone: "failed" });
+  });
+
+  it("keeps amber when the worst open finding is a warning", async () => {
+    const warning = { severity: "warning" as const, file: "src/retry.ts", line: 8, title: "Missing retry limit on upload", detail: "Requests can loop." };
+    const r1 = makeRun({ id: "r1", round: 1, commitSha: "1111111aaaaaaa", verdict: "changes_requested", sentBackAt: "2026-12-08T10:10:00Z", findings: [warning] });
+    const r2 = makeRun({ id: "r2", round: 2, commitSha: HEAD, verdict: "changes_requested", coderReply: "Added a retry limit.", findings: [{ ...warning, line: 11 }] });
+    const snapshot = makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] });
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot });
+
+    const card = byTestId(container, "review-deadlock-callout");
+    expect(card.getAttribute("data-severity")).toBe("warning");
+    expect(byTestId(card, "review-round-lead").textContent).toBe("warning Round 2 · 1 warning still open: src/retry.ts:11 Missing retry limit on upload");
+    expect(card.textContent).toContain("Round 1 · 1 warning, still open");
+    const badge = findOne(container, (n) => (n.getAttribute("class") ?? "") === "project-chat-section-review-indicator");
+    expect(badge.getAttribute("data-severity")).toBe("warning");
+    expect(byTestId(container, "review-lifecycle-banner").getAttribute("data-tone")).toBe("warn");
+    expect(byTestId(container, "review-findings-pill").getAttribute("data-tone")).toBe("warn");
+    expect(tags()).toEqual(["still open"]);
+    expect(sidebar(snapshot)).toEqual({ label: "Changes requested · decide", tone: "attention" });
+  });
+
+  it("compares a round with the one before it, and calls a finding new when unsure", () => {
+    const prior = makeRun({ id: "r1", commitSha: "1111111", findings: [
+      { severity: "warning", file: "a.ts", line: 3, title: "Timer is never cleared", detail: "" },
+      { severity: "blocker", file: "b.ts", title: "Token is logged in plain text", detail: "" },
+    ] });
+    const run = makeRun({ id: "r2", round: 2, findings: [
+      // Same file and line as a prior finding, but a different defect: new.
+      { severity: "warning", file: "a.ts", line: 3, title: "Interval leaks on unmount", detail: "" },
+      { severity: "blocker", file: "b.ts", line: 9, title: "Token is logged in plain text", detail: "" },
+    ] });
+    const compared = compareRoundFindings(run, prior);
+    expect(compared.current.map((item) => `${item.finding.severity}:${item.status}`)).toEqual(["blocker:open", "warning:new"]);
+    expect(compared.fixed.map((finding) => finding.title)).toEqual(["Timer is never cleared"]);
+    // The first round has nothing to compare with; a second look at the same commit fixed nothing.
+    expect(compareRoundFindings(run, null).current.every((item) => item.status === null)).toBe(true);
+    expect(compareRoundFindings({ ...run, commitSha: prior.commitSha }, prior).fixed).toEqual([]);
   });
 });

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
+  ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
 import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from "../../../shared/commit-failure.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
@@ -19,6 +19,7 @@ import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type Accoun
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
 import { recordTokenUsage } from "./usage/tokens.js";
+import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
@@ -151,6 +152,9 @@ type Conversation = {
   earlier: readonly ProjectChatEarlierSession[];
   /** The last turn failed with an error. Reconnect starts such a chat's CLI again instead of keeping it. */
   faulted?: boolean;
+  /** What the CLI last said about this CLI session's context window. It describes `id`: a session the CLI
+   *  starts in its place has seen none of it, so the reading goes when the session does. */
+  context?: ProjectChatContextUsage | undefined;
   /** Monotonic sequence updated on open/send/edit/turn-end for LRU eviction of idle drivers. */
   lastUsedAt: number;
 };
@@ -696,6 +700,7 @@ function snapshot(state: ProjectState): Snapshot {
     interrupting: state.turn?.interrupting ?? false,
     permission: state.turn?.permission?.visible ?? null,
     ...(conversation?.earlier.length ? { earlier: [...conversation.earlier] } : {}),
+    context: conversation?.context ?? null,
   };
 }
 
@@ -890,6 +895,11 @@ export class ProjectChat {
   private readonly planStepRecorders = new Map<string, Map<number, PlanStepRecorder>>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
   private readonly planStepStreams = new WeakSet<ServerResponse>();
+  /** Streams opened with `context=1`: the only ones sent context readings between snapshots. */
+  private readonly contextStreams = new WeakSet<ServerResponse>();
+  /** The window each model was last reported with, for a reading that arrives before its own window. */
+  private readonly contextWindows = new KnownContextWindows();
+  private contextWindowsSeeded = false;
   /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
    *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
   private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
@@ -1191,6 +1201,7 @@ export class ProjectChat {
   private dropCliSession(key: string, state: ProjectState, conversation: Conversation): void {
     conversation.id = "";
     conversation.briefed = undefined;
+    conversation.context = undefined;
     conversation.needsHandoff = conversation.messages.some(({ role }) => role !== "tool");
     this.persistConversation(key, conversation);
     this.keepTranscript(key, conversation);
@@ -1599,6 +1610,33 @@ export class ProjectChat {
     this.saveTimers.delete(key);
   }
 
+  /** Windows the saved sessions were last reported with, read once: a reading in a new session of the same
+   *  model can then be drawn before its own window arrives. */
+  private seedContextWindows(store: Map<string, PersistedProject>): void {
+    if (this.contextWindowsSeeded) return;
+    this.contextWindowsSeeded = true;
+    for (const row of store.values()) {
+      if (row.context && !row.context.windowAssumed) this.contextWindows.remember(row.context.model, row.context.window);
+    }
+  }
+
+  /** A CLI said how full this session's context window is. Kept on the conversation, saved with it, and sent
+   *  to the streams that asked. Only a figure the CLI reported is ever kept. */
+  private handleContext(key: string, state: ProjectState, conversation: Conversation, reading: ContextReading): void {
+    const previous = conversation.context;
+    // An agent that reports an empty window for a session that holds a conversation has only just loaded
+    // it and has not counted yet; the saved figure stands until the next request.
+    if (reading.used === 0 && previous && previous.used > 0) return;
+    const next = this.contextWindows.stamp(reading, conversation.model);
+    if (previous && previous.used === next.used && previous.window === next.window && previous.model === next.model &&
+        previous.basis === next.basis && Boolean(previous.windowAssumed) === Boolean(next.windowAssumed)) return;
+    conversation.context = next;
+    if (state.conversation !== conversation) return;
+    publish(state, { type: "context", context: next }, this.contextStreams);
+    // A turn saves as it goes and when it ends; a reading that arrives outside one needs its own save.
+    if (!state.turn) this.scheduleSave(key, state, conversation);
+  }
+
   private scheduleSave(key: string, state: ProjectState, conversation: Conversation): void {
     if (this.disposed || this.saveTimers.has(key)) return;
     const timer = setTimeout(() => {
@@ -1650,6 +1688,8 @@ export class ProjectChat {
       // Always the conversation's own: a reset starts a session that has not been told, whatever the old row says.
       briefed: conversation.briefed,
       needsHandoff: conversation.needsHandoff ? true : undefined,
+      // The conversation's own too: a session that was replaced has no reading, whatever the old row says.
+      context: conversation.context,
     });
     // Only rewrite this session's transcript file + the lightweight index.
     // A switch is acknowledged only after its durable choice and transcript are saved.
@@ -1909,8 +1949,11 @@ export class ProjectChat {
         briefed: accountChanged ? undefined : saved?.briefed,
         // Read from the row itself: a reset opens without the saved conversation, and keeps what it set aside.
         earlier: store.get(exitKey)?.earlier ?? [],
+        // Only a session that is being resumed still holds what the reading measured.
+        context: resumeId ? saved?.context : undefined,
         lastUsedAt: ++this.useSeq,
       };
+      this.seedContextWindows(store);
       // The transcript is kept when switching providers or accounts too (only an explicit New conversation resets it).
       if (reset) {
         this.evictedTranscripts.delete(exitKey);
@@ -1951,6 +1994,7 @@ export class ProjectChat {
         spawnTracked,
         {
           onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, conversation.model, counts, this.deps.log),
+          onContext: (reading) => this.handleContext(exitKey, state, conversation, reading),
           onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(state, conversation, req),
@@ -1964,6 +2008,8 @@ export class ProjectChat {
               // Codex and the ACP CLIs start a new session by themselves when the saved one will not load.
               // That session has seen none of the transcript on screen, so its first prompt carries it.
               if (!conversation.driver && conversation.id && conversation.messages.length > 0) conversation.needsHandoff = true;
+              // Nor is its context window the one the last reading measured.
+              if (!conversation.driver && conversation.id) conversation.context = undefined;
             }
             conversation.id = sid;
             if (state.conversation === conversation) this.persistConversation(exitKey, conversation);
@@ -2020,7 +2066,7 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean } = {}): Promise<void> {
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; context?: boolean } = {}): Promise<void> {
     const state = this.state(project);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
@@ -2065,8 +2111,11 @@ export class ProjectChat {
       turnId: null,
       interrupting: false,
       permission: null,
+      // No CLI session is open for a draft or a merged task, so there is nothing to read.
+      context: null,
     } : snapshot(state);
     res.write(JSON.stringify(shown) + "\n");
+    if (opts.context) this.contextStreams.add(res);
     if (opts.planSteps) {
       // Caught up and subscribed in one go, with nothing awaited between: no step output can fall in a gap.
       const plan = this.loadStore().get(streamKey)?.plan;

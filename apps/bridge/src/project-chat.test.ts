@@ -2056,7 +2056,8 @@ describe("New session in a Project Chat", () => {
       const [earlier] = after.earlier!;
       expect(earlier).toMatchObject({ messageCount: before.messageCount, model: "grok:grok-4.7" });
       const shown = lastSnapshot(chunks);
-      expect(shown).toMatchObject({ messages: [], earlier: [earlier] });
+      // The context reading described the session that is gone: the ring starts over with the new one.
+      expect(shown).toMatchObject({ messages: [], earlier: [earlier], context: null });
       const kept = chat.earlierSession("alpha", undefined, earlier!.id);
       expect(userTexts(kept)).toEqual(["first", "second"]);
       expect(kept.filter(({ role }) => role === "assistant").map(({ text }) => text)).toEqual(["reply 1", "reply 2"]);

@@ -69,10 +69,24 @@ function plan(state, titles, done = 0) {
   };
 }
 
+// Two rounds: the first approved with warnings, and the fix for them brought in a blocker.
+const REVIEW_ROUND_1 = {
+  id: "review-cart-1", revision: 1, round: 1, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The cart endpoints work. Two things to tidy before this grows.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
+    { severity: "warning", file: "api/cart/shipping.ts", line: 9, title: "The shipping threshold is a magic number", detail: "Read it from the store settings." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(120), finishedAt: ago(116), sentBackAt: ago(110), error: null,
+};
+
 const REVIEW_RUN = {
-  id: "review-cart-1", revision: 1, round: 1, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  id: "review-cart-2", revision: 1, round: 2, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
-  summary: "The cart endpoints work for the cases covered, but an empty cart is priced as free shipping eligible.",
+  summary: "Both warnings are fixed, but the new settings read lets an empty cart through as free shipping eligible.",
+  coderReply: "Both review findings are fixed: totals are rounded once on the order, and the threshold comes from the store settings.",
   riskLevel: "medium", lane: "standard", effort: "standard",
   changeGroups: [
     { title: "Cart totals", summary: "Totals are computed on the server and returned with each cart read.", files: ["api/cart/totals.ts"] },
@@ -80,14 +94,13 @@ const REVIEW_RUN = {
   ],
   findings: [
     { severity: "blocker", file: "api/cart/shipping.ts", line: 18, title: "An empty cart qualifies for free shipping", detail: "The threshold check runs before the empty-cart guard, so a cart with no items reports free shipping." },
-    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
   ],
   screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
 };
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
-  verdict: "changes_requested", findingCount: 2, blockerCount: 1, warningCount: 1, nitCount: 0, round: 1,
+  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 2,
   stale: false, finishedAt: REVIEW_RUN.finishedAt,
 };
 
@@ -174,6 +187,18 @@ const EARLIER_MESSAGES = [
   { id: "e-3", role: "user", text: "Good. Checkout is the next piece of work then." },
 ];
 const EARLIER_SESSION = { id: "7d1f0c52-3b8e-4a6f-9c1d-2e5a8b4f6071", endedAt: "2026-03-02T16:20:00.000Z", messageCount: EARLIER_MESSAGES.length, model: MODELS[0].id };
+/** Each session's context reading, one per state of the composer's ring: green on the task that opens
+ *  first, red on the reviewed task, amber from a CLI's own gauge in Project Chat. Every other session has
+ *  none, which is the ring's unknown state. */
+const reading = (used, extra = {}) => ({
+  used, window: 200_000, basis: "request", input: 1_200, cacheRead: used - 5_200, cacheWrite: 4_000,
+  model: MODELS[0].id, at: ago(4), ...extra,
+});
+const CONTEXT = {
+  [TASK_UI]: reading(76_800),
+  [TASK_REVIEWED]: reading(172_400),
+  main: { used: 131_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
+};
 
 const TRANSCRIPTS = {
   main: [
@@ -261,7 +286,7 @@ function reviewSnapshot(id) {
   const ui = id === TASK_UI;
   return {
     latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN] : [],
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed ? REVIEW_RUN.commitSha : null,
@@ -402,6 +427,7 @@ export function answerRequest(method, url) {
       model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
       // Project Chat was started over once: the conversation before that is listed above the current one.
       ...(known && id === "main" ? { earlier: [EARLIER_SESSION] } : {}),
+      context: (known && CONTEXT[id]) || null,
     }]);
     case "/project-chat/earlier":
       return known && id === "main" && query.get("id") === EARLIER_SESSION.id ? { body: { ok: true, messages: EARLIER_MESSAGES } } : null;
@@ -788,6 +814,40 @@ export const SHOTS = [
     },
   },
   {
+    // The context ring beside the model picker, with its detail pinned open by a click. Measured too: the
+    // ring keeps clear of the picker and of Send, and the popover is whole inside the window.
+    file: "16-context-ring.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      // One session per state of the ring, each read from that session's own reading.
+      const ring = (level) => `.project-chat-composer:not([hidden]) .context-ring[data-level='${level}']`;
+      for (const [title, level] of [["Checkout: Cart API", "danger"], ["Project chat", "warn"], ["Wishlist with sharing", "unknown"]]) {
+        await openTask(page, title);
+        await page.waitFor(ring(level));
+      }
+      await openTask(page, "Checkout: Order summary panel");
+      await page.waitFor(ring("ok"));
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true']");
+      const fault = await page.evaluate(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const ring = box(".project-chat-composer .context-ring");
+        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        for (const other of [".project-chat-composer .chat-model-trigger", ".project-chat-composer .project-chat-send-btn"]) {
+          if (!apart(ring, box(other))) return "the ring overlaps " + other;
+        }
+        const panel = box(".context-ring-panel");
+        if (panel.left < 0 || panel.top < 0 || panel.right > innerWidth || panel.bottom > innerHeight) return "the popover leaves the window";
+        const top = document.elementFromPoint(panel.left + panel.width / 2, panel.top + 12);
+        if (!top?.closest(".context-ring-panel")) return "the popover is covered";
+        if (!document.querySelector(".context-ring-panel").textContent.includes("38% used")) return "the popover does not give the share";
+      })()`);
+      if (fault) throw new Error(`Context ring: ${fault}.`);
+    },
+  },
+  {
     file: "model-picker.png",
     checkOnly: true,
     storage: { "meridian.taskDetailsOpen": "0" },
@@ -862,7 +922,7 @@ export const SHOTS = [
   {
     // Project Chat after New session: the conversation before it is a folded divider above the current
     // one, and opens to be read.
-    file: "16-new-session-earlier.png",
+    file: "17-new-session-earlier.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await openTask(page, "Project chat");
@@ -882,7 +942,7 @@ export const SHOTS = [
   },
   {
     // New session asks first, saying what is kept and what the CLI forgets.
-    file: "17-new-session-confirm.png",
+    file: "18-new-session-confirm.png",
     storage: { "meridian.theme": "night-circuit", "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
@@ -899,7 +959,7 @@ export const SHOTS = [
   },
   {
     // A task has no New session, in its header or in its right-click menu: its reviews read its one conversation.
-    file: "18-new-session-menu.png",
+    file: "19-new-session-menu.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");

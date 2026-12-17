@@ -19,6 +19,7 @@ import { persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
 import { clipCommitOutput } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
+import { parseContextUsage } from "../usage/context-usage.js";
 
 export type PersistedMessage = ProjectChatMessage & { imageOrder?: number };
 
@@ -30,6 +31,8 @@ export interface PersistedSessionMeta {
   model: string;
   effort?: string | undefined;
   sessionId: string;
+  /** What the CLI last said about the context window of `sessionId`. */
+  context?: import("../../../../shared/contracts/project-chat.js").ProjectChatContextUsage | undefined;
   /** Number of persisted messages in this session's transcript file. */
   messageCount: number;
   /** ID of the latest assistant message in this session's transcript, or null. */
@@ -471,6 +474,8 @@ export class ProjectChatStore {
                 lastAssistantMessageId,
               };
               if (obj.mixedAccounts === true) row.mixedAccounts = true;
+              const context = sessionId ? parseContextUsage(obj.context) : undefined;
+              if (context) row.context = context;
               if (typeof obj.accountId === "string" && isAccountId(obj.accountId)) row.accountId = obj.accountId;
               for (const field of [
                 "project", "session", "createRequest", "title", "createdAt", "updatedAt", "lastTurnAt", "doneAt",

@@ -150,7 +150,7 @@ describe("project chat browser session", () => {
     await vi.waitFor(() => expect(session.getState().messages).toEqual([
       snapshot.messages[0], { id: "answer", role: "assistant", text: "🙂 final" },
     ]));
-    expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a",
+    expect(fetch).toHaveBeenCalledWith("/chat/project-chat/stream?project=project-a&context=1",
       expect.objectContaining({ headers: { Authorization: "Bearer fixture-token", Accept: "application/x-ndjson" } }));
   });
 
@@ -217,7 +217,7 @@ describe("project chat browser session", () => {
     old.close();
     expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(a.cancel).toHaveBeenCalledOnce();
-    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual(["project=a", "project=b"]);
+    expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual(["project=a&context=1", "project=b&context=1"]);
   });
 
   it("posts the exact turn ID and accepts a follow-up as soon as interruption is confirmed", async () => {
@@ -822,14 +822,14 @@ describe("a task's pull request", () => {
     const states = [
       { name: "not reviewed", latestReview: null, review: "none", label: "Not reviewed", prWord: "not reviewed" },
       { name: "approved", latestReview: approved, review: "approved", label: "Approved · ready to merge", prWord: "approved" },
-      { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested" },
+      { name: "changes requested", latestReview: changesRequested, review: "changes", label: "Changes requested", prWord: "changes requested", severity: "blocker" },
       { name: "a stale approval", latestReview: { ...approved, stale: true }, review: "stale", label: "Review out of date · re-review", prWord: "review out of date · re-review" },
     ] as const;
 
     for (const state of states) {
       it(`${state.name}: on unshipped commits and on an open pull request`, () => {
-        expect(taskStatus({ ...task, latestReview: state.latestReview })).toEqual({ kind: "waiting", label: state.label, review: state.review });
-        expect(taskStatus({ ...task, pr, latestReview: state.latestReview })).toEqual({ kind: "pr", label: `PR #101 · ${state.prWord}`, review: state.review });
+        expect(taskStatus({ ...task, latestReview: state.latestReview })).toEqual({ kind: "waiting", label: state.label, review: state.review, ...("severity" in state ? { severity: state.severity } : {}) });
+        expect(taskStatus({ ...task, pr, latestReview: state.latestReview })).toEqual({ kind: "pr", label: `PR #101 · ${state.prWord}`, review: state.review, ...("severity" in state ? { severity: state.severity } : {}) });
       });
     }
 
@@ -848,7 +848,7 @@ describe("a task's pull request", () => {
 
     it("counts blockers, sent-back findings and a changes-requested verdict as changes requested", () => {
       // An approve verdict that still carries a blocker is not an approval.
-      expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
+      expect(taskReviewState({ ...approved, findingCount: 1, blockerCount: 1 })).toEqual({ state: "changes", label: "Changes requested", severity: "blocker" });
       expect(taskReviewState({ ...changesRequested, sentBackAt: "2026-12-08T10:01:00.000Z" })).toEqual({ state: "sent", label: "Sent back to task" });
       expect(taskReviewState({ ...changesRequested, findingCount: 1, blockerCount: 0, warningCount: 1 })).toEqual({ state: "changes", label: "Changes requested" });
       expect(taskReviewState({ ...changesRequested, findingCount: 0, blockerCount: 0, warningCount: 0 })).toEqual({ state: "changes", label: "Changes requested" });
@@ -914,9 +914,12 @@ describe("a task's pull request", () => {
       ["PR #101 · approved", { latestReview: approved, pr }, "ready", "approved"],
       ["PR #101 · approved · check PR", { latestReview: approved, pr: { ...pr, mergeableHead: "other" } }, "attention", "approved"],
       ["PR #101 · review out of date · re-review", { pr, latestReview: { ...approved, round: 2, stale: true } }, "attention", "stale"],
-      ["Changes requested", { latestReview: changesRequested }, "attention", "issues"],
-      ["Changes requested · decide", { latestReview: { ...changesRequested, round: 2 } }, "attention", "issues"],
-      ["Changes requested", { latestReview: { ...changesRequested, round: 2, sameCommitRereview: true } }, "attention", "issues"],
+      ["Changes requested", { latestReview: changesRequested }, "failed", "issues"],
+      ["Blocker · decide", { latestReview: { ...changesRequested, round: 2 } }, "failed", "issues"],
+      ["2 blockers · decide", { latestReview: { ...changesRequested, round: 2, findingCount: 2, blockerCount: 2, warningCount: 0 } }, "failed", "issues"],
+      ["PR #101 · blocker · decide", { pr, latestReview: { ...changesRequested, round: 2 } }, "failed", "issues"],
+      ["Changes requested", { latestReview: { ...changesRequested, findingCount: 1, blockerCount: 0 } }, "attention", "warnings"],
+      ["Changes requested", { latestReview: { ...changesRequested, round: 2, sameCommitRereview: true } }, "failed", "issues"],
       ["Sent back to task", { latestReview: { ...changesRequested, sentBackAt: "time" } }, "rest", "sent_back"],
       ["Task replied · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", repliedAfterSendBack: true } }, "attention", "sent_back"],
       ["Fixes ready · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", stale: true } }, "attention", "fixes_ready"],
@@ -1106,7 +1109,7 @@ describe("plan step events on a task's stream", () => {
     open("project-a");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(fetch.mock.calls.map(([url]) => String(url).split("?")[1])).toEqual([
-      "project=project-a&session=task-1&planSteps=1", "project=project-a",
+      "project=project-a&session=task-1&planSteps=1&context=1", "project=project-a&context=1",
     ]);
   });
 
@@ -1155,5 +1158,57 @@ describe("plan step events on a task's stream", () => {
     await expect(fetchPlanStep("project-a", "task-1", 1)).resolves.toMatchObject({ stepId: "1b", status: "done" });
     expect(String(fetch.mock.calls[0]![0])).toContain("/project-chat/plan/step?project=project-a&session=task-1&step=1");
     await expect(fetchPlanStep("project-a", "task-1", 1)).rejects.toThrow("Couldn’t load this step.");
+  });
+});
+
+describe("context readings on a session's stream", () => {
+  const reading = {
+    used: 76_800, window: 200_000, basis: "request" as const, input: 800, cacheRead: 70_000, cacheWrite: 6_000,
+    model: "claude-opus", at: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("holds the snapshot's reading, follows each new one, and clears on a null", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    // Before any snapshot nothing is known about the session at all.
+    expect(session.getState().context).toBeUndefined();
+    wire.event({ ...snapshot, context: reading });
+    await vi.waitFor(() => expect(session.getState().context).toEqual(reading));
+
+    wire.event({ type: "context", context: { ...reading, used: 164_000 } });
+    await vi.waitFor(() => expect(session.getState().context?.used).toBe(164_000));
+    // A reading leaves the transcript and the turn alone.
+    expect(session.getState().messages).toEqual(snapshot.messages);
+    expect(session.getState().connection).toBe("connected");
+
+    wire.event({ type: "context", context: null });
+    await vi.waitFor(() => expect(session.getState().context).toBeNull());
+
+    // A reopened stream starts from what its snapshot says, not from what was held.
+    wire.event({ ...snapshot, context: { ...reading, window: null } });
+    await vi.waitFor(() => expect(session.getState().context).toEqual({ ...reading, window: null }));
+  });
+
+  it("tells a Bridge that sends no reading field apart from a session with no reading", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    expect(session.getState().context).toBeUndefined();
+    wire.event({ ...snapshot, context: null });
+    await vi.waitFor(() => expect(session.getState().context).toBeNull());
+  });
+
+  it("refuses a reading that is not one, as it does any malformed line", async () => {
+    const wire = stream();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(wire.body)));
+    const session = open("project-a");
+    wire.event(snapshot);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("connected"));
+    wire.event({ type: "context", context: { ...reading, used: -5 } } as ProjectChatStreamEvent);
+    await vi.waitFor(() => expect(session.getState().connection).toBe("disconnected"));
+    expect(session.getState().context).toBeUndefined();
   });
 });
