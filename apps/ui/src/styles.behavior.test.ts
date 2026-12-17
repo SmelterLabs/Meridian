@@ -480,7 +480,9 @@ function inspect(browser: string, width: number, height: number, reduced = false
       "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
       "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`,
       `--window-size=${width},${height}`,
-      ...(reduced ? ["--force-prefers-reduced-motion"] : []),
+      // Said either way: a computer with animation effects switched off would otherwise report reduced
+      // motion for every run, and the animations measured here would all read "none".
+      reduced ? "--force-prefers-reduced-motion" : "--force-prefers-no-reduced-motion",
       "--dump-dom", pathToFileURL(page).href,
     ], { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const result = dom.match(/<pre id="measurements">([^<]+)<\/pre>/)?.[1];
@@ -799,6 +801,7 @@ function inspectReadOnlyGrid(browser: string): ReadOnlyGrid[] {
     const dom = execFileSync(browser, [
       "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
       "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`, "--window-size=1440,900",
+      "--force-prefers-no-reduced-motion",
       "--allow-file-access-from-files", "--virtual-time-budget=8000",
       "--dump-dom", pathToFileURL(page).href,
     ], { encoding: "utf8", timeout: 20_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
@@ -884,6 +887,7 @@ function cascadeComputed(browser: string): Record<string, Record<string, string>
     const dom = execFileSync(browser, [
       "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
       "--no-default-browser-check", `--user-data-dir=${join(dir, "profile")}`, "--window-size=1280,720",
+      "--force-prefers-no-reduced-motion",
       "--dump-dom", pathToFileURL(page).href,
     ], { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     const result = dom.match(/<pre id="measurements">([^<]+)<\/pre>/)?.[1];

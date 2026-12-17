@@ -224,6 +224,9 @@ export interface ProjectChatSessionSummary {
   hasLocalConflicts?: boolean;
   /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
   cleanupError?: string;
+  /** The last commit of the task's changes was refused and the changes are still loose in its copy. Sent
+   *  without `output`, which only GET /project-chat/status carries. */
+  commitFailure?: TaskCommitFailure;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
   plan?: TaskPlanRun;
   createdAt: string | null;
@@ -341,6 +344,25 @@ export interface ProjectChatStatus {
     resolvingConflicts?: ProjectChatConflictResolution | null;
     /** Visible error when post-merge or scheduled worktree cleanup could not remove the task's copy. */
     cleanupError?: string | null;
+    /** The refused commit the task's changes are waiting behind, with what the commit wrote. */
+    commitFailure?: TaskCommitFailure | null;
   } | null;
+}
+/** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the
+ *  project's own commit hooks; `left-changed` is a commit that went through and left files changed after it
+ *  (a hook that rewrites files once they are staged); `other` is anything else git said. */
+export type TaskCommitFailureStep = "pre-commit" | "commit-msg" | "left-changed" | "other";
+/** A refused end-of-reply commit, kept on the task until a later commit goes through or its copy has no
+ *  changes left. */
+export interface TaskCommitFailure {
+  /** ISO time of the refused commit. */
+  at: string;
+  step: TaskCommitFailureStep;
+  /** The last line git or the hook wrote: the short form shown under the reply. */
+  reason: string;
+  /** Changed files in the task's copy that are not on its branch; 0 when they could not be counted. */
+  files: number;
+  /** Everything the commit wrote, standard output and error together, cut to a bounded length. */
+  output?: string;
 }
 /** POST /project-chat/new takes { project }, followed by a fresh snapshot on the open stream. */

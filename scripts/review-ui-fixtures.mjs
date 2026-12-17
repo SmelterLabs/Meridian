@@ -40,6 +40,13 @@ const TASK_PLAN_RUNNING = "task-saved-addresses";
 const TASK_PLAN_DONE = "task-order-history";
 const TASK_PLAN_PARALLEL = "task-wishlist";
 const TASK_PLAN_FAILED = "task-coupons";
+const TASK_COMMIT_BLOCKED = "task-loyalty-points";
+
+/** A commit the project's own pre-commit check refused: the task's changes are in its copy, not on its branch. */
+const COMMIT_REFUSED = {
+  at: ago(7), step: "pre-commit", reason: "2 matches in 2 files. Commit refused.", files: 4,
+};
+const COMMIT_REFUSED_OUTPUT = "private-terms check\nUSER-GUIDE.md:41: matches a private term\ndocs/loyalty.md:12: matches a private term\n2 matches in 2 files. Commit refused.";
 
 function session(id, title, extra = {}) {
   return {
@@ -127,6 +134,7 @@ const SESSIONS = [
       ],
     },
   }),
+  session(TASK_COMMIT_BLOCKED, "Loyalty points at checkout", { commits: 0, lastTurnAt: ago(7), commitFailure: COMMIT_REFUSED }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
     pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
@@ -190,6 +198,11 @@ const TRANSCRIPTS = {
     { id: "c-3", role: "notice", status: "failed", text: "Parallel Step 2/4 (Apply at checkout) could not merge: Merge conflict in src/checkout/Checkout.tsx" },
     { id: "c-4", role: "notice", status: "failed", text: "Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue." },
   ],
+  [TASK_COMMIT_BLOCKED]: [
+    { id: "l-1", role: "user", text: "Give shoppers loyalty points at checkout." },
+    { id: "l-2", role: "assistant", model: MODELS[0].id, text: "Points are earned on each order and shown in the order summary. The guide has a new section on how they are worked out." },
+    { id: "l-3", role: "notice", status: "failed", text: "This reply's changes could not be committed: 2 matches in 2 files. Commit refused." },
+  ],
   [TASK_PLAN_PARALLEL]: [
     { id: "w-1", role: "user", text: "Add a wishlist shoppers can share." },
     { id: "w-2", role: "notice", status: "started", text: "Starting parallel wave (3 steps): 1. Wishlist model · 2. Share link · 3. Heart button." },
@@ -207,6 +220,18 @@ function taskStatus(id) {
   const project = { key: PROJECT, folder: "/work/orchard", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] };
   if (!row || row.kind === "project-chat" || row.draft) return { project, task: null };
   const ui = id === TASK_UI;
+  if (id === TASK_COMMIT_BLOCKED) {
+    return {
+      project,
+      task: {
+        id, title: row.title, branch: row.branch, folder: row.folder, landed: false, pr: null,
+        headSha: "5c7e9a1b3d5f7a9c1e3b5d7f9d2f4a6c8e0b1d3f", commits: [], changedFiles: [],
+        uncommitted: [" M USER-GUIDE.md", " M src/checkout/OrderSummary.tsx", "?? docs/loyalty.md", "?? src/loyalty/points.ts"],
+        behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
+        commitFailure: { ...COMMIT_REFUSED, output: COMMIT_REFUSED_OUTPUT },
+      },
+    };
+  }
   return {
     project,
     task: {
@@ -651,6 +676,57 @@ export const SHOTS = [
       await page.waitFor("[data-testid='review-run-btn']");
       const warnings = await page.evaluate(`document.querySelectorAll("[data-testid='pr-plan-incomplete'], [data-testid='review-plan-incomplete']").length`);
       if (warnings !== 0) throw new Error(`A plan that is running normally shows ${warnings} incomplete-plan warning(s).`);
+    },
+  },
+  {
+    // A commit the project's own check refused: said in the Pull Request card with the check's output, on
+    // the task's row, and in place of the empty commit and review wording.
+    file: "14-commit-blocked.png",
+    // Tall enough to show the Pull Request card, its commit list and the Review card together.
+    width: 1440,
+    height: 1280,
+    storage: { "meridian.gitDetailsExpanded": "true" },
+    async prepare(page) {
+      await openTask(page, "Loyalty points at checkout");
+      await page.waitFor("[data-testid='pr-commit-blocked']");
+      const words = await page.evaluate(`document.querySelector("[data-testid='pr-commit-blocked']").textContent`);
+      if (!words.includes("The project's pre-commit check refused the last commit, so 4 changed files are not on the branch.")) {
+        throw new Error(`The pull request warning reads "${words}".`);
+      }
+      await page.click("[data-testid='pr-commit-blocked'] summary");
+      await page.waitFor("[data-testid='pr-commit-blocked-output']");
+      await page.waitFor("[data-testid='review-disabled-reason']");
+      const guard = await page.evaluate(`document.querySelector("[data-testid='review-disabled-reason']").textContent`);
+      if (guard !== "Nothing committed: the last commit was refused (see Pull Request).") throw new Error(`Review says "${guard}".`);
+      const row = await page.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Loyalty points at checkout");
+        return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
+      })()`);
+      if (row !== "Commit blocked") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // Send to task drafts the message in the task's composer, after what was already typed, and sends nothing.
+    file: "15-commit-blocked-send.png",
+    async prepare(page) {
+      await openTask(page, "Loyalty points at checkout");
+      await page.waitFor("[data-testid='pr-commit-blocked-send']");
+      const box = "textarea[aria-label='Message']";
+      await page.waitFor(box);
+      await page.evaluate(`(() => {
+        const input = document.querySelector(${JSON.stringify("textarea[aria-label='Message']")});
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "Keep the points wording as it is.");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await page.click("[data-testid='pr-commit-blocked-send']");
+      const draft = await page.evaluate(`document.querySelector(${JSON.stringify("textarea[aria-label='Message']")}).value`);
+      if (!draft.startsWith("Keep the points wording as it is.\n\nThe project's pre-commit check refused the last commit")) {
+        throw new Error(`The composer holds "${draft.slice(0, 120)}".`);
+      }
+      if (!draft.includes("do not edit or bypass the check (no --no-verify)")) throw new Error("The drafted message does not say to leave the check alone.");
+      const sent = await page.evaluate(`[...document.querySelectorAll(".project-chat-message, [data-role='user']")].filter((el) => el.textContent.includes("pre-commit check refused")).length`);
+      if (sent) throw new Error("Send to task sent the message.");
     },
   },
   {

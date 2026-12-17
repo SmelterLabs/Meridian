@@ -1821,6 +1821,106 @@ describe("Merge confirmation during active review", () => {
     stream.close();
   });
 
+  describe("a refused commit", () => {
+    const refused = {
+      at: "2026-12-08T10:06:00Z", step: "pre-commit" as const, reason: "notes.md: matches a private term", files: 15,
+    };
+    const output = "private-terms check\nnotes.md: matches a private term";
+    const blockedStatus = (commitFailure: unknown = { ...refused, output }) => ({
+      project: { key: "meridian", folder: "C:/Dev/Meridian", branch: "main", uncommitted: [], uncommittedCount: 0, leftBehind: [] },
+      task: {
+        id: "sess-1", title: "Blocked task", branch: "task/blocked-1", folder: "C:/Dev/.meridian-tasks/meridian/blocked-1",
+        landed: false, pr: null, headSha: "a".repeat(40), commits: [], changedFiles: [],
+        uncommitted: [" M notes.md"], resolvingConflicts: null,
+        ...(commitFailure ? { commitFailure } : {}),
+      },
+    }) as never;
+    const mountBlocked = async (task: chatClient.ChatSessionSummary, onInsert?: (text: string) => void) => {
+      vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
+      vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(makeSnapshot());
+      const stream = createNdjsonStream();
+      vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
+      mount(
+        <TaskDetailsDrawer
+          project={{ key: "meridian", name: "Meridian", folder: "C:/Dev/Meridian" }}
+          sessionId="sess-1"
+          task={task}
+          models={SAMPLE_MODELS}
+          signalKey="commit-blocked"
+          onInsertComposerText={onInsert}
+          onClose={() => {}}
+        />,
+      );
+      await flush();
+      return stream;
+    };
+
+    it("is named in the Pull Request section in plain words, with the whole output behind a disclosure", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
+
+      const alert = byTestId(container, "pr-commit-blocked");
+      expect(alert.getAttribute("role")).toBe("alert");
+      expect(alert.textContent).toContain("Commits blocked");
+      expect(alert.textContent).toContain("The project's pre-commit check refused the last commit, so 15 changed files are not on the branch.");
+      const block = byTestId(alert, "pr-commit-blocked-output");
+      expect(block.textContent).toBe(output);
+      expect(block.parentNode?.tagName).toBe("DETAILS");
+      stream.close();
+    });
+
+    it("replaces the empty commit and review wording, and leaves Run Review off", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
+
+      const said = "Nothing committed: the last commit was refused (see Pull Request).";
+      expect(byTestId(container, "review-disabled-reason").textContent).toBe(said);
+      const run = findOne(container, (n) => n.tagName === "BUTTON" && n.textContent === "Run Review");
+      expect(run.disabled).toBe(true);
+      expect(run.getAttribute("title")).toBe(said);
+      expect(container.textContent).toContain(`Commits (0)${said}`);
+      expect(container.textContent).not.toContain("No commits yet.");
+      expect(container.textContent).not.toContain("No commits to review yet.");
+      stream.close();
+    });
+
+    it("keeps the usual empty wording for a task that is not blocked", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus(null));
+      const stream = await mountBlocked(makeTask({ commits: 0 }));
+
+      expect(byTestIdOptional(container, "pr-commit-blocked")).toBeUndefined();
+      expect(byTestId(container, "review-disabled-reason").textContent).toBe("No commits to review yet.");
+      expect(container.textContent).toContain("No commits yet.");
+      stream.close();
+    });
+
+    it("drafts a message for the task from Send to task, and only drafts it", async () => {
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus());
+      const send = vi.spyOn(chatClient, "sendChatMessage");
+      const inserted: string[] = [];
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }), (text) => inserted.push(text));
+
+      click(byTestId(container, "pr-commit-blocked-send"));
+      expect(inserted).toHaveLength(1);
+      expect(inserted[0]).toContain("The project's pre-commit check refused the last commit, so 15 changed files are not on the branch.");
+      expect(inserted[0]).toContain("    private-terms check\n    notes.md: matches a private term");
+      expect(inserted[0]).toContain("Fix the cause in the changed files; do not edit or bypass the check (no --no-verify).");
+      expect(send).not.toHaveBeenCalled();
+      // Text already in the composer is kept, and the message goes after it.
+      expect(mergeComposerInsert("", inserted[0]!)).toBe(inserted[0]);
+      expect(mergeComposerInsert("Also rename the file.", inserted[0]!)).toBe(`Also rename the file.\n\n${inserted[0]}`);
+      stream.close();
+    });
+
+    it("offers no Send to task where there is no composer to fill, and is gone once the read says so", async () => {
+      // The list still carries the record; the newer status read does not.
+      vi.spyOn(chatClient, "fetchChatStatus").mockResolvedValue(blockedStatus(null));
+      const stream = await mountBlocked(makeTask({ commits: 0, commitFailure: refused }));
+      expect(byTestIdOptional(container, "pr-commit-blocked")).toBeUndefined();
+      stream.close();
+    });
+  });
+
   it("shows leftover-folder wording when cleanupError is present on an already-landed task", async () => {
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(makeSnapshot());

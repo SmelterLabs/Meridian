@@ -7,6 +7,7 @@ import type {
   ProjectChatFileRef,
   ProjectChatMessage,
   ProjectChatSessionKind,
+  TaskCommitFailure,
   TaskPlanRun,
 } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
@@ -15,6 +16,7 @@ import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
 import { persistedPlanWasRunning, readPersistedPlanRun } from "./plan-run.js";
 import { fields, limitedString } from "./acp.js";
+import { clipCommitOutput } from "../../../../shared/commit-failure.js";
 import { parseProviderModel, type ChatProvider } from "./cli-drivers.js";
 
 export type PersistedMessage = ProjectChatMessage & { imageOrder?: number };
@@ -100,6 +102,9 @@ export interface PersistedSessionMeta {
   reviewLane?: TaskReviewLane;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
   cleanupError?: string;
+  /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
+   *  through or the copy has no changes left. */
+  lastCommitFailure?: TaskCommitFailure;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
   plan?: TaskPlanRun;
   /** Set while a task's turn (`"task"`) or its Grouped Plan Run (`"plan"`) is in flight, and removed when that
@@ -510,6 +515,15 @@ export class ProjectChatStore {
                   row.quickContext = true;
                   if (obj.quickTitle === true) row.quickTitle = true;
                 }
+              }
+              const refused = fields(obj.lastCommitFailure);
+              if (refused && limitedString(refused.at, 64) && limitedString(refused.reason, 4096) &&
+                  (refused.step === "pre-commit" || refused.step === "commit-msg" || refused.step === "left-changed" || refused.step === "other") &&
+                  typeof refused.files === "number" && Number.isInteger(refused.files) && refused.files >= 0) {
+                row.lastCommitFailure = {
+                  at: refused.at, step: refused.step, reason: refused.reason, files: refused.files,
+                  ...(typeof refused.output === "string" && refused.output ? { output: clipCommitOutput(refused.output) } : {}),
+                };
               }
               if (obj.titleProtected === true) row.titleProtected = true;
               if (typeof obj.draftPrompt === "string") row.draftPrompt = obj.draftPrompt.slice(0, 32_768);

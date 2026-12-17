@@ -205,6 +205,41 @@ it("forgets a closed task without dropping another worktree whose folder is miss
   expect(git(["branch", "--list", "task/*"]).trim()).toBe("+ task/bystander");
 });
 
+it("says which commit hook refused, with what it wrote on both streams, and how many files are left loose", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@t"]);
+  const folder = join(root, "home", "project", "hooks");
+  git(["worktree", "add", "-q", "-b", "task/hooks", folder, "HEAD"]);
+  const hooks = join(root, ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  const hook = (name: string, body: string) => writeFileSync(join(hooks, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+
+  // pre-commit refuses: the verdict is on standard output, the detail on standard error. Both are kept.
+  hook("pre-commit", "echo 'checking for private terms'\necho 'notes.txt: matches a private term' >&2\nexit 1");
+  writeFileSync(join(folder, "notes.txt"), "x");
+  writeFileSync(join(folder, "more.txt"), "y");
+  const refused = await commitTaskWork(folder, await taskStand(folder), "never");
+  expect(refused).toEqual({
+    failed: "notes.txt: matches a private term",
+    blocked: { step: "pre-commit", output: expect.stringContaining("checking for private terms"), files: 2 },
+  });
+  expect("blocked" in refused && refused.blocked?.output).toContain("notes.txt: matches a private term");
+  expect(git(["status", "--porcelain"], folder)).not.toBe("");
+
+  // commit-msg refuses after pre-commit let the commit by.
+  hook("pre-commit", "exit 0");
+  hook("commit-msg", "echo 'the message needs a ticket' >&2\nexit 1");
+  expect(await commitTaskWork(folder, await taskStand(folder), "never")).toEqual({
+    failed: "the message needs a ticket",
+    blocked: { step: "commit-msg", output: "the message needs a ticket", files: 2 },
+  });
+
+  // With the hooks gone the same changes are committed.
+  rmSync(join(hooks, "pre-commit"));
+  rmSync(join(hooks, "commit-msg"));
+  expect(await commitTaskWork(folder, await taskStand(folder), "now")).toEqual({ files: 2 });
+});
+
 it("counts the commits a turn made, not where a checkout left the copy, and commits only in the task's own worktree", async () => {
   git(["config", "user.name", "t"]);
   git(["config", "user.email", "t@t"]);
@@ -272,8 +307,12 @@ it("counts the commits a turn made, not where a checkout left the copy, and comm
   };
   stand = await taskStand(folder);
   writeFileSync(join(folder, "d.txt"), "d");
-  expect(await commitTaskWork(folder, stand, "hooked", hooked)).toEqual({ failed: expect.stringContaining("files are still changed after it") });
+  expect(await commitTaskWork(folder, stand, "hooked", hooked)).toEqual({
+    failed: expect.stringContaining("files are still changed after it"),
+    blocked: { step: "left-changed", output: expect.stringContaining("files are still changed after it"), files: 1 },
+  });
   git(["config", "--unset", "status.showUntrackedFiles"]);
+  rmSync(join(folder, "left-by-a-hook.txt"));
 
   // A folder that is not the top of its own worktree: git would take the repository around it. Nothing is staged.
   const inside = join(root, "inside");

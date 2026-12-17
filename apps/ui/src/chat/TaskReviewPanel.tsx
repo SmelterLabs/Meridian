@@ -52,6 +52,7 @@ import {
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
+import { NOTHING_COMMITTED } from "./commitBlocked";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import "./taskReviewPanel.css";
 
@@ -1286,7 +1287,7 @@ export function TaskReviewPanel({
       : task.running
         ? "Wait for the active task turn to finish."
         : task.commits === 0
-          ? "No commits to review yet."
+          ? (task.commitFailure ? NOTHING_COMMITTED : "No commits to review yet.")
           : !effectiveModel
             ? "No reviewer model available."
             : null;

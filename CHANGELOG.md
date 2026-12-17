@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Blocked commits are visible, and the task knows.** When a project's own commit check refuses the commit Meridian makes at the end of a reply, the task used to show one small red line under the reply and nothing else: the Pull Request card said there were no commits, Review was switched off without a reason, and the task's own session did not know its work had not been committed. Now the Pull Request card shows a red **Commits blocked** notice that says which check refused and how many changed files are not on the branch, with the check's full output one click away; the sidebar row reads **Commit blocked**; and the commit list and Review say **Nothing committed: the last commit was refused (see Pull Request).** **Send to task** puts a ready message in the task's message box for you to send, and the next message you send the task tells it what was refused and to fix the cause without bypassing the check. The notice clears by itself once a commit goes through or the copy has no changes left.
+
 ### Changed
 
 - **A Bridge restart no longer waits for running tasks.** A queued restart used to wait until every task, plan step, chat and review had finished, which could take hours during a long Grouped Plan Run. It now waits only for work that would not pick up again by itself: Project Chat replies, reviews and pull request or merge steps. Running tasks and plan steps are interrupted by the restart and resume on their own afterwards. The banner says what it is waiting for, as in **Waiting for 1 Project Chat, 1 review**.

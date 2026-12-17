@@ -10,6 +10,7 @@ import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
 import { describeReviewStatus } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
+import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
 import { requestBridge } from "../transport/http";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
@@ -646,6 +647,10 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
     const { plan: _dropped, ...rest } = next;
     next = rest;
   }
+  if (next.commitFailure !== undefined && !isCommitFailure(next.commitFailure)) {
+    const { commitFailure: _dropped, ...rest } = next;
+    next = rest;
+  }
   return next;
 }
 
@@ -818,6 +823,8 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (open?.conflicted) return { kind: "pr", label: `PR #${open.number} · conflict` };
   if (row.hasLocalConflicts) return { kind: "failed", label: "Merge conflict" };
   if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
+  // Before the plan and review states: none of them can move while the work cannot reach the branch.
+  if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL };
   if (plan?.state === "failed" || plan?.steps.some((step) => step.status === "failed")) return { kind: "failed", label: "Plan step failed" };
   if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
   if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
