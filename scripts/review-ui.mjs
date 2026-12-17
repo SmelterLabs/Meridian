@@ -12,6 +12,8 @@
 //   MERIDIAN_REVIEW_HEADLESS        "0" shows the browser window; anything else runs headless
 //   MERIDIAN_REVIEW_KILL_TREE       the process-tree killer to use (default: System32 taskkill)
 //   MERIDIAN_REVIEW_BROWSER         path of a Chromium-family browser, when not in a usual place
+//   MERIDIAN_REVIEW_DEVICE          the screen to capture as: "desktop" (default), "tablet",
+//                                   "tablet-portrait" or "phone". The last three are touch screens.
 //
 // The page never reaches a real Bridge. Every data request the UI makes is answered here from
 // `review-ui-fixtures.mjs`, and terminal sockets are replaced by inert ones, so the screenshots show
@@ -30,7 +32,22 @@ import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
 import { answerRequest, FIXTURE_STORAGE, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const VIEWPORT = { width: 1440, height: 900 };
+
+/**
+ * The screens a sweep can be captured as. A touch screen has a finger for a pointer and nothing that
+ * hovers, which is what the UI's `(pointer: coarse)` and `(hover: none)` rules answer to, so a tablet
+ * is not a desktop window of the same size. On one, every state is captured at the device's own size
+ * and the states that only measure a desktop pointer are left out.
+ */
+const DEVICES = {
+  desktop: { width: 1440, height: 900, touch: false },
+  tablet: { width: 1690, height: 1056, touch: true },
+  "tablet-portrait": { width: 1056, height: 1690, touch: true },
+  phone: { width: 384, height: 832, touch: true },
+};
+const DEVICE_NAME = process.env.MERIDIAN_REVIEW_DEVICE || "desktop";
+const VIEWPORT = DEVICES[DEVICE_NAME];
+if (!VIEWPORT) throw new Error(`MERIDIAN_REVIEW_DEVICE is "${DEVICE_NAME}"; use one of ${Object.keys(DEVICES).join(", ")}.`);
 const READY_TIMEOUT_MS = 120_000;
 const STEP_TIMEOUT_MS = 20_000;
 
@@ -39,6 +56,12 @@ const PAGE_RESOURCE_TYPES = new Set(["Document", "Script", "Stylesheet", "Image"
 
 /** Files of the page itself that a script may fetch: the stale-bundle check reads `index.html`, the install prompt the manifest. */
 const PAGE_FILE = /(?:\/index\.html|\/manifest\.json|\.(?:png|svg|ico|jpe?g|webp|woff2?|ttf|css|m?js|map|webmanifest))$/i;
+
+/** The controls a desktop reveals under the pointer that are still unseen at rest: the open row's actions, tab X's, a reply's Copy. */
+const TOUCH_UNSEEN = `[...document.querySelectorAll([
+  ".project-chat-session-row:has(.project-chat-session[aria-current='true']) .project-chat-row-actions",
+  ".project-chat-tab-close", ".project-chat-assistant-head .project-chat-copy-btn", ".project-chat-group-pin",
+].join(","))].filter((el) => Number(getComputedStyle(el).opacity) < 0.5).map((el) => "." + el.classList[el.classList.length - 1])`;
 
 function log(message) {
   console.log(`[review:ui] ${message}`);
@@ -200,7 +223,8 @@ async function openPage(port, appOrigin) {
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-  await cdp.send("Emulation.setDeviceMetricsOverride", { ...VIEWPORT, deviceScaleFactor: 1, mobile: false });
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: VIEWPORT.width, height: VIEWPORT.height, deviceScaleFactor: 1, mobile: VIEWPORT.touch });
+  if (VIEWPORT.touch) await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
   await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   // Before any page script: terminal sockets that go nowhere (a dev server would proxy a real one
   // to a Bridge on this computer).
@@ -275,7 +299,7 @@ async function openPage(port, appOrigin) {
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     },
     async viewport(width, height) {
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: VIEWPORT.touch });
     },
     /** Lets fonts, images and the last layout settle before a frame is taken. */
     async settle() {
@@ -299,7 +323,8 @@ async function main() {
   const outDir = resolve(process.env.MERIDIAN_REVIEW_SCREENSHOT_DIR || join(REPO, ".review-ui"));
   mkdirSync(outDir, { recursive: true });
   const only = process.argv.slice(2).filter((arg) => !arg.startsWith("-"));
-  const shots = only.length ? SHOTS.filter((shot) => only.some((name) => shot.file.includes(name))) : SHOTS;
+  const named = only.length ? SHOTS.filter((shot) => only.some((name) => shot.file.includes(name))) : SHOTS;
+  const shots = VIEWPORT.touch ? named.filter((shot) => !shot.checkOnly) : named;
 
   const executable = findBrowser();
   if (!executable) {
@@ -321,10 +346,18 @@ async function main() {
 
     for (const shot of shots) {
       try {
-        await page.viewport(shot.width ?? VIEWPORT.width, shot.height ?? VIEWPORT.height);
+        // A device has one size: a state's own window size is a desktop window being resized.
+        const sized = VIEWPORT.touch ? VIEWPORT : { ...VIEWPORT, ...(shot.width ? { width: shot.width, height: shot.height } : {}) };
+        await page.viewport(sized.width, sized.height);
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
+        if (VIEWPORT.touch && !(await page.evaluate(`matchMedia("(pointer: coarse) and (hover: none)").matches`))) {
+          throw new Error("The browser did not become a touch screen.");
+        }
         await shot.prepare(page);
         await page.settle();
+        // Nothing can hover on a touch screen, so a control that waits for the pointer is out of reach there.
+        const unseen = VIEWPORT.touch ? await page.evaluate(TOUCH_UNSEEN) : [];
+        if (unseen.length) throw new Error(`On a touch screen nothing shows ${unseen.join(", ")}.`);
         // A state that is only a check leaves no picture unless it fails (below).
         if (!shot.checkOnly) await page.screenshot(join(outDir, shot.file));
         log(`${shot.checkOnly ? "checked" : "wrote"} ${shot.file}`);

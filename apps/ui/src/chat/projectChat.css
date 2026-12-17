@@ -3601,6 +3601,23 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-session-close:focus-visible { opacity: 1; }
 .project-chat-session-row:hover .project-chat-session-close:disabled { opacity: 0.35; }
 
+/* A touch screen has no pointer to hover with, so what a desktop shows under the pointer is on screen
+   at rest: the open row keeps its tick box and X, every tab its X, a reply its Copy and a project its
+   pin. The other rows keep their full titles: opening one brings its controls. */
+@media (hover: none) {
+  .project-chat-session-row:has(.project-chat-session[aria-current="true"]) .project-chat-row-actions {
+    width: auto;
+    overflow: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .project-chat-session-row:has(.project-chat-session[aria-current="true"]) .project-chat-session-close { opacity: 1; }
+  .project-chat-session-row:has(.project-chat-session[aria-current="true"]) .project-chat-session-close:disabled { opacity: 0.35; }
+  .project-chat-tab .project-chat-tab-close { opacity: 0.78; }
+  .project-chat-assistant-head .project-chat-copy-btn { opacity: 1; }
+  .project-chat-group-pin { opacity: 0.65; }
+}
+
 .project-chat-newtask {
   flex: 0 0 auto;
   display: flex;
