@@ -32,7 +32,7 @@ const sheets = [
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
   "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
-  "chat/projectChat.css",
+  "chat/projectChat.css", "DeployBanner.css", "components/ConfirmDialog.css",
 ];
 
 const primaries = [
@@ -124,6 +124,29 @@ const fixture = `
     <span class="mc-project-dot idle" id="dot-idle"></span>
   </div>
   <div class="term-popout-root" id="popout">pop</div>
+  <div class="project-chat" id="motion-probes" style="position:absolute;left:-5000px;top:0;width:400px;height:auto">
+    ${["working", "merging", "loading", "reconnecting", "connected", "disconnected"].map((state) =>
+      `<span class="project-chat-conn-dot" data-state="${state}" id="conn-${state}"></span>`).join("")}
+    <span class="project-chat-conn-label" id="conn-label">Reconnecting…</span>
+    <article class="project-chat-message" data-streaming="true"><div class="project-chat-assistant-head"><h4 id="streaming-head">Claude</h4></div></article>
+    <span class="project-chat-activity-spinner" id="tool-spinner"></span>
+    <span class="project-chat-working-dots">${[1, 2, 3].map((n) => `<span id="working-dot-${n}"></span>`).join("")}</span>
+    <span class="project-chat-task-spinner" id="task-spinner"></span>
+    <span class="project-chat-task-spinner is-mini" id="plan-pill-spinner"></span>
+    <span class="project-chat-task-spinner is-mini is-step" id="plan-step-spinner"></span>
+    <div class="project-chat-task"><span class="project-chat-task-status" data-kind="working"><span class="project-chat-task-spinner" id="row-spinner"></span></span>
+      <span class="project-chat-task-status" data-kind="merging" id="status-merging"></span>
+      <span class="project-chat-task-status" data-kind="reviewing" id="status-reviewing"></span>
+      <span class="project-chat-task-status" data-kind="waiting" id="status-waiting"></span></div>
+    <div class="project-chat-group-summary"><span data-kind="merging"><svg id="group-merging"></svg></span>
+      <span data-kind="reviewing"><svg id="group-reviewing"></svg></span><span data-kind="waiting"><svg id="group-waiting"></svg></span></div>
+    <div data-tone="active"><span class="project-chat-session-dot" id="session-active"></span></div>
+    <div data-tone="rest"><span class="project-chat-session-dot" id="session-rest"></span></div>
+    <span class="deploy-banner-dot" id="deploy-dot"></span>
+    <span class="sweep-spinner" id="sweep-spinner"></span>
+    <div class="chat-model-popover" id="model-popover">Models</div>
+    <div class="meridian-confirm-backdrop" id="confirm-backdrop" style="position:static"><div class="meridian-confirm-dialog" id="confirm-dialog">Sure?</div></div>
+  </div>
   <div class="mc-kill-modal-overlay" id="modal-overlay" style="inset:auto;left:480px;top:120px;width:240px;height:220px">
     <div data-overflow-menu-layer>
       <div class="mc-overflow-menu" id="menu-in-layer" style="left:500px;top:150px"><button class="mc-overflow-item">Delete</button></div>
@@ -328,6 +351,44 @@ function measure(blue: typeof ACCENTS.Blue) {
     const before = getComputedStyle(get(selector), "::before");
     return { content: before.content, animationName: computed.animationName, playState: computed.animationPlayState };
   };
+  // What is animating one element (or its pseudo-element) right now, straight from the browser.
+  const motion = ([selector, pseudo]: readonly [string, string?]) => {
+    const target = get(selector);
+    const running = document.getAnimations().filter((animation) => animation instanceof CSSAnimation &&
+      (animation.effect as KeyframeEffect).target === target &&
+      ((animation.effect as KeyframeEffect).pseudoElement ?? undefined) === pseudo);
+    const timing = running[0]?.effect?.getComputedTiming();
+    return {
+      target: selector + (pseudo ?? ""),
+      names: running.map((animation) => (animation as CSSAnimation).animationName),
+      states: running.map((animation) => animation.playState),
+      properties: [...new Set(running.flatMap((animation) => (animation.effect as KeyframeEffect).getKeyframes())
+        .flatMap((frame) => Object.keys(frame))
+        .filter((property) => !["offset", "computedOffset", "easing", "composite"].includes(property)))].sort(),
+      opacities: [...new Set(running.flatMap((animation) => (animation.effect as KeyframeEffect).getKeyframes())
+        .map((frame) => Number(frame.opacity)))].sort(),
+      duration: Number(timing?.duration ?? 0),
+      delay: Number(timing?.delay ?? 0),
+      endless: timing?.iterations === Infinity,
+      easing: getComputedStyle(target, pseudo).animationTimingFunction,
+    };
+  };
+  const activity = ([
+    ["#conn-working"], ["#conn-merging"], ["#conn-loading"], ["#conn-reconnecting"],
+    ["#streaming-head", "::after"], ["#tool-spinner"],
+    ["#working-dot-1"], ["#working-dot-2"], ["#working-dot-3"],
+    ["#task-spinner"], ["#plan-pill-spinner"], ["#plan-step-spinner"], ["#row-spinner"],
+    ["#status-merging"], ["#status-reviewing"], ["#group-merging"], ["#group-reviewing"],
+    ["#session-active"], ["#deploy-dot"], ["#sweep-spinner"], ["#dot-working"],
+  ] as const).map(motion);
+  const decorative = ([
+    ["#model-popover"], ["#confirm-backdrop"], ["#confirm-dialog"],
+    [".atlas-rail", "::after"], [".surface-container", "::after"],
+  ] as const).map(motion);
+  const atRest = ([
+    ["#conn-connected"], ["#conn-disconnected"], ["#status-waiting"], ["#group-waiting"],
+    ["#session-rest"], ["#dot-attention"], ["#dot-idle"],
+  ] as const).map(motion);
   const projectRow = get("#project-row");
   const projectBox = projectRow.getBoundingClientRect();
   const appsBox = get("#behavior-rail .mc-apps-buttons").getBoundingClientRect();
@@ -381,7 +442,7 @@ function measure(blue: typeof ACCENTS.Blue) {
       identityFits: get("#tile-identity").scrollWidth <= get("#tile-identity").clientWidth,
     },
     night,
-    usageAnimation: style(".mc-usage-strip").animationName,
+    motion: { activity, decorative, atRest },
     surfaces: { dark, light, dusk },
     duskTheme,
     theme: {
@@ -467,10 +528,7 @@ function inspect(browser: string, width: number, height: number, reduced = false
     const page = join(dir, "fixture.html");
     const links = sheets.map((sheet) => `<link rel="stylesheet" href="${new URL(sheet, import.meta.url).href}">`).join("");
     writeFileSync(page, `<!doctype html><html data-theme="night-circuit"><meta charset="utf-8">
-      ${links}<style>
-        @keyframes fixture-pulse { to { opacity: .8 } }
-        :where(.mc-usage-strip) { animation: fixture-pulse 1s infinite }
-      </style><body>${fixture}<pre id="measurements"></pre><script>
+      ${links}<body>${fixture}<pre id="measurements"></pre><script>
       addEventListener("load", () => {
         document.getElementById("measurements").textContent =
           JSON.stringify((${measure.toString()})(${JSON.stringify(ACCENTS.Blue)}));
@@ -543,8 +601,6 @@ describe("cockpit styles in Chromium", () => {
 
   it("lets the quota indicator shrink and clip while the tile identity fits", () => {
     expect(wide.tile).toEqual({ shrink: "1", summaryClips: "ellipsis", identityFits: true });
-    expect(wide.usageAnimation).toBe("fixture-pulse");
-    expect(narrow.usageAnimation).toBe("none");
   });
 
   it("keeps the Night Circuit rail and surface animations out of pointer input and respects reduced motion", () => {
@@ -608,6 +664,36 @@ describe("cockpit styles in Chromium", () => {
     expect(byTone.unknown.color).not.toBe(byTone.ok.color);
   });
 
+  it("animates every activity indicator, and only those, when motion is allowed", () => {
+    for (const indicator of wide.motion.activity) {
+      expect(indicator.names, indicator.target).toHaveLength(1);
+      expect(indicator.names[0], indicator.target).not.toBe("dt-activity-calm");
+      expect(indicator.states, indicator.target).toEqual(["running"]);
+    }
+    for (const decoration of wide.motion.decorative) expect(decoration.names, decoration.target).toHaveLength(1);
+    for (const still of wide.motion.atRest) expect(still.names, still.target).toEqual([]);
+  });
+
+  it("keeps every activity indicator alive under reduced motion with an opacity-only pulse, and stops decoration", () => {
+    expect(narrow.reduced).toBe(true);
+    for (const indicator of narrow.motion.activity) {
+      expect(indicator.names, indicator.target).toEqual(["dt-activity-calm"]);
+      expect(indicator.states, indicator.target).toEqual(["running"]);
+      // Nothing moves, turns or changes size: opacity is the only thing the keyframes touch.
+      expect(indicator.properties, indicator.target).toEqual(["opacity"]);
+      expect(indicator.opacities, indicator.target).toEqual([0.4, 1]);
+      expect(indicator.duration, indicator.target).toBeGreaterThanOrEqual(1600);
+      expect(indicator.duration, indicator.target).toBeLessThanOrEqual(2000);
+      expect(indicator.endless, indicator.target).toBe(true);
+      expect(indicator.easing, indicator.target).toBe("ease-in-out");
+    }
+    // The three working dots fade one after another.
+    const dotDelays = narrow.motion.activity.filter(({ target }) => target.startsWith("#working-dot-")).map(({ delay }) => delay);
+    expect(dotDelays).toEqual([0, 300, 600]);
+    for (const decoration of narrow.motion.decorative) expect(decoration.names, decoration.target).toEqual([]);
+    for (const still of narrow.motion.atRest) expect(still.names, still.target).toEqual([]);
+  });
+
   it("marks project dots by shape, pulses only the working dot, and pauses that pulse while hidden", () => {
     expect(new Set([wide.dots.working.content, wide.dots.attention.content, wide.dots.idle.content]).size).toBe(3);
     expect(wide.dots.working.content).not.toBe("none");
@@ -617,7 +703,7 @@ describe("cockpit styles in Chromium", () => {
     expect(wide.dots.idle.animationName).toBe("none");
     expect(wide.dots.hidden.animationName).toContain("mc-project-dot-working-pulse");
     expect(wide.dots.hidden.playState).toBe("paused");
-    expect(narrow.dots.working.animationName).toBe("none");
+    expect(narrow.dots.working.animationName).toBe("dt-activity-calm");
     expect(wide.subdots.live).not.toBe(wide.subdots.dead);
     expect(wide.subdots.deadShadow).toContain("rgb");
     expect(wide.subdots.deadWidth).toBe(5);

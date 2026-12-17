@@ -229,8 +229,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Activity, so it keeps a calm pulse (designTokens.css); the ring stands still and fades. */
   .deploy-banner-dot,
   .sweep-spinner {
-    animation: none;
+    animation: var(--dt-activity-calm);
   }
 }

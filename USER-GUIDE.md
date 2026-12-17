@@ -230,6 +230,7 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
 - **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
+- **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Phone and tablet
 

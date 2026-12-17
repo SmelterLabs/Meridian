@@ -352,8 +352,9 @@
     transform: none;
   }
 
+  /* Activity: the dot stops growing and keeps a calm pulse (designTokens.css). */
   .mc-project-dot.working {
-    animation: none;
+    animation: var(--dt-activity-calm);
     transform: none;
     color: var(--ok);
     text-shadow: 0 0 5px var(--ok);
