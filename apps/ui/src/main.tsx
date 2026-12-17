@@ -2,6 +2,7 @@ import "./theme/fonts.css";
 import "./theme/tokens.css";
 import "./styles.css";
 import "./designTokens.css";
+import "./motion.css";
 import "./theme/nightCircuit.css";
 import "./theme/dusk.css";
 import "./theme/glass.css";

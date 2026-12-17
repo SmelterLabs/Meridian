@@ -28,7 +28,7 @@ function browserExecutable(): string {
 }
 
 const sheets = [
-  "theme/fonts.css", "theme/tokens.css", "styles.css", "designTokens.css", "theme/nightCircuit.css", "theme/dusk.css", "theme/glass.css",
+  "theme/fonts.css", "theme/tokens.css", "styles.css", "designTokens.css", "motion.css", "theme/nightCircuit.css", "theme/dusk.css", "theme/glass.css",
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
   "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
@@ -667,7 +667,7 @@ describe("cockpit styles in Chromium", () => {
   it("animates every activity indicator, and only those, when motion is allowed", () => {
     for (const indicator of wide.motion.activity) {
       expect(indicator.names, indicator.target).toHaveLength(1);
-      expect(indicator.names[0], indicator.target).not.toBe("dt-activity-calm");
+      expect(indicator.names[0], indicator.target).not.toBe("activity-calm");
       expect(indicator.states, indicator.target).toEqual(["running"]);
     }
     for (const decoration of wide.motion.decorative) expect(decoration.names, decoration.target).toHaveLength(1);
@@ -677,7 +677,7 @@ describe("cockpit styles in Chromium", () => {
   it("keeps every activity indicator alive under reduced motion with an opacity-only pulse, and stops decoration", () => {
     expect(narrow.reduced).toBe(true);
     for (const indicator of narrow.motion.activity) {
-      expect(indicator.names, indicator.target).toEqual(["dt-activity-calm"]);
+      expect(indicator.names, indicator.target).toEqual(["activity-calm"]);
       expect(indicator.states, indicator.target).toEqual(["running"]);
       // Nothing moves, turns or changes size: opacity is the only thing the keyframes touch.
       expect(indicator.properties, indicator.target).toEqual(["opacity"]);
@@ -703,7 +703,7 @@ describe("cockpit styles in Chromium", () => {
     expect(wide.dots.idle.animationName).toBe("none");
     expect(wide.dots.hidden.animationName).toContain("mc-project-dot-working-pulse");
     expect(wide.dots.hidden.playState).toBe("paused");
-    expect(narrow.dots.working.animationName).toBe("dt-activity-calm");
+    expect(narrow.dots.working.animationName).toBe("activity-calm");
     expect(wide.subdots.live).not.toBe(wide.subdots.dead);
     expect(wide.subdots.deadShadow).toContain("rgb");
     expect(wide.subdots.deadWidth).toBe(5);
