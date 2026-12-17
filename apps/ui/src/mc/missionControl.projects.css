@@ -455,3 +455,10 @@
   color: var(--text);
   border-color: var(--text-dim);
 }
+
+/* A touch screen has no pointer to hover with: the controls a desktop reveals under it are shown at rest. */
+@media (hover: none) {
+  .mc-project-close-btn,
+  .mc-project-subclose { opacity: 1; }
+  .mc-project-pin-btn { opacity: 0.6; }
+}

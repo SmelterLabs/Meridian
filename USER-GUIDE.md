@@ -231,6 +231,6 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 
 ## Phone and tablet
 
-Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. If the layout is cramped, close Details or rotate the device.
+Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. If the layout is cramped, close Details or rotate the device.
 
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.

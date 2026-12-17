@@ -11,6 +11,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Install the responsive web app; load fresh pages rather than an offline workspace.
 - Switch between Tasks and Terminals without ending host processes.
 - Delay loading terminal workspaces on small or touch screens.
+- Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
 - Restore browser-local selections, drafts and panel choices across reloads.
 - Choose Celestial Light, Night Circuit or Dusk to Morning Glass.

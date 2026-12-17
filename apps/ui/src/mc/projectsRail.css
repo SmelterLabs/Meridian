@@ -271,3 +271,7 @@
   background: var(--accent-soft);
   border-top: 2px solid var(--accent);
 }
+
+@media (hover: none) {
+  .mc-project-delete-btn { opacity: 1; }
+}
