@@ -2399,6 +2399,7 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           turnId={turnId}
           models={state.models}
           model={state.model}
+          context={state.context}
           lightboxOpen={Boolean(lightbox)}
           fileError={fileError}
           textareaRef={textareaRef}

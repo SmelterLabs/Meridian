@@ -187,6 +187,7 @@ export function createProjectChatFeature(
         await chat.stream(project, res, {
           recover: url.searchParams.get("recover") === "1",
           planSteps: url.searchParams.get("planSteps") === "1",
+          context: url.searchParams.get("context") === "1",
         });
         return true;
       }
