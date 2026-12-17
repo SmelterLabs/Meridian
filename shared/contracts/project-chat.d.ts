@@ -50,10 +50,20 @@ export interface ProjectChatMessage {
   images?: ProjectChatAttachment[];
   files?: ProjectChatFileRef[];
 }
+/** One earlier session of a Project Chat: the conversation New session set aside. A snapshot lists them
+ *  oldest first; GET /project-chat/earlier?project=KEY[&session=ID]&id=ID returns { ok, messages } for one. */
+export interface ProjectChatEarlierSession {
+  id: string;
+  /** When New session ended it. */
+  endedAt: string;
+  messageCount: number;
+  /** The model it last ran on. */
+  model?: string;
+}
 /** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
  *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines. */
 export type ProjectChatEvent =
-  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
+  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null; earlier?: ProjectChatEarlierSession[] | undefined }
   | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
   | { type: "model"; model: string; effort?: string | undefined }
   | { type: "title"; title: string }
@@ -365,4 +375,6 @@ export interface TaskCommitFailure {
   /** Everything the commit wrote, standard output and error together, cut to a bounded length. */
   output?: string;
 }
-/** POST /project-chat/new takes { project }, followed by a fresh snapshot on the open stream. */
+/** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: New session. The
+ *  conversation is archived as an earlier session and the CLI starts with an empty context, followed by a
+ *  fresh snapshot on the open stream. Refused (409) during a turn and for a task. */

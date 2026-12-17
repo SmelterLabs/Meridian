@@ -1,5 +1,5 @@
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatFileRef, ProjectChatInterrupt,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatFileRef, ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
   ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog,
@@ -46,6 +46,10 @@ const appended = (previous: ProjectChatMessage, next: ProjectChatMessage): Proje
     ...(files ? { files } : {}),
   };
 };
+/** One earlier session as a snapshot lists it. An entry that does not read as one is left out, not fatal. */
+const earlierSession = (value: unknown): value is ProjectChatEarlierSession =>
+  object(value) && string(value.id) && string(value.endedAt) && typeof value.messageCount === "number" &&
+  (value.model === undefined || string(value.model));
 const model = (value: unknown): value is ProjectChatModel =>
   object(value) && string(value.id) && string(value.label) &&
   (value.efforts === undefined || (Array.isArray(value.efforts) && value.efforts.every(string))) &&
@@ -191,7 +195,7 @@ type ChatCommand =
 const actionError = {
   send: "Couldn’t send the message. Try again.",
   model: "Couldn’t change the model or reasoning effort. Try again.",
-  new: "Couldn’t start a new conversation. Try again.",
+  new: "Couldn’t start a new session. The conversation is unchanged. Try again.",
   permission: "Couldn’t submit the choice. Try again.",
   cancel: "Couldn’t stop this turn. Try again.",
 };
@@ -201,6 +205,8 @@ const initialState = {
   // `reconnecting`: the stream dropped and is being reopened; the transcript stays as it was.
   connection: "loading" as "loading" | "connected" | "reconnecting" | "disconnected",
   messages: [] as ProjectChatMessage[],
+  /** The chat's earlier sessions, oldest first: conversations New session set aside, read on demand. */
+  earlier: [] as ProjectChatEarlierSession[],
   models: [] as ProjectChatModel[],
   model: "",
   effort: undefined as string | undefined,
@@ -380,6 +386,7 @@ export class ChatSession {
         const quiet = state.connection === "reconnecting";
         return {
           connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
+          earlier: Array.isArray(event.earlier) ? event.earlier.filter(earlierSession) : [],
           models: event.models, model: event.model, effort: event.effort, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
           pending: null,
@@ -510,7 +517,8 @@ export class ChatSession {
         return false;
       }
       if (signal.aborted || !this.isSelected()) return true;
-      const error = route === "model" && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
+      // The Bridge's own sentence says why a model change or a new session was refused.
+      const error = (route === "model" || route === "new") && failure instanceof HttpTransportError && !failure.message.startsWith("Daemon HTTP")
         ? failure.message : actionError[route];
       if (route === "cancel" && this.cancelAttempt === cancelAttempt) {
         this.cancelAttempt = undefined;
@@ -1030,6 +1038,21 @@ export async function fetchPlanStep(project: string, session: string, stepIndex:
   }
   if (!object(reply) || !planStepLog(reply.step, true)) throw new Error(fallback);
   return reply.step as TaskPlanStepLog;
+}
+
+/** The messages of one of a Project Chat's earlier sessions. */
+export async function fetchEarlierSession(project: string, session: string, id: string, signal?: AbortSignal): Promise<ProjectChatMessage[]> {
+  const fallback = "Couldn’t load this earlier session.";
+  const query = new URLSearchParams(session === MAIN_SESSION ? { project, id } : { project, session, id });
+  let reply: unknown;
+  try {
+    const response = await requestBridge(`${meridianPath("/project-chat/earlier")}?${query}`, { ...(signal ? { signal } : {}) });
+    reply = await response.json();
+  } catch (error) {
+    throw new Error(bridgeRefusal(error) || fallback);
+  }
+  if (!object(reply) || !Array.isArray(reply.messages) || !reply.messages.every(message)) throw new Error(fallback);
+  return reply.messages;
 }
 
 export async function skipPlanStep(project: string, session: string): Promise<ChatSessionSummary> {

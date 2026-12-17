@@ -167,6 +167,14 @@ const UI_SURVEY = [
   text: status === "failed" ? "File does not exist." : name === "Bash" ? `$ ${arg}` : "",
 }));
 
+/** The conversation Project Chat held before New session, and how the snapshot lists it. */
+const EARLIER_MESSAGES = [
+  { id: "e-1", role: "user", text: "Which pages does a shopper pass through between the cart and the receipt?" },
+  { id: "e-2", role: "assistant", model: MODELS[0].id, text: "Three: the cart, the order summary and the payment page. The receipt is an email, not a page." },
+  { id: "e-3", role: "user", text: "Good. Checkout is the next piece of work then." },
+];
+const EARLIER_SESSION = { id: "7d1f0c52-3b8e-4a6f-9c1d-2e5a8b4f6071", endedAt: "2026-03-02T16:20:00.000Z", messageCount: EARLIER_MESSAGES.length, model: MODELS[0].id };
+
 const TRANSCRIPTS = {
   main: [
     { id: "m-1", role: "user", text: "Plan the checkout work. Keep each step small enough to review on its own." },
@@ -392,7 +400,11 @@ export function answerRequest(method, url) {
     case "/project-chat/stream": return ndjson([{
       type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
       model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+      // Project Chat was started over once: the conversation before that is listed above the current one.
+      ...(known && id === "main" ? { earlier: [EARLIER_SESSION] } : {}),
     }]);
+    case "/project-chat/earlier":
+      return known && id === "main" && query.get("id") === EARLIER_SESSION.id ? { body: { ok: true, messages: EARLIER_MESSAGES } } : null;
     default: return null;
   }
 }
@@ -405,6 +417,31 @@ export const FIXTURE_STORAGE = {
   "meridian.taskDetailsOpen": "1",
   "meridian.projectChat.detailsWidth": "480",
 };
+
+/**
+ * A fixture answer is a whole body, so a chat stream ends as soon as it is read and the page shows the chat
+ * as reconnecting, with everything that needs a live chat disabled. For a state that needs one, the chat
+ * streams opened after this call are held open once their fixture lines have been read, as the Bridge's are.
+ */
+async function holdChatStreamsOpen(page) {
+  await page.evaluate(`(() => {
+    const real = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await real(input, init);
+      const url = String(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (!url.includes("/project-chat/stream") || !response.body) return response;
+      const reader = response.body.getReader();
+      const held = new ReadableStream({
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (done) return new Promise(() => {});
+          controller.enqueue(value);
+        },
+      });
+      return new Response(held, { status: response.status, headers: response.headers });
+    };
+  })()`);
+}
 
 /** Selects a task row by its title, the way a person would. */
 async function openTask(page, title) {
@@ -820,6 +857,58 @@ export const SHOTS = [
       await verify('document.querySelector(".model-effort").textContent.includes("no adjustable effort")');
       await page.evaluate('document.querySelector(".quick-task-input").dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}))');
       await verify('!document.querySelector(".chat-model-popover") && !!document.querySelector(".quick-task-popover")');
+    },
+  },
+  {
+    // Project Chat after New session: the conversation before it is a folded divider above the current
+    // one, and opens to be read.
+    file: "16-new-session-earlier.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-earlier-toggle[aria-expanded='false']");
+      const header = await page.evaluate(`document.querySelector(".project-chat-new-btn").textContent.trim()`);
+      if (header !== "New session") throw new Error(`The header button reads "${header}".`);
+      await page.click(".project-chat-earlier-toggle");
+      await page.waitFor(".project-chat-earlier-body .project-chat-message");
+      const read = await page.evaluate(`document.querySelector(".project-chat-earlier-body").textContent`);
+      if (!read.includes("Three: the cart, the order summary and the payment page.")) throw new Error(`The earlier session reads "${read}".`);
+    },
+  },
+  {
+    // New session asks first, saying what is kept and what the CLI forgets.
+    file: "17-new-session-confirm.png",
+    storage: { "meridian.theme": "night-circuit", "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-new-btn:enabled");
+      await page.click(".project-chat-new-btn");
+      await page.waitFor(".meridian-confirm-dialog");
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-detail").textContent`);
+      for (const part of ["archived, not deleted", "empty context", "files and its tasks are not touched"]) {
+        if (!asked.includes(part)) throw new Error(`The question does not say "${part}": "${asked}".`);
+      }
+    },
+  },
+  {
+    // A task has no New session, in its header or in its right-click menu: its reviews read its one conversation.
+    file: "18-new-session-menu.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      const onTask = await page.evaluate(`document.querySelectorAll(".project-chat-new-btn").length`);
+      if (onTask !== 0) throw new Error("A task's header offers New session.");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-new-btn:enabled");
+      await page.rightClick(".project-chat-message[data-role='assistant'] .project-chat-prose");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      const last = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).textContent.trim()`);
+      if (last !== "New session…") throw new Error(`The menu ends with "${last}".`);
+      const off = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).getAttribute("aria-disabled")`);
+      if (off === "true") throw new Error("New session is disabled in the menu of an idle Project Chat.");
     },
   },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on

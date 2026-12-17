@@ -11,8 +11,9 @@ import { QUICK_TASK_SHORTCUT_LABEL } from "./QuickTaskPopover";
  * Tasks view around it.
  *
  * The most specific item comes first: the highlighted text, the link, the code block or tool output, the
- * message. The general items (Quick Task, the Details panel) follow a divider. Every item calls something a
- * button or a key already does; the menu adds no action of its own.
+ * message. The general items (Quick Task, the Details panel) follow a divider, and a Project Chat's New
+ * session comes last, after its own. Every item calls something a button or a key already does; the menu
+ * adds no action of its own.
  */
 
 /** The attribute a message's element carries, so a right-click can find the message it landed on. */
@@ -54,8 +55,16 @@ export type SessionMenuActions = {
   /** Shows or hides the Details panel, as the header's button does. Absent where there is no panel. */
   onToggleDetails?: (() => void) | undefined;
   detailsOpen?: boolean | undefined;
+  /** Starts a new session, as the header's New session button does. Absent where that button is not shown
+   *  (a task, a merged conversation, outside a conversation). */
+  onNewSession?: (() => void) | undefined;
+  /** The button is disabled now (a turn is running): the item is shown, disabled. */
+  newSessionDisabled?: boolean | undefined;
   copy?: ((text: string) => void) | undefined;
 };
+
+/** What a conversation adds to the menu opened inside it. */
+export type SessionConversationActions = Pick<SessionMenuActions, "onNewSession" | "newSessionDisabled">;
 
 export function sessionMenuItems(target: ContextTarget, actions: SessionMenuActions): ContextMenuItem[] {
   const copy = actions.copy ?? copyText;
@@ -95,12 +104,21 @@ export function sessionMenuItems(target: ContextTarget, actions: SessionMenuActi
         onSelect: actions.onToggleDetails,
       },
     ],
+    [
+      general && actions.onNewSession && {
+        key: "new-session",
+        label: "New session…",
+        disabled: Boolean(actions.newSessionDisabled),
+        onSelect: actions.onNewSession,
+      },
+    ],
   );
 }
 
 export type SessionContextMenuHandler = (
   event: ReactMouseEvent<HTMLElement>,
   messageText?: (id: string) => string | null,
+  conversation?: SessionConversationActions,
 ) => void;
 
 /**
@@ -109,15 +127,15 @@ export type SessionContextMenuHandler = (
  * alone. Render `element` once.
  */
 export function useSessionContextMenu(
-  actions: Omit<SessionMenuActions, "messageText">,
+  actions: Omit<SessionMenuActions, "messageText" | keyof SessionConversationActions>,
 ): { onContextMenu: SessionContextMenuHandler; element: ReactNode } {
   const menu = useContextMenu();
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   const open = menu.open;
-  const onContextMenu = useCallback<SessionContextMenuHandler>((event, messageText) => {
+  const onContextMenu = useCallback<SessionContextMenuHandler>((event, messageText, conversation) => {
     const target = readContextTarget(event.target, selectedText());
-    answerContextMenu({ open }, event, target, sessionMenuItems(target, { ...actionsRef.current, messageText }), "Session actions");
+    answerContextMenu({ open }, event, target, sessionMenuItems(target, { ...actionsRef.current, messageText, ...conversation }), "Session actions");
   }, [open]);
   return { onContextMenu, element: menu.element };
 }

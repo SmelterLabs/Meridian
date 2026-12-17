@@ -61,7 +61,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Conversations](docs/chat.md) · [Composer](apps/ui/src/chat/ChatComposer.tsx) · [Session tests](apps/ui/src/chat/chatClient.test.ts)
 
 - Discuss a repository in its main folder and hand work off to tasks.
-- Create, select and close additional project chat tabs; start a new conversation.
+- Create, select and close additional project chat tabs.
+- Start a [new session](docs/chat.md#54-new-session-edit-with-no-model-post-project-chatnew) in a Project Chat from its header or right-click menu: the conversation is archived, the CLI starts with an empty context and is briefed again, and each earlier session stays readable above the chat. Not offered for a task ([Bridge tests](apps/bridge/src/project-chat.test.ts), [store tests](apps/bridge/src/project-chat/store.test.ts), [UI tests](apps/ui/src/chat/ProjectChat.test.tsx)). Check by hand: start one mid-conversation, ask the CLI what was said before, then open the earlier session and restart Meridian to see it still listed.
 - [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
 - See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.

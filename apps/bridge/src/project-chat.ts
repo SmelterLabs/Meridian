@@ -8,7 +8,7 @@ import type { ServerResponse } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEvent, ProjectChatMessage,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
   ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
@@ -49,7 +49,8 @@ import {
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
 } from "./project-chat/cli-drivers.js";
 import {
-  appendRestartNoticeIfMissing, compactLandedMessages, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore, settleToolDuration,
+  appendRestartNoticeIfMissing, compactLandedMessages, MAX_EARLIER_SESSIONS, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
+  settleToolDuration,
   summarizeMessages, type PersistedMessage, type PersistedSessionMeta, type RestartResume,
 } from "./project-chat/store.js";
 import {
@@ -146,6 +147,8 @@ type Conversation = {
   /** True when the CLI session about to be prompted has not seen this transcript (another provider or
    *  account, or a session the CLI would not resume), so its first prompt carries the prior transcript. */
   needsHandoff?: boolean;
+  /** The chat's earlier sessions as its row lists them, oldest first; sent with every snapshot. */
+  earlier: readonly ProjectChatEarlierSession[];
   /** The last turn failed with an error. Reconnect starts such a chat's CLI again instead of keeping it. */
   faulted?: boolean;
   /** Monotonic sequence updated on open/send/edit/turn-end for LRU eviction of idle drivers. */
@@ -692,6 +695,7 @@ function snapshot(state: ProjectState): Snapshot {
     turnId: state.turn?.id ?? null,
     interrupting: state.turn?.interrupting ?? false,
     permission: state.turn?.permission?.visible ?? null,
+    ...(conversation?.earlier.length ? { earlier: [...conversation.earlier] } : {}),
   };
 }
 
@@ -1903,6 +1907,8 @@ export class ProjectChat {
         effort,
         tools: new Map(),
         briefed: accountChanged ? undefined : saved?.briefed,
+        // Read from the row itself: a reset opens without the saved conversation, and keeps what it set aside.
+        earlier: store.get(exitKey)?.earlier ?? [],
         lastUsedAt: ++this.useSeq,
       };
       // The transcript is kept when switching providers or accounts too (only an explicit New conversation resets it).
@@ -3016,8 +3022,42 @@ export class ProjectChat {
     publish(state, { type: "permission", permission: null });
   }
 
+  /** Sets the chat's conversation aside as an earlier session, ahead of a New session. Undefined when there
+   *  is nothing to keep. Throws, leaving the conversation as it was, when it cannot be kept. */
+  private archiveSession(key: string, state: ProjectState): ProjectChatEarlierSession | undefined {
+    const live = state.conversation ?? this.evictedTranscripts.get(key);
+    const messages: PersistedMessage[] = live
+      ? live.messages.map((message) => {
+        const imageOrder = live.imageOrder.get(message);
+        return imageOrder === undefined ? { ...message } : { ...message, imageOrder };
+      })
+      : this.chatStore.getMessages(key);
+    const row = this.loadStore().get(key);
+    if (!messages.length || !row) return undefined;
+    if ((row.earlier?.length ?? 0) >= MAX_EARLIER_SESSIONS) {
+      throw new ProjectChatError(409, `This chat already keeps ${MAX_EARLIER_SESSIONS} earlier sessions. Open a new Project Chat tab instead.`);
+    }
+    const archived = this.chatStore.archiveEarlier(key, messages, state.conversation?.model ?? row.model);
+    if (archived && this.trySave()) return archived;
+    if (archived) this.chatStore.unarchiveEarlier(key, archived.id);
+    throw new ProjectChatError(507, "The conversation could not be archived, so it was kept and no new session was started.");
+  }
+
+  /** The messages of one of a Project Chat's earlier sessions, to read. */
+  earlierSession(projectKey: string, session: string | undefined, id: string): ProjectChatMessage[] {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const messages = this.chatStore.readEarlier(storeKey(projectKey, session), id);
+    if (!messages) throw new ProjectChatError(404, "That earlier session is not available.");
+    return messages.map(({ imageOrder: _order, ...message }) => message);
+  }
+
+  /** `model` undefined is New session: the conversation is archived and the CLI starts with an empty context. */
   async edit(project: Project, model?: string, requested?: string): Promise<void> {
     this.assertNotMerged(project);
+    // A task's reviews read its conversation (the request, what was sent back and answered), so it is kept whole.
+    if (model === undefined && this.isTaskSession(project)) {
+      throw new ProjectChatError(409, "New session is for Project Chat. A task keeps one conversation, because its reviews read it.");
+    }
     if (project.session && project.session !== MAIN_SESSION && this.draftRow(project.key, project.session)) {
       throw new ProjectChatError(409, "Start this draft task before changing its session.");
     }
@@ -3031,7 +3071,20 @@ export class ProjectChat {
       if (model === undefined) {
         await state.opening?.result.catch(() => {});
         const targetModel = state.conversation?.model ?? this.loadStore().get(editKey)?.model;
-        await this.open(project, state, { reset: true, targetModel });
+        // The conversation is set aside before the reset empties it, and taken back if the reset fails
+        // while the chat still holds its own copy: a new session never costs the old one.
+        const before = state.conversation;
+        const archived = this.archiveSession(editKey, state);
+        try {
+          await this.open(project, state, { reset: true, targetModel });
+        } catch (error) {
+          const stillHeld = (before && state.conversation === before) || this.chatStore.getMessages(editKey).length > 0;
+          if (archived && stillHeld) {
+            this.chatStore.unarchiveEarlier(editKey, archived.id);
+            this.trySave();
+          }
+          throw error;
+        }
       } else {
         const conversation = await this.open(project, state);
         const parsed = parseProviderModel(model);
