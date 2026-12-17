@@ -14,14 +14,14 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
-async function run(provider: ChatProvider, script: string[], modelId = "model-main") {
+async function run(provider: ChatProvider, script: string[], modelId = "model-main", resumeId?: string) {
   const dir = mkdtempSync(join(tmpdir(), "meridian-context-driver-"));
   tempDirs.push(dir);
   const scriptPath = join(dir, "fake-cli.mjs");
   writeFileSync(scriptPath, script.join("\n"));
   const readings: ContextReading[] = [];
   const driver = await createChatDriver(
-    { provider, cwd: dir, env: process.env, modelId },
+    { provider, cwd: dir, env: process.env, modelId, resumeId },
     () => spawn(process.execPath, [scriptPath], { cwd: dir, stdio: ["pipe", "pipe", "pipe"] }),
     {
       onContext: (reading) => readings.push(reading),
@@ -91,6 +91,23 @@ describe("ClaudeDriver context readings", () => {
     expect(readings.map(({ used, window }) => [used, window])).toEqual([
       [1_510, null], [1_510, 200_000], [2_510, 200_000], [2_510, 200_000],
     ]);
+    await close();
+  });
+
+  it("does not pair the old model's last request with a new model's window", async () => {
+    const { driver, readings, turn, close } = await run("claude", script([
+      // A model change starts the CLI again, so the stand-in tells its first start from its second by a file.
+      "  const fs = process.getBuiltinModule('node:fs');",
+      "  const first = !fs.existsSync('started');",
+      "  fs.writeFileSync('started', '');",
+      // The first reply has a request; the second ends with a result before any request reports usage.
+      "  if (first) out({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-1', model: 'model-main', usage: usage(20000), content: [] } });",
+      "  out({ type: 'result', session_id: 's-1', is_error: false, modelUsage: { [first ? 'model-main' : 'model-big']: { contextWindow: first ? 200000 : 1000000 } } });",
+    ].join("\n")));
+    await turn();
+    await driver.setModel("model-big");
+    await turn();
+    expect(readings.map(({ used, window }) => [used, window])).toEqual([[20_510, null], [20_510, 200_000]]);
     await close();
   });
 
@@ -191,6 +208,20 @@ describe("AcpDriver context readings", () => {
       [31_800, 256_000, "request"], [32_800, 128_000, "request"], [33_800, 256_000, "request"],
     ]);
     expect(readings[0]).toMatchObject({ input: 30_000, cacheRead: 1_792, cacheWrite: 8 });
+    await close();
+  });
+
+  it("grok: reads the model list of a resumed session, which may send no model notice", async () => {
+    const { readings, turn, close } = await run("grok", ACP([
+      "  if (msg.method === 'session/load') return send({ id: msg.id, result: { models: { currentModelId: 'model-main',",
+      "    availableModels: [{ modelId: 'model-main', _meta: { totalContextTokens: 256000 } }] } } });",
+      "  if (msg.method === 'session/prompt') {",
+      "    send({ method: '_x.ai/session_notification', params: { sessionId: 'acp-1', update: { sessionUpdate: 'response_completed', usage: { input_tokens: 30000 } } } });",
+      "    send({ id: msg.id, result: { stopReason: 'end_turn' } });",
+      "  }",
+    ]), "model-main", "acp-1");
+    await turn();
+    expect(readings.map(({ used, window }) => [used, window])).toEqual([[30_000, 256_000]]);
     await close();
   });
 

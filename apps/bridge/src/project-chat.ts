@@ -2105,6 +2105,8 @@ export class ProjectChat {
       turnId: null,
       interrupting: false,
       permission: null,
+      // No CLI session is open for a draft or a merged task, so there is nothing to read.
+      context: null,
     } : snapshot(state);
     res.write(JSON.stringify(shown) + "\n");
     if (opts.context) this.contextStreams.add(res);

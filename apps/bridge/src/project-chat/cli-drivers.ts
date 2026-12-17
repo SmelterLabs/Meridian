@@ -497,8 +497,13 @@ export class ClaudeDriver implements ChatDriver {
   }
 
   async setModel(modelId: string, effort?: string): Promise<void> {
-    // Another model has another window: the next reply's result names it.
-    if (modelId !== this.modelId) this.contextWindow = null;
+    // Another model has another window, which the next reply's result names. The last request was the old
+    // model's: it must not be sent again paired with the new model's window.
+    if (modelId !== this.modelId) {
+      this.contextWindow = null;
+      this.contextRequest = null;
+      this.contextModel = undefined;
+    }
     this.modelId = modelId;
     this.effort = effort;
     // Restart idle child so the next turn launches with --model <modelId> --resume <sessionId>.
@@ -882,8 +887,10 @@ export class AcpDriver implements ChatDriver {
       let sid = "";
       if (resumeId) {
         try {
-          await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId });
+          const loaded = fields(await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }));
           sid = resumeId;
+          // A resumed session names its models here too; it may send no separate model notice.
+          driver.grokWindows.update(loaded?.models);
         } catch {
           sid = "";
         }
