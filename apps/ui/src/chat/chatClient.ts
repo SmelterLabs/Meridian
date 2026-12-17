@@ -1,5 +1,5 @@
 import type {
-  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatFileRef, ProjectChatInterrupt,
+  ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatFileRef, ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
   ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog,
@@ -64,9 +64,20 @@ function planStepLog(value: unknown, withMessages: boolean): boolean {
     (!withMessages || (Array.isArray(value.messages) && value.messages.every(message)));
 }
 
+/** A context reading as the Bridge sends it. */
+function contextUsage(value: unknown): value is ProjectChatContextUsage {
+  const count = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  return object(value) && count(value.used) && (value.window === null || (count(value.window) && (value.window as number) > 0)) &&
+    (value.basis === "request" || value.basis === "gauge") && string(value.model) && string(value.at) &&
+    [value.input, value.cacheRead, value.cacheWrite].every((part) => part === undefined || count(part)) &&
+    (value.windowAssumed === undefined || typeof value.windowAssumed === "boolean");
+}
+
 function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
   if (!object(value)) return false;
   switch (value.type) {
+    case "context":
+      return value.context === null || contextUsage(value.context);
     case "plan-step":
       return planStepLog(value.step, true);
     case "plan-step-settled":
@@ -79,7 +90,8 @@ function isChatEvent(value: unknown): value is ProjectChatStreamEvent {
         Array.isArray(value.models) && value.models.every(model) && string(value.model) &&
         (value.effort === undefined || string(value.effort)) &&
         (value.turnId === null || string(value.turnId)) &&
-        typeof value.interrupting === "boolean" && permission(value.permission);
+        typeof value.interrupting === "boolean" && permission(value.permission) &&
+        (value.context === undefined || value.context === null || contextUsage(value.context));
     case "message":
       return message(value.message) && (value.mode === "append" || value.mode === "replace");
     case "model":
@@ -124,6 +136,8 @@ async function readChat(
 ): Promise<void> {
   // Only a task can hold a Grouped Plan Run: its stream also asks for each running step's own output.
   const query = new URLSearchParams(session === MAIN_SESSION ? { project } : { project, session, planSteps: "1" });
+  // Context readings are asked for by name: a page from before them must not be sent an event it rejects.
+  query.set("context", "1");
   // Reconnect asks the Bridge to start a failed chat's CLI again, not only to send the stream again.
   if (recover) query.set("recover", "1");
   const response = await requestBridge(
@@ -216,6 +230,9 @@ const initialState = {
   turnNotice: null as string | null,
   /** Plan steps this stream has seen run, by step index: the latest attempt's output, live while it runs. */
   planSteps: {} as Record<number, TaskPlanStepLog>,
+  /** What the session's CLI last said about its context window: `null` when it has said nothing yet,
+   *  `undefined` until a snapshot arrives and from a Bridge that does not send the field. */
+  context: undefined as ProjectChatContextUsage | null | undefined,
 };
 
 /**
@@ -349,6 +366,8 @@ export class ChatSession {
 
   private apply(event: ProjectChatStreamEvent, state: typeof initialState): Partial<typeof initialState> | undefined {
     switch (event.type) {
+      case "context":
+        return { context: event.context };
       case "plan-step":
         return { planSteps: { ...state.planSteps, [event.step.stepIndex]: event.step } };
       case "plan-step-message": {
@@ -382,7 +401,7 @@ export class ChatSession {
           connection: "connected", messages: Array.from(new Map(event.messages.map((row) => [row.id, row])).values()),
           models: event.models, model: event.model, effort: event.effort, turnId: event.turnId, streaming: null,
           interrupting: event.interrupting, permission: event.permission, pendingPermission: null,
-          pending: null,
+          pending: null, context: event.context,
           // Every step running now is sent again after the snapshot; one that ended meanwhile is read on demand.
           planSteps: {},
           // What the CLI said about this turn is not in the snapshot: a quiet reopen must not wipe it.

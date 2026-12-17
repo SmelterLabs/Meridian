@@ -197,6 +197,18 @@ Switch projects in the rail. Expand a project to find its terminals and select a
 
 Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
 
+## See how full the context window is
+
+The small ring beside the model button shows how much of the model's context window this conversation is using. It is on Project Chat and on every task.
+
+- **Reading the ring.** It fills clockwise as the conversation grows. Green is under half, amber is from 50% and red is from 80%. An empty grey ring means the figure is not known yet, not that the window is empty.
+- **The detail.** Point at the ring, or move to it with Tab, to see the percent, the tokens in context out of the window, what is left, and which model's window it is. Click it (or press Enter) to keep the detail open; Escape, a click elsewhere or a second click closes it. On a touchscreen, tap the ring. Hold the pointer over a shortened figure such as **76.8k** for the exact number.
+- **What counts.** For Claude, Codex and Grok the figure is everything sent in the latest model request: new input plus what was read from and written to the cache. The reply and earlier requests are not added on top, so it is the size of the conversation as the model sees it, not what the turn cost. Antigravity, OpenCode and Muse report one figure of their own, and the detail says **Counted by** that tool.
+- **When it updates.** After each model request, so it can move several times during one reply, and it is kept when you reload the page or Meridian restarts. A new conversation, or a switch to another tool or account, starts a fresh session and empties the ring until its first reply.
+- **`~` before the percent.** Claude names a model's window only when a reply ends. During a session's first reply Meridian uses the window Claude last reported for that model and marks the percent with `~` until the reply ends.
+- **Not known.** If a tool has reported nothing yet, the detail says the figure appears after its next reply. If a tool reports tokens and no window size, the detail gives the tokens and the ring stays empty. Meridian never fills in a number the tool did not report.
+- **Not your account's limit.** The ring is one conversation's context window. Your account's allowance is the **Quota** panel in Terminals (below).
+
 ## Accounts, models and usage
 
 Open **Settings → Accounts** to manage sign-ins. Changes save immediately.

@@ -167,6 +167,19 @@ const UI_SURVEY = [
   text: status === "failed" ? "File does not exist." : name === "Bash" ? `$ ${arg}` : "",
 }));
 
+/** Each session's context reading, one per state of the composer's ring: green on the task that opens
+ *  first, red on the reviewed task, amber from a CLI's own gauge in Project Chat. Every other session has
+ *  none, which is the ring's unknown state. */
+const reading = (used, extra = {}) => ({
+  used, window: 200_000, basis: "request", input: 1_200, cacheRead: used - 5_200, cacheWrite: 4_000,
+  model: MODELS[0].id, at: ago(4), ...extra,
+});
+const CONTEXT = {
+  [TASK_UI]: reading(76_800),
+  [TASK_REVIEWED]: reading(172_400),
+  main: { used: 131_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
+};
+
 const TRANSCRIPTS = {
   main: [
     { id: "m-1", role: "user", text: "Plan the checkout work. Keep each step small enough to review on its own." },
@@ -392,6 +405,7 @@ export function answerRequest(method, url) {
     case "/project-chat/stream": return ndjson([{
       type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
       model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+      context: (known && CONTEXT[id]) || null,
     }]);
     default: return null;
   }
@@ -748,6 +762,40 @@ export const SHOTS = [
       if (Math.abs(rows.visible - 10) > 0.2) throw new Error(`The activity window shows ${rows.visible.toFixed(1)} rows; it is capped at 10.`);
       await page.click(".project-chat-activity-item[data-status='failed'] .project-chat-activity-button[title^='pnpm test']");
       await page.waitFor(".project-chat-tool-output");
+    },
+  },
+  {
+    // The context ring beside the model picker, with its detail pinned open by a click. Measured too: the
+    // ring keeps clear of the picker and of Send, and the popover is whole inside the window.
+    file: "16-context-ring.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      // One session per state of the ring, each read from that session's own reading.
+      const ring = (level) => `.project-chat-composer:not([hidden]) .context-ring[data-level='${level}']`;
+      for (const [title, level] of [["Checkout: Cart API", "danger"], ["Project chat", "warn"], ["Wishlist with sharing", "unknown"]]) {
+        await openTask(page, title);
+        await page.waitFor(ring(level));
+      }
+      await openTask(page, "Checkout: Order summary panel");
+      await page.waitFor(ring("ok"));
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true']");
+      const fault = await page.evaluate(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const ring = box(".project-chat-composer .context-ring");
+        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        for (const other of [".project-chat-composer .chat-model-trigger", ".project-chat-composer .project-chat-send-btn"]) {
+          if (!apart(ring, box(other))) return "the ring overlaps " + other;
+        }
+        const panel = box(".context-ring-panel");
+        if (panel.left < 0 || panel.top < 0 || panel.right > innerWidth || panel.bottom > innerHeight) return "the popover leaves the window";
+        const top = document.elementFromPoint(panel.left + panel.width / 2, panel.top + 12);
+        if (!top?.closest(".context-ring-panel")) return "the popover is covered";
+        if (!document.querySelector(".context-ring-panel").textContent.includes("38% used")) return "the popover does not give the share";
+      })()`);
+      if (fault) throw new Error(`Context ring: ${fault}.`);
     },
   },
   {
