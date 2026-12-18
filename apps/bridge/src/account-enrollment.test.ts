@@ -175,6 +175,36 @@ describe("refreshAccountIdentities", () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
+  it("preserves a fresh exhausted verified bound row during passive identity refresh", async () => {
+    const manager = {
+      getAccounts: vi.fn().mockResolvedValue([
+        { id: "claude_personal", provider: "claude", label: "Personal", state: "exhausted", checkedAt: "2026-09-08T12:08:00.000Z", resetAt: null, identityVerified: true },
+      ]),
+      updateAccountHealth: vi.fn().mockResolvedValue({}),
+    } as unknown as AccountManager;
+    const bindings = { resolve: vi.fn(() => "C:\\safe-claude-home"), allowlistedRoots: () => ["C:\\"] };
+    const probe = vi.fn();
+
+    await refreshAccountIdentities({ manager, bindings, accountIds: ["claude_personal"], env: {}, probe, now: new Date("2026-09-08T12:10:00.000Z"), staleAfterMs: 5 * 60_000 });
+
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("re-probes an exhausted row once stale so a recovered primary becomes eligible again", async () => {
+    const manager = {
+      getAccounts: vi.fn().mockResolvedValue([
+        { id: "claude_personal", provider: "claude", label: "Personal", state: "exhausted", checkedAt: "2026-09-08T12:04:59.999Z", resetAt: null, identityVerified: true },
+      ]),
+      updateAccountHealth: vi.fn().mockResolvedValue({}),
+    } as unknown as AccountManager;
+    const bindings = { resolve: vi.fn(() => "C:\\safe-claude-home"), allowlistedRoots: () => ["C:\\"] };
+    const probe = vi.fn().mockResolvedValue({ state: "ready", identityVerified: true });
+
+    await refreshAccountIdentities({ manager, bindings, accountIds: ["claude_personal"], env: {}, probe, now: new Date("2026-09-08T12:10:00.000Z"), staleAfterMs: 5 * 60_000 });
+
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
   it("re-probes a stale verified ready row", async () => {
     const manager = {
       getAccounts: vi.fn().mockResolvedValue([

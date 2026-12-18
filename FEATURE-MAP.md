@@ -10,7 +10,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Bootstrap a browser session and refresh an expired service credential on eligible requests.
 - Install the responsive web app; load fresh pages rather than an offline workspace.
 - Switch between Tasks and Terminals without ending host processes.
-- Delay loading terminal workspaces on small or touch screens.
+- Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
@@ -68,7 +68,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
 - [See how full the session's context window is](TECHNICAL-GUIDE.md#context-usage-ring) from the ring beside the model picker, in Project Chat and tasks: green, amber from 50%, red from 80%, and an empty ring that says why when the CLI has reported nothing. Hover, focus or click for tokens used of the window, what is left and what counts; the figure survives a reload and a restart ([extraction](apps/bridge/src/usage/context-usage.test.ts), [drivers](apps/bridge/src/project-chat/cli-drivers-context.test.ts), [session](apps/bridge/src/project-chat-context.test.ts), [rules](apps/ui/src/chat/contextUsage.test.ts), [ring](apps/ui/src/chat/ContextRing.test.tsx)).
 - See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
-- Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
+- Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session; account switches between turns post a transcript notice naming both accounts ([account tests](apps/bridge/src/project-chat-accounts.test.ts)).
 - Send with Enter and add lines with Shift+Enter.
 - Attach, drop, paste, preview or remove files and images.
 - Stream replies and render formatted messages.
@@ -191,7 +191,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Providers](docs/providers.md) · [Accounts](apps/ui/src/settings/AccountSettings.tsx) · [Fleet](apps/ui/src/fleet/FleetPanel.tsx)
 
 - Add, rename, remove, sign in and verify Claude and Codex accounts in **Settings → Accounts**. Removal identifies terminal profiles that must switch accounts first.
-- Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
+- Choose a primary and order verified fallbacks for automatic failover at launch. Usage-limit failures on turns and plan steps mark the capped account exhausted and post a switch notice without auto-retrying. Keep other accounts available for manual selection.
 - Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
 - Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
 - Inspect quota windows, reset times, unknown values and refreshed usage. This is the account's allowance; one conversation's context window is the ring in its composer ("Chat and steer work").

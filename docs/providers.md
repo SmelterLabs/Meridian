@@ -97,7 +97,18 @@ the last active fallback turns it off. Accounts outside the active order are ava
 `launchAccounts` maps each provider to its effective default. With automatic failover on, the Bridge
 checks the primary and then each fallback against the current health and home bindings, choosing the
 first verified, ready account with a binding. If none qualifies or failover is off, it keeps the primary.
-This selection happens before launch. A failed turn is never retried under a different account.
+This selection happens before launch. A failed turn is never retried automatically under a different account.
+
+When the effective launch account changes (via a policy save or a health change), an open task or
+Project Chat never interrupts a running turn; on the next turn (normal send, Grouped Plan Run retry,
+or model change), `ProjectChat.open()` starts a fresh CLI session under the new account's credential
+home with a Handoff Brief (never resuming the old account's CLI session id) and posts a transcript
+notice naming both accounts. When a turn or plan step fails with an explicit provider usage-limit
+message (such as `"You've hit your ... limit"`), the Bridge marks that account `exhausted` (`Limit
+reached`) and posts a failure notice naming the capped account and any ready fallback so the user can
+retry or switch by hand. Passive identity refresh preserves `exhausted` while fresh (within the
+five-minute staleness window, or until `resetAt` if recorded) and re-probes once stale so a recovered
+primary becomes eligible again.
 
 **Where the account is applied.**
 
@@ -109,8 +120,9 @@ This selection happens before launch. A failed turn is never retried under a dif
   ([`pty-start.ts`](../apps/bridge/src/pty-start.ts)). An unknown, unbound or wrong-provider account refuses
   the start; no account requested means the CLI's own default home.
 - *Project chat and task sessions* resolve the same default from account health and policy
-  (`resolveAccountEnv` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)). A saved primary change
-  stamps older rows so a reopened conversation is not resumed under the other account.
+  (`resolveAccountEnv` in [`project-chat.ts`](../apps/bridge/src/project-chat.ts)). A saved policy change
+  stamps older rows and open sessions that lacked an `accountId` so a reopened conversation is never
+  resumed under the other account.
 - Open tiles keep their account until restarted. The settings window
   fires `meridian:accounts-changed` so the rail's cached policy updates at once.
 

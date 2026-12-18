@@ -26,6 +26,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 - **A Bridge restart no longer waits for running tasks.** A queued restart used to wait until every task, plan step, chat and review had finished, which could take hours during a long Grouped Plan Run. It now waits only for work that would not pick up again by itself: Project Chat replies, reviews and pull request or merge steps. Running tasks and plan steps are interrupted by the restart and resume on their own afterwards. The banner says what it is waiting for, as in **Waiting for 1 Project Chat, 1 review**.
 - **Tool calls are compact one-line rows.** In every conversation (tasks, Project Chat, reviewer runs and plan step output) each tool call is now one quiet line showing its state, the tool, what it was called on and how long it took, in place of a boxed "N tool calls" card you had to open. Click a line to see that call's output. A run of more than ten calls scrolls inside its own short list, and failed calls stand out in the error colour.
 
+### Fixed
+
+- **Account switches now move existing tasks on the next turn and announce the handoff.** Changing the primary or fallback account in **Settings → Accounts** now moves open tasks and Project Chats (including Grouped Plan Run retries and model changes) to the new account between turns with a fresh CLI session, a Handoff Brief, and a transcript notice naming both accounts, without interrupting an in-flight turn. Turns and plan steps that hit an explicit provider usage limit (`"You've hit your ... limit"`) now mark the account `Limit reached` for the staleness window and post a notice naming the capped account and any ready fallback without auto-retrying.
+
 ## [0.3.3] - 2026-12-16
 
 ### Added

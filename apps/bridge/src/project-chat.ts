@@ -16,7 +16,7 @@ import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from ".
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
-import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
+import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
@@ -121,6 +121,8 @@ type Turn = {
   planStepIndex?: number;
   /** Why the turn failed, as said to the person: a plan step that fails this way keeps the reason. */
   failure?: string;
+  /** Account usage-limit notice prepared when a turn fails because the active account hit its limit. */
+  accountCapNotice?: string;
 };
 /** Whether a turn the Bridge cut off may be started again without a person: never one that opens, merges
  *  or repairs a pull request, which a second run could publish twice. */
@@ -458,6 +460,24 @@ export function conversationHandoff(
 function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string): string {
   const match = models.find(({ id }) => id === modelId);
   return formatProviderModelLabel(SHARED_MODELS, modelId, { preferredLabel: match?.label });
+}
+
+const ACCOUNT_USAGE_LIMIT_PATTERN =
+  /you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b|\b(?:usage|credit|spending|weekly|daily)[\s-]+limit(?:\s+reached|\s+exceeded)?\b|\bout of credits\b|\binsufficient[\s-]+credits\b/i;
+const SOLE_USAGE_LIMIT_REPLY_PATTERN =
+  /^you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b/i;
+
+/** Returns true when a CLI turn failure message indicates the active account hit its usage or rate limit. */
+export function isAccountUsageLimitFailure(reason: string | undefined): boolean {
+  if (!reason || !reason.trim()) return false;
+  return ACCOUNT_USAGE_LIMIT_PATTERN.test(reason);
+}
+
+function soleUsageLimitReply(turn: Turn): string | undefined {
+  if (turn.replies.size !== 1) return undefined;
+  const reply = [...turn.replies.values()][0]?.raw.trim() ?? "";
+  if (!reply || reply.length > 500) return undefined;
+  return SOLE_USAGE_LIMIT_REPLY_PATTERN.test(reply) ? reply : undefined;
 }
 
 /** Records a model switch inline in a non-empty transcript. Consecutive switches before another message
@@ -1835,16 +1855,79 @@ export class ProjectChat {
     }
   }
 
-  /** Called when account policy is saved in Settings -> Accounts. Stamps legacy persisted rows that lacked
-   *  an `accountId` with the previous primary so reopening them after an account switch never tries to
-   *  resume the old account's CLI session under the new account's credential home. */
+  private async accountLabel(accountId: AccountId, cached?: readonly PublicAccount[]): Promise<string> {
+    try {
+      const accounts = cached ?? (await this.deps.accountManager?.getAccounts()) ?? [];
+      return accounts.find((a) => a.id === accountId)?.label ?? accountId;
+    } catch {
+      return accountId;
+    }
+  }
+
+  /** Marks an account as exhausted after a usage-limit failure and builds a notice naming the capped
+   *  account and any ready fallback (never auto-retrying the turn). */
+  private async handleUsageLimitFailure(
+    provider: ChatProvider,
+    accountId: AccountId | undefined,
+    projectKey: string,
+    isPlanStep: boolean,
+  ): Promise<string | undefined> {
+    if ((provider !== "claude" && provider !== "codex") || !accountId || !this.deps.accountManager) {
+      return undefined;
+    }
+    try {
+      await this.deps.accountManager.updateAccountHealth(accountId, {
+        state: "exhausted",
+        checkedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Best-effort health update; still surface the notice.
+    }
+    try {
+      const [policy, accounts, settings] = await Promise.all([
+        this.deps.accountManager.getPolicy(),
+        this.deps.accountManager.getAccounts(),
+        this.projectSettings(projectKey),
+      ]);
+      const hitLabel = await this.accountLabel(accountId, accounts);
+      const pinned = settings.accounts?.[provider];
+      if (pinned === accountId) {
+        return `Account ${hitLabel} hit its usage limit. This project is set to use ${hitLabel}; change it in Settings → Projects or switch models to continue.`;
+      }
+      const row = policy.policies.find((p) => p.provider === provider);
+      if (row?.automaticFallback && row.fallbackOrder.length && this.deps.accountBindings) {
+        for (const id of [row.primary, ...row.fallbackOrder]) {
+          if (id === accountId) continue;
+          const candidate = accounts.find((a) => a.id === id && a.provider === provider);
+          if (!candidate?.identityVerified || candidate.state !== "ready") continue;
+          if (!this.deps.accountBindings.resolve(id)) continue;
+          const fallbackLabel = candidate.label || id;
+          return isPlanStep
+            ? `Account ${hitLabel} hit its usage limit. Retry step to switch to ${fallbackLabel} with a handoff brief, or change accounts in Settings → Accounts.`
+            : `Account ${hitLabel} hit its usage limit. Send or retry to switch to ${fallbackLabel} with a handoff brief, or change accounts in Settings → Accounts.`;
+        }
+      }
+      return `Account ${hitLabel} hit its usage limit. Switch accounts in Settings → Accounts or switch models to continue.`;
+    } catch {
+      return `Account ${accountId} hit its usage limit. Switch accounts in Settings → Accounts or switch models to continue.`;
+    }
+  }
+
+  /** Called when account policy is saved in Settings -> Accounts. Stamps legacy persisted rows and open
+   *  conversations that lacked an `accountId` with the previous primary so reopening them after an account
+   *  switch never tries to resume the old account's CLI session under the new account's credential home. */
   handleAccountPolicyChanged(previous: AccountPolicyDocument, next: AccountPolicyDocument): void {
     const changed = new Map<ChatProvider, AccountId>();
     for (const provider of ["claude", "codex"] as const) {
-      const prevPrimary = previous.policies.find((p) => p.provider === provider)?.primary;
-      const nextPrimary = next.policies.find((p) => p.provider === provider)?.primary;
-      if (prevPrimary && nextPrimary && prevPrimary !== nextPrimary) {
-        changed.set(provider, prevPrimary);
+      const prevRow = previous.policies.find((p) => p.provider === provider);
+      const nextRow = next.policies.find((p) => p.provider === provider);
+      if (!prevRow || !nextRow) continue;
+      if (
+        prevRow.primary !== nextRow.primary ||
+        prevRow.automaticFallback !== nextRow.automaticFallback ||
+        JSON.stringify(prevRow.fallbackOrder) !== JSON.stringify(nextRow.fallbackOrder)
+      ) {
+        changed.set(provider, prevRow.primary);
       }
     }
     if (!changed.size) return;
@@ -1856,6 +1939,12 @@ export class ProjectChat {
         row.accountId = prevPrimary;
         dirty = true;
       }
+    }
+    for (const state of this.projects.values()) {
+      const conv = state.conversation;
+      if (!conv || conv.accountId !== undefined || !conv.id) continue;
+      const prevPrimary = changed.get(conv.provider);
+      if (prevPrimary) conv.accountId = prevPrimary;
     }
     if (dirty) this.trySave();
   }
@@ -1952,11 +2041,8 @@ export class ProjectChat {
         store.get(exitKey)?.effort ?? projectEffort(defaults, chosenModel, fleet));
       const env = isTaskSession ? this.withVisualProofDir(account.env, project.key, project.session!) : account.env;
       const previousAccountId =
-        state.conversation?.provider === parsed.provider
-          ? state.conversation.accountId
-          : saved?.provider === parsed.provider
-            ? saved.accountId
-            : undefined;
+        (state.conversation?.provider === parsed.provider ? state.conversation.accountId : undefined)
+        ?? (saved?.provider === parsed.provider ? saved.accountId : undefined);
       const accountChanged = !reset && previousAccountId !== accountId &&
         (previousAccountId !== undefined || Boolean(settings.accounts?.[parsed.provider] && saved?.sessionId));
       const resumeId =
@@ -2008,6 +2094,19 @@ export class ProjectChat {
         }
         if ((saved.provider !== parsed.provider || accountChanged || saved.needsHandoff) && conversation.messages.length > 0) {
           conversation.needsHandoff = true;
+        }
+        if (accountChanged && conversation.messages.length > 0) {
+          const accounts = await this.deps.accountManager?.getAccounts().catch(() => undefined);
+          const prevLabel = previousAccountId ? await this.accountLabel(previousAccountId, accounts) : undefined;
+          const nextLabel = accountId ? await this.accountLabel(accountId, accounts) : undefined;
+          const text = prevLabel && nextLabel
+            ? `Switched account from ${prevLabel} to ${nextLabel}. Starting a new CLI session with a handoff brief.`
+            : nextLabel
+              ? `Switched to account ${nextLabel}. Starting a new CLI session with a handoff brief.`
+              : prevLabel
+                ? `Switched account from ${prevLabel}. Starting a new CLI session with a handoff brief.`
+                : "Switched account. Starting a new CLI session with a handoff brief.";
+          conversation.messages.push({ id: randomUUID(), role: "notice", text });
         }
         if (opts.targetModel && saved.model !== chosenModel) {
           recordModelSwitch(conversation, chosenModel, saved.model);
@@ -2387,7 +2486,15 @@ export class ProjectChat {
       }
       cutShort = ended === "cut-short";
       terminal = ended === "cut-short" ? "finished" : ended;
-      conversation.faulted = false;
+      const limitReply = terminal === "finished" && !cutShort ? soleUsageLimitReply(turn) : undefined;
+      if (limitReply) {
+        terminal = "failed";
+        conversation.faulted = true;
+        turn.failure = limitReply;
+        publish(state, { type: "error", message: `Could not complete the turn: ${limitReply}` });
+      } else {
+        conversation.faulted = false;
+      }
       while (turn.steers.size) await Promise.all(turn.steers);
       if (turn.interrupting && terminal === "finished") {
         publish(state, { type: "error", message: "The reply finished before it was stopped." });
@@ -2414,6 +2521,23 @@ export class ProjectChat {
           // No user message was appended. In particular, do not commit pre-existing changes.
           pendingHandoff.reject(handoffError ?? new ProjectChatError(409, "The task stopped before receiving the findings."));
           return;
+        }
+        if (terminal === "failed" && conversation && isAccountUsageLimitFailure(turn.failure)) {
+          const capNotice = await this.handleUsageLimitFailure(
+            conversation.provider,
+            conversation.accountId,
+            project.key,
+            turn.planStepIndex !== undefined,
+          );
+          if (capNotice) {
+            if (turn.planStepIndex !== undefined) {
+              turn.accountCapNotice = capNotice;
+            } else {
+              const notice: ProjectChatMessage = { id: randomUUID(), role: "notice", status: "failed", text: capNotice };
+              conversation.messages.push(notice);
+              publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: notice, mode: "replace" });
+            }
+          }
         }
         // A first turn can fail or stop before the CLI opens or the user message is saved. Settle the
         // name before committing, but never replace a streamed title or a rename made during the turn.
@@ -2705,6 +2829,7 @@ export class ProjectChat {
                 commitFailed,
                 commitSha: commitShaAfter,
                 failure: turn.failure,
+                accountCapNotice: turn.accountCapNotice,
               });
             }
             // A step whose plan could not be settled (the task merged or is closing, the Bridge is stopping)
@@ -5198,6 +5323,8 @@ export class ProjectChat {
     workerMap.set(stepIndex, worker);
 
     let worktreeCreated = false;
+    let resolvedProvider: ChatProvider | undefined;
+    let resolvedAccountId: AccountId | undefined;
     const tools = new Map<string, ToolRow>();
     const framed = formatPlanStepPrompt(plan, stepIndex, { parallel: true });
     this.beginPlanStepLog(key, stepIndex, framed, true);
@@ -5225,7 +5352,9 @@ export class ProjectChat {
         });
       }
       const beforeStand = await taskStand(subFolder, this.deps.git);
+      resolvedProvider = parsed.provider;
       const account = await this.resolveAccountEnv(parsed.provider, subFolder, settings);
+      resolvedAccountId = account.accountId;
       const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
       const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
       const spawnTracked: ChatSpawnFn = (req) => {
@@ -5336,6 +5465,10 @@ export class ProjectChat {
       step.status = "failed";
       step.error = msg.slice(0, 400);
       this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) failed: ${step.error}`, "failed");
+      if (resolvedProvider && isAccountUsageLimitFailure(msg)) {
+        const capNotice = await this.handleUsageLimitFailure(resolvedProvider, resolvedAccountId, project.key, true);
+        if (capNotice) this.appendPlanNotice(key, capNotice, "failed");
+      }
     } finally {
       if (worker.driver) {
         worker.driver.close();
@@ -5419,6 +5552,8 @@ export class ProjectChat {
       commitSha?: string | undefined;
       /** Why the turn failed, when the CLI or the Bridge said. */
       failure?: string | undefined;
+      /** Account usage-limit notice prepared when the active account hit its limit. */
+      accountCapNotice?: string | undefined;
     },
   ): void {
     const row = this.loadStore().get(key);
@@ -5455,6 +5590,7 @@ export class ProjectChat {
       this.trySave();
       this.settlePlanStepLog(key, stepIndex);
       this.appendPlanNotice(key, `Plan stopped on Step ${stepNum}/${total} (${step.title}): ${step.error}`, "failed");
+      if (outcome.accountCapNotice) this.appendPlanNotice(key, outcome.accountCapNotice, "failed");
       return;
     }
 
