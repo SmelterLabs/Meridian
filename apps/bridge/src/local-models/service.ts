@@ -4,7 +4,9 @@
  * It asks the loopback ports the supported runtimes publish as their defaults,
  * plus the servers the user added, all at once. What answers is recognised
  * from what it says about itself: the port a server listens on says nothing
- * about which server it is. Nothing here loads, unloads or starts anything.
+ * about which server it is. Nothing here decides to load or unload a model:
+ * `open` hands the lifecycle engine one server to read and to send its load and
+ * unload requests to, through the same checked address.
  */
 import type {
   LocalEndpoint,
@@ -13,14 +15,14 @@ import type {
   LocalRuntimeError,
   LocalRuntimeStatus,
 } from "../../../../shared/contracts/local-models.js";
-import { NO_CAPABILITIES, ProbeClient, type RuntimeAdapter } from "./adapter.js";
+import { NO_CAPABILITIES, ProbeClient, type RuntimeAdapter, type RuntimeIo } from "./adapter.js";
 import { genericAdapter } from "./adapters/generic.js";
 import { llamacppAdapter } from "./adapters/llamacpp.js";
 import { lmstudioAdapter } from "./adapters/lmstudio.js";
 import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
 import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
-import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, type GetResult, type ResolveHost } from "./http.js";
+import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, safeRequest, type GetResult, type PinnedAddress, type ResolveHost } from "./http.js";
 
 /**
  * Tried in this order, and the first to recognise the server wins. Ollama and
@@ -55,6 +57,15 @@ export interface LocalModelsServiceOptions {
   readonly probeTimeoutMs?: number;
   readonly defaultPorts?: readonly DefaultRuntimePort[];
   readonly resolveHost?: ResolveHost;
+}
+
+/** One server, held open for a load or an unload: its address is resolved and checked once. */
+export interface RuntimeHandle {
+  /** Asks the server again and says what it is and which of its models are loaded. */
+  inspect(): Promise<LocalRuntime>;
+  /** The adapter that recognised the server at the last `inspect`, with its requests. */
+  adapter(): RuntimeAdapter | null;
+  readonly io: RuntimeIo;
 }
 
 interface ProbeTarget {
@@ -134,21 +145,71 @@ export class LocalModelsService {
   /** Saves a whole replacement list of endpoints, then asks every server again. Throws `LocalEndpointsInputError`. */
   async replaceEndpoints(body: unknown): Promise<LocalModelsSnapshot> {
     await this.store.replace(parseEndpointsUpdate(body));
+    this.invalidate();
+    return this.snapshot({ refresh: true });
+  }
+
+  /** Drops the reused answer: the next read asks every server again. Called after a load or an unload. */
+  invalidate(): void {
     this.generation += 1;
     this.cached = null;
     this.inFlight = null;
-    return this.snapshot({ refresh: true });
+  }
+
+  /**
+   * One server by its row id (`default:<port>` or a saved endpoint's id), for the lifecycle engine.
+   * Null when there is no such row.
+   */
+  async open(id: string): Promise<RuntimeHandle | null> {
+    const target = this.targets(await this.store.list()).find((candidate) => candidate.id === id);
+    if (!target) return null;
+    const paths = endpointPaths(target.baseUrl);
+    let pinned: { readonly addresses: readonly PinnedAddress[] | null } | null = null;
+    let adapter: RuntimeAdapter | null = null;
+    return {
+      inspect: async () => {
+        const probed = await this.probe(target);
+        adapter = RUNTIME_ADAPTERS.find((candidate) => candidate.kind === probed.runtime.kind) ?? null;
+        if (probed.addresses !== undefined) pinned = { addresses: probed.addresses };
+        return probed.runtime;
+      },
+      adapter: () => adapter,
+      io: {
+        probe: () => pinned === null
+          ? new ProbeClient(paths.root, paths.openaiBase, async () => ({ kind: "error", code: "ENOTCHECKED" }))
+          : this.client(target, pinned.addresses),
+        post: async (path, body, options) => {
+          // Only ever to the address the last read of this server was checked against.
+          if (pinned === null) return { kind: "error", code: "ENOTCHECKED" };
+          const apiKey = this.apiKeyFor(target.apiKeyEnv);
+          return safeRequest(paths.root + path, {
+            method: "POST", body, addresses: pinned.addresses, timeoutMs: options.timeoutMs,
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(apiKey ? { apiKey } : {}),
+          });
+        },
+      },
+    };
   }
 
   private async detect(): Promise<LocalModelsSnapshot> {
     const endpoints = await this.store.list();
+    const runtimes = await Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime));
+    return {
+      checkedAt: new Date(this.now()).toISOString(),
+      runtimes,
+      endpoints: endpoints.map((endpoint) => this.publicEndpoint(endpoint)),
+    };
+  }
+
+  private targets(endpoints: readonly StoredEndpoint[]): ProbeTarget[] {
     const taken = new Set<number>();
     for (const endpoint of endpoints) {
       const url = new URL(endpoint.baseUrl);
       // A saved endpoint on a default port replaces that default: one server, one row.
       if (url.protocol === "http:" && isLoopbackUrl(url)) taken.add(Number(url.port || 80));
     }
-    const targets: ProbeTarget[] = [
+    return [
       ...this.defaultPorts.filter((preset) => !taken.has(preset.port)).map((preset): ProbeTarget => ({
         id: `default:${preset.port}`,
         source: "default",
@@ -164,12 +225,6 @@ export class LocalModelsService {
         apiKeyEnv: endpoint.apiKeyEnv,
       })),
     ];
-    const runtimes = await Promise.all(targets.map((target) => this.probe(target)));
-    return {
-      checkedAt: new Date(this.now()).toISOString(),
-      runtimes,
-      endpoints: endpoints.map((endpoint) => this.publicEndpoint(endpoint)),
-    };
   }
 
   private publicEndpoint(endpoint: StoredEndpoint): LocalEndpoint {
@@ -181,7 +236,15 @@ export class LocalModelsService {
     return value ? value : undefined;
   }
 
-  private async probe(target: ProbeTarget): Promise<LocalRuntime> {
+  private client(target: ProbeTarget, addresses: readonly PinnedAddress[] | null): ProbeClient {
+    const paths = endpointPaths(target.baseUrl);
+    const apiKey = this.apiKeyFor(target.apiKeyEnv);
+    return new ProbeClient(paths.root, paths.openaiBase, (address) =>
+      safeGet(address, { addresses, timeoutMs: this.probeTimeoutMs, ...(apiKey ? { apiKey } : {}) }));
+  }
+
+  /** `addresses` is what the host resolved to, and is absent when it could not be resolved or is refused. */
+  private async probe(target: ProbeTarget): Promise<{ runtime: LocalRuntime; addresses?: readonly PinnedAddress[] | null }> {
     const paths = endpointPaths(target.baseUrl);
     const url = new URL(target.baseUrl);
     const base = {
@@ -204,22 +267,19 @@ export class LocalModelsService {
         ...(this.resolveHost ? { resolve: this.resolveHost } : {}),
       });
     } catch (error) {
-      if (error instanceof BlockedAddressError) return { ...base, status: "blocked", error: ERRORS.blocked };
-      return { ...base, status: "unreachable", error: { code: "unresolved", message: "The host name could not be resolved." } };
+      if (error instanceof BlockedAddressError) return { runtime: { ...base, status: "blocked", error: ERRORS.blocked } };
+      return { runtime: { ...base, status: "unreachable", error: { code: "unresolved", message: "The host name could not be resolved." } } };
     }
 
-    const apiKey = this.apiKeyFor(target.apiKeyEnv);
-    const client = new ProbeClient(paths.root, paths.openaiBase, (address) =>
-      safeGet(address, { addresses, timeoutMs: this.probeTimeoutMs, ...(apiKey ? { apiKey } : {}) }));
-
+    const client = this.client(target, addresses);
     const identities = await Promise.all(RUNTIME_ADAPTERS.map((adapter) => adapter.identify(client)));
     const index = identities.findIndex((identity) => identity !== null);
-    if (index < 0) return { ...base, ...statusOfUnrecognized(client.results()) };
+    if (index < 0) return { runtime: { ...base, ...statusOfUnrecognized(client.results()) }, addresses };
 
     const adapter = RUNTIME_ADAPTERS[index]!;
     const identity = identities[index]!;
     const models = await adapter.listModels(client);
-    return {
+    const runtime: LocalRuntime = {
       ...base,
       // A saved endpoint keeps the name its owner gave it.
       name: target.source === "endpoint" ? target.label : identity.runtime,
@@ -233,5 +293,6 @@ export class LocalModelsService {
         ? { code: "bad_model_list", message: "The server's model list could not be read." }
         : null,
     };
+    return { runtime, addresses };
   }
 }

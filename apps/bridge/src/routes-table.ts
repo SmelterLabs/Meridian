@@ -73,7 +73,10 @@ export const VISUAL_PROOF_PATHS = [
 ] as const;
 
 /** Model servers on the user's own computer: what is running, and the servers the user added. */
-export const LOCAL_MODELS_PATHS = ["/models/local", "/models/local/endpoints"] as const;
+export const LOCAL_MODELS_PATHS = [
+  "/models/local", "/models/local/endpoints", "/models/local/plan", "/models/local/apply", "/models/local/cancel",
+  "/models/local/operations", "/models/local/settings",
+] as const;
 
 export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/health", methods: ["GET"] },
@@ -89,6 +92,11 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/models/defaults", methods: ["PUT"] },
   { path: "/models/local", methods: ["GET"] },
   { path: "/models/local/endpoints", methods: ["PUT"] },
+  { path: "/models/local/plan", methods: ["POST"] },
+  { path: "/models/local/apply", methods: ["POST"] },
+  { path: "/models/local/cancel", methods: ["POST"] },
+  { path: "/models/local/operations", methods: ["GET"] },
+  { path: "/models/local/settings", methods: ["GET", "PUT"] },
   { path: "/profiles", methods: ["GET", "PUT"] },
   { path: "/usage", methods: ["GET"] },
   { path: "/usage/refresh", methods: ["POST"] },

@@ -4,7 +4,9 @@
  * `GET /api/v1/models` lists `models`, each with a `key`, a `display_name`, a
  * `type`, its `max_context_length` and its `loaded_instances` (each with the
  * `context_length` it was loaded with). That API also has
- * `POST /api/v1/models/load` and `.../unload`. Builds that predate it answer
+ * `POST /api/v1/models/load` (`{ model }`, answered once the model is loaded)
+ * and `POST /api/v1/models/unload` (`{ instance_id }`, one loaded instance at
+ * a time; a model can have several). Builds that predate it answer
  * `GET /api/v0/models` instead, with a `state` of `loaded` or `not-loaded` per
  * model and no load or unload request.
  *
@@ -16,6 +18,7 @@ import {
   cleanModelId,
   cleanName,
   collectModels,
+  describeFailure,
   isRecord,
   okRecord,
   recordList,
@@ -87,5 +90,23 @@ export const lmstudioAdapter: RuntimeAdapter = {
     if (v1 !== null) return collectModels(v1.map(fromV1));
     const v0 = await readV0(client);
     return v0 === null ? null : collectModels(v0.map(fromV0));
+  },
+
+  async load(io, model, options) {
+    return describeFailure(await io.post(`${V1_MODELS}/load`, { model }, options), "loading the model");
+  },
+
+  async unload(io, model, options) {
+    const rows = await readV1(io.probe());
+    if (rows === null) return { ok: false, message: "The server's model list could not be read." };
+    const row = rows.find((candidate) => cleanModelId(candidate.key) === model);
+    for (const instance of recordList(row?.loaded_instances) ?? []) {
+      const instanceId = cleanModelId(instance.id);
+      if (instanceId === null) continue;
+      const result = describeFailure(
+        await io.post(`${V1_MODELS}/unload`, { instance_id: instanceId }, options), "unloading the model");
+      if (!result.ok) return result;
+    }
+    return { ok: true };
   },
 };

@@ -1,7 +1,9 @@
 /**
  * Model servers on the user's own computer:
- * `GET /models/local` (the runtimes found, with their models) and
- * `PUT /models/local/endpoints` (the servers the user added).
+ * `GET /models/local` (the runtimes found, with their models),
+ * `PUT /models/local/endpoints` (the servers the user added), and the routes
+ * that load, swap and unload a model: `POST /models/local/plan`, `/apply` and
+ * `/cancel`, `GET /models/local/operations`, and `GET`/`PUT /models/local/settings`.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -9,7 +11,10 @@ import { FileInUseError } from "../atomic-file.js";
 import type { CliUpdatesManager } from "../cli-updates.js";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { LocalEndpointsInputError } from "../local-models/endpoints.js";
+import { LocalModelLifecycle, LocalModelLifecycleError } from "../local-models/lifecycle.js";
 import { LocalModelsService } from "../local-models/service.js";
+import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-models/settings.js";
+import { localModelResolver, type LocalTurnGate } from "../local-models/turn-gate.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
 const MAX_ENDPOINTS_BODY_BYTES = 64 * 1024;
@@ -19,6 +24,46 @@ export function createLocalModelsFeature(
   cliUpdatesManager: CliUpdatesManager,
 ) {
   const service = options.localModels ?? new LocalModelsService({ appDataDir: config.appDataDir, log });
+  const lifecycle = new LocalModelLifecycle({
+    service,
+    settings: new LocalModelSettingsStore(config.appDataDir),
+    ...options.localModelTiming,
+  });
+  /** What every turn on a local model passes through before its CLI is asked anything. */
+  const gate: LocalTurnGate = { lifecycle, resolve: localModelResolver(service) };
+
+  /** The JSON body of a small request, or null once the refusal has been sent. */
+  async function readJson(req: IncomingMessage, res: ServerResponse): Promise<{ body: unknown } | null> {
+    const raw = await readBodyBuffer(req, MAX_ENDPOINTS_BODY_BYTES);
+    if (!Buffer.isBuffer(raw)) {
+      sendJson(res, raw.status, { error: raw.message, code: raw.status === 413 ? "payload_too_large" : "bad_request" });
+      return null;
+    }
+    try {
+      return { body: JSON.parse(raw.toString("utf8")) as unknown };
+    } catch {
+      sendJson(res, 400, { error: "Malformed JSON body.", code: "bad_request" });
+      return null;
+    }
+  }
+
+  /** Answers with what the engine resolved to, or with its refusal in the user's words. */
+  async function answer(res: ServerResponse, work: () => Promise<unknown>): Promise<void> {
+    try {
+      sendJson(res, 200, await work() as Record<string, unknown>);
+    } catch (error) {
+      if (error instanceof LocalModelLifecycleError) {
+        sendJson(res, error.status, { error: error.message, code: error.code, ...error.detail });
+      } else if (error instanceof LocalModelSettingsInputError) {
+        sendJson(res, 400, { error: error.message, code: "bad_request" });
+      } else if (error instanceof FileInUseError) {
+        sendJson(res, 503, { error: error.message, code: "file_in_use" });
+      } else {
+        log(`[bridge] local model request failed: ${error instanceof Error ? error.message : String(error)}`);
+        sendJson(res, 500, { error: "The model server could not be changed.", code: "local_models_error" });
+      }
+    }
+  }
 
   /** The same rule as `/models/catalog`: model routes answer 503 while CLIs are being updated. */
   function refusedDuringCliUpdate(res: ServerResponse): boolean {
@@ -34,6 +79,9 @@ export function createLocalModelsFeature(
 
   return {
     service,
+    lifecycle,
+    gate,
+    stop: () => lifecycle.dispose(),
     async handle(req: IncomingMessage, res: ServerResponse, { method, path, url }: FeatureRoute): Promise<boolean> {
       if (path === "/models/local") {
         if (!requireAuth(req, res)) return true;
@@ -53,18 +101,9 @@ export function createLocalModelsFeature(
           methodNotAllowed(res, "PUT");
           return true;
         }
-        const raw = await readBodyBuffer(req, MAX_ENDPOINTS_BODY_BYTES);
-        if (!Buffer.isBuffer(raw)) {
-          sendJson(res, raw.status, { error: raw.message, code: raw.status === 413 ? "payload_too_large" : "bad_request" });
-          return true;
-        }
-        let body: unknown;
-        try {
-          body = JSON.parse(raw.toString("utf8"));
-        } catch {
-          sendJson(res, 400, { error: "Malformed JSON body.", code: "bad_request" });
-          return true;
-        }
+        const parsed = await readJson(req, res);
+        if (!parsed) return true;
+        const { body } = parsed;
         if (refusedDuringCliUpdate(res)) return true;
         try {
           const snapshot = await service.replaceEndpoints(body);
@@ -80,6 +119,51 @@ export function createLocalModelsFeature(
             sendJson(res, 500, { error: "The endpoints could not be saved.", code: "local_endpoints_error" });
           }
         }
+        return true;
+      }
+
+      if (path === "/models/local/operations") {
+        if (!requireAuth(req, res)) return true;
+        if (method !== "GET") {
+          methodNotAllowed(res, "GET");
+          return true;
+        }
+        await answer(res, () => lifecycle.status());
+        return true;
+      }
+
+      if (path === "/models/local/settings") {
+        if (!requireAuth(req, res)) return true;
+        if (method === "GET") {
+          await answer(res, () => lifecycle.settings());
+          return true;
+        }
+        if (method !== "PUT") {
+          methodNotAllowed(res, "GET, PUT");
+          return true;
+        }
+        const parsed = await readJson(req, res);
+        if (parsed) await answer(res, () => lifecycle.saveSettings(parsed.body));
+        return true;
+      }
+
+      if (path === "/models/local/plan" || path === "/models/local/apply" || path === "/models/local/cancel") {
+        if (!requireAuth(req, res)) return true;
+        if (method !== "POST") {
+          methodNotAllowed(res, "POST");
+          return true;
+        }
+        const parsed = await readJson(req, res);
+        if (!parsed) return true;
+        if (path === "/models/local/cancel") {
+          const endpointId = (parsed.body as { endpointId?: unknown } | null)?.endpointId;
+          if (typeof endpointId !== "string") sendJson(res, 400, { error: "Cancel needs an endpointId.", code: "bad_request" });
+          else sendJson(res, 200, { cancelled: lifecycle.cancel(endpointId) });
+          return true;
+        }
+        // The same rule as the model list: nothing is asked of a model server while CLIs are being updated.
+        if (refusedDuringCliUpdate(res)) return true;
+        await answer(res, () => (path === "/models/local/plan" ? lifecycle.plan(parsed.body) : lifecycle.apply(parsed.body)));
         return true;
       }
       return false;

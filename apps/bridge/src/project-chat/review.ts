@@ -11,6 +11,7 @@ import { recordTokenUsage } from "../usage/tokens.js";
 import { StringDecoder } from "node:string_decoder";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings.js";
 import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat.js";
+import { gateLocalTurns, type LocalTurnGate } from "../local-models/turn-gate.js";
 import type {
   TaskReviewBrowserMode,
   TaskReviewChangeGroup,
@@ -2131,6 +2132,8 @@ function reviewInstructions(global: string, project: ProjectSettings | undefined
 }
 
 export interface TaskReviewRunnerDeps {
+  /** Loads a local model before a reviewer's turn on it. Absent: no model is treated as local. */
+  readonly localTurnGate?: LocalTurnGate | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly getTask: (projectKey: string, sessionId: string) => TaskReviewInfo | null;
   readonly getAvailableModels: () => Promise<ProjectChatModel[]>;
@@ -3560,6 +3563,24 @@ export class TaskReviewRunner {
     };
   }
 
+  /** A reviewer on a local model has the model made ready before each prompt, like any other turn. */
+  private gated(driver: ChatDriver, key: string, run: TaskReviewRun, ctx: { modelId: string; task: TaskReviewInfo }): ChatDriver {
+    return gateLocalTurns(driver, this.deps.localTurnGate, {
+      modelId: ctx.modelId,
+      label: () => `Review of ${ctx.task.title || "a task"}`,
+      notice: ({ id, text, failed }) => {
+        let message = run.messages.find((row) => row.id === id);
+        if (message) message.text = text;
+        else {
+          message = { id, role: "notice", text };
+          run.messages.push(message);
+        }
+        if (failed) message.status = "failed";
+        this.publish(key, { type: "message", reviewId: run.id, message: { ...message }, mode: "replace" });
+      },
+    });
+  }
+
   private async sendWithTimeout(
     active: ActiveReview,
     driver: ChatDriver,
@@ -3648,7 +3669,7 @@ export class TaskReviewRunner {
       if (tamperWarnings.length > 0) run.tamperWarnings = tamperWarnings;
 
       const readOnly = !ctx.shouldVerifyUi;
-      driver = await createChatDriver(
+      driver = this.gated(await createChatDriver(
         {
           provider: ctx.provider,
           cwd: ctx.task.folder,
@@ -3658,7 +3679,7 @@ export class TaskReviewRunner {
         },
         this.spawnTracked(active),
         this.driverCallbacks(key, active, readOnly),
-      );
+      ), key, run, ctx);
       active.driver = driver;
 
       if (active.canceling || this.disposed) {
@@ -3878,7 +3899,7 @@ export class TaskReviewRunner {
       }
       attemptedResume = Boolean(resumeId);
 
-      const driver = await createChatDriver(
+      const driver = this.gated(await createChatDriver(
         {
           provider: ctx.provider,
           cwd: ctx.task.folder,
@@ -3889,7 +3910,7 @@ export class TaskReviewRunner {
         },
         this.spawnTracked(active),
         this.driverCallbacks(key, active, true),
-      );
+      ), key, run, ctx);
       active.driver = driver;
       if (active.canceling || this.disposed) return "interrupted";
 

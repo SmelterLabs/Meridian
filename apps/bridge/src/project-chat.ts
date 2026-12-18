@@ -44,6 +44,8 @@ import {
 } from "./project-chat/plan-step-log.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
+import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
+import { gateLocalTurns, type LocalTurnGate } from "./local-models/turn-gate.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
@@ -211,6 +213,8 @@ export function isOpenTaskRow(
 }
 
 export interface ProjectChatDeps {
+  /** Loads a local model before a turn on it. Absent: no model is treated as local. */
+  readonly localTurnGate?: LocalTurnGate | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
@@ -886,6 +890,8 @@ export class ProjectChat {
   private readonly planStepRecorders = new Map<string, Map<number, PlanStepRecorder>>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
   private readonly planStepStreams = new WeakSet<ServerResponse>();
+  /** Streams opened with `localModels=1`: the only ones sent local model progress. */
+  private readonly localModelStreams = new WeakSet<ServerResponse>();
   /** In-memory transcripts preserved across idle driver eviction so long chats (> MAX_PERSISTED_MESSAGES)
    *  do not visibly truncate to the 200 persisted messages when their idle CLI is closed and later reopened. */
   private readonly evictedTranscripts = new Map<string, { messages: ProjectChatMessage[]; imageOrder: WeakMap<ProjectChatMessage, number> }>();
@@ -1938,7 +1944,7 @@ export class ProjectChat {
         this.trackChild(exitKey, child);
         return child;
       };
-      const driver = await createChatDriver(
+      const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId },
         spawnTracked,
         {
@@ -1973,7 +1979,23 @@ export class ProjectChat {
             publish(state, { type: "error", message: reason || "Chat connection closed." });
           },
         },
-      );
+      ), this.deps.localTurnGate, {
+        modelId: parsed.modelId,
+        label: () => isTaskSession ? this.loadStore().get(exitKey)?.title || "A task" : `Project Chat of ${project.key}`,
+        // One line in the chat per model change; it is rewritten as the change goes.
+        notice: ({ id, text, failed }) => {
+          let message = conversation.messages.find((row) => row.id === id);
+          if (message) message.text = text;
+          else {
+            message = { id, role: "notice", text };
+            conversation.messages.push(message);
+          }
+          if (failed) message.status = "failed";
+          publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+          if (state.turn) this.mirrorPlanStepRow(exitKey, state.turn, message, "replace");
+          if (state.conversation === conversation) this.persistConversation(exitKey, conversation);
+        },
+      });
       conversation.driver = driver;
       this.children.add(driver.exited);
       this.trackExit(exitKey, driver.exited);
@@ -2012,7 +2034,7 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean } = {}): Promise<void> {
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean } = {}): Promise<void> {
     const state = this.state(project);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
@@ -2059,6 +2081,7 @@ export class ProjectChat {
       permission: null,
     } : snapshot(state);
     res.write(JSON.stringify(shown) + "\n");
+    if (opts.localModels) this.localModelStreams.add(res);
     if (opts.planSteps) {
       // Caught up and subscribed in one go, with nothing awaited between: no step output can fall in a gap.
       const plan = this.loadStore().get(streamKey)?.plan;
@@ -2982,6 +3005,11 @@ export class ProjectChat {
     else delete row.pr.mergeError;
     this.trySave();
     return true;
+  }
+
+  /** Tells every open chat that asked about a phase of a model change on a local server. */
+  broadcastLocalModel(progress: LocalModelProgress): void {
+    for (const state of this.projects.values()) publish(state, { type: "local-model", progress }, this.localModelStreams);
   }
 
   cancel(project: Project, turnId: string): void {
@@ -5034,7 +5062,7 @@ export class ProjectChat {
         this.trackChild(key, child);
         return child;
       };
-      const driver = await createChatDriver(
+      const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)) },
         spawnTracked,
         {
@@ -5057,7 +5085,12 @@ export class ProjectChat {
           onSessionId: () => {},
           onClose: () => {},
         },
-      );
+      ), this.deps.localTurnGate, {
+        modelId: parsed.modelId,
+        label: () => `Step ${stepNum} of ${row.title || "a task"}`,
+        notice: ({ id, text, failed }) => this.recordPlanStepRow(key, stepIndex, (recorder) =>
+          recorder.upsert({ id, role: "notice", text, ...(failed ? { status: "failed" } : {}) }, "replace")),
+      });
       worker.driver = driver;
       if (worker.cancelled || this.disposed) {
         driver.close();

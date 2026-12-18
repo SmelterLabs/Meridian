@@ -15,6 +15,7 @@ export function createReviewFeature(
   { config, options, requireAuth, isClosing, log }: FeatureContext,
   chat: ProjectChat,
   onIdle?: () => void,
+  localTurnGate?: import("../local-models/turn-gate.js").LocalTurnGate,
 ) {
   const settingsStore = new ReviewSettingsStore(config.appDataDir);
   const runner = new TaskReviewRunner(config.appDataDir, settingsStore, {
@@ -23,6 +24,7 @@ export function createReviewFeature(
     projectSettings: key => chat.projectSettings(key),
     resolveAccountEnv: (provider, cwd, key) => chat.resolveProviderEnv(provider, cwd, key),
     spawnCli: options.projectChatSpawn,
+    localTurnGate,
     log,
     onIdle,
     onFollowUpMessages: (project, session, messages) => chat.recordReviewerMessages(project, session, messages),

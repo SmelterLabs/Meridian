@@ -1,6 +1,7 @@
 /**
- * The one way the Bridge asks a model server anything: a bounded GET that
- * connects only to an address checked beforehand.
+ * The one way the Bridge asks a model server anything: a bounded request that
+ * connects only to an address checked beforehand. Reading is a GET; loading
+ * and unloading a model are POSTs with a small JSON body.
  *
  * - The host name is resolved once per probe, every address it resolves to is
  *   checked, and each request of that probe connects to those addresses and no
@@ -93,6 +94,14 @@ export interface SafeGetOptions {
   readonly apiKey?: string;
 }
 
+export interface SafeRequestOptions extends SafeGetOptions {
+  readonly method?: "GET" | "POST";
+  /** Sent as the JSON body of a POST. */
+  readonly body?: unknown;
+  /** Ends the request early; the result is then `{ kind: "error", code: "ABORTED" }`. */
+  readonly signal?: AbortSignal;
+}
+
 function pinnedLookup(addresses: readonly PinnedAddress[]): LookupFunction {
   return (_hostname, options, callback) => {
     if (typeof options === "object" && options !== null && options.all) {
@@ -120,17 +129,38 @@ function errorCode(error: unknown): string {
 
 /** One bounded GET. Never throws and never follows a redirect. */
 export function safeGet(target: string, options: SafeGetOptions): Promise<GetResult> {
+  return safeRequest(target, options);
+}
+
+/**
+ * One bounded request. Never throws and never follows a redirect. A 200 whose
+ * body is empty answers `{ kind: "ok", json: null }` for a POST: some servers
+ * acknowledge a load or an unload with no body.
+ */
+export function safeRequest(target: string, options: SafeRequestOptions): Promise<GetResult> {
+  const method = options.method ?? "GET";
+  const payload = method === "POST" ? Buffer.from(JSON.stringify(options.body ?? {}), "utf8") : null;
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? PROBE_MAX_BODY_BYTES;
   return new Promise((resolve) => {
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    const onAbort = (): void => {
+      finish({ kind: "error", code: "ABORTED" });
+      req?.destroy();
+    };
     const finish = (result: GetResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
+    let req: ReturnType<typeof httpRequest> | undefined;
+    if (options.signal?.aborted) {
+      finish({ kind: "error", code: "ABORTED" });
+      return;
+    }
 
     let url: URL;
     try {
@@ -142,28 +172,34 @@ export function safeGet(target: string, options: SafeGetOptions): Promise<GetRes
     const send = url.protocol === "https:" ? httpsRequest : httpRequest;
     const headers: Record<string, string> = { Accept: "application/json" };
     if (options.apiKey) headers.Authorization = `Bearer ${options.apiKey}`;
+    if (payload) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = String(payload.length);
+    }
 
-    const req = send(url, {
-      method: "GET",
+    const request = send(url, {
+      method,
       headers,
       // A fresh agent per request: no proxy settings, no connection reuse.
       agent: false,
       ...(options.addresses ? { lookup: pinnedLookup(options.addresses) } : {}),
     });
+    req = request;
+    options.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       finish({ kind: "timeout" });
-      req.destroy();
+      request.destroy();
     }, timeoutMs);
 
-    req.on("error", (error) => {
+    request.on("error", (error) => {
       const code = errorCode(error);
       finish(code === "ECONNREFUSED" ? { kind: "refused" } : code === "ETIMEDOUT" ? { kind: "timeout" } : { kind: "error", code });
     });
-    req.on("response", (res: IncomingMessage) => {
+    request.on("response", (res: IncomingMessage) => {
       const status = res.statusCode ?? 0;
       if (status !== 200) {
         res.resume();
-        req.destroy();
+        request.destroy();
         if (status >= 300 && status < 400) finish({ kind: "redirect", status });
         else if (status === 401 || status === 403) finish({ kind: "auth", status });
         else finish({ kind: "http", status });
@@ -175,13 +211,17 @@ export function safeGet(target: string, options: SafeGetOptions): Promise<GetRes
         total += chunk.length;
         if (total > maxBytes) {
           finish({ kind: "invalid" });
-          req.destroy();
+          request.destroy();
           return;
         }
         chunks.push(chunk);
       });
       res.on("error", () => finish({ kind: "error", code: "EBODY" }));
       res.on("end", () => {
+        if (payload && total === 0) {
+          finish({ kind: "ok", json: null });
+          return;
+        }
         try {
           finish({ kind: "ok", json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown });
         } catch {
@@ -189,6 +229,6 @@ export function safeGet(target: string, options: SafeGetOptions): Promise<GetRes
         }
       });
     });
-    req.end();
+    request.end(payload ?? undefined);
   });
 }

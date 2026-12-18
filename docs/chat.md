@@ -130,6 +130,11 @@ With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines
 is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
 (`TaskPlanStepLog`).
 
+With `localModels=1` it also carries `{ type: "local-model", progress }` lines: each phase of a model being
+loaded, swapped or unloaded on a local server, whichever chat or setting asked for it
+([Local models](providers.md#local-models)). A turn that had to load its model also shows the phases in its
+own transcript as one notice line, which needs no opt-in.
+
 Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carries the run),
 `error`. At most 8 per task.
 

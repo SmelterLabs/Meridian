@@ -9,8 +9,14 @@
  * Started without a model it is a router: the model list has every model it
  * can serve, each with a `status.value` (`loaded`, `loading`, `unloaded`,
  * `sleeping`, `downloading`, `incomplete`), and it has `POST /models/load` and
- * `POST /models/unload`. A request for a model that is not loaded loads it
- * unless the router was started with autoload off.
+ * `POST /models/unload` (`{ model }`). A request for a model that is not
+ * loaded loads it unless the router was started with autoload off.
+ *
+ * A load is answered at once, before the model is ready. An unload is too,
+ * unless it carries `?wait=1`, which answers once the model's process has
+ * gone and its slot is free; a router that predates the parameter ignores it.
+ * A `sleeping` model has freed its memory but kept its place: its next
+ * request wakes it, so nothing is sent to load it.
  */
 import {
   NO_CAPABILITIES,
@@ -18,6 +24,7 @@ import {
   cleanModelId,
   cleanVersion,
   collectModels,
+  describeFailure,
   isRecord,
   okRecord,
   recordList,
@@ -82,5 +89,16 @@ export const llamacppAdapter: RuntimeAdapter = {
       const id = cleanModelId(row.id);
       return id === null ? null : { id, name: id, contextWindow: context, state: "loaded" };
     }));
+  },
+
+  async load(io, model, options) {
+    const rows = await modelRows(io.probe());
+    const row = rows?.find((candidate) => cleanModelId(candidate.id) === model);
+    if (row && statusValue(row) === "sleeping") return { ok: true, wakesOnRequest: true };
+    return describeFailure(await io.post("/models/load", { model }, options), "loading the model");
+  },
+
+  async unload(io, model, options) {
+    return describeFailure(await io.post("/models/unload?wait=1", { model }, options), "unloading the model");
   },
 };

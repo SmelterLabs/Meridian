@@ -10,6 +10,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 - **Meridian can find model servers on your computer (groundwork).** The Bridge now detects Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers running on this computer and lists each one's models, whether a model is loaded and its context size. You can also save servers at other addresses. Nothing in the app shows this yet: the model pickers and Settings pages that use it come next.
 
+- **Meridian loads a local model when a turn needs it (groundwork).** When a chat, task, plan step or review starts on a model from a local server and the model is not in memory, the Bridge unloads what else is loaded on that server, loads the model, waits until the server reports it ready and only then sends the message, showing each phase as a line in the chat. One model per server is the default and can be switched off. A swap is refused while another Meridian task is mid-reply on the model it would unload, and the message says which task. Ollama, LM Studio and llama.cpp in router mode can be changed this way; a server that serves one fixed model cannot, and says so. The pickers that offer these models come next.
+
 ### Changed
 
 - **No built-in local model.** Meridian no longer ships an OpenCode provider that pointed at one fixed local server and model. OpenCode now starts on GLM 5.3 by default, the **Local Qwen** entry is gone from the model pickers, and a saved profile or terminal that still names a `llama.cpp/...` model starts on the OpenCode default. A project that defines its own OpenCode provider under the id `llama.cpp` should give it another id.

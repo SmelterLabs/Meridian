@@ -2,20 +2,30 @@
  * Ollama, through its own HTTP API:
  * `GET /api/version` (`{ version }`), `GET /api/tags` (every model on disk) and
  * `GET /api/ps` (the models in memory, each with the `context_length` it was
- * loaded with). A chat request loads its model; a request with
- * `keep_alive: 0` unloads one.
+ * loaded with). A chat request loads its model.
+ *
+ * `POST /api/generate` with a model and no prompt loads that model and answers
+ * once it is in memory; the same request with `keep_alive: 0` unloads it.
  */
 import {
   cleanContext,
   cleanModelId,
   cleanVersion,
   collectModels,
+  describeFailure,
   okRecord,
   recordList,
   type LocalModel,
   type ProbeClient,
   type RuntimeAdapter,
 } from "../adapter.js";
+
+/**
+ * How long the warm-up request asks Ollama to keep the model. It only covers
+ * the gap until the turn's first request: every later request sets the time
+ * again from the server's own setting.
+ */
+export const OLLAMA_WARM_KEEP_ALIVE = "30m";
 
 export const ollamaAdapter: RuntimeAdapter = {
   kind: "ollama",
@@ -55,5 +65,15 @@ export const ollamaAdapter: RuntimeAdapter = {
         state: running === null ? "unknown" : loaded.has(id) ? "loaded" : "not_loaded",
       };
     }));
+  },
+
+  async load(io, model, options) {
+    const body = { model, keep_alive: OLLAMA_WARM_KEEP_ALIVE, stream: false };
+    return describeFailure(await io.post("/api/generate", body, options), "loading the model");
+  },
+
+  async unload(io, model, options) {
+    const body = { model, keep_alive: 0, stream: false };
+    return describeFailure(await io.post("/api/generate", body, options), "unloading the model");
   },
 };

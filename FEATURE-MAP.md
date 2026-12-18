@@ -193,6 +193,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Detect model servers running on this computer (Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers) and list their models with loaded state and context size; save extra endpoints (API, [rules](docs/providers.md#local-models), [tests](apps/bridge/src/local-models/service.test.ts)).
+- Load, swap and unload a model on a local server: plan then apply with a token, one model per server by default, refused while one of Meridian's turns runs on a model that would be unloaded; a turn on a model that is not loaded loads it first and shows the phases in its chat (API, [rules](docs/providers.md#local-models), [engine tests](apps/bridge/src/local-models/lifecycle.test.ts), [chat test](apps/bridge/src/project-chat-local-models.test.ts)).
 - Refresh Codex inventory by account and choose supported model variants.
 - Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
 - See when models were last refreshed and whether any installed CLI has an update before refreshing.

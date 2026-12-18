@@ -21,12 +21,14 @@ export function createProjectChatFeature(
   onChatIdle?: ProjectChatDeps["onChatIdle"],
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
   servedRepo?: ProjectChatDeps["servedRepo"],
+  localTurnGate?: ProjectChatDeps["localTurnGate"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
     projectSettings: key => readProjectSettings(registryPath, key),
     onLanded,
     servedRepo,
+    localTurnGate,
     onChatIdle,
     onTaskDiskChanged,
     accountManager: options.accountManager,
@@ -187,6 +189,7 @@ export function createProjectChatFeature(
         await chat.stream(project, res, {
           recover: url.searchParams.get("recover") === "1",
           planSteps: url.searchParams.get("planSteps") === "1",
+          localModels: url.searchParams.get("localModels") === "1",
         });
         return true;
       }
