@@ -346,7 +346,8 @@ export function withLocalModelOptions<T extends { readonly id: string; readonly 
     out.push({ id, label });
   };
   for (const runtime of current.snapshot?.runtimes ?? []) {
-    if (runtime.status !== "running") continue;
+    // A server that is off still offers the models it starts with saved commands, as the pickers do.
+    if (!usable(runtime)) continue;
     for (const model of runtime.models) add(`${runtime.providerSlug}/${model.id}`, model.name);
   }
   for (const model of remembered) if (isLocalModel(model.id)) add(model.id, model.label);

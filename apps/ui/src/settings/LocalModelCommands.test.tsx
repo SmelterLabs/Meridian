@@ -5,7 +5,7 @@ import type { LocalModelCommand, LocalModelsSnapshot, LocalRuntime } from "../..
 import { formatCommandArgs, parseCommandArgs } from "../../../../shared/command-args.js";
 import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "../chat/testDom";
 import { NEST, plan } from "../models/localModels.fixture";
-import { changeLocalModel, localModelView, resetLocalModelsForTesting } from "../models/localModels";
+import { changeLocalModel, localModelView, resetLocalModelsForTesting, withLocalModelOptions } from "../models/localModels";
 import * as transport from "../transport/localModels";
 import { LocalModelsError } from "../transport/localModels";
 import { commandFromDraft, draftFor } from "./LocalModelCommandEditor";
@@ -81,6 +81,13 @@ describe("a model started by commands, in the picker", () => {
     expect(localModelView("local-ep-pipit/pipit-2b", alone)).toMatchObject({ word: "not loaded", swap: "Starts pipit-2b" });
     // A model on such a server without commands is what the server serves, and nothing else.
     expect(localModelView("local-ep-plain/magpie-large", state)).toMatchObject({ word: "loaded" });
+  });
+
+  it("is offered in a list of options while its server is off", () => {
+    const offline: LocalRuntime = { ...PLAIN, id: "ep-off", providerSlug: "local-ep-off", status: "not_running" };
+    const options = withLocalModelOptions([], { snapshot: { ...SNAPSHOT, runtimes: [PIPIT, offline] } });
+    // An off server without commands offers nothing; one with commands offers what they start.
+    expect(options.map((option) => option.id)).toEqual(["local-ep-pipit/pipit-2b"]);
   });
 
   it("asks before starting beside a program on the conflict port, and passes the yes on", async () => {
