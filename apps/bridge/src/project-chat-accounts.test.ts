@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { DEFAULT_ACCOUNT_POLICY, type AccountPolicyDocument } from "./account-ty
 import { loadConfig } from "./config.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
+import { isAccountUsageLimitFailure } from "./project-chat.js";
 import type { ChatSpawnFn, ChatSpawnRequest } from "./project-chat/cli-drivers.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { UsageRosterService } from "./usage/roster.js";
@@ -33,7 +34,11 @@ afterEach(async () => {
     await servers.pop()!.close();
   }
   while (dirs.length) {
-    rmSync(dirs.pop()!, { recursive: true, force: true });
+    try {
+      rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Git worktrees on Windows can briefly hold handles during temp cleanup.
+    }
   }
 });
 
@@ -46,17 +51,28 @@ interface SpawnRecord {
 
 async function startHarness(opts: {
   initialStore?: Record<string, unknown>;
+  gitInit?: boolean;
 } = {}) {
   const root = tempDir();
   const appDataDir = join(root, "appdata");
   const projectDir = join(root, "proj");
+  const taskHome = join(root, "tasks");
   const homesRoot = join(root, "homes");
   const claudePersonal = join(homesRoot, ".claude");
   const claudeWork = join(homesRoot, ".claude-work");
   const codexPersonal = join(homesRoot, ".codex");
   const codexWork1 = join(homesRoot, ".codex-work1");
-  for (const dir of [appDataDir, projectDir, claudePersonal, claudeWork, codexPersonal, codexWork1]) {
+  for (const dir of [appDataDir, projectDir, taskHome, claudePersonal, claudeWork, codexPersonal, codexWork1]) {
     mkdirSync(dir, { recursive: true });
+  }
+  if (opts.gitInit) {
+    const git = (args: string[]) => execFileSync("git", args, { cwd: projectDir, stdio: "pipe" });
+    git(["init", "-b", "main"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    writeFileSync(join(projectDir, "README.md"), "# Demo\n", "utf8");
+    git(["add", "README.md"]);
+    git(["commit", "-m", "initial"]);
   }
   writeFileSync(join(claudePersonal, "oauth-token.txt"), "sk-ant-oat-personal-token\n", "utf8");
   writeFileSync(join(claudeWork, "oauth-token.txt"), "sk-ant-oat-work-token\n", "utf8");
@@ -111,7 +127,7 @@ async function startHarness(opts: {
     });
   };
 
-  const config = loadConfig({ MERIDIAN_APP_DATA: appDataDir });
+  const config = loadConfig({ MERIDIAN_APP_DATA: appDataDir, MERIDIAN_TASK_HOME: taskHome });
   const bridge = createBridgeServer({
     config,
     token: TOKEN,
@@ -141,9 +157,10 @@ async function startHarness(opts: {
     });
   }
 
-  async function openStream() {
+  async function openStream(session?: string) {
     const controller = new AbortController();
-    const res = await fetch(`${baseUrl}/project-chat/stream?project=demo`, {
+    const qs = session ? `project=demo&session=${encodeURIComponent(session)}` : "project=demo";
+    const res = await fetch(`${baseUrl}/project-chat/stream?${qs}`, {
       headers: authHeaders,
       signal: controller.signal,
     });
@@ -303,9 +320,13 @@ describe("ProjectChat account switching", () => {
       expect(h.spawns[1]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
       expect(h.spawns[1]!.env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat-work-token");
       expect(h.spawns[1]!.resumeId).toBeUndefined();
-      // Transcript from prior turns is preserved across the account switch.
+      // Transcript from prior turns is preserved across the account switch and includes a notice naming both accounts.
       const snapAfterSwitch = events3.find((e) => e.type === "snapshot");
       expect(snapAfterSwitch && snapAfterSwitch.type === "snapshot" ? snapAfterSwitch.messages.length : 0).toBeGreaterThanOrEqual(4);
+      const notices = snapAfterSwitch && snapAfterSwitch.type === "snapshot"
+        ? snapAfterSwitch.messages.filter((m) => m.role === "notice").map((m) => m.text)
+        : [];
+      expect(notices.some((text) => /Personal/.test(text) && /Work/.test(text))).toBe(true);
     } finally {
       stream.close();
     }
@@ -442,6 +463,227 @@ describe("ProjectChat account switching", () => {
       expect(h.spawns).toHaveLength(1);
       expect(h.spawns[0]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
       expect(h.spawns[0]!.resumeId).toBeUndefined();
+    } finally {
+      stream.close();
+    }
+  });
+
+  it("moves an open task to the new primary on normal send, model change, and plan Retry step with handoff brief and notice", async () => {
+    const h = await startHarness({ gitInit: true });
+
+    // 1. Task with normal send after primary switch.
+    const create1 = await h.api("/project-chat/session/create", {
+      method: "POST",
+      body: JSON.stringify({ project: "demo", title: "Account switch task" }),
+    });
+    expect(create1.status).toBe(200);
+    const { session: task1 } = (await create1.json()) as { session: { id: string } };
+    const stream1 = await h.openStream(task1.id);
+    try {
+      await stream1.nextEvent();
+      const send1 = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: task1.id, text: "first turn on personal", attachments: [] }),
+      });
+      expect(send1.status).toBe(200);
+      await stream1.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudePersonal);
+
+      await h.switchPrimary("claude", "claude_work");
+
+      const send2 = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: task1.id, text: "[fake:echo-prompt] second turn", attachments: [] }),
+      });
+      expect(send2.status).toBe(200);
+      const events2 = await stream1.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      expect(h.spawns.at(-1)?.resumeId).toBeUndefined();
+      const snap2 = events2.find((e) => e.type === "snapshot");
+      const switchNotices = snap2 && snap2.type === "snapshot"
+        ? snap2.messages.filter((m) => m.role === "notice").map((m) => m.text)
+        : [];
+      expect(switchNotices.some((t) => /Personal/.test(t) && /Work/.test(t))).toBe(true);
+      const reply2 = events2.find((e) => e.type === "message" && e.message.role === "assistant");
+      const replyText2 = reply2 && reply2.type === "message" ? reply2.message.text : "";
+      expect(replyText2).toContain("## Handoff Brief");
+      expect(replyText2).toContain(h.homes.claudeWork);
+    } finally {
+      stream1.close();
+    }
+
+    // 2. Task with same-provider model change after primary switch back to personal.
+    const create2 = await h.api("/project-chat/session/create", {
+      method: "POST",
+      body: JSON.stringify({ project: "demo", title: "Model change after account switch" }),
+    });
+    expect(create2.status).toBe(200);
+    const { session: task2 } = (await create2.json()) as { session: { id: string } };
+    const stream2 = await h.openStream(task2.id);
+    try {
+      const initial2 = await stream2.nextEvent();
+      const claudeModels = initial2.type === "snapshot"
+        ? initial2.models.filter((m) => m.id.startsWith("claude:"))
+        : [];
+      const altModel = claudeModels.find((m) => initial2.type === "snapshot" && m.id !== initial2.model)?.id;
+      expect(altModel).toBeTruthy();
+
+      const first = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: task2.id, text: "turn on work", attachments: [] }),
+      });
+      expect(first.status).toBe(200);
+      await stream2.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+
+      await h.switchPrimary("claude", "claude_personal");
+
+      const modelRes = await h.api("/project-chat/model", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: task2.id, model: altModel }),
+      });
+      expect(modelRes.status).toBe(200);
+      const modelEvents = await stream2.waitFor((e) => e.type === "model");
+      const snapAfterModel = modelEvents.find((e) => e.type === "snapshot");
+      const noticesAfterModel = snapAfterModel && snapAfterModel.type === "snapshot"
+        ? snapAfterModel.messages.filter((m) => m.role === "notice").map((m) => m.text)
+        : [];
+      expect(noticesAfterModel.some((t) => /Work/.test(t) && /Personal/.test(t))).toBe(true);
+
+      const nextTurn = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: task2.id, text: "[fake:echo-prompt] after model change", attachments: [] }),
+      });
+      expect(nextTurn.status).toBe(200);
+      const nextEvents = await stream2.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns.at(-1)?.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudePersonal);
+      expect(h.spawns.at(-1)?.resumeId).toBeUndefined();
+      const nextReply = nextEvents.find((e) => e.type === "message" && e.message.role === "assistant");
+      const nextReplyText = nextReply && nextReply.type === "message" ? nextReply.message.text : "";
+      expect(nextReplyText).toContain("## Handoff Brief");
+      expect(nextReplyText).toContain("Switched account from Work to Personal");
+    } finally {
+      stream2.close();
+    }
+  });
+
+  it("recognizes usage-limit failures on normal turns and plan steps, offers fallback without auto-retry, and moves Retry step to the fallback account", async () => {
+    expect(isAccountUsageLimitFailure("You've hit your Fable limit · resets Dec 19, 1pm.")).toBe(true);
+    expect(isAccountUsageLimitFailure("You have hit your usage limit.")).toBe(true);
+    expect(isAccountUsageLimitFailure("Random syntax error in file")).toBe(false);
+
+    const h = await startHarness({ gitInit: true });
+    // Enable automaticFallback with claude_work as fallback behind claude_personal.
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+
+    // Create a Grouped Plan Run task whose step 1 hits the usage limit on claude_personal.
+    const createRes = await h.api("/project-chat/session/create", {
+      method: "POST",
+      body: JSON.stringify({
+        project: "demo",
+        title: "Plan limit test",
+        planSteps: [
+          { title: "Step one", prompt: "[fake:usage-limit] [fake:echo-prompt] do step one" },
+          { title: "Step two", prompt: "do step two" },
+        ],
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const { session: planTask } = (await createRes.json()) as { session: { id: string } };
+    const stream = await h.openStream(planTask.id);
+    try {
+      await stream.nextEvent();
+      const startRes = await h.api("/project-chat/plan/start", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: planTask.id }),
+      });
+      expect(startRes.status).toBe(200);
+      const failedEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "failed");
+      // Wait for settlePlanStep notices to arrive on the stream.
+      const capNoticeEvents = await stream.waitFor(
+        (e) => e.type === "message" && e.message.role === "notice" && /hit its usage limit/i.test(e.message.text),
+      );
+      const capNotice = capNoticeEvents.at(-1);
+      expect(capNotice && capNotice.type === "message" ? capNotice.message.text : "").toMatch(/Personal.*Work/i);
+
+      // Must NOT auto-retry: only 1 spawn occurred on claude_personal.
+      expect(h.spawns).toHaveLength(1);
+      expect(h.spawns[0]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudePersonal);
+      expect(failedEvents.some((e) => e.type === "turn" && e.state === "failed")).toBe(true);
+
+      // Account health is marked exhausted and launchAccountId now resolves to claude_work.
+      const accountsAfterCap = await h.accountStore.getAccounts();
+      expect(accountsAfterCap.find((a) => a.id === "claude_personal")?.state).toBe("exhausted");
+      expect(await (await h.api("/accounts")).json()).toMatchObject({ launchAccounts: { claude: "claude_work" } });
+
+      // Manual Retry step opens on claude_work with a fresh session, handoff brief, and notice naming both accounts.
+      const retryRes = await h.api("/project-chat/plan/retry", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", session: planTask.id, stepIndex: 0 }),
+      });
+      expect(retryRes.status).toBe(200);
+      const retryEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns).toHaveLength(2);
+      expect(h.spawns[1]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      expect(h.spawns[1]!.resumeId).toBeUndefined();
+      const retrySnap = retryEvents.find((e) => e.type === "snapshot");
+      const retryNotices = retrySnap && retrySnap.type === "snapshot"
+        ? retrySnap.messages.filter((m) => m.role === "notice").map((m) => m.text)
+        : [];
+      expect(retryNotices.some((t) => /Switched account from Personal to Work/i.test(t))).toBe(true);
+      const retryReply = retryEvents.find((e) => e.type === "message" && e.message.role === "assistant");
+      expect(retryReply && retryReply.type === "message" ? retryReply.message.text : "").toContain("## Handoff Brief");
+
+      // Step 2 auto-dispatches on claude_work too; wait for it to finish cleanly before teardown.
+      await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+    } finally {
+      stream.close();
+    }
+  });
+
+  it("marks the account exhausted and posts a switch notice without auto-retry when a normal turn hits a usage limit", async () => {
+    const h = await startHarness();
+    const policy = await h.accountStore.getPolicy();
+    const claude = policy.policies.find((p) => p.provider === "claude")!;
+    claude.automaticFallback = true;
+    claude.fallbackOrder = ["claude_work"];
+    await h.accountStore.savePolicy(policy, policy.revision);
+
+    const stream = await h.openStream();
+    try {
+      await stream.nextEvent();
+      const failSend = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", text: "[fake:usage-limit] try this", attachments: [] }),
+      });
+      expect(failSend.status).toBe(200);
+      const events = await stream.waitFor((e) => e.type === "turn" && e.state === "failed");
+      const capNotice = events.find(
+        (e) => e.type === "message" && e.message.role === "notice" && /hit its usage limit/i.test(e.message.text),
+      );
+      expect(capNotice && capNotice.type === "message" ? capNotice.message.text : "").toMatch(/Personal.*Work/i);
+      // Never auto-retries.
+      expect(h.spawns).toHaveLength(1);
+      expect((await h.accountStore.getAccounts()).find((a) => a.id === "claude_personal")?.state).toBe("exhausted");
+
+      // Next manual send moves to claude_work with a handoff brief and switch notice.
+      const nextSend = await h.api("/project-chat/send", {
+        method: "POST",
+        body: JSON.stringify({ project: "demo", text: "[fake:echo-prompt] retry now", attachments: [] }),
+      });
+      expect(nextSend.status).toBe(200);
+      const nextEvents = await stream.waitFor((e) => e.type === "turn" && e.state === "finished");
+      expect(h.spawns).toHaveLength(2);
+      expect(h.spawns[1]!.env.CLAUDE_CONFIG_DIR).toBe(h.homes.claudeWork);
+      expect(h.spawns[1]!.resumeId).toBeUndefined();
+      const nextReply = nextEvents.find((e) => e.type === "message" && e.message.role === "assistant");
+      const nextReplyText = nextReply && nextReply.type === "message" ? nextReply.message.text : "";
+      expect(nextReplyText).toContain("Continuing this conversation in a new CLI session");
+      expect(nextReplyText).toContain("Switched account from Personal to Work");
     } finally {
       stream.close();
     }

@@ -91,6 +91,18 @@ if (mode === "claude") {
       process.stderr.write("PRIVATE CLAUDE STDERR\n");
       process.exit(3);
     }
+    if (text.includes("[fake:usage-limit]") && !process.env.CLAUDE_CONFIG_DIR?.endsWith(".claude-work")) {
+      const limitMsg = "You've hit your Fable limit · resets Dec 19, 1pm (UTC). Switch to another model, or manage usage credits, to continue.";
+      writeLine({ type: "assistant", message: { id: "limit-msg", content: [{ type: "text", text: limitMsg }] } });
+      activeTurn = false;
+      writeLine({ type: "result", subtype: "error_during_execution", is_error: true, result: limitMsg, session_id: sessionId });
+      return;
+    }
+    if (text.includes("[fake:echo-prompt]")) {
+      writeLine({ type: "assistant", message: { id: "echo-msg", content: [{ type: "text", text: `HOME=${process.env.CLAUDE_CONFIG_DIR || "none"}\nMODEL=${modelArg}\nRESUME=${resumeArg}\nPROMPT=${rawText}` }] } });
+      emitResult();
+      return;
+    }
     if (text.includes("[fake:step-tools]") || text.includes("[fake:step-slow]")) {
       writeLine({ type: "assistant", message: { id: "s1", content: [{ type: "text", text: "Looking around." }] } });
       writeLine({ type: "assistant", message: { id: "s2", content: [{ type: "tool_use", id: "step-bash-1", name: "Bash", input: { command: "echo hi" } }] } });

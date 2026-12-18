@@ -229,11 +229,13 @@ export async function refreshAccountIdentities(deps: IdentityServices & {
     const previous = account.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
     if (
       !newlyBound.has(account.id) &&
-      account.state === "ready" &&
       account.identityVerified &&
-      Number.isFinite(previous) &&
-      deps.now.getTime() - previous <= deps.staleAfterMs &&
-      deps.bindings.resolve(account.id)
+      deps.bindings.resolve(account.id) &&
+      (account.state === "exhausted" || (
+        account.state === "ready" &&
+        Number.isFinite(previous) &&
+        deps.now.getTime() - previous <= deps.staleAfterMs
+      ))
     ) continue;
     await verifyAccount(deps, account);
   }
