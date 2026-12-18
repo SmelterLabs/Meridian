@@ -2170,24 +2170,59 @@ a.project-chat-pill-btn { text-decoration: none; }
    the task list and conversation otherwise compete for the same few pixels. */
 .project-chat[data-main="true"] .project-chat-sessions { max-width: max(210px, calc(100% - 320px)); }
 
+/* The bar a phone moves between its panes with. Wider screens show the panes side by side, without it. */
+.phone-pane-bar { display: none; }
+
+/* A phone is too narrow for two panes: it shows the task list, the conversation or Details, one at a
+   time and full size, and the bar along the bottom chooses. A hidden pane stays mounted, so a reply
+   keeps streaming and a half-written message is kept while another pane is looked at. */
 @media (max-width: 600px) {
   .project-chat-workspace { flex-direction: column; }
-  .project-chat .project-chat-workspace > .project-chat-sessions {
-    width: 100% !important;
-    max-width: 100%;
-    height: min(32dvh, 260px);
-    overflow-y: auto;
-    border-bottom: 1px solid var(--line);
-  }
+  .project-chat .project-chat-workspace > .project-chat-sessions,
   :root .project-chat .project-chat-workspace > .project-chat-details {
-    background: var(--bg);
-    position: absolute;
-    inset: 0 0 0 auto;
-    z-index: 5;
+    flex: 1 1 0;
     width: 100% !important;
     max-width: 100%;
+    border-inline: 0;
+    background: var(--bg);
   }
-  .project-chat-sidebar-resizer, .project-chat-details-resizer { display: none; }
+  .project-chat-workspace:not([data-phone-pane="tasks"]) > .project-chat-sessions,
+  .project-chat-workspace:not([data-phone-pane="chat"]) > .project-chat-shell,
+  .project-chat-workspace:not([data-phone-pane="details"]) > .project-chat-details { display: none; }
+  .phone-pane-bar {
+    flex: none;
+    display: flex;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .phone-pane-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .phone-pane-tab[aria-current="page"] { color: var(--accent); font-weight: 600; }
+  .phone-pane-tab:disabled { opacity: 0.4; cursor: default; }
+  .phone-pane-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* The conversation's own bottom padding makes room for the home indicator; the bar now sits there. */
+  .project-chat-workspace > .project-chat-shell .project-chat-bottom { padding-bottom: 8px; }
+  .project-chat-sidebar-resizer, .project-chat-details-resizer, .project-chat-details-expand-btn { display: none; }
+  /* Details is one page that scrolls: each section is as tall as what it holds, and none scrolls inside
+     another. There is no height to share out, so nothing to drag between sections. */
+  .project-chat-details .right-rail-section { flex: none !important; min-height: 0 !important; }
+  .project-chat-details .right-rail-section-body { flex: none; overflow: visible; }
+  .project-chat-details .right-rail-splitter { visibility: hidden; flex-basis: 10px; height: 10px; }
   .project-chat-composer-left .chat-model-picker { max-width: calc(100% - 36px); }
   .project-chat-composer-left:has(.context-ring) .chat-model-picker { max-width: calc(100% - 80px); }
 }
@@ -3029,10 +3064,19 @@ a.project-chat-pill-btn { text-decoration: none; }
   .quick-task-docked .quick-task-actions kbd { display: none; }
   .quick-task-docked .quick-task-actions button { padding: 0 6px; }
 }
+/* On a phone Quick Task is not docked above the task list, where it took the room the list needs: the
+   bar's Quick Task button opens the composer as a sheet along the bottom. */
 @media (max-width: 600px) {
-  .project-chat .project-chat-workspace > .project-chat-sessions:has(.quick-task-docked) {
-    height: min(42dvh, 330px);
+  .project-chat-sessions .quick-task-slot { display: none; }
+  .project-chat-composer-card.quick-task-popover {
+    width: 100vw;
+    max-width: 100vw !important;
+    border-radius: 14px 14px 0 0;
   }
+  /* A sheet does not move, has no dock to go back to, and a phone has no keys to hint at. */
+  .quick-task-head { cursor: default; }
+  .quick-task-popover :is(.quick-task-return, .quick-task-hint, .quick-task-label > svg, kbd) { display: none; }
+  .quick-task-popover .quick-task-close { margin-left: auto; }
 }
 
 .quick-task-popover {

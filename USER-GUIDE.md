@@ -58,7 +58,7 @@ Double-click a task row to rename it. A supplied title is kept; a task started w
 Use **Quick Task** above **Project Chats** to start work without switching tabs. Check **To** before sending. The project you choose stays selected even when you read another conversation. Pinned projects appear first in sidebar order, followed by the remaining projects in their usual order.
 
 - Type a prompt and select a model and effort. Changing **To** moves your prompt and files together. If the destination already has unsent work, use its sidebar lightning button to reopen that work separately.
-- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a small screen, scroll the left pane to reach the list below.
+- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a short window, scroll the left pane to reach the list below.
 - **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
 - **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
@@ -247,6 +247,8 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 
 ## Phone and tablet
 
-Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. If the layout is cramped, close Details or rotate the device.
+Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. On a tablet, if the layout is cramped, close Details or rotate the device.
+
+A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). Tapping a task opens its conversation. **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
 
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.

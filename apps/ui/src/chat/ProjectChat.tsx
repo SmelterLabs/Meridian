@@ -43,6 +43,7 @@ import { ChatComposer, DraftTaskComposer, DraftTaskEditor, DropOverlay, useFileD
 import { TaskDetailsDrawer, type LiveRowChecks } from "./DetailsRail";
 import { ProjectSidebar, SessionList, readSavedTask } from "./ProjectSidebar";
 import { QuickTaskPopover, clearQuickTask, isQuickTaskShortcut, quickTaskTarget } from "./QuickTaskPopover";
+import { PhonePaneBar, type PhonePane } from "./PhonePaneBar";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { PlanStepInspector } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, useSelectedPlanStep } from "./planStepSelection";
@@ -209,6 +210,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
   const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const [error, setError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(TASK_DETAILS_OPEN_KEY) === "1");
+  // A phone shows one pane at a time (`PhonePaneBar`). It opens on the conversation, as a reload does.
+  const [phonePane, setPhonePane] = useState<PhonePane>("chat");
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const stored = Number(localStorage.getItem(TASK_SIDEBAR_WIDTH_KEY));
     return stored >= 210 && stored <= 460 ? stored : 272;
@@ -269,11 +272,13 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
   }, []);
 
-  const toggleDetails = () => setDetailsOpen((open) => {
-    const next = !open;
+  const showDetails = (next: boolean) => {
+    setDetailsOpen(next);
     try { localStorage.setItem(TASK_DETAILS_OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
-    return next;
-  });
+    // On a phone Details is a screen of its own: opening it goes there, closing it returns to the conversation.
+    setPhonePane(next ? "details" : "chat");
+  };
+  const toggleDetails = () => showDetails(!detailsOpen);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1176,8 +1181,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
     );
   }
 
+  const detailsAvailable = draftProjectKey === null && Boolean(activeProject);
+  // Details that is closed, or has nothing to describe, is not a screen to be on.
+  const shownPhonePane: PhonePane = phonePane === "details" && !(detailsAvailable && detailsOpen) ? "chat" : phonePane;
+
   return (
-    <div className="project-chat-workspace" onContextMenu={sessionMenu.onContextMenu}>
+    <div className="project-chat-workspace" data-phone-pane={shownPhonePane} onContextMenu={sessionMenu.onContextMenu}>
       <ProjectSidebar
         quickDockRef={setQuickDock}
         projects={projects}
@@ -1194,8 +1203,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         chatAttention={chatAttention}
         taskReadMap={taskReadMap}
         onResizeWidth={setSidebarWidth}
-        onSelectTask={selectTask}
-        onOpenNewTask={openNewTask}
+        onSelectTask={(...task) => { selectTask(...task); setPhonePane("chat"); }}
+        onOpenNewTask={(...target) => { openNewTask(...target); setPhonePane("chat"); }}
         onOpenQuickTask={(projectKey) => openQuickTask({ kind: "row", projectKey })}
         onRenameTask={(proj, row) => void renameTask(proj, row)}
         onPreviewTask={(proj, row) => void previewTaskFromSidebar(proj, row)}
@@ -1301,7 +1310,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           )}
         />
       )}
-      {draftProjectKey === null && detailsOpen && activeProject && (
+      {detailsAvailable && detailsOpen && activeProject && (
         <TaskDetailsDrawer
           project={activeProject}
           sessionId={activeSessionId}
@@ -1340,6 +1349,12 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onClose={closeQuickTask}
         />
       )}
+      <PhonePaneBar
+        pane={shownPhonePane}
+        detailsAvailable={detailsAvailable}
+        onSelect={(pane) => (pane === "details" ? showDetails(true) : setPhonePane(pane))}
+        onQuickTask={activeProjectKey && !quickShortcutBlocked ? () => openQuickTask({ kind: "shortcut" }) : undefined}
+      />
       {confirmDialog}
       {addProjectDialog}
       {sessionMenu.element}

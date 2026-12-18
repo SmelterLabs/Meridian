@@ -470,7 +470,42 @@ async function holdChatStreamsOpen(page) {
 }
 
 /** Selects a task row by its title, the way a person would. */
+/** The size the phone states are captured at. They run in the desktop sweep and the phone sweep, not on a tablet. */
+const PHONE = { width: 384, height: 832, phone: true };
+
+/** Presses a button of the bar along the bottom of a phone. */
+async function phoneTab(page, label) {
+  await page.waitFor(".phone-pane-bar");
+  const pressed = await page.evaluate(`(() => {
+    const tab = [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
+    if (!tab || tab.disabled) return false;
+    tab.click();
+    return true;
+  })()`);
+  if (!pressed) throw new Error(`The phone bar has no "${label}" to press.`);
+}
+
+/** On a phone exactly one pane is on screen, between the title bar and the bar, and nothing scrolls sideways. */
+async function onePhonePane(page, shown) {
+  await page.settle();
+  const fault = await page.evaluate(`(() => {
+    const seen = [".project-chat-sessions", ".project-chat-shell", ".project-chat-details"]
+      .filter((selector) => document.querySelector(".project-chat-workspace > " + selector)?.getClientRects().length);
+    if (seen.join() !== ${JSON.stringify(shown)}) return "shows " + (seen.join(" and ") || "no pane");
+    const pane = document.querySelector(".project-chat-workspace > " + ${JSON.stringify(shown)}).getBoundingClientRect();
+    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    if (Math.abs(pane.width - innerWidth) > 1) return "pane is " + Math.round(pane.width) + "px wide";
+    if (Math.abs(bar.bottom - innerHeight) > 1 || Math.abs(pane.bottom - bar.top) > 1) return "bar is not under the pane";
+    if (document.querySelector(".quick-task-docked")?.getClientRects().length) return "Quick Task is docked";
+    if (document.documentElement.scrollWidth > innerWidth + 1) return "page scrolls sideways";
+    return "";
+  })()`);
+  if (fault) throw new Error(`A phone should show only ${shown}: ${fault}.`);
+}
+
 async function openTask(page, title) {
+  // A phone shows one pane at a time: the task list is behind the bar's Tasks button.
+  await page.evaluate(`document.querySelector(".phone-pane-bar")?.getClientRects().length && document.querySelector(".phone-pane-tab").click()`);
   await page.waitFor(".project-chat-session");
   const clicked = await page.evaluate(`(() => {
     const row = [...document.querySelectorAll(".project-chat-session")]
@@ -575,9 +610,9 @@ async function checkSidebarRows(page) {
   await measure("open, under the pointer");
   if (faults.length) throw new Error([...new Set(faults)].join("; "));
 
-  // At short and phone sizes the entire pane scrolls. Both the actions and the
+  // At a short size the entire pane scrolls. Both the actions and the
   // first chat must still be reachable, without scrolling sideways.
-  for (const [width, height] of [[1440, 900], [980, 540], [390, 780]]) {
+  for (const [width, height] of [[1440, 900], [980, 540]]) {
     await page.viewport(width, height);
     await page.settle();
     const clipped = await page.evaluate(`(() => {
@@ -634,12 +669,56 @@ export const SHOTS = [
     },
   },
   {
+    // A phone opens on the conversation, alone and full size, with the bar under it.
     file: "05-task-narrow.png",
-    width: 420,
-    height: 860,
+    ...PHONE,
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
+      await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    file: "05a-phone-tasks.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await onePhonePane(page, ".project-chat-sessions");
+      // Opening a task from the list goes to its conversation, and the list can be come back to.
+      await openTask(page, "Checkout: Cart API");
+      await page.waitFor(".project-chat-transcript");
+      await onePhonePane(page, ".project-chat-shell");
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+    },
+  },
+  {
+    file: "05b-phone-details.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await phoneTab(page, "Details");
+      await page.waitFor("[data-testid='task-review-panel']");
+      await onePhonePane(page, ".project-chat-details");
+    },
+  },
+  {
+    file: "05c-phone-quick-task.png",
+    ...PHONE,
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await phoneTab(page, "Quick Task");
+      await page.waitFor(".quick-task-popover .quick-task-input");
+      await page.settle();
+      // A sheet: as wide as the screen, resting on its bottom edge.
+      const off = await page.evaluate(`(() => {
+        const box = document.querySelector(".quick-task-popover").getBoundingClientRect();
+        return Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1
+          ? Math.round(box.left) + "," + Math.round(box.right) + "," + Math.round(box.bottom) : "";
+      })()`);
+      if (off) throw new Error(`The Quick Task sheet is at left,right,bottom ${off} on a ${PHONE.width}×${PHONE.height} screen.`);
     },
   },
   {

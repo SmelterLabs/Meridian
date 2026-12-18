@@ -1,6 +1,7 @@
 /** A minimal DOM for mounted React tests in the repository's Node test environment: enough for React DOM to render,
  *  bubble real events through, and for a test to find nodes. Shared by the chat test files that mount components. */
 import { vi } from "vitest";
+import { PHONE_QUERY } from "../smallScreen";
 
 export class TestNode extends EventTarget {
   readonly nodeType: number;
@@ -310,7 +311,8 @@ export function installTestDom(storageMap: Map<string, string>): { doc: TestDocu
     HTMLElement: TestNode,
     HTMLIFrameElement: class HTMLIFrameElement {},
     Node: TestNode,
-    matchMedia: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }),
+    // A desktop window: every query matches but the one that asks whether this is a phone.
+    matchMedia: (query: string) => ({ matches: query !== PHONE_QUERY, addEventListener: () => {}, removeEventListener: () => {} }),
     requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
     cancelAnimationFrame: () => {},
   });
