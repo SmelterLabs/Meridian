@@ -3,7 +3,7 @@ import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +46,8 @@ import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
 import { gateLocalTurns, type LocalTurnGate } from "./local-models/turn-gate.js";
+import type { LocalModelCatalog } from "./local-models/catalog.js";
+import { isLocalModelId, mergeLocalProviders } from "./local-models/provider.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
@@ -215,6 +217,8 @@ export function isOpenTaskRow(
 export interface ProjectChatDeps {
   /** Loads a local model before a turn on it. Absent: no model is treated as local. */
   readonly localTurnGate?: LocalTurnGate | undefined;
+  /** The known local models and the OpenCode providers of the servers running now. */
+  readonly localModelCatalog?: Pick<LocalModelCatalog, "list" | "opencodeProviders"> | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
@@ -1678,6 +1682,7 @@ export class ProjectChat {
 
   private async modelCatalog() {
     const fleet = await this.deps.modelFleet?.snapshot().catch(() => undefined);
+    const local = new Map((await this.deps.localModelCatalog?.list().catch(() => []) ?? []).map((entry) => [entry.id, entry]));
     const models: ProjectChatModel[] = [];
     const seen = new Set<string>();
     for (const provider of PROVIDERS) {
@@ -1691,6 +1696,8 @@ export class ProjectChat {
         const model: ProjectChatModel = {
           id, label: formatProviderModelLabel(SHARED_MODELS, id, { preferredLabel: entry.label }),
         };
+        const server = provider === "opencode" ? local.get(entry.id) : undefined;
+        if (server) model.local = { endpointId: server.endpointId, endpointName: server.endpointName, available: server.available };
         // Terminal profile defaults are not chat capabilities. Use the actual ACP options
         // for the catalogue models, and never infer thinking levels from context sizes.
         if (provider === "antigravity") {
@@ -1711,10 +1718,30 @@ export class ProjectChat {
     return { models, fleet };
   }
 
+  /**
+   * OpenCode's environment with one provider per local model server running now, as inline configuration
+   * (`OPENCODE_CONFIG_CONTENT`), which OpenCode merges with the folder's own. Nothing is written anywhere.
+   * A provider id the folder's own `opencode.json` defines is left to that file.
+   */
+  private async openCodeEnvironmentWithLocalModels(cwd: string): Promise<NodeJS.ProcessEnv> {
+    const env = openCodeEnvironment(cwd);
+    const catalog = this.deps.localModelCatalog;
+    if (!catalog) return env;
+    try {
+      const own = await readFile(join(cwd, "opencode.json"), "utf8").catch(() => null);
+      const content = mergeLocalProviders(env.OPENCODE_CONFIG_CONTENT ?? null, await catalog.opencodeProviders(own));
+      return content === null ? env : { ...env, OPENCODE_CONFIG_CONTENT: content };
+    } catch (error) {
+      // A chat on another OpenCode model must still open when the local servers cannot be asked.
+      this.deps.log?.(`[project-chat] local model providers were not added (${error instanceof Error ? error.message : String(error)})`);
+      return env;
+    }
+  }
+
   private async resolveAccountEnv(
     provider: ChatProvider, cwd: string, settings: ProjectSettings,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
+    if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
     const bound = await this.resolveAccount(provider, settings);
     if (!bound) return { env: cliChildEnvironment(), accountId: undefined };
     const { home, accountId } = bound;
@@ -3075,8 +3102,17 @@ export class ProjectChat {
           if (last?.status === "model") next.messages[next.messages.length - 1] = { ...last };
           const notice = recordModelSwitch(next, model, conversation.model);
           try {
-            await conversation.driver.setModel(parsed.modelId, effort);
+            // A running OpenCode knows only the local servers that were up when it started. A switch to a
+            // local model therefore ends the idle process; the next turn starts it again on the saved
+            // choice, with the servers found then.
+            const restart = isLocalModelId(parsed.provider, parsed.modelId);
+            if (!restart) await conversation.driver.setModel(parsed.modelId, effort);
             this.persistConversation(editKey, next, false, true);
+            if (restart) {
+              this.keepTranscript(editKey, next);
+              state.conversation = undefined;
+              conversation.driver.close();
+            }
           } catch (error) {
             // Some CLIs apply the model before refusing the effort. Resume from the last saved pair.
             this.keepTranscript(editKey, conversation);

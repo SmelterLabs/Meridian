@@ -26,6 +26,12 @@ export interface ModelFleetDeps {
   readonly inventory: Pick<ModelInventoryService, "snapshot" | "refresh" | "acknowledge">;
   readonly profilesStore: ProfilesStore;
   readonly now?: () => Date;
+  /**
+   * The models on local servers, as OpenCode model ids. They are added to the
+   * OpenCode list that is returned and validated against, and to nothing else:
+   * the inventory, its known ids and its supersessions never see them.
+   */
+  readonly localModels?: () => Promise<readonly InventoryModel[]>;
   readonly commitChanges?: typeof commitModelChanges;
   readonly readChanges?: typeof readModelChanges;
 }
@@ -132,8 +138,27 @@ function buildValidationInventory(
   return result;
 }
 
+/** `harnesses` with the local models appended to OpenCode's list. */
+function withLocalModels(harnesses: FleetInventory, local: readonly InventoryModel[]): FleetInventory {
+  if (local.length === 0) return harnesses;
+  const listed = new Set(harnesses.opencode.models.map((model) => model.id));
+  return {
+    ...harnesses,
+    opencode: { ...harnesses.opencode, models: [...harnesses.opencode.models, ...local.filter((model) => !listed.has(model.id))] },
+  };
+}
+
 export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
   const now = deps.now ?? (() => new Date());
+
+  /** A failed read of the local servers must never take the other models away. */
+  async function localModels(): Promise<readonly InventoryModel[]> {
+    try {
+      return (await deps.localModels?.()) ?? [];
+    } catch {
+      return [];
+    }
+  }
   const commitChanges = deps.commitChanges ?? commitModelChanges;
   const readChanges = deps.readChanges ?? readModelChanges;
 
@@ -150,7 +175,7 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
     return next;
   }
 
-  async function buildSnapshot(invSnap: ModelInventorySnapshot): Promise<ModelFleetSnapshot> {
+  async function buildSnapshot(invSnap: ModelInventorySnapshot, local: readonly InventoryModel[]): Promise<ModelFleetSnapshot> {
     const [profilesDoc, lastChanges] = await Promise.all([
       deps.profilesStore.getDocument(),
       readChanges({ appDataDir: deps.appDataDir }),
@@ -166,7 +191,7 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
     return {
       schema: "meridian-model-fleet/v1",
       refreshedAt: invSnap.refreshedAt,
-      harnesses: filterRetiredFromInventory(invSnap.harnesses),
+      harnesses: withLocalModels(filterRetiredFromInventory(invSnap.harnesses), local),
       defaults,
       lastChanges,
     };
@@ -175,7 +200,8 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
   async function runRefresh(): Promise<ModelFleetSnapshot> {
     const refreshResult = await deps.inventory.refresh();
     const invSnap = await deps.inventory.snapshot();
-    const valInventory = buildValidationInventory(invSnap.harnesses, invSnap.known);
+    const local = await localModels();
+    const valInventory = withLocalModels(buildValidationInventory(invSnap.harnesses, invSnap.known), local);
     lastValidationInventory = valInventory;
 
     if (refreshResult.supersessions.length > 0) {
@@ -194,12 +220,13 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
     }
     await deps.inventory.acknowledge(refreshResult.supersessions);
 
-    return buildSnapshot(invSnap);
+    return buildSnapshot(invSnap, local);
   }
 
   async function runSetDefault(input: ModelSelectionInput): Promise<ModelFleetSnapshot> {
     const invSnap = await deps.inventory.snapshot();
-    const valInventory = buildValidationInventory(invSnap.harnesses, invSnap.known);
+    const local = await localModels();
+    const valInventory = withLocalModels(buildValidationInventory(invSnap.harnesses, invSnap.known), local);
     lastValidationInventory = valInventory;
 
     await commitChanges(
@@ -215,14 +242,15 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
       },
     );
 
-    return buildSnapshot(invSnap);
+    return buildSnapshot(invSnap, local);
   }
 
   return {
     async snapshot(): Promise<ModelFleetSnapshot> {
       const invSnap = await deps.inventory.snapshot();
-      lastValidationInventory = buildValidationInventory(invSnap.harnesses, invSnap.known);
-      return buildSnapshot(invSnap);
+      const local = await localModels();
+      lastValidationInventory = withLocalModels(buildValidationInventory(invSnap.harnesses, invSnap.known), local);
+      return buildSnapshot(invSnap, local);
     },
 
     refresh(): Promise<ModelFleetSnapshot> {

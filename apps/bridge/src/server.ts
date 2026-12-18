@@ -64,6 +64,8 @@ export interface BridgeServerOptions {
   readonly modelFleet?: ModelFleet | null;
   /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
   readonly localModels?: import("./local-models/service.js").LocalModelsService;
+  /** The known local models; the Bridge passes the one its model fleet also reads. */
+  readonly localModelCatalog?: import("./local-models/catalog.js").LocalModelCatalog;
   /** How long a local model load may take and how often it is checked; tests shorten both. */
   readonly localModelTiming?: { readonly budgetMs?: number; readonly pollMs?: number };
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
@@ -127,7 +129,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
-  const terminalLaunch = createTerminalLaunch(context, cliUpdatesManager, termhostProxy);
+  const terminalLaunch = createTerminalLaunch(context, cliUpdatesManager, termhostProxy,
+    async (folderConfig) => (await localModels.sessionCatalog?.opencodeProviders(folderConfig)) ?? {});
   const diagnostics = createDiagnostics(
     context,
     (projectKey) => projectChat.chat.sweepIdleTaskCaches(projectKey),
@@ -168,6 +171,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       onMerged: () => { void appUpdate.updater.check().catch(() => undefined); },
     },
     localModels.gate,
+    localModels.sessionCatalog,
   );
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));

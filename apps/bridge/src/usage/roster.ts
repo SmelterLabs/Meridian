@@ -8,6 +8,7 @@ import {
   type AccountId,
   type AccountPolicyDocument,
 } from "../account-types.js";
+import { isLocalModelId } from "../local-models/provider.js";
 import type { Profile } from "../profiles.js";
 
 export const USAGE_CACHE_MS = 5 * 60_000;
@@ -307,6 +308,10 @@ export class UsageRosterService {
     accounts: readonly AccountMeter[],
   ): ProfileQuota {
     const accountId = profile.accountId;
+    if (profile.harness && profile.model && isLocalModelId(profile.harness, profile.model)) {
+      // A model on a local server has no provider window at all: nothing is unknown and it is never near cap.
+      return { profileId: profile.id, accountId: null, nearCap: false, reason: null, unknownWindows: [] };
+    }
     const meter = accountId
       ? accounts.find((row) => row.accountId === accountId)
       : undefined;
@@ -384,6 +389,8 @@ export class UsageRosterService {
     profile: Profile,
     policy: AccountPolicyDocument | null,
   ): string | null {
+    // A local model runs under no account, whatever the profile was once bound to.
+    if (isLocalModelId(profile.harness, profile.model)) return null;
     if (profile.accountRef && profile.accountRef.trim().length > 0) return profile.accountRef;
     const provider =
       profile.harness === "claude" || profile.harness === "codex" ? profile.harness : null;

@@ -6,6 +6,8 @@ import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { loadDaemonToken } from "./auth.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { loadConfig } from "./config.js";
+import { LocalModelCatalog, localInventoryModels } from "./local-models/catalog.js";
+import { LocalModelsService } from "./local-models/service.js";
 import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
@@ -91,10 +93,14 @@ async function main(): Promise<void> {
     }
   }
 
+  // One detection service and one catalogue for the whole Bridge: the model fleet lists what the routes report.
+  const localModels = new LocalModelsService({ appDataDir: config.appDataDir });
+  const localModelCatalog = new LocalModelCatalog({ service: localModels, appDataDir: config.appDataDir });
   modelFleet = createModelFleet({
     appDataDir: config.appDataDir,
     inventory: modelInventory,
     profilesStore,
+    localModels: localInventoryModels(localModelCatalog),
   });
   try {
     await modelFleet.snapshot();
@@ -114,6 +120,8 @@ async function main(): Promise<void> {
     usageRoster,
     modelsCatalog,
     codexModels,
+    localModels,
+    localModelCatalog,
     ...(modelFleet ? { modelFleet } : {}),
     ...(registryRouteDeps ? { registryRouteDeps } : {}),
     ...(registryPath ? { registryPath } : {}),

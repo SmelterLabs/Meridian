@@ -22,6 +22,7 @@ export function createProjectChatFeature(
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
   servedRepo?: ProjectChatDeps["servedRepo"],
   localTurnGate?: ProjectChatDeps["localTurnGate"],
+  localModelCatalog?: ProjectChatDeps["localModelCatalog"],
 ) {
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
@@ -29,6 +30,7 @@ export function createProjectChatFeature(
     onLanded,
     servedRepo,
     localTurnGate,
+    localModelCatalog,
     onChatIdle,
     onTaskDiskChanged,
     accountManager: options.accountManager,

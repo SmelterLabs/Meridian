@@ -34,6 +34,7 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
 | `local-endpoints.json` | `LocalEndpointStore` | Model servers the user added: `{ version, endpoints: [{ id, name, baseUrl, apiKeyEnv }] }`. Never a key | Atomic replace; an invalid row is skipped on read |
+| `local-models-seen.json` | `LocalModelCatalog` | What each local server listed when it was last seen running: `{ version, rows: { <row id>: { providerSlug, name, models } } }` | Atomic replace; a row's entry goes when the row does |
 | `local-model-settings.json` | `LocalModelSettingsStore` | `{ version, oneModelPerServer }` | Atomic replace; a missing or unreadable file means the defaults |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
 
@@ -131,8 +132,8 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
 - A Claude home that holds `oauth-token.txt` cannot read usage; its meter is `unknown` with the note
   "year token cannot read usage".
 - Near cap is weekly ≥ 90% or five-hour ≥ 95%. A profile without an `accountRef` is measured against the
-  policy primary. No profile is treated as local by its model's name: nothing in the catalogue is a local
-  model.
+  policy primary. A profile on a [local model](#local-models) has no account and no window: it is never near
+  cap and reports no unknown windows. What makes it local is its provider id, never the model's name.
 
 The quota strip loads on mount and every five minutes while the Terminals screen is active. Chip states are
 words, not glyphs: `ok`, `near cap`, `capped`, `stale`, `error`, `login required`, `unknown`.
@@ -319,17 +320,90 @@ phases show in that chat as one notice line that is rewritten as the change goes
 the wait and the change that turn started; the CLI was asked nothing. When the swap would interrupt another
 turn it is not made: the turn fails with a sentence naming the busy turn. A model on a server that cannot be
 changed and is not serving it fails the same way, with that server's sentence. Only OpenCode drivers are
-wrapped, and a model id is matched to a server by its provider id (`localProviderSlugs`: the runtime's kind
-for a server on a default port, `local-<row id>` for any row); an id that matches no running server is not
-gated.
+wrapped, and a model id is matched to a server by its provider id, through the catalogue described below,
+so a server that is switched off is matched too; an id that is not shaped like a local model is not gated.
+
+**A local model's id.** `opencode:<provider>/<model>` ([`provider.ts`](../apps/bridge/src/local-models/provider.ts)).
+The model part is the id exactly as the server reports it, slashes and colons included, so it is split from
+the provider at the first slash. The provider part is a slug per server row, also returned as `providerSlug`
+on each row of `GET /models/local`:
+
+| Row | Provider id | Why |
+|---|---|---|
+| A default port answering as Ollama, LM Studio or llama.cpp | `ollama`, `lmstudio`, `llamacpp` | Readable, and the ids OpenCode itself uses for these runtimes. Two default ports answering as the same runtime: the first keeps the name |
+| Any other row: a saved endpoint, or a default port answering as another OpenAI-compatible server (vLLM included) | `local-<row id>`, lowercase, other characters as `-` | The row's id never changes, so the model id stays the same whatever is started there later |
+
+Display names go through `shared/model-display.js` like every other model (`ollama/sparrow:7b` reads
+"Sparrow 7B"); the id is never reformatted. Only OpenCode runs local models, and a provider id of one of these
+shapes is what marks a model as local everywhere a rule depends on it (`isLocalModelId`).
+
+**How OpenCode learns the server.** One `@ai-sdk/openai-compatible` provider per running server, with its
+`baseURL`, the models it lists by their own names, and a `limit` for each model whose context is known
+(`opencodeLocalProviders`). It is generated when a session starts, from what detection finds then, and is
+never committed and never written into a project folder or a task's copy:
+
+| Session | Where the providers go |
+|---|---|
+| Project Chat, a task, a plan step, a review, a reviewer follow-up, a Quick Task plan | The `OPENCODE_CONFIG_CONTENT` environment variable of the `opencode acp` process (`openCodeEnvironmentWithLocalModels` in `project-chat.ts`). Nothing is written to disk |
+| A terminal tile | The global config of the private OpenCode home the Runtime gives that folder, merged into Meridian's provider settings ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)) |
+
+- *A folder with its own `opencode.json` still speaks for itself.* Its file is never read for anything but
+  the provider ids it defines, and never written. OpenCode merges its configuration sources, so the local
+  providers are added beside it; a provider id that file already defines is left out of what Meridian
+  generates, and its private home gets the local providers alone, without Meridian's own provider settings.
+- *A key is passed by reference.* An endpoint with an `apiKeyEnv` gets `"apiKey": "{env:NAME}"`, which
+  OpenCode resolves itself. The key is not in the generated configuration.
+- *The output limit is derived.* OpenCode's schema wants `limit.output` beside `limit.context`, and no server
+  reports one: it is a quarter of the context, at most 8192 tokens. A model with no known context gets no
+  `limit` at all.
+- *A switch to a local model restarts the idle OpenCode process.* A running OpenCode knows only the servers
+  that were up when it started, so a model switch inside one chat ends the process and the next turn starts
+  it again on the saved choice, resuming the same session.
+- *Checked against OpenCode 2.6.1.* It accepts this `provider` shape from both sources and lists every
+  generated id. Its schema marks the `provider` key deprecated in favour of `providers` (`package`,
+  `settings.baseURL`); the older shape is written because OpenCode 1 installs, which Meridian still
+  launches, understand only that one.
+
+**Known, even when the server is off.** [`catalog.ts`](../apps/bridge/src/local-models/catalog.ts) lists what
+every running server lists now, plus what each server listed the last time it was seen running
+(`local-models-seen.json`, one entry per row, dropped with the row). Reason: a model server is often not
+running when the Bridge starts, and a model that is unavailable must not be treated as one that does not
+exist, or a saved default would be rewritten every time the computer boots.
+
+- The model fleet appends the catalogue to OpenCode's list in what it returns and validates against
+  (`localModels` in [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts)). So `GET /models/inventory`, the
+  chat's model list, `PUT /models/defaults` and profile saves all accept a known local model, running or not.
+  A local model in the chat's list carries `local: { endpointId, endpointName, available }`.
+- The inventory, its known ids and its supersessions never see local models: they are added after that
+  logic, so a newer local model never moves a saved default.
+- A saved profile is not checked against the catalogue when it is read, and `legacyModelUpgrade` leaves a
+  local id alone, so nothing rewrites one because a server could not be asked.
+- A model that was never seen, or whose row was removed, is not selectable.
+
+**No account, no window, no reviewer by default.**
+
+- The usage roster gives a profile on a local model no account and no usage window: it is never near cap and
+  nothing about it is unknown ([`usage/roster.ts`](../apps/bridge/src/usage/roster.ts)). OpenCode has no
+  account policy and no paid lane, so account fallback and Fast flags never apply.
+- The reviewer is never picked automatically from local models, as first choice or as fallback after a
+  failed review (`pickReviewerModel`, `pickNextFallbackReviewerModel`): a review nobody asked to run locally
+  would swap what the user's server has loaded. A local model can still be chosen as the reviewer by hand.
+
+**When the server is down.** The turn gate matches a model to its server through the catalogue, so a model
+whose server is off still reaches the engine, and the chat shows one sentence naming the model and the server
+and what to do, in place of the CLI's own error: `sparrow:7b cannot be used right now: Ollama is not running.
+Start it, then try again.` A server that is up without the model answers `Ollama has no model named
+sparrow:7b. Pick another model, or add sparrow:7b to that server.` A model whose row no longer exists names
+the provider id and says to start the server or pick another model. The CLI is asked nothing in each case.
+A terminal tile is not gated: OpenCode in a terminal shows its own error.
 
 **No local provider is built in.** Meridian's OpenCode provider settings
 ([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or
 model on anyone's computer. `llama.cpp` is listed under OpenCode's `retiredProviders` in `shared/models.json`
 because Meridian once configured a provider of that id: a saved profile or a terminal start that still names
 a `llama.cpp/<model>` id is moved to the OpenCode default by `legacyModelUpgrade` (the profile when it is
-loaded, the start with a `retired model … launches as …` line in the Bridge log). A provider Meridian writes
-for a detected server must therefore use another id.
+loaded, the start with a `retired model … launches as …` line in the Bridge log). The provider id of a
+llama.cpp server is therefore `llamacpp`, without the dot.
 
 ## Models
 
@@ -351,7 +425,7 @@ other three ([`model-inventory.ts`](../apps/bridge/src/model-inventory.ts)):
 | Codex | live | For each bound Codex account, the npm-installed `codex app-server --stdio` with that `CODEX_HOME`, `initialize` then every page of `model/list`, 20 s per account, accounts in parallel ([`codex-models.ts`](../apps/bridge/src/codex-models.ts)). A failed probe falls back to that home's `models_cache.json`. A `-900k` variant is added for each family the static list offers one for. |
 | Grok | live | `~\.grok\bin\grok.exe models`, 30 s, with its self-updater disabled |
 | Antigravity | live | `%LOCALAPPDATA%\agy\bin\agy.exe models`, 30 s |
-| Claude, OpenCode, Muse | static | `shared/models.json` |
+| Claude, OpenCode, Muse | static | `shared/models.json`. OpenCode's list also gets the [local models](#local-models) Meridian knows, added by the model fleet after the inventory |
 
 A live read that fails, times out or returns nothing falls back to the static list and says why in
 `error`. Grok and Antigravity live reads are Windows-only. Retired ids are filtered from what the routes

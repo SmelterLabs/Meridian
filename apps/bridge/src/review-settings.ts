@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
+import { isLocalCanonicalModel } from "./local-models/provider.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
 
 const SETTINGS_FILE = "review-settings.json";
@@ -142,7 +143,9 @@ export function pickReviewerModel(input: PickReviewerModelInput): string | null 
   const availableSet = new Set<string>();
   for (const raw of input.availableModels) {
     const id = raw.trim();
-    if (!id || availableSet.has(id)) continue;
+    // A model on a local server is never chosen for the user: a review would swap what their server has
+    // loaded. It stays selectable by hand.
+    if (!id || availableSet.has(id) || isLocalCanonicalModel(id)) continue;
     availableSet.add(id);
     availableList.push(id);
   }
@@ -204,7 +207,8 @@ export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInp
   const availableSet = new Set<string>();
   for (const raw of input.availableModels) {
     const id = raw.trim();
-    if (!id || availableSet.has(id)) continue;
+    // As in `pickReviewerModel`: a local model is never a fallback nobody chose.
+    if (!id || availableSet.has(id) || isLocalCanonicalModel(id)) continue;
     availableSet.add(id);
     if (!triedSet.has(id)) availableUntried.push(id);
   }

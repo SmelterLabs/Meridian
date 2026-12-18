@@ -22,6 +22,7 @@ import { lmstudioAdapter } from "./adapters/lmstudio.js";
 import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
 import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
+import { assignProviderSlugs, rowProviderSlug } from "./provider.js";
 import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, safeRequest, type GetResult, type PinnedAddress, type ResolveHost } from "./http.js";
 
 /**
@@ -194,7 +195,10 @@ export class LocalModelsService {
 
   private async detect(): Promise<LocalModelsSnapshot> {
     const endpoints = await this.store.list();
-    const runtimes = await Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime));
+    const probed = await Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime));
+    // Provider ids are given across the whole list: two default ports can answer as the same runtime.
+    const slugs = assignProviderSlugs(probed);
+    const runtimes = probed.map((runtime) => ({ ...runtime, providerSlug: slugs.get(runtime.id)! }));
     return {
       checkedAt: new Date(this.now()).toISOString(),
       runtimes,
@@ -250,6 +254,7 @@ export class LocalModelsService {
     const base = {
       id: target.id,
       source: target.source,
+      providerSlug: rowProviderSlug(target.id),
       name: target.label,
       runtime: null,
       kind: null,

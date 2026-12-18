@@ -286,6 +286,61 @@ describe("createModelFleet", () => {
 
   });
 
+  it("accepts a local model as an OpenCode default, keeps it while its server is off, and never supersedes with it", async () => {
+    const dir = await makeTempDir();
+    let fleetRef: ModelFleet | null = null;
+    const profilesStore = new ProfilesStore(dir, { inventory: () => fleetRef?.validationInventory() ?? null });
+    const inventory = createModelInventoryService({
+      appDataDir: dir,
+      platform: "win32",
+      env: { USERPROFILE: "C:\\Users\\u", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" },
+      fs: { fileExists: async () => true },
+      codexModels: { load: async () => makeCodexResult([{ id: "gpt-6.2-sol" }]) },
+      runner: async () => ({
+        exitCode: 0, signal: null, stdout: "Available models:\n  * grok-4.7 (default)\n", stderr: "", timedOut: false, aborted: false,
+      }),
+    });
+    // What the catalogue reports: the servers' models, including a newer version of one family.
+    let local = [
+      { id: "ollama/sparrow:7b", label: "sparrow:7b", efforts: null },
+      { id: "ollama/sparrow:8b", label: "sparrow:8b", efforts: null },
+    ];
+    const fleet = createModelFleet({ appDataDir: dir, inventory, profilesStore, localModels: async () => local });
+    fleetRef = fleet;
+
+    const listed = await fleet.snapshot();
+    expect(listed.harnesses.opencode.models.map((model) => model.id)).toEqual([
+      "zai/glm-5.3", "zai/glm-5.3-flash", "ollama/sparrow:7b", "ollama/sparrow:8b",
+    ]);
+    // Only OpenCode's list gains them.
+    expect(listed.harnesses.codex.models.map((model) => model.id)).not.toContain("ollama/sparrow:7b");
+
+    const set = await fleet.setDefault({ harness: "opencode", model: "ollama/sparrow:7b", effort: "n/a" });
+    expect(set.defaults.opencode).toEqual({ model: "ollama/sparrow:7b", effort: "n/a" });
+    await expect(fleet.setDefault({ harness: "opencode", model: "ollama/never-seen", effort: "n/a" }))
+      .rejects.toMatchObject({ code: "model_not_selectable" });
+    await expect(fleet.setDefault({ harness: "codex", model: "ollama/sparrow:7b", effort: "medium" }))
+      .rejects.toMatchObject({ code: "model_not_selectable" });
+
+    // A refresh sees a newer local model of the same family and moves nothing.
+    const refreshed = await fleet.refresh();
+    expect(refreshed.defaults.opencode.model).toBe("ollama/sparrow:7b");
+    expect(refreshed.lastChanges.filter((change) => change.reason === "superseded" && change.harness === "opencode")).toEqual([]);
+    expect((await inventory.snapshot()).known.opencode ?? []).not.toContain("ollama/sparrow:8b");
+
+    // The servers cannot be asked at all (the catalogue throws): the saved default is not rewritten.
+    local = [];
+    const failing = createModelFleet({
+      appDataDir: dir, inventory, profilesStore, localModels: async () => { throw new Error("no answer"); },
+    });
+    fleetRef = failing;
+    expect((await failing.snapshot()).defaults.opencode.model).toBe("ollama/sparrow:7b");
+    expect((await failing.refresh()).defaults.opencode.model).toBe("ollama/sparrow:7b");
+    // A fresh store, as after a Bridge restart with the server off: still the saved model.
+    const reread = new ProfilesStore(dir, { inventory: () => null });
+    expect((await reread.getDocument()).profiles.find((profile) => profile.id === "opencode")?.model).toBe("ollama/sparrow:7b");
+  });
+
   it("coalesces concurrent refresh() calls and serializes refresh() against setDefault()", async () => {
     const dir = await makeTempDir();
 

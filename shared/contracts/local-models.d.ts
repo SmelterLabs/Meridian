@@ -53,6 +53,12 @@ export interface LocalRuntime {
   /** `default:<port>` for a default port, otherwise the saved endpoint's id. */
   readonly id: string;
   readonly source: "default" | "endpoint";
+  /**
+   * The OpenCode provider id of this server's models: a model's canonical id is
+   * `opencode:<providerSlug>/<model id>`. The runtime's own name for a server on
+   * a default port (`ollama`, `lmstudio`, `llamacpp`), otherwise `local-<row id>`.
+   */
+  readonly providerSlug: string;
   /** The saved endpoint's name, else the recognised runtime, else the runtime that publishes this port. */
   readonly name: string;
   /** The recognised runtime's own name ("Ollama", "vLLM"). Null until something is recognised. */

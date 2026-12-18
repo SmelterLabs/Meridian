@@ -114,6 +114,36 @@ describe("pickReviewerModel", () => {
   });
 });
 
+describe("a model on a local server", () => {
+  const local = "opencode:ollama/sparrow:7b";
+  const fleetWithLocal = [local, "opencode:local-ep-0a1b2c3d/finch-7b", "claude:claude-opus-4-6", "codex:gpt-5.4"];
+
+  it("is never picked as a reviewer, even ranked first", () => {
+    expect(pickReviewerModel({
+      rankedModels: [local, "codex:gpt-5.4"], availableModels: fleetWithLocal,
+      authorModel: "claude:claude-opus-4-6", excludeAuthorProvider: true,
+    })).toBe("codex:gpt-5.4");
+    expect(pickReviewerModel({
+      rankedModels: [], availableModels: fleetWithLocal, authorModel: null, excludeAuthorProvider: false,
+    })).toBe("claude:claude-opus-4-6");
+    // Nothing else to choose from: no reviewer, not a local one.
+    expect(pickReviewerModel({
+      rankedModels: [local], availableModels: [local], authorModel: null, excludeAuthorProvider: false,
+    })).toBeNull();
+  });
+
+  it("is never the next fallback reviewer", () => {
+    expect(pickNextFallbackReviewerModel({
+      rankedModels: [local, "codex:gpt-5.4"], availableModels: fleetWithLocal,
+      authorModel: "claude:claude-opus-4-6", excludeAuthorProvider: true, triedModels: ["codex:gpt-5.4"],
+    })).not.toBe(local);
+    expect(pickNextFallbackReviewerModel({
+      rankedModels: [local], availableModels: [local, "codex:gpt-5.4"],
+      authorModel: null, excludeAuthorProvider: false, triedModels: ["codex:gpt-5.4"],
+    })).toBeNull();
+  });
+});
+
 describe("pickNextFallbackReviewerModel", () => {
   const fleet = [
     "claude:claude-opus-4-6",

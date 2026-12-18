@@ -11,6 +11,7 @@ import type { LocalModelProgress } from "../../../../shared/contracts/local-mode
 import type { LocalRuntime } from "../../../../shared/contracts/local-models.js";
 import type { ChatDriver } from "../project-chat/cli-drivers.js";
 import { LocalModelLifecycleError, type LocalModelLifecycle } from "./lifecycle.js";
+import { assignProviderSlugs, rowProviderSlug } from "./provider.js";
 import type { LocalModelsService } from "./service.js";
 
 /** The CLI that runs local models. */
@@ -26,8 +27,9 @@ export interface LocalModelRef {
  * runtime's kind for a server on a default port, and `local-<id>` for any row.
  */
 export function localProviderSlugs(runtime: Pick<LocalRuntime, "id" | "kind" | "source">): string[] {
-  const byId = `local-${runtime.id.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-  return runtime.source === "default" && runtime.kind !== null ? [runtime.kind, byId] : [byId];
+  const byId = rowProviderSlug(runtime.id);
+  const named = assignProviderSlugs([runtime]).get(runtime.id)!;
+  return named === byId ? [byId] : [named, byId];
 }
 
 /** Which server and model a CLI model id (`<provider>/<model>`) means. Null when it is not a local model. */
@@ -72,6 +74,16 @@ export function progressText(progress: LocalModelProgress): string {
   }
 }
 
+/**
+ * Why a turn could not start, as one plain sentence that names the server and
+ * the model and says what to do. The engine's sentence names the server.
+ */
+export function turnRefusalText(error: LocalModelLifecycleError, model: string): string {
+  if (error.code === "server_unavailable") return `${model} cannot be used right now: ${error.message}`;
+  if (error.code === "model_unavailable") return `${error.message} Pick another model, or add ${model} to that server.`;
+  return error.message;
+}
+
 export function gateLocalTurns(driver: ChatDriver, gate: LocalTurnGate | undefined, options: GatedTurnOptions): ChatDriver {
   if (!gate || driver.provider !== LOCAL_MODEL_CLI) return driver;
   let modelId = options.modelId;
@@ -80,7 +92,12 @@ export function gateLocalTurns(driver: ChatDriver, gate: LocalTurnGate | undefin
     provider: driver.provider,
     exited: driver.exited,
     async send(text, attachments) {
-      const ref = await gate.resolve(modelId);
+      let ref: LocalModelRef | null;
+      try {
+        ref = await gate.resolve(modelId);
+      } catch (error) {
+        throw error instanceof LocalModelLifecycleError ? new Error(error.message) : error;
+      }
       if (!ref) return driver.send(text, attachments);
       const abort = new AbortController();
       admitting = abort;
@@ -100,7 +117,7 @@ export function gateLocalTurns(driver: ChatDriver, gate: LocalTurnGate | undefin
       } catch (error) {
         if (abort.signal.aborted) return "interrupted";
         // The words are already the user's; anything else is not shown raw.
-        throw error instanceof LocalModelLifecycleError ? new Error(error.message) : error;
+        throw error instanceof LocalModelLifecycleError ? new Error(turnRefusalText(error, ref.model)) : error;
       } finally {
         admitting = null;
       }

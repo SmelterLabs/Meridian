@@ -13,17 +13,24 @@
  * is written into the folder itself, so a project's working tree stays clean,
  * and a folder that carries its own `opencode.json` is left to speak for
  * itself. The Runtime still adds the picked model and permissions on top.
+ *
+ * The model servers running on this computer are added as providers of the
+ * same file, generated from what detection finds at this start. That holds for
+ * a folder with its own `opencode.json` too: its file is never touched, its
+ * private home then carries the local providers alone, and OpenCode gives the
+ * folder's file the last word on anything both define.
  */
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve as pathResolve } from "node:path";
 
 import { opencodeHome } from "./child-env.js";
+import { mergeLocalProviders, type OpencodeProviderConfig } from "./local-models/provider.js";
 import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE, OPENCODE_SEED_PATH } from "./sessions/prepare-task.js";
 
 export type OpencodeTerminalConfigResult =
   /** Not an OpenCode start, or the body names no folder. */
   | "not-opencode"
-  /** The folder has its own `opencode.json`; nothing written. */
+  /** The folder has its own `opencode.json` and no local model server is running; nothing written. */
   | "folder-config"
   /** No provider settings file exists anywhere; nothing written. */
   | "no-settings"
@@ -36,6 +43,11 @@ export interface OpencodeTerminalConfigDeps {
   readonly env?: NodeJS.ProcessEnv;
   /** Where Meridian's own provider settings are read from (tests). */
   readonly meridianSettingsPath?: string;
+  /**
+   * The OpenCode providers of the local model servers running now, given the
+   * folder's own configuration text (null when it has none).
+   */
+  readonly localProviders?: (folderConfig: string | null) => Promise<Record<string, OpencodeProviderConfig>>;
   readonly log?: (message: string) => void;
 }
 
@@ -89,13 +101,25 @@ export async function ensureOpencodeTerminalConfig(
   if (cwd.trim().length === 0) return "not-opencode";
 
   try {
-    for (const name of [OPENCODE_CONFIG_FILE, "opencode.jsonc"]) {
-      if (await exists(pathResolve(cwd, name))) return "folder-config";
+    const folderConfigs = [OPENCODE_CONFIG_FILE, "opencode.jsonc"].map((name) => pathResolve(cwd, name));
+    let hasFolderConfig = false;
+    for (const path of folderConfigs) hasFolderConfig ||= await exists(path);
+    let providers: Record<string, OpencodeProviderConfig> = {};
+    try {
+      providers = (await deps.localProviders?.(hasFolderConfig ? await readFirst(folderConfigs) : null)) ?? {};
+    } catch (error) {
+      // The terminal still opens; only the local models are missing from it.
+      log(`[bridge] pty/start: local model providers not read (${error instanceof Error ? error.message : String(error)})`);
     }
-    const settings = await readFirst([
+    const hasProviders = Object.keys(providers).length > 0;
+    if (hasFolderConfig && !hasProviders) return "folder-config";
+    const seed = hasFolderConfig ? null : await readFirst([
       pathResolve(cwd, OPENCODE_SEED_PATH),
       deps.meridianSettingsPath ?? meridianOpencodeSeedPath(),
     ]);
+    if (seed === null && !hasProviders) return "no-settings";
+    // Settings that are not a JSON object are written as they are, without the local providers.
+    const settings = mergeLocalProviders(seed, providers) ?? seed;
     if (settings === null) return "no-settings";
     const target = opencodeTerminalConfigPath(cwd, deps.env);
     if ((await readFirst([target])) === settings) return "current";

@@ -1,6 +1,6 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { readBodyBuffer, sendJson } from "../http-util.js";
-import { ensureOpencodeTerminalConfig } from "../opencode-terminal-config.js";
+import { ensureOpencodeTerminalConfig, type OpencodeTerminalConfigDeps } from "../opencode-terminal-config.js";
 import { injectAccountIntoPtyStart, PtyAccountResolutionError } from "../pty-start.js";
 import { createTermhostProxy } from "../termhost-proxy.js";
 import { CliUpdatesManager } from "../cli-updates.js";
@@ -8,7 +8,13 @@ import type { FeatureContext } from "./context.js";
 
 const MAX_PTY_START_BODY_BYTES = 256 * 1024;
 
-export function createTerminalLaunch({ options, log }: FeatureContext, cliUpdatesManager: CliUpdatesManager, termhostProxy: ReturnType<typeof createTermhostProxy>) {
+export function createTerminalLaunch(
+  { options, log }: FeatureContext,
+  cliUpdatesManager: CliUpdatesManager,
+  termhostProxy: ReturnType<typeof createTermhostProxy>,
+  /** The OpenCode providers of the local servers running now; an OpenCode terminal is started knowing them. */
+  localProviders?: OpencodeTerminalConfigDeps["localProviders"],
+) {
   async function handlePtyStart(req: IncomingMessage, res: ServerResponse, pathWithSearch: string): Promise<void> {
     if (cliUpdatesManager.isUpdateRunning()) {
       sendJson(res, 503, { error: "CLI update is in progress.", code: "cli_update_in_progress" });
@@ -38,7 +44,7 @@ export function createTerminalLaunch({ options, log }: FeatureContext, cliUpdate
         }
         throw error;
       }
-      await ensureOpencodeTerminalConfig(forwarded, { log });
+      await ensureOpencodeTerminalConfig(forwarded, { log, ...(localProviders ? { localProviders } : {}) });
       await termhostProxy(req, res, pathWithSearch, forwarded);
       if (res.statusCode >= 200 && res.statusCode < 500) {
         definitive = true;

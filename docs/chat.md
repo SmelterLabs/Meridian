@@ -135,6 +135,16 @@ loaded, swapped or unloaded on a local server, whichever chat or setting asked f
 ([Local models](providers.md#local-models)). A turn that had to load its model also shows the phases in its
 own transcript as one notice line, which needs no opt-in.
 
+**A chat on a local model.** A model on a local server is an OpenCode model, `opencode:<provider>/<model>`,
+and is in the chat's model list with `local: { endpointId, endpointName, available }`; it stays in the list,
+with `available: false`, while its server is off. When the chat's `opencode acp` process is started the
+Bridge adds one provider per running local server to its environment as inline configuration
+(`OPENCODE_CONFIG_CONTENT`), so nothing is written into the project folder or a task's copy, and the model
+is then set like any other OpenCode model. Switching a chat to a local model ends its idle OpenCode process;
+the next turn starts it again, resuming the session, with the servers found then. A turn on a model whose
+server is down fails before the CLI is asked, with a sentence that names the model and the server and says
+what to do. The rules are in [Local models](providers.md#local-models).
+
 Review events (`TaskReviewStreamEvent`): `snapshot`, `message`, `status` (carries the run),
 `error`. At most 8 per task.
 

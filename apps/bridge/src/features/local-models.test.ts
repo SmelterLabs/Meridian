@@ -8,6 +8,7 @@ import type { LocalModelsSnapshot } from "../../../../shared/contracts/local-mod
 import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
 import type { CliUpdatesManager } from "../cli-updates.js";
+import { LocalModelCatalog } from "../local-models/catalog.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { ModelsCatalog } from "../models-catalog.js";
 import { ProfilesStore } from "../profiles.js";
@@ -31,6 +32,12 @@ beforeEach(async () => {
   updateRunning = false;
   logged = [];
   const log = (message: string): void => { logged.push(message); };
+  const localModels = new LocalModelsService({
+    appDataDir: root,
+    log,
+    env: { DEMO_MODEL_KEY: "invented-key-for-this-test" },
+    defaultPorts: [{ label: "Ollama", port: ollama.port }, { label: "LM Studio", port: await closedPort() }],
+  });
   bridge = createBridgeServer({
     config: { host: "127.0.0.1", port: 0, appDataDir: root, tokenFile: join(root, "unused"), maxBodyBytes: 65536, taskHome: join(root, "task-home") },
     token: TOKEN,
@@ -43,12 +50,8 @@ beforeEach(async () => {
     uiDir: root,
     termhostOrigin: "http://127.0.0.1:1",
     log,
-    localModels: new LocalModelsService({
-      appDataDir: root,
-      log,
-      env: { DEMO_MODEL_KEY: "invented-key-for-this-test" },
-      defaultPorts: [{ label: "Ollama", port: ollama.port }, { label: "LM Studio", port: await closedPort() }],
-    }),
+    localModels,
+    localModelCatalog: new LocalModelCatalog({ service: localModels, appDataDir: root, log }),
     cliUpdatesManager: new Proxy({} as CliUpdatesManager, {
       get: (_target, property) =>
         property === "isUpdateRunning" ? () => updateRunning : property === "onRunComplete" ? () => () => {} : () => undefined,
@@ -157,4 +160,33 @@ it("refuses a body it cannot save and leaves the saved list alone", async () => 
 
   const snapshot = await (await fetch(`${base}/models/local`, { headers })).json() as LocalModelsSnapshot;
   expect(snapshot.endpoints.map((endpoint) => endpoint.name)).toEqual(["Kept"]);
+});
+
+it("lists a local model among OpenCode's models, saves it as the default, and keeps it when the server stops", async () => {
+  const listed = await (await fetch(`${base}/models/local`, { headers })).json() as LocalModelsSnapshot;
+  expect(listed.runtimes.map((runtime) => runtime.providerSlug)).toEqual(["ollama", expect.stringMatching(/^local-default-\d+$/)]);
+
+  type Inventory = { harnesses: { opencode: { models: { id: string }[] } }; defaults: { opencode: { model: string } } };
+  const inventory = await (await fetch(`${base}/models/inventory`, { headers })).json() as Inventory;
+  expect(inventory.harnesses.opencode.models.map((model) => model.id)).toEqual(
+    expect.arrayContaining(["zai/glm-5.3", "ollama/sparrow:7b", "ollama/heron:latest"]),
+  );
+
+  const put = (model: string) => fetch(`${base}/models/defaults`, {
+    method: "PUT", headers, body: JSON.stringify({ harness: "opencode", model, effort: "n/a" }),
+  });
+  const saved = await put("ollama/heron:latest");
+  expect(saved.status).toBe(200);
+  expect((await saved.json() as Inventory).defaults.opencode.model).toBe("ollama/heron:latest");
+  const unknown = await put("ollama/never-pulled");
+  expect(unknown.status).toBe(400);
+  expect(await unknown.json()).toMatchObject({ code: "model_not_selectable" });
+
+  // The server stops. The model is still known, and the saved default is still the saved default.
+  await ollama.close();
+  await fetch(`${base}/models/local?refresh=1`, { headers });
+  const after = await (await fetch(`${base}/models/inventory`, { headers })).json() as Inventory;
+  expect(after.harnesses.opencode.models.map((model) => model.id)).toContain("ollama/heron:latest");
+  expect(after.defaults.opencode.model).toBe("ollama/heron:latest");
+  expect((await put("ollama/sparrow:7b")).status).toBe(200);
 });

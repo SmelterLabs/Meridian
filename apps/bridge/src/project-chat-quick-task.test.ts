@@ -734,6 +734,21 @@ describe("quick task create", () => {
     expect(ocFileConfig.provider).toBeTruthy();
     expect(existsSync(ocCalls[0]!.cwd)).toBe(false);
 
+    // A plan by a local model: the providers of the local servers come in as inline configuration and are
+    // kept under the same deny-all permission; nothing else in that configuration survives.
+    const localProvider = { ollama: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://127.0.0.1:11434/v1" }, models: { "sparrow:7b": {} } } };
+    const localCalls: FakeAcpCall[] = [];
+    await planQuickTask({
+      provider: "opencode", modelId: "ollama/sparrow:7b", effort: undefined,
+      env: {
+        USERPROFILE: fakeHome,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: localProvider, permission: "allow", model: "other/model" }),
+      },
+      prompt: "Fix toolbar alignment", evidence: "", attachments: [image],
+      signal: new AbortController().signal,
+    }, { spawnAcp: createFakeAcpPlanner({ calls: localCalls }) });
+    expect(JSON.parse(localCalls[0]!.env.OPENCODE_CONFIG_CONTENT!)).toEqual({ permission: { "*": "deny" }, provider: localProvider });
+
     // Muse: empty preset, no session log, writes/shell/user-input disabled, skips subscription-default model set
     const museCalls: FakeAcpCall[] = [];
     await planQuickTask({

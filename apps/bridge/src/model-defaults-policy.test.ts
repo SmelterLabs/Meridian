@@ -96,6 +96,10 @@ describe("model-defaults baseline and seed", () => {
     }
     expect(SHARED_MODELS.harnesses.opencode?.retiredProviders?.length).toBeGreaterThan(0);
     expect(normalizePersistedModel("opencode", "example-local/any-model")).toBe("example-local/any-model");
+    // A model on a local server is never upgraded away: its server may simply be switched off.
+    for (const id of ["ollama/sparrow:7b", "lmstudio/aviary/kestrel-12b", "llamacpp/osprey-9b-q4", "local-ep-0a1b2c3d/nest/osprey-9b:Q4"]) {
+      expect(normalizePersistedModel("opencode", id)).toBe(id);
+    }
   });
 
   it("anchors primary baselines to the shared coding-model-policy golden file", async () => {

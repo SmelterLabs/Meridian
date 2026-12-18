@@ -355,6 +355,28 @@ describe("UsageRosterService", () => {
     }
   });
 
+  it("gives a profile on a local model no account and no usage window", async () => {
+    const { service, root } = await setup({
+      profiles: [
+        // Even bound to an account that is near its cap, a local model is never measured against it.
+        profile({ id: "local-coder", harness: "opencode", model: "ollama/sparrow:7b", accountRef: "claude_personal" }),
+        profile({ id: "local-row", harness: "opencode", model: "local-ep-0a1b2c3d/nest/osprey-9b:Q4", accountRef: null }),
+        profile({ id: "cloud", harness: "opencode", model: "zai/glm-5.3", accountRef: null }),
+      ],
+    });
+    try {
+      const roster = await service.get();
+      const byId = new Map(roster.profiles.map((row) => [row.profileId, row]));
+      const none = { accountId: null, nearCap: false, reason: null, unknownWindows: [] };
+      expect(byId.get("local-coder")).toEqual({ profileId: "local-coder", ...none });
+      expect(byId.get("local-row")).toEqual({ profileId: "local-row", ...none });
+      // Another OpenCode model is not local: what was not read is still unknown.
+      expect(byId.get("cloud")).toMatchObject({ accountId: null, unknownWindows: ["weekly", "fiveHour"] });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("sets nearCap from weekly/five-hour thresholds", async () => {
     const { service, homes, root } = await setup({
       profiles: [profile({ id: "claude-profile", harness: "claude", accountRef: "claude_personal" })],

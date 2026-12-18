@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatDriver } from "../project-chat/cli-drivers.js";
 import { LocalModelLifecycleError } from "./lifecycle.js";
-import { gateLocalTurns, localModelResolver, localProviderSlugs, type LocalTurnGate } from "./turn-gate.js";
+import { gateLocalTurns, localModelResolver, localProviderSlugs, turnRefusalText, type LocalTurnGate } from "./turn-gate.js";
 import type { TurnAdmission } from "./lifecycle.js";
 
 function fakeDriver(provider: ChatDriver["provider"] = "opencode") {
@@ -129,6 +129,16 @@ describe("localModelResolver", () => {
     expect(localProviderSlugs(runtimes[1])).toEqual(["local-garage-box"]);
     expect(await resolve("ollama/heron:latest")).toEqual({ endpointId: "default:11434", model: "heron:latest" });
     expect(await resolve("local-garage-box/aviary/wren-3b")).toEqual({ endpointId: "Garage_Box", model: "aviary/wren-3b" });
+  });
+
+  it("says why a turn cannot start in one sentence that names the server and the model", () => {
+    expect(turnRefusalText(
+      new LocalModelLifecycleError(409, "server_unavailable", "Nest is not running. Start it, then try again."), "sparrow:7b",
+    )).toBe("sparrow:7b cannot be used right now: Nest is not running. Start it, then try again.");
+    expect(turnRefusalText(
+      new LocalModelLifecycleError(409, "model_unavailable", "Nest has no model named sparrow:7b."), "sparrow:7b",
+    )).toBe("Nest has no model named sparrow:7b. Pick another model, or add sparrow:7b to that server.");
+    expect(turnRefusalText(new LocalModelLifecycleError(409, "turn_running", "Busy."), "sparrow:7b")).toBe("Busy.");
   });
 
   it("answers null for anything that is not a local model", async () => {

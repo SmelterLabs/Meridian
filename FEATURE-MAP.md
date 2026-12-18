@@ -192,6 +192,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
+- Run a chat, task, plan step, review or OpenCode terminal on a model from a local server, and save one as the OpenCode default; it stays selectable while its server is off, has no account or quota and is never the automatic reviewer ([rules](docs/providers.md#local-models), [config tests](apps/bridge/src/local-models/provider.test.ts), [chat tests](apps/bridge/src/project-chat-local-providers.test.ts)).
 - Detect model servers running on this computer (Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers) and list their models with loaded state and context size; save extra endpoints (API, [rules](docs/providers.md#local-models), [tests](apps/bridge/src/local-models/service.test.ts)).
 - Load, swap and unload a model on a local server: plan then apply with a token, one model per server by default, refused while one of Meridian's turns runs on a model that would be unloaded; a turn on a model that is not loaded loads it first and shows the phases in its chat (API, [rules](docs/providers.md#local-models), [engine tests](apps/bridge/src/local-models/lifecycle.test.ts), [chat test](apps/bridge/src/project-chat-local-models.test.ts)).
 - Refresh Codex inventory by account and choose supported model variants.

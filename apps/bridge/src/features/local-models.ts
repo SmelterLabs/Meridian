@@ -14,7 +14,8 @@ import { LocalEndpointsInputError } from "../local-models/endpoints.js";
 import { LocalModelLifecycle, LocalModelLifecycleError } from "../local-models/lifecycle.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-models/settings.js";
-import { localModelResolver, type LocalTurnGate } from "../local-models/turn-gate.js";
+import { LocalModelCatalog } from "../local-models/catalog.js";
+import type { LocalTurnGate } from "../local-models/turn-gate.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
 const MAX_ENDPOINTS_BODY_BYTES = 64 * 1024;
@@ -29,8 +30,13 @@ export function createLocalModelsFeature(
     settings: new LocalModelSettingsStore(config.appDataDir),
     ...options.localModelTiming,
   });
-  /** What every turn on a local model passes through before its CLI is asked anything. */
-  const gate: LocalTurnGate = { lifecycle, resolve: localModelResolver(service) };
+  const catalog = options.localModelCatalog ?? new LocalModelCatalog({ service, appDataDir: config.appDataDir, log });
+  /**
+   * What every turn on a local model passes through before its CLI is asked
+   * anything. The catalogue matches the model to its server even while that
+   * server is off, so the turn is told to start it instead of failing in the CLI.
+   */
+  const gate: LocalTurnGate = { lifecycle, resolve: (modelId) => catalog.resolve(modelId) };
 
   /** The JSON body of a small request, or null once the refusal has been sent. */
   async function readJson(req: IncomingMessage, res: ServerResponse): Promise<{ body: unknown } | null> {
@@ -77,8 +83,17 @@ export function createLocalModelsFeature(
     sendJson(res, 405, { error: "Method not allowed.", code: "method_not_allowed" });
   }
 
+  /**
+   * The catalogue sessions read: the chat's model list and the providers OpenCode is started with. Only a
+   * Bridge that was given its detection service has one. A Bridge composed without it (a test server) asks
+   * no port for a chat that has nothing to do with local models.
+   */
+  const sessionCatalog = options.localModelCatalog ?? (options.localModels ? catalog : undefined);
+
   return {
     service,
+    catalog,
+    sessionCatalog,
     lifecycle,
     gate,
     stop: () => lifecycle.dispose(),

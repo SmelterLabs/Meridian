@@ -23,6 +23,12 @@ export interface ProjectChatModel {
   efforts?: readonly string[];
   /** A concrete model variant whose id already selects this effort. */
   variantEffort?: string;
+  /**
+   * Set on a model that runs on a model server on the user's own computer.
+   * `available` is false while that server is not running: the model is still
+   * a valid choice, and a turn on it says to start the server.
+   */
+  local?: { endpointId: string; endpointName: string; available: boolean };
 }
 export interface ProjectChatPermission {
   id: string;
