@@ -92,13 +92,14 @@ export function parseEndpointsUpdate(body: unknown, newId: () => string = () => 
   if (body.endpoints.length > MAX_LOCAL_ENDPOINTS) {
     throw new LocalEndpointsInputError(`At most ${MAX_LOCAL_ENDPOINTS} endpoints can be saved.`);
   }
+  // Ids are compared without case: an endpoint's OpenCode provider id is its id in lower case.
   const ids = new Set<string>();
   const urls = new Set<string>();
   const rows = body.endpoints.map((raw, index) => parseRow(raw, `Endpoint ${index + 1}`));
   for (const row of rows) {
     if (row.id !== null) {
-      if (ids.has(row.id)) throw new LocalEndpointsInputError(`Two endpoints share the id "${row.id}".`);
-      ids.add(row.id);
+      if (ids.has(row.id.toLowerCase())) throw new LocalEndpointsInputError(`Two endpoints share the id "${row.id}".`);
+      ids.add(row.id.toLowerCase());
     }
     const key = row.baseUrl.toLowerCase();
     if (urls.has(key)) throw new LocalEndpointsInputError(`Two endpoints share the address ${row.baseUrl}.`);
@@ -106,8 +107,8 @@ export function parseEndpointsUpdate(body: unknown, newId: () => string = () => 
   }
   return rows.map((row) => {
     let id = row.id;
-    while (id === null || (row.id === null && ids.has(id))) id = newId();
-    ids.add(id);
+    while (id === null || (row.id === null && ids.has(id.toLowerCase()))) id = newId();
+    ids.add(id.toLowerCase());
     return { id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: row.apiKeyEnv };
   });
 }
@@ -163,8 +164,8 @@ export class LocalEndpointStore {
     for (const raw of parsed.endpoints.slice(0, MAX_LOCAL_ENDPOINTS)) {
       try {
         const row = parseRow(raw, "A saved endpoint");
-        if (row.id === null || ids.has(row.id)) throw new LocalEndpointsInputError("A saved endpoint has no usable id.");
-        ids.add(row.id);
+        if (row.id === null || ids.has(row.id.toLowerCase())) throw new LocalEndpointsInputError("A saved endpoint has no usable id.");
+        ids.add(row.id.toLowerCase());
         kept.push({ id: row.id, name: row.name, baseUrl: row.baseUrl, apiKeyEnv: row.apiKeyEnv });
       } catch (error) {
         if (!(error instanceof LocalEndpointsInputError)) throw error;

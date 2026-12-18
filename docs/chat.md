@@ -187,6 +187,24 @@ reports through the stream.
     uploads; then, if the PR merged, `landMergedTask` under the project merge lock; then `onChatIdle`
     when no turn remains; schedule idle prune (tasks) and idle-driver eviction.
 
+### 5.0 Models on the user's own computer
+
+The chat catalogue (`modelCatalog`) ends with the models of every local model server Meridian knows, as
+`opencode:<providerId>/<modelId>` with `local: { server, available }` on each entry
+([how they are found and named](providers.md#running-a-local-model)). A server that is switched off keeps the
+models it listed last, marked unavailable, so a saved choice passes every "Unknown model" check and is not
+replaced by a default while the server is off.
+
+- **Session start.** `resolveAccountEnv` for OpenCode first brings the local providers in that folder's
+  private OpenCode home up to date, then returns the environment. OpenCode has no account. The model reaches
+  OpenCode as `<providerId>/<modelId>` through ACP `session/set_model`.
+- **Turn start.** Just before the message is put to the CLI, `requireLocalModel` asks the servers afresh. If
+  the model cannot answer, the turn ends as failed with a `LocalModelUnavailableError` whose message is the
+  whole notice ("Ollama is not running, so … cannot answer. Start Ollama, then send your message again."):
+  no "Could not complete the turn" prefix, no CLI text, and the conversation is not marked faulted because
+  the CLI was never asked. The person's message is already in the transcript.
+- A plan step that runs in parallel does not make this check; it shows what the CLI says.
+
 ### 5.1 Steering and Stop
 
 * A steer is text only (attachments: 409), pushed and saved immediately and sent with Claude's stdin

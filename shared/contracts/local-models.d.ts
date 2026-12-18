@@ -53,6 +53,12 @@ export interface LocalRuntime {
   /** `default:<port>` for a default port, otherwise the saved endpoint's id. */
   readonly id: string;
   readonly source: "default" | "endpoint";
+  /**
+   * The key of the provider Meridian writes into OpenCode's settings for this server, so a model here is
+   * `opencode:<providerId>/<model id>`. The same whether or not the server is answering
+   * (`shared/local-model-id.js`).
+   */
+  readonly providerId: string;
   /** The saved endpoint's name, else the recognised runtime, else the runtime that publishes this port. */
   readonly name: string;
   /** The recognised runtime's own name ("Ollama", "vLLM"). Null until something is recognised. */
@@ -84,6 +90,25 @@ export interface LocalModelsSnapshot {
   readonly checkedAt: string;
   readonly runtimes: readonly LocalRuntime[];
   readonly endpoints: readonly LocalEndpoint[];
+}
+
+/**
+ * A server Meridian can name models of: one that lists its models now, or one that is not answering but
+ * listed models the last time it did.
+ */
+export interface LocalModelServer {
+  readonly providerId: string;
+  /** The `LocalRuntime.id` this is. */
+  readonly runtimeId: string;
+  readonly name: string;
+  /** The OpenAI-compatible base URL. */
+  readonly baseUrl: string;
+  /** Name of the environment variable that holds the API key, when one is set for this server. */
+  readonly apiKeyEnv: string | null;
+  readonly status: LocalRuntimeStatus;
+  /** True when `models` is what the server lists now; false when it is what it listed last. */
+  readonly available: boolean;
+  readonly models: readonly LocalModel[];
 }
 
 /** One row of `PUT /models/local/endpoints`. A row without an `id` is new. */

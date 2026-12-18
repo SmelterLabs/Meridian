@@ -1,3 +1,4 @@
+import { isLocalModel } from "../../../shared/local-model-id.js";
 import type { ModelDefaultsHarness } from "./model-defaults-policy.js";
 import type { ModelSupersession } from "./model-fleet-types.js";
 
@@ -61,14 +62,16 @@ export function compareVersions(a: readonly number[], b: readonly number[]): num
  *   highest version of that family in `current`.
  * - Each successor supersedes every id in `known ∪ current` of the same
  *   family with a strictly lower version.
+ * - A model on a local server takes no part: what is installed there is the user's choice, and a newer
+ *   model appearing on it retires nothing.
  */
 export function detectSupersessions(
   harness: ModelDefaultsHarness,
   known: readonly string[],
   current: readonly string[],
 ): ModelSupersession[] {
-  const knownSet = new Set(known);
-  const currentSet = new Set(current);
+  const knownSet = new Set(known.filter((id) => !isLocalModel(harness, id)));
+  const currentSet = new Set(current.filter((id) => !isLocalModel(harness, id)));
   const parsedById = new Map<string, ParsedModelFamily>();
   const highestByFamily = new Map<string, readonly number[]>();
 

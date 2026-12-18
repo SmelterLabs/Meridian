@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
+import { parseLocalModelId } from "../../../shared/local-model-id.js";
 
 const SETTINGS_FILE = "review-settings.json";
 const MAX_SETTINGS_BYTES = 128 * 1024;
@@ -136,13 +137,15 @@ export interface PickReviewerModelInput {
  *   whose exact `provider:model` id differs from `authorModel`.
  * - When `excludeAuthorProvider` is false, skips only the exact `authorModel`.
  * - If all candidates are eliminated, returns the top available candidate (or `null` when none exist).
+ * - A model on a local server is never picked, ranked or not: a review must not swap what is loaded on
+ *   the user's computer, nor wait on it. A person can still choose one by hand.
  */
 export function pickReviewerModel(input: PickReviewerModelInput): string | null {
   const availableList: string[] = [];
   const availableSet = new Set<string>();
   for (const raw of input.availableModels) {
     const id = raw.trim();
-    if (!id || availableSet.has(id)) continue;
+    if (!id || availableSet.has(id) || parseLocalModelId(id)) continue;
     availableSet.add(id);
     availableList.push(id);
   }
@@ -192,6 +195,7 @@ export interface PickNextFallbackReviewerInput extends PickReviewerModelInput {
  * - Respects `excludeAuthorProvider`: prefers a different provider than `authorModel`, then a
  *   different exact model id, then the next untried candidate.
  * - Returns `null` when no untried eligible candidate remains.
+ * - Never returns a model on a local server, as in `pickReviewerModel`.
  */
 export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInput): string | null {
   const triedSet = new Set<string>();
@@ -204,7 +208,7 @@ export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInp
   const availableSet = new Set<string>();
   for (const raw of input.availableModels) {
     const id = raw.trim();
-    if (!id || availableSet.has(id)) continue;
+    if (!id || availableSet.has(id) || parseLocalModelId(id)) continue;
     availableSet.add(id);
     if (!triedSet.has(id)) availableUntried.push(id);
   }

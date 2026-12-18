@@ -442,6 +442,13 @@ mod tests {
             v1_adapter().model_args("example-local/finch-7b"),
             vec!["--model".to_string(), "example-local/finch-7b".to_string()]
         );
+        // A model on a detected local server keeps the id its server reports, tag and path included.
+        for id in ["ollama/sparrow:7b", "local-shed/nest/falcon-20b:Q4"] {
+            assert_eq!(
+                v1_adapter().model_args(id),
+                vec!["--model".to_string(), id.to_string()]
+            );
+        }
         // A provider/model-shaped test literal (NOT a verified Go id).
         assert_eq!(
             v1_adapter().model_args("opencode-go/example-model"),

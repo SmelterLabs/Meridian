@@ -19,7 +19,10 @@ import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type Accoun
 import type { AccountId, AccountManager, AccountPolicyDocument } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome } from "./child-env.js";
 import { recordTokenUsage } from "./usage/tokens.js";
+import { localModelId, parseLocalModelId } from "../../../shared/local-model-id.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
+import { localModelProblem, type LocalModelServers } from "./local-models/opencode-providers.js";
+import { ensureOpencodeHomeConfig } from "./opencode-terminal-config.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
@@ -218,6 +221,10 @@ export interface ProjectChatDeps {
   readonly quickPlanRunner?: ProcessRunner | undefined;
   readonly quickPlanAcpSpawn?: QuickPlanAcpSpawn | undefined;
   readonly spawnCli?: ChatSpawnFn | undefined;
+  /** Local model detection. Without it no local model is offered and no local provider is written. */
+  readonly localModels?: LocalModelServers | undefined;
+  /** The environment an OpenCode private home is derived from (tests). Default: the Bridge's own. */
+  readonly opencodeHomeEnv?: NodeJS.ProcessEnv | undefined;
   readonly git?: GitRunner | undefined;
   /** GitHub's command line. Default: `gh` on the PATH, with the sign-in it holds. */
   readonly gh?: GitRunner | undefined;
@@ -633,6 +640,12 @@ async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: G
 export class ProjectChatError extends Error {
   /** `detail` rides beside `error` in the JSON answer (e.g. the ignored files a close would delete). */
   constructor(readonly status: number, message: string, readonly detail?: Record<string, unknown>) { super(message); }
+}
+
+/** A turn that was not put to the CLI because its local model cannot answer. The message is the whole
+ *  notice: which server, which model and what to do. Nothing is wrong with the CLI session. */
+export class LocalModelUnavailableError extends ProjectChatError {
+  constructor(message: string) { super(503, message); }
 }
 
 const FILE_LIMIT = 4 * 1024 * 1024;
@@ -1702,13 +1715,55 @@ export class ProjectChat {
         models.push(model);
       }
     }
+    // Models on the user's own computer run in OpenCode and come last. One whose server is switched off
+    // stays in the list as the model it listed last, so a saved choice is not replaced while it is off.
+    const servers = await this.deps.localModels?.servers().catch(() => []) ?? [];
+    for (const server of servers) {
+      for (const entry of server.models) {
+        const id = localModelId(server.providerId, entry.id);
+        if (seen.has(id)) {
+          const listed = models.find((model) => model.id === id);
+          if (listed) listed.local = { server: server.name, available: server.available };
+          continue;
+        }
+        seen.add(id);
+        models.push({
+          id,
+          label: formatProviderModelLabel(SHARED_MODELS, id, entry.name !== entry.id ? { preferredLabel: entry.name } : {}),
+          local: { server: server.name, available: server.available },
+        });
+      }
+    }
     return { models, fleet };
+  }
+
+  /** A turn on a local model is not put to the CLI while that model cannot answer: the person is told
+   *  which server and what to do, in place of what OpenCode says about a connection that was refused. */
+  private async requireLocalModel(model: string): Promise<void> {
+    const local = this.deps.localModels;
+    if (!local || !parseLocalModelId(model)) return;
+    const servers = await local.servers({ refresh: true }).catch(() => null);
+    const problem = servers && localModelProblem(servers, model);
+    if (problem) throw new LocalModelUnavailableError(problem);
   }
 
   private async resolveAccountEnv(
     provider: ChatProvider, cwd: string, settings: ProjectSettings,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
+    if (provider === "opencode") {
+      // OpenCode has no account. Each session start brings the local providers in its private home up to
+      // date, so a model on this computer is one OpenCode can be told to use.
+      if (this.deps.localModels) {
+        await ensureOpencodeHomeConfig(cwd, {
+          seed: false,
+          label: "chat",
+          localModels: this.deps.localModels,
+          ...(this.deps.opencodeHomeEnv ? { env: this.deps.opencodeHomeEnv } : {}),
+          ...(this.deps.log ? { log: this.deps.log } : {}),
+        });
+      }
+      return { env: openCodeEnvironment(cwd), accountId: undefined };
+    }
     const bound = await this.resolveAccount(provider, settings);
     if (!bound) return { env: cliChildEnvironment(), accountId: undefined };
     const { home, accountId } = bound;
@@ -2250,6 +2305,7 @@ export class ProjectChat {
         if (handoff && ended !== "interrupted") live.needsHandoff = false;
         return ended;
       };
+      await this.requireLocalModel(conversation.model);
       let ended: Awaited<ReturnType<typeof ask>>;
       try {
         ended = await ask(conversation);
@@ -2293,9 +2349,14 @@ export class ProjectChat {
       }
       // The reason is said, whatever it is: what the CLI answered, how its process ended, or why the Bridge
       // could not start the turn. "Could not complete the turn." alone tells the person nothing to act on.
-      if (conversation) conversation.faulted = true;
       const reason = failureReason(error);
       if (reason) turn.failure = reason;
+      if (error instanceof LocalModelUnavailableError) {
+        // The CLI was never asked, so its session is as good as it was: the same message can simply be sent again.
+        publish(state, { type: "error", message: error.message });
+        return;
+      }
+      if (conversation) conversation.faulted = true;
       publish(state, { type: "error", message: `Could not complete the turn${reason ? `: ${reason}` : "."}` });
     }).finally(async () => {
       if (turn.permission) this.clearPermission(state, null);

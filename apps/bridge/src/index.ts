@@ -6,6 +6,7 @@ import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { loadDaemonToken } from "./auth.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { loadConfig } from "./config.js";
+import { LocalModelsService } from "./local-models/service.js";
 import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
     appDataDir: config.appDataDir,
     codexModels,
   });
+  const localModels = new LocalModelsService({ appDataDir: config.appDataDir, log: (message) => console.log(message) });
   let modelFleet: ModelFleet | null = null;
   const profilesStore = new ProfilesStore(config.appDataDir, {
     inventory: () => modelFleet?.validationInventory() ?? null,
@@ -95,6 +97,7 @@ async function main(): Promise<void> {
     appDataDir: config.appDataDir,
     inventory: modelInventory,
     profilesStore,
+    localModels,
   });
   try {
     await modelFleet.snapshot();
@@ -115,6 +118,7 @@ async function main(): Promise<void> {
     modelsCatalog,
     codexModels,
     ...(modelFleet ? { modelFleet } : {}),
+    localModels,
     ...(registryRouteDeps ? { registryRouteDeps } : {}),
     ...(registryPath ? { registryPath } : {}),
     termhostOrigin,

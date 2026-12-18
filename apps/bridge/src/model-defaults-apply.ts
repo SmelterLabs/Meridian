@@ -14,6 +14,7 @@ import type {
   ModelSelectionInput,
   ModelSupersession,
 } from "./model-fleet-types.js";
+import { isLocalModel } from "../../../shared/local-model-id.js";
 import { ProfilesStore, type Profile, type ProfilesDocument } from "./profiles.js";
 
 export const MODEL_CHANGES_FILENAME = "model-changes.json";
@@ -38,6 +39,8 @@ export interface PlanModelChangesInput {
   readonly profiles: ProfilesDocument;
   readonly supersessions: readonly ModelSupersession[];
   readonly setDefault: ModelSelectionInput | null;
+  /** `setDefault` names a model of a local server Meridian knows, so it need not be in the inventory. */
+  readonly knownLocalModel?: boolean;
   readonly inventory: FleetInventory;
   readonly at: string;
 }
@@ -57,6 +60,7 @@ export interface ModelChangesDeps {
 export interface CommitModelChangesRequest {
   readonly supersessions: readonly ModelSupersession[];
   readonly setDefault: ModelSelectionInput | null;
+  readonly knownLocalModel?: boolean;
   readonly inventory: FleetInventory;
   readonly at: string;
 }
@@ -104,7 +108,7 @@ export function planModelChanges(input: PlanModelChangesInput): PlanModelChanges
 
   if (input.setDefault !== null) {
     const { harness, model, effort } = input.setDefault;
-    if (!isModelSelectable(harness, model, inventory)) {
+    if (!isModelSelectable(harness, model, inventory) && !(input.knownLocalModel && isLocalModel(harness, model))) {
       return { code: "model_not_selectable" };
     }
     if (!effortOptionsForModel(harness, model, inventory).includes(effort)) {
@@ -115,9 +119,10 @@ export function planModelChanges(input: PlanModelChangesInput): PlanModelChanges
   const profiles = cloneProfiles(input.profiles);
   const reports: ModelChangeReport[] = [];
 
-  // 1. Supersessions first.
+  // 1. Supersessions first. A local model is whatever its server holds: none replaces another.
   for (const sup of input.supersessions) {
     const harness = sup.harness;
+    if (isLocalModel(harness, sup.from) || isLocalModel(harness, sup.to)) continue;
     const fromNorm = normalized(harness, sup.from);
     const toNorm = normalized(harness, sup.to);
     if (fromNorm === toNorm) continue;
@@ -228,6 +233,7 @@ export async function commitModelChanges(
     profiles: profilesDoc,
     supersessions: request.supersessions,
     setDefault: request.setDefault,
+    ...(request.knownLocalModel ? { knownLocalModel: true } : {}),
     inventory: request.inventory,
     at: request.at,
   });

@@ -23,6 +23,11 @@ export interface ProjectChatModel {
   efforts?: readonly string[];
   /** A concrete model variant whose id already selects this effort. */
   variantEffort?: string;
+  /**
+   * Set for a model on a model server on the user's own computer: the server's name, and whether it is
+   * listing the model now. When it is not, the model is the one it listed last and cannot answer yet.
+   */
+  local?: { server: string; available: boolean };
 }
 export interface ProjectChatPermission {
   id: string;

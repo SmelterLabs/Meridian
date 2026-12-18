@@ -19,12 +19,16 @@ import type {
   ModelInventoryService,
   ModelInventorySnapshot,
 } from "./model-inventory.js";
+import { parseLocalModel } from "../../../shared/local-model-id.js";
+import type { LocalModelServers } from "./local-models/opencode-providers.js";
 import type { ProfilesStore } from "./profiles.js";
 
 export interface ModelFleetDeps {
   readonly appDataDir: string;
   readonly inventory: Pick<ModelInventoryService, "snapshot" | "refresh" | "acknowledge">;
   readonly profilesStore: ProfilesStore;
+  /** Local model detection. With it, a model of a known local server can be a default. */
+  readonly localModels?: LocalModelServers | undefined;
   readonly now?: () => Date;
   readonly commitChanges?: typeof commitModelChanges;
   readonly readChanges?: typeof readModelChanges;
@@ -201,6 +205,12 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
     const invSnap = await deps.inventory.snapshot();
     const valInventory = buildValidationInventory(invSnap.harnesses, invSnap.known);
     lastValidationInventory = valInventory;
+    // A local model is in no inventory. It can be a default when its server is one Meridian knows and
+    // lists it, or listed it the last time it answered: a server that is switched off is not an unknown one.
+    const local = input.harness === "opencode" ? parseLocalModel(input.model) : null;
+    const servers = local ? await deps.localModels?.servers().catch(() => []) ?? [] : [];
+    const knownLocalModel = local !== null && servers.some((server) =>
+      server.providerId === local.providerId && server.models.some((model) => model.id === local.modelId));
 
     await commitChanges(
       {
@@ -210,6 +220,7 @@ export function createModelFleet(deps: ModelFleetDeps): ModelFleet {
       {
         supersessions: [],
         setDefault: input,
+        ...(knownLocalModel ? { knownLocalModel } : {}),
         inventory: valInventory,
         at: now().toISOString(),
       },

@@ -32,6 +32,7 @@ export function createProjectChatFeature(
     accountManager: options.accountManager,
     accountBindings: options.accountBindings,
     modelFleet: options.modelFleet ?? null,
+    localModels: options.localModels,
     spawnCli: options.projectChatSpawn,
     quickPlanRunner: options.quickPlanRunner,
     quickPlanAcpSpawn: options.quickPlanAcpSpawn,

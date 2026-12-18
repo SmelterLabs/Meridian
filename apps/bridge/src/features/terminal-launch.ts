@@ -38,7 +38,7 @@ export function createTerminalLaunch({ options, log }: FeatureContext, cliUpdate
         }
         throw error;
       }
-      await ensureOpencodeTerminalConfig(forwarded, { log });
+      await ensureOpencodeTerminalConfig(forwarded, { log, localModels: options.localModels });
       await termhostProxy(req, res, pathWithSearch, forwarded);
       if (res.statusCode >= 200 && res.statusCode < 500) {
         definitive = true;

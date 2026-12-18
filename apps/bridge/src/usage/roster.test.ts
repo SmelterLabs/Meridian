@@ -355,6 +355,27 @@ describe("UsageRosterService", () => {
     }
   });
 
+  it("gives a model on a local server no account and no window, so it is never near a cap", async () => {
+    const { service, root } = await setup({
+      profiles: [
+        // Even a profile that names an account has none when its model runs on this computer.
+        profile({ id: "local-default-port", harness: "opencode", model: "ollama/sparrow:7b", accountRef: "claude_personal" }),
+        profile({ id: "local-saved", harness: "opencode", model: "local-ep-1a2b3c4d/nest/falcon-20b" }),
+      ],
+      // Every account is far over its cap: none of it may reach a local model.
+      fetch: async () => jsonResponse({ five_hour: { utilization: 99 }, seven_day: { utilization: 99 } }),
+    });
+    try {
+      const roster = await service.get();
+      expect(roster.profiles).toEqual([
+        { profileId: "local-default-port", accountId: null, nearCap: false, reason: null, unknownWindows: [] },
+        { profileId: "local-saved", accountId: null, nearCap: false, reason: null, unknownWindows: [] },
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("sets nearCap from weekly/five-hour thresholds", async () => {
     const { service, homes, root } = await setup({
       profiles: [profile({ id: "claude-profile", harness: "claude", accountRef: "claude_personal" })],

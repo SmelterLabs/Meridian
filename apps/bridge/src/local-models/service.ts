@@ -8,6 +8,7 @@
  */
 import type {
   LocalEndpoint,
+  LocalModelServer,
   LocalModelsSnapshot,
   LocalRuntime,
   LocalRuntimeError,
@@ -20,6 +21,8 @@ import { lmstudioAdapter } from "./adapters/lmstudio.js";
 import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
 import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
+import { localProviderIdForEndpoint } from "../../../../shared/local-model-id.js";
+import { SeenLocalModels } from "./seen.js";
 import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, type GetResult, type ResolveHost } from "./http.js";
 
 /**
@@ -33,14 +36,16 @@ export interface DefaultRuntimePort {
   /** The runtime that publishes this port as its default. Used as the row's name until something answers. */
   readonly label: string;
   readonly port: number;
+  /** The OpenCode provider id of a server on this port. Default: `local-port-<port>`. */
+  readonly providerId?: string;
 }
 
 /** The default ports the supported runtimes document. Only `127.0.0.1` is asked. */
 export const DEFAULT_RUNTIME_PORTS: readonly DefaultRuntimePort[] = [
-  { label: "Ollama", port: 11434 },
-  { label: "LM Studio", port: 1234 },
-  { label: "llama.cpp", port: 8080 },
-  { label: "vLLM", port: 8000 },
+  { label: "Ollama", port: 11434, providerId: "ollama" },
+  { label: "LM Studio", port: 1234, providerId: "lmstudio" },
+  { label: "llama.cpp", port: 8080, providerId: "llamacpp" },
+  { label: "vLLM", port: 8000, providerId: "vllm" },
 ];
 
 /** How long one answer is reused before the servers are asked again. */
@@ -60,6 +65,7 @@ export interface LocalModelsServiceOptions {
 interface ProbeTarget {
   readonly id: string;
   readonly source: "default" | "endpoint";
+  readonly providerId: string;
   readonly label: string;
   readonly baseUrl: string;
   readonly apiKeyEnv: string | null;
@@ -99,6 +105,7 @@ export class LocalModelsService {
   private readonly probeTimeoutMs: number;
   private readonly defaultPorts: readonly DefaultRuntimePort[];
   private readonly resolveHost: ResolveHost | undefined;
+  private readonly seen: SeenLocalModels;
   private cached: { readonly at: number; readonly snapshot: LocalModelsSnapshot } | null = null;
   private inFlight: Promise<LocalModelsSnapshot> | null = null;
   /** Raised by every endpoint change, so an answer gathered before it is never cached after it. */
@@ -112,6 +119,7 @@ export class LocalModelsService {
     this.probeTimeoutMs = options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
     this.defaultPorts = options.defaultPorts ?? DEFAULT_RUNTIME_PORTS;
     this.resolveHost = options.resolveHost;
+    this.seen = new SeenLocalModels(options.appDataDir, options.log);
   }
 
   /** The runtimes and their models. Reuses an answer a few seconds old unless `refresh` is set. */
@@ -121,8 +129,11 @@ export class LocalModelsService {
     }
     if (this.inFlight) return this.inFlight;
     const generation = this.generation;
-    const run = this.detect().then((snapshot) => {
-      if (generation === this.generation) this.cached = { at: this.now(), snapshot };
+    const run = this.detect().then(async (snapshot) => {
+      if (generation === this.generation) {
+        this.cached = { at: this.now(), snapshot };
+        await this.seen.remember(snapshot);
+      }
       return snapshot;
     }).finally(() => {
       if (this.inFlight === run) this.inFlight = null;
@@ -140,6 +151,34 @@ export class LocalModelsService {
     return this.snapshot({ refresh: true });
   }
 
+  /**
+   * The servers a model can be named on: every server that lists models now, and every known server
+   * that is not answering but listed models the last time it did. A saved model whose server is switched
+   * off is therefore still a model Meridian knows, only one that cannot answer yet.
+   */
+  async servers(options: { readonly refresh?: boolean } = {}): Promise<LocalModelServer[]> {
+    const snapshot = await this.snapshot(options);
+    const seen = await this.seen.read();
+    const servers: LocalModelServer[] = [];
+    for (const runtime of snapshot.runtimes) {
+      const listsNow = runtime.status === "running" && runtime.error === null;
+      const models = listsNow ? runtime.models : seen.get(runtime.providerId) ?? [];
+      if (models.length === 0) continue;
+      const endpoint = snapshot.endpoints.find((row) => row.id === runtime.id);
+      servers.push({
+        providerId: runtime.providerId,
+        runtimeId: runtime.id,
+        name: runtime.name,
+        baseUrl: runtime.baseUrl,
+        apiKeyEnv: endpoint?.hasApiKey ? endpoint.apiKeyEnv : null,
+        status: runtime.status,
+        available: listsNow,
+        models,
+      });
+    }
+    return servers;
+  }
+
   private async detect(): Promise<LocalModelsSnapshot> {
     const endpoints = await this.store.list();
     const taken = new Set<number>();
@@ -152,6 +191,7 @@ export class LocalModelsService {
       ...this.defaultPorts.filter((preset) => !taken.has(preset.port)).map((preset): ProbeTarget => ({
         id: `default:${preset.port}`,
         source: "default",
+        providerId: preset.providerId ?? `local-port-${preset.port}`,
         label: preset.label,
         baseUrl: `http://127.0.0.1:${preset.port}/v1`,
         apiKeyEnv: null,
@@ -159,6 +199,7 @@ export class LocalModelsService {
       ...endpoints.map((endpoint): ProbeTarget => ({
         id: endpoint.id,
         source: "endpoint",
+        providerId: localProviderIdForEndpoint(endpoint.id),
         label: endpoint.name,
         baseUrl: endpoint.baseUrl,
         apiKeyEnv: endpoint.apiKeyEnv,
@@ -187,6 +228,7 @@ export class LocalModelsService {
     const base = {
       id: target.id,
       source: target.source,
+      providerId: target.providerId,
       name: target.label,
       runtime: null,
       kind: null,

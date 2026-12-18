@@ -62,7 +62,10 @@ export interface BridgeServerOptions {
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
-  /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
+  /**
+   * Local model server detection. `/models/local` makes its own when none is given; sessions (chat, tasks,
+   * terminals) use local models only when one is, so a test never asks the ports of the machine it runs on.
+   */
   readonly localModels?: import("./local-models/service.js").LocalModelsService;
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;

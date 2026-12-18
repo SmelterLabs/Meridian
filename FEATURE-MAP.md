@@ -193,6 +193,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Detect model servers running on this computer (Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers) and list their models with loaded state and context size; save extra endpoints (API, [rules](docs/providers.md#local-models), [tests](apps/bridge/src/local-models/service.test.ts)).
+- Run a chat or task on a model from a local model server, and reach the same servers from an OpenCode terminal: its provider is written into the session's private OpenCode home at start, a switched-off server keeps its saved models, and a turn that cannot run says which server to start ([rules](docs/providers.md#running-a-local-model), [chat test](apps/bridge/src/project-chat-local-models.test.ts), [settings test](apps/bridge/src/opencode-terminal-config.test.ts)).
 - Refresh Codex inventory by account and choose supported model variants.
 - Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
 - See when models were last refreshed and whether any installed CLI has an update before refreshing.

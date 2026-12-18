@@ -154,8 +154,9 @@ model Muse will really run, read from its own `settings.json`, because Meridian 
 The Bridge finds model servers running on the user's own computer and lists their models
 ([`local-models/`](../apps/bridge/src/local-models/), routes in
 [`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
-[`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). It only reads: nothing here
-loads, unloads or starts a model, and no picker shows these models yet.
+[`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads:
+nothing here loads, unloads or starts a model. What it finds can be run in OpenCode sessions
+([Running a local model](#running-a-local-model)).
 
 **What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
 only, plus every endpoint the user added. All are asked at once.
@@ -248,7 +249,98 @@ model on anyone's computer. `llama.cpp` is listed under OpenCode's `retiredProvi
 because Meridian once configured a provider of that id: a saved profile or a terminal start that still names
 a `llama.cpp/<model>` id is moved to the OpenCode default by `legacyModelUpgrade` (the profile when it is
 loaded, the start with a `retired model … launches as …` line in the Bridge log). A provider Meridian writes
-for a detected server must therefore use another id.
+for a detected server must therefore use another id, which is why llama.cpp's is `llamacpp`.
+
+### Running a local model
+
+Meridian never calls a model itself. A local model runs in OpenCode, which reaches any OpenAI-compatible
+server through a provider entry in its settings.
+
+**The id.** A local model is `opencode:<providerId>/<modelId>`
+([`shared/local-model-id.js`](../shared/local-model-id.js), used by the Bridge and the cockpit). The model id
+is kept exactly as the server reports it, tags and slashes included; display names go through
+`shared/model-display.js`. The provider id names the server, is in every `LocalRuntime` as `providerId`, and
+is the same whether or not the server is answering:
+
+| Server | Provider id |
+|---|---|
+| Default port 11434 / 1234 / 8080 / 8000 | `ollama` / `lmstudio` / `llamacpp` / `vllm` |
+| A server the user added | `local-<endpoint id in lower case>` |
+
+Reason for naming a default port's provider after the port and not after what answers there: the id is
+stored in saved defaults and must not change when the server is switched off, restarted as another runtime,
+or not yet recognised. Because the ids come from two closed sets (those four, and the `local-` prefix), any
+code can tell a local model from its text alone, without asking a server: the usage roster, the reviewer pick
+and supersession all do. Endpoint ids are therefore unique without regard to case, and two that differ only
+in case are refused when saved.
+
+**Known but unavailable.** `LocalModelsService.servers()` is what sessions and validators read: every server
+that lists models now, and every known server that is not answering but listed models the last time it did
+(`available: false`). The last list of each server is kept in `local-models-seen.json` in the Bridge's data
+folder ([`seen.ts`](../apps/bridge/src/local-models/seen.ts)): ids, names and context sizes only, dropped
+for a server Meridian no longer asks. Reason: a model saved as a default must not look unknown, and be
+replaced, because its server was switched off when the Bridge started. A model its server no longer lists
+while it is running is gone, and is treated like any other model that disappeared.
+
+**Provider settings.** At every OpenCode session start the Bridge writes one provider per such server into
+the global config of the private OpenCode home of the session's folder
+([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts),
+[`opencode-providers.ts`](../apps/bridge/src/local-models/opencode-providers.ts)): the server's
+OpenAI-compatible base URL, its models by id and name, and a `limit` where the context size is known. A
+server that is not answering is written too, with its last list, so a session opened while it is off can use
+it once it is started without being reopened.
+
+- *Never in a folder, never committed.* The settings are generated from detection at that moment and live
+  only in the private home. A task's copy and a project folder are not touched.
+- *A folder with its own `opencode.json` still speaks for itself.* OpenCode merges its global config with a
+  folder's file and the folder's file wins where they overlap, so the home then holds only the local
+  providers and the folder's file is left exactly as it is. The same merge is how a task works: its copy
+  carries the provider settings file as `opencode.json` ([`prepare-task.ts`](../apps/bridge/src/sessions/prepare-task.ts)),
+  and the local providers come from the home. This is why task preparation writes no local provider.
+- *Terminals and chats share one home* per folder. A terminal in a folder with no `opencode.json` starts
+  from the provider settings file and adds the local providers; a chat or task keeps what the home holds
+  and only brings its local providers up to date. Both write the same text for the same servers, so neither
+  rewrites the other's file.
+- *The provider form.* Entries use `provider` with `npm: "@ai-sdk/openai-compatible"` and
+  `options.baseURL`. OpenCode 2 documents `providers` with `package` and `settings` and marks the older
+  form deprecated but still reads it; OpenCode 1 reads only the older form, and Meridian runs either. In
+  that form a model's `limit` needs an output size beside the context size, and no server reports one, so a
+  quarter of the context, at most 8192 tokens, is reserved for the reply. The context size written is the
+  one the server reports, which for a loaded model is the size it was loaded with. OpenCode's own
+  instructions and tool descriptions take several thousand tokens, so a model loaded with a window of about
+  8000 tokens or less makes OpenCode summarise the conversation before the first reply and the turn fails;
+  the fix is to load the model with a larger window, not to write a larger number here.
+- *A key is still only named.* An endpoint's key reaches OpenCode as `{env:NAME}`, which OpenCode resolves
+  from its own environment. It is written only when the variable is set where the Bridge runs.
+
+**Validation.** A local id is accepted wherever a model is checked, when its server is one of those above:
+the chat catalogue lists every such model (so every chat and task check passes), `PUT /models/defaults`
+accepts it though it is in no inventory, and a profile may name it. `legacyModelUpgrade` leaves it alone.
+Supersession ignores local models in both places it could act (`detectSupersessions` and
+`planModelChanges`). Reason: what is installed on a local server is the user's choice, and a newer model
+appearing there retires nothing.
+
+**No account, no limits.** A profile on a local model has no account and no usage window: the usage roster
+reports it with no account, never near a cap and with nothing unknown, so account fallback never starts from
+it. The paid Fast lane exists only for Claude and Codex and so never applies.
+
+**Reviews.** `pickReviewerModel` and `pickNextFallbackReviewerModel` never return a local model, ranked or
+not. Reason: an automatic pick must not swap what is loaded on the user's computer or wait on it. A person
+can still choose one for a review by hand.
+
+**When the model cannot answer.** As a turn starts on a local model the servers are asked afresh. If the
+server is not running, does not answer, wants a key, or no longer has the model, the turn is not put to
+OpenCode and the chat shows one sentence naming the server and the model and what to do
+(`localModelProblem`), in place of whatever the CLI says about a refused connection. The CLI session is
+left as it was, so the same message can be sent again once the server is up.
+
+**Tests.** [`opencode-providers.test.ts`](../apps/bridge/src/local-models/opencode-providers.test.ts) (ids,
+provider generation, merging, wording), [`servers.test.ts`](../apps/bridge/src/local-models/servers.test.ts)
+(provider ids, the last-seen list), [`validators.test.ts`](../apps/bridge/src/local-models/validators.test.ts)
+(defaults, profiles, supersession, reviewer pick),
+[`opencode-terminal-config.test.ts`](../apps/bridge/src/opencode-terminal-config.test.ts) (what is written
+where) and [`project-chat-local-models.test.ts`](../apps/bridge/src/project-chat-local-models.test.ts) (a
+chat end to end against a stand-in OpenCode).
 
 ## Models
 
