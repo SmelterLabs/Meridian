@@ -91,8 +91,8 @@ describe("mcSessionFromPanel", () => {
 
 describe("railLabel", () => {
   it("reads the tile's own CLI and model, whatever profiles are saved", () => {
-    const a: McSession = { id: "1", harness: "opencode", folder: "C:\\dev\\Meridian-w3", model: "llama.cpp/qwen3.8-27b" };
-    expect(railLabel(a, [a])).toBe("Qwen3.8 27B · Meridian-w3");
+    const a: McSession = { id: "1", harness: "opencode", folder: "C:\\dev\\Meridian-w3", model: "example-local/qwen9.9-11b" };
+    expect(railLabel(a, [a])).toBe("Qwen9.9 11B · Meridian-w3");
     expect(railLabel({ ...a, model: undefined }, [a])).toBe("opencode · Meridian-w3");
   });
 
@@ -163,7 +163,7 @@ describe("runWord: the tile names the model for every harness", () => {
     expect(runWord("muse", "subscription-default")).toBe("Muse Wonder 1.0");
     // A Muse tile launches with an empty model; it still reads the live one.
     expect(runWord("muse", "")).toBe("Muse Wonder 1.0");
-    expect(runWord("opencode", "llama.cpp/qwen3.8-27b")).toBe("Qwen3.8 27B");
+    expect(runWord("opencode", "example-local/qwen9.9-11b")).toBe("Qwen9.9 11B");
   });
 
   it("keeps the bare harness word when the model is unknown", () => {

@@ -455,7 +455,8 @@ describe("real processes", () => {
 
     parent.kill("SIGKILL");
     expect(await until(() => !alive(pids.launcher) && !alive(pids.server), 15_000)).toBe(true);
-    expect(await probeLoopbackPort(port)).toBe(false);
+    // The system lets go of a killed process's listening socket a moment after the process is gone.
+    expect(await until(async () => !(await probeLoopbackPort(port)), 5_000)).toBe(true);
   }, 40_000);
 
   it("runs the command through the resolved system shell and tree killer on Windows", () => {

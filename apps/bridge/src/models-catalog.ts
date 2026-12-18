@@ -300,7 +300,7 @@ async function defaultListOpencodeModels(
     throw new Error(`POST /opencode/models failed with status ${response.status}`);
   }
   const payload = (await response.json()) as unknown;
-  // Runtime's HTTP 200 fallback is local Qwen, not a live Zen catalog.
+  // Runtime answers 200 with an empty fallback list when the CLI could not be asked; that is not a live Zen catalog.
   if (!isPlainObject(payload) || payload.live !== true || payload.fallback !== false) {
     throw new Error("POST /opencode/models did not return a live model list");
   }

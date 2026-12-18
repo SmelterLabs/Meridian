@@ -132,6 +132,11 @@ export class TestNode extends EventTarget {
     return this.attributes.has(name);
   }
 
+  /** The first descendant `querySelectorAll` would find. */
+  querySelector(selector: string): TestNode | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
   focus() {
     this.focused = true;
     this.ownerDocument.activeElement = this;
@@ -246,7 +251,11 @@ function matchesSimpleSelector(node: TestNode, selector: string): boolean {
       return m ? node.getAttribute("data-testid") === m[1] : false;
     }
     if (part.includes("button") && node.tagName === "BUTTON" && !node.disabled) return true;
-    return false;
+    // One attribute (`[data-nav]`, `[data-current="true"]`), one class (`.name`) or a bare tag name (`input`).
+    const attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+    if (attribute) return node.hasAttribute(attribute[1]!) && (attribute[2] === undefined || node.getAttribute(attribute[1]!) === attribute[2]);
+    if (/^\.[\w-]+$/.test(part)) return (node.getAttribute("class") ?? "").split(/\s+/).includes(part.slice(1));
+    return /^[a-z]+$/i.test(part) && node.tagName === part.toUpperCase();
   });
 }
 

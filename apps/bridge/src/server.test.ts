@@ -147,7 +147,7 @@ describe("Bridge server", () => {
             id: "opencode",
             label: "OpenCode",
             harness: "opencode",
-            model: "llama.cpp/qwen3.8-27b",
+            model: "example-local/qwen9.9-11b",
             effort: "n/a",
             accountRef: null,
             fallbackProfileId: null,

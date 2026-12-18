@@ -1,7 +1,8 @@
 # Accounts, usage, models and CLI updates
 
 How Meridian knows which provider account a CLI runs under, how much quota each account has left, which
-models each CLI offers and starts on, and how the host's CLIs are updated. Everything here lives in the
+models each CLI offers and starts on, which model servers run on the user's own computer, and how the host's
+CLIs are updated. Everything here lives in the
 Bridge (Node, port 8740) and the UI; the Runtime only starts the processes the Bridge forwards to it.
 Written for `docs/`, so every link is relative to that folder.
 
@@ -13,6 +14,7 @@ Written for `docs/`, so every link is relative to that folder.
 | Usage | [`usage/roster.ts`](../apps/bridge/src/usage/roster.ts) | `GET /usage`, `POST /usage/refresh` | Quota strip at the foot of the Terminals screen ([`UsageStrip.tsx`](../apps/ui/src/mc/UsageStrip.tsx), [`usageRoster.ts`](../apps/ui/src/mc/usageRoster.ts)) |
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
+| Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints`; [`local-models/lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), [`local-models/turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts): `POST /models/local/plan`, `/apply`, `/cancel`, `GET /models/local/operations`, `GET`/`PUT /models/local/settings` | The Local group of every model picker and select ([`models/localModels.ts`](../apps/ui/src/models/localModels.ts), [`ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`ModelOptions.tsx`](../apps/ui/src/models/ModelOptions.tsx)); Settings → Local models ([`LocalModelsSettings.tsx`](../apps/ui/src/settings/LocalModelsSettings.tsx)) |
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
@@ -31,6 +33,10 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 | `profiles.json` | `ProfilesStore` | Profile document `{ revision, profiles }` | Revisioned; seeded from the shared baseline when missing; missing harnesses back-filled |
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
+| `local-endpoints.json` | `LocalEndpointStore` | Model servers the user added: `{ version, endpoints: [{ id, name, baseUrl, apiKeyEnv }] }`. Never a key | Atomic replace; an invalid row is skipped on read |
+| `local-models-seen.json` | `LocalModelCatalog` | What each local server listed when it was last seen running: `{ version, rows: { <row id>: { providerSlug, name, models } } }` | Atomic replace; a row's entry goes when the row does |
+| `local-model-commands.json` | `LocalModelCommandStore` | Start and stop commands per server row and model: `{ version, commands: [{ endpointId, model, start, stop, group, conflictPort }] }`, each program `{ executable, args }` | Atomic replace; an invalid entry is skipped on read and runs nothing; a row's entries go when the row does |
+| `local-model-settings.json` | `LocalModelSettingsStore` | `{ version, oneModelPerServer }` | Atomic replace; a missing or unreadable file means the defaults |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
 
 Browser-side keys: `meridian.seenProviderModels.v1` (new-model badge), `meridian.fastMode.<cli>` (Fast switch),
@@ -138,8 +144,9 @@ the ChatGPT usage endpoint. Each call has a 10-second timeout; Claude calls are 
   never 0%.
 - A Claude home that holds `oauth-token.txt` cannot read usage; its meter is `unknown` with the note
   "year token cannot read usage".
-- Near cap is weekly ≥ 90% or five-hour ≥ 95%. A profile on a local model has no window and is never near
-  cap. A profile without an `accountRef` is measured against the policy primary.
+- Near cap is weekly ≥ 90% or five-hour ≥ 95%. A profile without an `accountRef` is measured against the
+  policy primary. A profile on a [local model](#local-models) has no account and no window: it is never near
+  cap and reports no unknown windows. What makes it local is its provider id, never the model's name.
 
 The quota strip loads on mount and every five minutes while the Terminals screen is active. Chip states are
 words, not glyphs: `ok`, `near cap`, `capped`, `stale`, `error`, `login required`, `unknown`.
@@ -157,13 +164,358 @@ The profile whose id is the harness name is that harness's **default**: Settings
 writes it, and the New terminal dialog starts on its model. `GET /profiles` adds `liveModels.muse`, the
 model Muse will really run, read from its own `settings.json`, because Meridian passes Muse no model flag.
 
+## Local models
+
+The Bridge finds model servers running on the user's own computer and lists their models
+([`local-models/`](../apps/bridge/src/local-models/), routes in
+[`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
+[`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads. A
+model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below); nothing
+starts or stops a server, and no picker shows these models yet.
+
+**What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
+only, plus every endpoint the user added. All are asked at once.
+
+| Port | Published by |
+|---|---|
+| 11434 | Ollama |
+| 1234 | LM Studio |
+| 8080 | llama.cpp `llama-server` |
+| 8000 | vLLM |
+
+**The port never decides the runtime.** A port only says where to ask. What answers is recognised from what
+it says about itself, by one adapter per runtime kind behind a common interface (`RuntimeAdapter` in
+[`adapter.ts`](../apps/bridge/src/local-models/adapter.ts): `identify`, `listModels`, and the capability
+flags `identify` returns). Adapters are tried in the order below and the first that recognises the server
+wins; Ollama and LM Studio also answer the OpenAI-compatible model list, so the generic adapter is last.
+Reason: any of these servers can be started on any port, and a development server often sits on 8080 or 8000.
+
+| Kind | Recognised by | Models and loaded state | `canLoad` / `canUnload` | `loadsOnRequest` |
+|---|---|---|---|---|
+| `ollama` | `GET /api/version` has a `version` and `GET /api/tags` has a `models` list | `/api/tags` lists every model; `/api/ps` lists the ones in memory with the `context_length` each was loaded with. If `/api/ps` cannot be read the state is `unknown` | yes / yes | yes |
+| `lmstudio` | `GET /api/v1/models` has `models` with a `key` each; on a build without it, `GET /api/v0/models` has rows with a `state` | `loaded_instances` (or `state`) per model; context is the loaded instance's, else `max_context_length`. Embedding models are left out | yes / yes with `/api/v1`; no / no on the older list | yes, while the server's just-in-time loading setting is on (its default) |
+| `llamacpp` | `GET /props` has `build_info` or `default_generation_settings`, or the model list says `owned_by: "llamacpp"` or carries a `status` per model | Started with one model: that model, loaded, with the context from `/props`. Started as a router: every model with its `status.value`; only `loaded` is loaded, and models still downloading are left out | router: yes / yes; one model: no / no | router: yes, unless it was started with autoload off; one model: no |
+| `generic` | `GET <base>/models` has a `data` list with at least one id | Ids only; the state is `unknown`. vLLM is named from `owned_by: "vllm"`: its models are loaded, its context is `max_model_len` and its version comes from `GET /version` | no / no | no |
+
+The capability flags describe what the server offers. Detection calls none of those requests; the
+lifecycle engine does, and only on a server whose flags say it has them.
+
+**What a row says.** `GET /models/local` returns `{ checkedAt, runtimes, endpoints }`. Each runtime has a
+`status`:
+
+| Status | Meaning |
+|---|---|
+| `running` | Recognised. `kind`, `runtime`, `version`, `capabilities` and `models` are filled in |
+| `not_running` | The connection was refused. Nothing listens there; `error` is null, because a runtime that is not started is the normal case, not a fault |
+| `unreachable` | No answer within the limit, the name did not resolve, or the connection failed another way |
+| `needs_key` | The server answered 401 or 403 and nothing it sent could be read as a model server |
+| `unrecognized` | Something answers, but not as a model server (`redirect_refused` when it only redirects) |
+| `blocked` | The address is in a refused range (below) |
+
+A default port's row is named after the runtime that publishes the port until something is recognised there,
+then after what was recognised. A saved endpoint keeps the name its owner gave it and replaces the default
+row for the same loopback port, so one server is one row.
+
+**Safety rules for every request.** One function sends them all
+([`http.ts`](../apps/bridge/src/local-models/http.ts)). A base URL is text a person typed and the Bridge then
+fetches, so:
+
+- *Only plain base URLs.* HTTP or HTTPS, at most 2048 characters, no user name or password, no query or
+  fragment, no whitespace or backslash, not port 0 ([`address.ts`](../apps/bridge/src/local-models/address.ts)).
+- *Refused address ranges.* Link-local (`169.254.0.0/16`, `fe80::/10`, where cloud metadata services live),
+  multicast, unspecified, broadcast and reserved addresses, including their IPv4-mapped IPv6 forms. A literal
+  address is refused when the endpoint is saved; a host name is refused when it resolves to one. Private
+  network addresses are allowed: a second computer on the same network is a normal place for a model server.
+- *Resolved once, then pinned.* A host name is resolved once per probe and every address it has is checked;
+  each request of that probe connects only to those addresses. A name that answers differently a moment
+  later cannot move a request to an unchecked address.
+- *No redirects.* A 3xx answer is an answer, never followed, so a server cannot send the Bridge, or a key it
+  carries, somewhere else.
+- *No proxy.* Each request has its own agent, which reads no proxy settings.
+- *Bounded.* 1.5 seconds for the whole exchange of each request (not only an idle socket) and 1 MiB of body.
+  A probe is at most two rounds of parallel requests, so one server costs at most about three seconds, and
+  servers are asked side by side, so a silent one never delays the others.
+- *Normal TLS checks* against the host name for an `https` endpoint.
+- *A load or an unload is the only other request:* a POST with a small JSON body naming the model, sent by
+  the same function to the address the server's last read was checked against and pinned to, with the same
+  rules for redirects, proxies and keys. Its limit is what is left of the change's ten minutes, not 1.5
+  seconds, and its answer is read only as success or failure: nothing a server says in it is kept or shown.
+- *Only a few fields survive.* Model ids (up to 512 characters, 500 per server), display names, a version
+  string and token counts, each checked for type, length and control characters. Nothing else from a body is
+  kept, returned or logged.
+
+**Endpoints the user added.** `PUT /models/local/endpoints` takes `{ "endpoints": [{ id?, name, baseUrl,
+apiKeyEnv? }] }` and replaces the whole saved list: a row without an `id` is new, a missing row is removed.
+At most 32 rows, no two with the same address; any invalid row refuses the whole request with 400 and the
+saved list is unchanged. The answer is a fresh `GET /models/local`. The list is `local-endpoints.json` in the
+Bridge's data folder, replaced through the shared atomic writer. A saved row that no longer passes the checks
+is skipped on read, and a file that is not a list is ignored (the default ports are still asked) and copied
+to `local-endpoints.json.bak` before the next save replaces it.
+
+**A key is named, never held.** `apiKeyEnv` is the name of an environment variable in the Bridge's
+environment. The Bridge reads it at the moment it sends a request to that endpoint, as `Authorization:
+Bearer`, and to no other address. The key is not written to the file, returned by a route (`hasApiKey` says
+only whether the variable is set) or logged. Reason: Meridian has no secret store, and a key in a JSON file
+in the data folder would end up in backups and support bundles. A request that carries a field named
+`apiKey`, or a value that is not a variable name, is refused.
+
+**Cache and CLI updates.** An answer is reused for five seconds; `?refresh=1` asks again, and a save always
+does. Concurrent reads share one probe. While a CLI update run is active both routes answer 503
+`cli_update_in_progress`, the same rule as `/models/catalog`.
+
+**Loading, swapping and unloading.** One engine changes what a server has in memory
+([`lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), shapes in
+[`shared/contracts/local-model-lifecycle.d.ts`](../shared/contracts/local-model-lifecycle.d.ts)), and every
+change goes through the same two steps, whoever asked:
+
+| Route | Does |
+|---|---|
+| `POST /models/local/plan` `{ endpointId, model, unload? }` | Reads the server and answers what would happen: `action` (`load`, `swap`, `unload`, `none`, `unavailable`), the models to `unload`, the model to `load`, `loaded` now, `activeTurns` on models that would be unloaded, `blocked`, `needsAllowActiveTurns`, a sentence for the user, and a `token`. Changes nothing. `token` is null when there is nothing to apply |
+| `POST /models/local/apply` `{ token, allowActiveTurns? }` | Takes the server's exclusive lock, reads the server again and refuses with 409 `state_changed` (and the new plan) when the answer is not the planned one. Then unloads, loads and waits. Answers when the model is ready: `{ endpointId, model, action, loaded }` |
+| `POST /models/local/cancel` `{ endpointId }` | Stops the change running on that server. `{ cancelled }` says whether one was |
+| `GET /models/local/operations` | The latest phase of each change still running, Meridian's turns on local models, and the settings |
+| `GET`, `PUT /models/local/settings` | `{ oneModelPerServer }` |
+
+- *The token is the state.* It is a hash of the request, the server's kind and capabilities, the models in
+  memory and the setting. `apply` computes it again under the lock; a different value means the plan the user
+  confirmed is not what would now happen. A token is used once and forgotten after ten minutes.
+- *Ready is what the server lists, not what it answered.* After the load request the engine reads the model
+  list every 3 seconds until the model is in memory. With one model per server it must be the only one: if
+  another program loaded a second model meanwhile, the change fails instead of reporting a state nobody asked
+  for. While the load request is still unanswered the reads only watch for a server that died, because a
+  model can be listed while it is still loading and ending the request then could end the load.
+- *Ten minutes for the whole change,* because a cold load of a large model takes minutes. Past it the change
+  fails with 504 `timeout`. Every wait ends at once on cancel, which also ends the request in flight. A cancel
+  does not undo an unload that already happened.
+- *Phases.* `Unloading <model>`, `Loading <model>`, `Ready`, or `Failed: <reason>` (`cancelled: true` when
+  the user stopped it). They go to every chat stream opened with `localModels=1` as
+  `{ type: "local-model", progress }`; a stream that does not ask is never sent them, for the same reason as
+  plan step events. A client that opens late reads `GET /models/local/operations`.
+- *After any change the model list is asked again:* the five-second cache is dropped.
+
+What each runtime is asked, from its own documentation:
+
+| Kind | Load | Unload | When it cannot |
+|---|---|---|---|
+| `ollama` | `POST /api/generate` with the model, no prompt and `keep_alive: "30m"`; answered once loaded. The keep-alive only covers the gap until the turn's first request, which sets it again from the server's own setting | The same request with `keep_alive: 0` | |
+| `lmstudio` | `POST /api/v1/models/load` `{ model }`; answered once loaded | `POST /api/v1/models/unload` `{ instance_id }` for each loaded instance of the model | A build with only `/api/v0`: no load or unload request exists, so nothing is sent; the server loads a model on request |
+| `llamacpp` router | `POST /models/load` `{ model }`; answered at once, so readiness is the model's `status` turning `loaded`. A `sleeping` model is ready as it is: its next request wakes it | `POST /models/unload?wait=1` `{ model }` | Started with one model: that model is what is served |
+| `generic` | none | none | Whatever `GET <base>/models` lists is what is available |
+
+A server that cannot be changed plans `none` for a model it lists ("served by this server; it cannot be
+changed from Meridian") and `unavailable` for one it does not; nothing is ever sent to it.
+
+**One model per server.** `oneModelPerServer` (default on, `local-model-settings.json`) makes picking a
+model unload every other loaded model on that server first. Off, a pick only loads. Reason for the default:
+a second large model rarely fits beside the first, and a server that tries anyway runs both badly.
+
+**Start and stop commands.** A plain llama.cpp `llama-server`, vLLM and similar servers serve one model per
+process: changing the model means stopping one process and starting another, which no request to the server
+can do. For a model on such a server the user may save a start program and a stop program (each a full path
+plus a list of arguments), a group and an optional conflict port
+([`commands.ts`](../apps/bridge/src/local-models/commands.ts), [`managed.ts`](../apps/bridge/src/local-models/managed.ts),
+[`processes.ts`](../apps/bridge/src/local-models/processes.ts)). This is one more way for the same engine to carry
+out a plan, not a second engine: the same routes, plan and token, lock, budgets, progress phases and turn rules.
+
+- *Where they live.* `local-model-commands.json` in the Bridge's data folder, one entry per server row and model,
+  replaced atomically. Never in the repository or a project folder. Removing a server row removes its entries.
+- *What a model with commands is.* It is listed under its server even while the server is off (`managed` on
+  the model: group, `canStart`, `canStop`, conflict port), reads `loaded` only while the server lists exactly
+  it, and its server's provider id is always `local-<row id>`, so the model's id does not change between the
+  server being off (no runtime kind) and on (`llamacpp`). OpenCode is told about such a server while it is off,
+  because a turn's first step may be starting it.
+- *Groups.* Models in one group share hardware, so at most one of them runs, on whichever port. The plan reads
+  every server the group's models are saved on: nothing listening is "off", exactly one listed model is "serving
+  it", anything else cannot be read and the plan is refused. A server serving a model with no commands in the
+  group, or two of the group's models running at once, is refused with what to do, because Meridian cannot know
+  what stopping it would mean. The lock is the group's, not one server's.
+- *Running a command.* The executable and its arguments go straight to the operating system: `shell: false`,
+  no standard input or output, no console window on Windows, an environment with secrets and Meridian's own
+  variables removed. The path must be absolute (nothing is looked up on `PATH`) and on Windows must name an
+  `.exe` (a `.cmd` or `.bat` would be run by a shell). A started process is detached, so a server outlives a
+  Bridge restart; it is stopped by its own stop command.
+- *Stopping.* The stop command must exit with 0, and then the model's port must refuse connections, before
+  anything is started. A stop that exits with an error fails the change; a port that stays open fails it at the
+  end of the ten-minute budget.
+- *Starting.* The target's port must be closed first. The start command runs; the change succeeds when the
+  server lists exactly the target model, and fails at once when it lists another one (the start command loads
+  the wrong model) or when the command exits with an error. A start command may go on running as the server
+  itself, so a successful start is never killed; a failed, cancelled or timed-out one is.
+- *Conflict port.* A port another program uses (a game, another model server). When something listens on it,
+  the plan carries `conflictPort` and `apply` needs `allowConflict`: the picker asks first. A turn that would
+  start such a model is refused instead, since it has no person to ask.
+- *Who may set commands.* `GET /models/local/commands` answers `{ editable, commands }`; `PUT` takes
+  `{ endpointId, model, command }` (`command: null` removes). Saving or removing is accepted only from a browser on
+  the computer the Bridge runs on: a loopback peer, a loopback `Host` (never the served origin a proxy
+  presents) and none of the headers a proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`,
+  `Tailscale-*`); anything else gets 403 `commands_local_only` (`isThisComputerRequest` in
+  [`auth.ts`](../apps/bridge/src/auth.ts)). Reason: these are programs the Bridge runs on the computer with the
+  user's rights. A browser on another device holds the same bearer token, so the token cannot be what stops it
+  from choosing a program; where the request came from can. Another device may still plan and apply, which only
+  runs a command someone at the computer already chose. A local reverse proxy that adds none of those headers
+  and passes a loopback `Host` is indistinguishable from a local browser; the supported remote access, the
+  served origin, is not.
+- *What may be saved.* Commands only for a server row on this computer (a loopback base URL), and not for a
+  server that is running and can load models itself. At least one command, a group name, and a conflict port
+  from 1 to 65535. Arguments are a list; the Settings form reads them from one line (quotes group, a backslash
+  escapes a double quote inside double quotes, other backslashes are kept so Windows paths need none) or a JSON
+  array ([`shared/command-args.js`](../shared/command-args.js)).
+
+**The lock, and turns.** Each server has its own lock, so a slow load on one never holds up another.
+
+- A change holds the lock exclusively. A second `apply` on the same server is refused with 409
+  `operation_running` rather than queued.
+- A turn on a local model is admitted under the shared lock, so a turn cannot start in the middle of a
+  swap: it waits until the swap reports `Ready` (the chat says it is waiting). First come, first served, so
+  new turns cannot starve a waiting swap.
+- The engine keeps the turns it admitted, each with the server, the model and a label (the task's title,
+  "Project Chat of <project>", "Review of <task>"), until the reply ends.
+- A load or a swap is refused (409 `turn_running`, naming the turn) while a turn runs on a model it would
+  unload. An unload the user asked for is not refused: its plan counts those turns, `apply` then needs
+  `allowActiveTurns`, and a count that rose after the plan is `state_changed`, so a turn is never stopped
+  without the user having been told.
+- **Meridian sees only its own turns.** A terminal tile, another program or another computer using the same
+  server is invisible here, and a swap can take a model away from it.
+
+**A turn that starts on a model that is not loaded** runs the same engine by itself: this is what makes
+picking a model enough. [`turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts) wraps the chat driver
+where each one is created (Project Chat and task turns, serial and parallel plan steps, a review and a
+reviewer follow-up), and Quick Task's planning run is admitted the same way (`onLocalModel` in `project-chat.ts`), so every prompt is admitted first and the engine is told when the reply ends. The
+phases show in that chat as one notice line that is rewritten as the change goes. Stop during the wait ends
+the wait and the change that turn started; the CLI was asked nothing. When the swap would interrupt another
+turn it is not made: the turn fails with a sentence naming the busy turn. A model on a server that cannot be
+changed and is not serving it fails the same way, with that server's sentence. Only OpenCode drivers are
+wrapped, and a model id is matched to a server by its provider id, through the catalogue described below,
+so a server that is switched off is matched too; an id that is not shaped like a local model is not gated.
+
+**A local model's id.** `opencode:<provider>/<model>` ([`provider.ts`](../apps/bridge/src/local-models/provider.ts)).
+The model part is the id exactly as the server reports it, slashes and colons included, so it is split from
+the provider at the first slash. The provider part is a slug per server row, also returned as `providerSlug`
+on each row of `GET /models/local`:
+
+| Row | Provider id | Why |
+|---|---|---|
+| A default port answering as Ollama, LM Studio or llama.cpp | `ollama`, `lmstudio`, `llamacpp` | Readable, and the ids OpenCode itself uses for these runtimes. Two default ports answering as the same runtime: the first keeps the name |
+| Any other row: a saved endpoint, or a default port answering as another OpenAI-compatible server (vLLM included) | `local-<row id>`, lowercase, other characters as `-` | The row's id never changes, so the model id stays the same whatever is started there later |
+
+Display names go through `shared/model-display.js` like every other model (`ollama/sparrow:7b` reads
+"Sparrow 7B"); the id is never reformatted. Only OpenCode runs local models, and a provider id of one of these
+shapes is what marks a model as local everywhere a rule depends on it (`isLocalModelId`).
+
+**How OpenCode learns the server.** One `@ai-sdk/openai-compatible` provider per running server, with its
+`baseURL`, the models it lists by their own names, and a `limit` for each model whose context is known
+(`opencodeLocalProviders`). It is generated when a session starts, from what detection finds then, and is
+never committed and never written into a project folder or a task's copy:
+
+| Session | Where the providers go |
+|---|---|
+| Project Chat, a task, a plan step, a review, a reviewer follow-up, a Quick Task plan | The `OPENCODE_CONFIG_CONTENT` environment variable of the `opencode acp` process (`openCodeEnvironmentWithLocalModels` in `project-chat.ts`). Nothing is written to disk |
+| A terminal tile | The global config of the private OpenCode home the Runtime gives that folder, merged into Meridian's provider settings ([`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)) |
+
+- *A folder with its own `opencode.json` still speaks for itself.* Its file is never read for anything but
+  the provider ids it defines, and never written. OpenCode merges its configuration sources, so the local
+  providers are added beside it; a provider id that file already defines is left out of what Meridian
+  generates, and its private home gets the local providers alone, without Meridian's own provider settings.
+- *A key is passed by reference.* An endpoint with an `apiKeyEnv` gets `"apiKey": "{env:NAME}"`, which
+  OpenCode resolves itself. The key is not in the generated configuration.
+- *The output limit is derived.* OpenCode's schema wants `limit.output` beside `limit.context`, and no server
+  reports one: it is a quarter of the context, at most 8192 tokens. A model with no known context gets no
+  `limit` at all.
+- *A switch to a local model restarts the idle OpenCode process.* A running OpenCode knows only the servers
+  that were up when it started, so a model switch inside one chat ends the process and the next turn starts
+  it again on the saved choice, resuming the same session.
+- *Checked against OpenCode 2.6.1.* It accepts this `provider` shape from both sources and lists every
+  generated id. Its schema marks the `provider` key deprecated in favour of `providers` (`package`,
+  `settings.baseURL`); the older shape is written because OpenCode 1 installs, which Meridian still
+  launches, understand only that one.
+
+**Known, even when the server is off.** [`catalog.ts`](../apps/bridge/src/local-models/catalog.ts) lists what
+every running server lists now, plus what each server listed the last time it was seen running
+(`local-models-seen.json`, one entry per row, dropped with the row). Reason: a model server is often not
+running when the Bridge starts, and a model that is unavailable must not be treated as one that does not
+exist, or a saved default would be rewritten every time the computer boots.
+
+- The model fleet appends the catalogue to OpenCode's list in what it returns and validates against
+  (`localModels` in [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts)). So `GET /models/inventory`, the
+  chat's model list, `PUT /models/defaults` and profile saves all accept a known local model, running or not.
+  A local model in the chat's list carries `local: { endpointId, endpointName, available }`.
+- The inventory, its known ids and its supersessions never see local models: they are added after that
+  logic, so a newer local model never moves a saved default.
+- A saved profile is not checked against the catalogue when it is read, and `legacyModelUpgrade` leaves a
+  local id alone, so nothing rewrites one because a server could not be asked.
+- A model that was never seen, or whose row was removed, is not selectable.
+
+**No account, no window, no reviewer by default.**
+
+- The usage roster gives a profile on a local model no account and no usage window: it is never near cap and
+  nothing about it is unknown ([`usage/roster.ts`](../apps/bridge/src/usage/roster.ts)). OpenCode has no
+  account policy and no paid lane, so account fallback and Fast flags never apply.
+- The reviewer is never picked automatically from local models, as first choice or as fallback after a
+  failed review (`pickReviewerModel`, `pickNextFallbackReviewerModel`): a review nobody asked to run locally
+  would swap what the user's server has loaded. A local model can still be chosen as the reviewer by hand.
+
+**When the server is down.** The turn gate matches a model to its server through the catalogue, so a model
+whose server is off still reaches the engine, and the chat shows one sentence naming the model and the server
+and what to do, in place of the CLI's own error: `sparrow:7b cannot be used right now: Ollama is not running.
+Start it, then try again.` A server that is up without the model answers `Ollama has no model named
+sparrow:7b. Pick another model, or add sparrow:7b to that server.` A model whose row no longer exists names
+the provider id and says to start the server or pick another model. The CLI is asked nothing in each case.
+A terminal tile is not gated: OpenCode in a terminal shows its own error.
+
+**In the cockpit.** One store reads `GET /models/local` and `GET /models/local/operations` for the whole page
+([`models/localModels.ts`](../apps/ui/src/models/localModels.ts)); every picker and the Settings section read
+it, so they cannot disagree about a server.
+
+- *No second picker.* The chat picker (composer, Quick Task, the sidebar's new task and draft editors) draws a
+  **Local** group inside OpenCode's group, one block per server. The New terminal picker draws the same blocks
+  in its Local group. The four native selects (project defaults, the Defaults grid, the reviewer ranking and a
+  task's reviewer) get their options from one component, `ModelOptions`, which puts local models in
+  `Local · <server>` option groups.
+- *Four state words*, from `localModelView`: `loaded`; `not loaded` (the server can load it, by request or by
+  itself); `server offline` (no running server has that provider id; the model is one the Bridge remembers,
+  and stays selectable); `cannot swap` (the server serves what it was started with, or no longer lists the
+  model).
+- *The swap line is a forecast, the click is a plan.* A row that is not loaded says what picking it would do
+  (`Unloads A, loads B`), worked out from the last look at the server and the one-model setting. The click
+  asks the Bridge for a plan and applies it, so what happens is decided from the server's state at that
+  moment, and the row then shows each phase from `GET /models/local/operations`, read every 700 ms while the
+  change runs. The model is selected only when the server reports it ready. A refusal or a failure is said on
+  the row in the Bridge's words and the selection stays as it was. Reason: a selection that changed before
+  the model was there would send the next message to a model the server does not have.
+- *A model that needs nothing from its server is selected at once:* one already loaded, one on a server that
+  cannot be changed, and one whose server is off (the turn then says which server to start).
+- *The confirmation dialog is for unloads.* The Bridge refuses a load or swap that would unload a model one
+  of Meridian's turns is running on, so the picker has nothing to confirm: it shows that refusal. **Unload**
+  in Settings always asks first, through the shared confirm dialog, and names the turns it would stop.
+- *The trigger says "local".* A local model's button shows its name and the word `local` in place of an
+  effort, and the phase of a change running on its server.
+- *Settings → Local models* lists every server that answered and every saved endpoint, whatever its state; a
+  default port with nothing on it is not a server and is left out. Add, edit and remove each save the whole
+  endpoint list. The four runtimes' published addresses are one-click suggestions for a new row. Opening the
+  section asks every server again.
+- *No usage meter.* A local profile has no account, so the usage strip has nothing to draw for it.
+- *Start/stop commands* are edited per model in Settings → Local models, on servers on this computer that cannot
+  change their model through their API. On a browser that is not on that computer the form is read-only and says
+  so. A model with commands is offered by the pickers like any other: its swap line says what it stops and starts
+  (`Stops A, starts B`), and its progress reads `Stopping …` and `Starting …`.
+
+**No local provider is built in.** Meridian's OpenCode provider settings
+([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or
+model on anyone's computer. `llama.cpp` is listed under OpenCode's `retiredProviders` in `shared/models.json`
+because Meridian once configured a provider of that id: a saved profile or a terminal start that still names
+a `llama.cpp/<model>` id is moved to the OpenCode default by `legacyModelUpgrade` (the profile when it is
+loaded, the start with a `retired model … launches as …` line in the Bridge log). The provider id of a
+llama.cpp server is therefore `llamacpp`, without the dot.
+
 ## Models
 
 **One table.** [`shared/models.json`](../shared/models.json) holds, per harness, the accepted effort tiers,
 the static catalogue in picker order, aliases, `selectable: false` for readable-but-unoffered ids, and the
 `legacy` map from retired ids to current ones. [`shared/coding-model-policy.json`](../shared/coding-model-policy.json)
 holds the launch default per harness and the paid Fast-lane flags; the Runtime reads it too. Legacy ids are
-upgraded in one place, `legacyModelUpgrade`, applied on `/pty/start` and when a saved profile is loaded.
+upgraded in one place, `legacyModelUpgrade`, applied on `/pty/start` and when a saved profile is loaded. The
+same function moves an id under one of a harness's `retiredProviders` (a provider Meridian once configured
+and no longer does) to that harness's default; the cockpit applies the same rule in `legacyModelTarget`.
 Display names go through [`shared/model-display.js`](../shared/model-display.js); canonical
 `<provider>:<modelId>` values are never reformatted for storage or flags.
 
@@ -175,7 +527,7 @@ other three ([`model-inventory.ts`](../apps/bridge/src/model-inventory.ts)):
 | Codex | live | For each bound Codex account, the npm-installed `codex app-server --stdio` with that `CODEX_HOME`, `initialize` then every page of `model/list`, 20 s per account, accounts in parallel ([`codex-models.ts`](../apps/bridge/src/codex-models.ts)). A failed probe falls back to that home's `models_cache.json`. A `-900k` variant is added for each family the static list offers one for. |
 | Grok | live | `~\.grok\bin\grok.exe models`, 30 s, with its self-updater disabled |
 | Antigravity | live | `%LOCALAPPDATA%\agy\bin\agy.exe models`, 30 s |
-| Claude, OpenCode, Muse | static | `shared/models.json` |
+| Claude, OpenCode, Muse | static | `shared/models.json`. OpenCode's list also gets the [local models](#local-models) Meridian knows, added by the model fleet after the inventory |
 
 A live read that fails, times out or returns nothing falls back to the static list and says why in
 `error`. Grok and Antigravity live reads are Windows-only. Retired ids are filtered from what the routes
@@ -248,6 +600,10 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - Keep credential values and private home paths out of account responses; the account handlers audit
   those responses before returning them.
 - `shared/models.json` is the only model table; a retired id is upgraded only by `legacyModelUpgrade`.
+- Nothing in the repository names a model server, port or model on one person's computer. Local servers
+  are found at run time or added by the user; fixtures use invented ids.
+- A local model server is only ever sent a bounded GET, or the POST that loads or unloads a model, to a
+  checked, pinned address, with no redirect followed and no proxy. A key for one is named by environment variable and never stored, returned or logged.
 - A supersession moves saved defaults once, when the new model is first seen; later manual choices stick.
 - Open tiles are never restarted by an account, default or CLI change; the change applies at the next
   Open or Restart.
@@ -279,4 +635,6 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 | Usage | `usage/roster` | `mc/UsageStrip`, `mc/usageRoster`, `mc/usageRosterCapped`, `transport/usage` |
 | Profiles | `profiles`, `profiles-routes`, `live-harness-models` | `transport/profiles` |
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
+| Local models (cockpit) | none | `models/localModels` (state words, forecast, plan and apply, confirmation), `chat/ChatModelPicker.local` (Local group, swap line, progress, refusal), `models/ProviderModelPicker.local`, `settings/LocalModelsSettings` (servers, add, edit, remove, unload, the switch, the empty state, grouped selects) |
+| Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes), `local-models/lifecycle` (stateful fake servers per runtime: swap, load only, unload, state changed between plan and apply, a turn running, timeout, cancel, server dies mid-load, two servers at once), `local-models/turn-gate`, `features/local-model-lifecycle` (routes), `project-chat-local-models` (a chat turn through the gate) | none |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |

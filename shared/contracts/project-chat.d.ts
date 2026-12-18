@@ -23,6 +23,12 @@ export interface ProjectChatModel {
   efforts?: readonly string[];
   /** A concrete model variant whose id already selects this effort. */
   variantEffort?: string;
+  /**
+   * Set on a model that runs on a model server on the user's own computer.
+   * `available` is false while that server is not running: the model is still
+   * a valid choice, and a turn on it says to start the server.
+   */
+  local?: { endpointId: string; endpointName: string; available: boolean };
 }
 export interface ProjectChatPermission {
   id: string;
@@ -84,8 +90,8 @@ export interface ProjectChatContextUsage {
   at: string;
 }
 /** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
- *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines, and with `context=1`
- *  `ProjectChatContextEvent` lines. */
+ *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines, with `context=1`
+ *  `ProjectChatContextEvent` lines, and with `localModels=1` `ProjectChatLocalModelEvent` lines. */
 export type ProjectChatEvent =
   | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null;
       /** The session's latest context reading. Absent from a Bridge older than the field. */
@@ -202,12 +208,16 @@ export type ProjectChatPlanStepEvent =
   | { type: "plan-step-message"; stepIndex: number; stepId: string; message: ProjectChatMessage; mode: "append" | "replace" }
   /** The attempt ended. `messages` is left out: the client already holds them. */
   | { type: "plan-step-settled"; step: Omit<TaskPlanStepLog, "messages"> };
+/** Sent only to a stream opened with `localModels=1`: one phase of a model being loaded, swapped or unloaded
+ *  on a local server, whichever chat or setting asked for it. */
+export type ProjectChatLocalModelEvent = { type: "local-model"; progress: import("./local-model-lifecycle.js").LocalModelProgress };
 /** A new context reading, or `null` when the session's CLI session was replaced and the old reading no
  *  longer describes it. Sent only to a stream opened with `context=1`, for the same reason plan step events
  *  are opt-in. */
 export type ProjectChatContextEvent = { type: "context"; context: ProjectChatContextUsage | null };
 /** Every line a stream can carry once it has asked for the opt-in kinds. */
-export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatContextEvent;
+export type ProjectChatStreamEvent =
+  ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatContextEvent | ProjectChatLocalModelEvent;
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   /** Main chat only. The resolved project task model, when a task CLI or model is configured. */

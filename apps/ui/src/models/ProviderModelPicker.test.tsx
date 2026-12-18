@@ -7,7 +7,7 @@ import { ProviderModelPicker } from "./ProviderModelPicker";
 import type { ModelOption } from "./registry";
 
 const STATIC: ModelOption[] = [
-  { id: "llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8" },
+  { id: "example-local/qwen9.9-11b", label: "Local Qwen 9.9" },
 ];
 
 /**
@@ -57,7 +57,7 @@ function makeCatalog(): Catalog {
 }
 
 const PROPS = {
-  value: "llama.cpp/qwen3.8-27b",
+  value: "example-local/qwen9.9-11b",
   onChange: vi.fn(),
   catalog: makeCatalog(),
   staticOptions: STATIC,
@@ -107,8 +107,8 @@ describe("ProviderModelPicker structure (renderToString)", () => {
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('data-testid="mpk-provider-local"');
     expect(html).toContain("Local");
-    expect(html).toContain(optionTestId("llama.cpp/qwen3.8-27b"));
-    expect(html).toContain("Local Qwen 3.8");
+    expect(html).toContain(optionTestId("example-local/qwen9.9-11b"));
+    expect(html).toContain("Local Qwen 9.9");
     for (const id of ["opencode", "openrouter", "nous"]) {
       expect(html).not.toContain(`mpk-provider-${id}`);
     }
@@ -157,7 +157,7 @@ describe("ProviderModelPicker structure (renderToString)", () => {
     expect(html).toContain("OpenRouter");
     expect(html).toContain("Nous Portal");
     // Static options live in the Local group, before any provider.
-    expect(indexOfOr(html, optionTestId("llama.cpp/qwen3.8-27b"))).toBeLessThan(
+    expect(indexOfOr(html, optionTestId("example-local/qwen9.9-11b"))).toBeLessThan(
       zen,
     );
   });
@@ -680,7 +680,7 @@ describe("ProviderModelPicker mounted behaviour", () => {
     );
 
     // ArrowUp from the first visible option wraps to the last visible one.
-    const localOption = byTestId(container, optionTestId("llama.cpp/qwen3.8-27b"));
+    const localOption = byTestId(container, optionTestId("example-local/qwen9.9-11b"));
     await act(async () => localOption.focus());
     await fire(localOption, "keydown", { key: "ArrowUp" });
     const visible = findAll(
@@ -729,9 +729,9 @@ describe("ProviderModelPicker mounted behaviour", () => {
     expect(
       findAll(container, (e) => e.getAttribute("data-testid") === "mpk-provider-opencode"),
     ).toHaveLength(0);
-    const local = byTestId(container, optionTestId("llama.cpp/qwen3.8-27b"));
+    const local = byTestId(container, optionTestId("example-local/qwen9.9-11b"));
     await fire(local, "click");
-    expect(onChange).toHaveBeenCalledWith("llama.cpp/qwen3.8-27b");
+    expect(onChange).toHaveBeenCalledWith("example-local/qwen9.9-11b");
   });
 
   it("disables every header and option when disabled", async () => {

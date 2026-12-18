@@ -4,6 +4,7 @@ import { CodexModelsLoader } from "../codex-models.js";
 import { ModelChangeApplyError } from "../model-defaults-apply.js";
 import { MODEL_DEFAULTS_BASELINE, policyViewFromProfiles } from "../model-defaults-policy.js";
 import { createModelFleet, validateModelDefaultsBody, type ModelFleet } from "../model-fleet.js";
+import { localInventoryModels } from "../local-models/catalog.js";
 import { createModelInventoryService } from "../model-inventory.js";
 import { handleProfilesRoute } from "../profiles-routes.js";
 import { readLiveHarnessModels } from "../live-harness-models.js";
@@ -29,6 +30,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
       appDataDir: config.appDataDir,
       inventory,
       profilesStore: options.profilesStore,
+      ...(options.localModelCatalog ? { localModels: localInventoryModels(options.localModelCatalog) } : {}),
     });
   })();
 

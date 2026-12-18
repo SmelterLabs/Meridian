@@ -5,6 +5,7 @@ import type { ReviewSettings, TaskReviewBrowserMode } from "../../../../shared/c
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { getModelFleet, MODEL_FLEET_HARNESSES, type ModelDefaultsHarness, type ModelFleetSnapshot } from "../transport/modelFleet";
 import { getReviewSettings, putReviewSettings, resolveUiVerifyMode } from "../transport/review";
+import { ModelOptions } from "../models/ModelOptions";
 import { setSettingsLeaveGuard } from "./settingsStore";
 
 export interface AvailableReviewModel {
@@ -415,9 +416,7 @@ export function ReviewSection({
             {unrankedModels.length === 0 ? (
               <option value="">All fleet models added</option>
             ) : (
-              unrankedModels.map((model) => (
-                <option key={model.id} value={model.id}>{model.label}</option>
-              ))
+              <ModelOptions options={unrankedModels} />
             )}
           </select>
           <button

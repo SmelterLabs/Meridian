@@ -168,7 +168,17 @@ async function prepareAcpInvocation(
     env.XDG_STATE_HOME = join(cwd, "state");
     env.XDG_CACHE_HOME = join(cwd, "cache");
     env.OPENCODE_CONFIG_DIR = opencodeConfigDir;
-    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(denyAll);
+    // The caller's inline configuration carries the providers of the local model servers running now.
+    // They are kept, so a plan can be written by a local model; everything else in it is dropped.
+    let localProviders: unknown;
+    try {
+      localProviders = (JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "null") as { provider?: unknown } | null)?.provider;
+    } catch {
+      localProviders = undefined;
+    }
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(
+      localProviders && typeof localProviders === "object" ? { ...denyAll, provider: localProviders } : denyAll,
+    );
     return { exe, args: ["acp"], env };
   }
   return {

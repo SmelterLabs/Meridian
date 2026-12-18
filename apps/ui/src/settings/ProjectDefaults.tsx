@@ -1,6 +1,7 @@
 import { useEffect, useState, type MutableRefObject, type ReactNode } from "react";
 import type { ProjectSettings, ProjectSettingsPatch, ProjectLaunchDefaults, ProjectCli } from "../../../../shared/contracts/project-settings";
 import { useConfirmDialog } from "../components/ConfirmDialog";
+import { ModelOptions } from "../models/ModelOptions";
 import { SHARED_LAUNCH_DEFAULTS, SHARED_MODELS } from "../models/sharedModels";
 import { getModelFleet, MODEL_FLEET_HARNESSES, type ModelFleetSnapshot } from "../transport/modelFleet";
 import { getProjectSettings, patchProjectSettings } from "../transport/projectSettings";
@@ -44,16 +45,20 @@ function Field({ label, override, children }: { label: string; override: boolean
   </label>;
 }
 
-function Choice({ label, value, inherit, options, onPick, disabled }: {
+function Choice({ label, value, inherit, options, onPick, disabled, models = false }: {
   label: string; value?: string; inherit: string; options: Record<string, string>;
   onPick: (value: string) => void; disabled?: boolean;
+  /** The options are models: the ones on a local server are grouped under their server with a state word. */
+  models?: boolean;
 }) {
   return <Field label={label} override={!!value}>
     <select aria-label={label} value={value ?? ""} disabled={disabled}
       onChange={event => onPick(event.currentTarget.value)}>
       <option value="">Inherit · {inherit}</option>
       {value && !Object.prototype.hasOwnProperty.call(options, value) && <option value={value} disabled>Unavailable · {value}</option>}
-      {Object.entries(options).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      {models
+        ? <ModelOptions options={Object.entries(options).map(([id, name]) => ({ id, label: name }))} />
+        : Object.entries(options).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
     </select>
   </Field>;
 }
@@ -96,7 +101,7 @@ function LaunchFields({ target, value = {}, fleet, onChange }: {
       <Choice label="Model" value={value.model}
         inherit={followChat ? "Current chat" : models.find(m => m.id === defaultModel)?.label ?? defaultModel ?? "CLI default"}
         options={Object.fromEntries(models.map(m => [cli + ":" + m.id, m.label]))}
-        disabled={!models.length && !value.model} onPick={id => update({ ...value, model: id || undefined })} />
+        disabled={!models.length && !value.model} onPick={id => update({ ...value, model: id || undefined })} models />
     </div>
   </div>;
 }

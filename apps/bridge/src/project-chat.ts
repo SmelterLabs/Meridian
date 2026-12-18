@@ -3,7 +3,7 @@ import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,11 @@ import {
 } from "./project-chat/plan-step-log.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
+import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
+import { gateLocalTurns, turnRefusalText, type LocalTurnGate } from "./local-models/turn-gate.js";
+import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
+import type { LocalModelCatalog } from "./local-models/catalog.js";
+import { isLocalModelId, mergeLocalProviders } from "./local-models/provider.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
   type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
@@ -220,6 +225,10 @@ export function isOpenTaskRow(
 }
 
 export interface ProjectChatDeps {
+  /** Loads a local model before a turn on it. Absent: no model is treated as local. */
+  readonly localTurnGate?: LocalTurnGate | undefined;
+  /** The known local models and the OpenCode providers of the servers running now. */
+  readonly localModelCatalog?: Pick<LocalModelCatalog, "list" | "opencodeProviders"> | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
@@ -915,6 +924,8 @@ export class ProjectChat {
   private readonly planStepRecorders = new Map<string, Map<number, PlanStepRecorder>>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
   private readonly planStepStreams = new WeakSet<ServerResponse>();
+  /** Streams opened with `localModels=1`: the only ones sent local model progress. */
+  private readonly localModelStreams = new WeakSet<ServerResponse>();
   /** Streams opened with `context=1`: the only ones sent context readings between snapshots. */
   private readonly contextStreams = new WeakSet<ServerResponse>();
   /** The window each model was last reported with, for a reading that arrives before its own window. */
@@ -1736,6 +1747,7 @@ export class ProjectChat {
 
   private async modelCatalog() {
     const fleet = await this.deps.modelFleet?.snapshot().catch(() => undefined);
+    const local = new Map((await this.deps.localModelCatalog?.list().catch(() => []) ?? []).map((entry) => [entry.id, entry]));
     const models: ProjectChatModel[] = [];
     const seen = new Set<string>();
     for (const provider of PROVIDERS) {
@@ -1749,6 +1761,8 @@ export class ProjectChat {
         const model: ProjectChatModel = {
           id, label: formatProviderModelLabel(SHARED_MODELS, id, { preferredLabel: entry.label }),
         };
+        const server = provider === "opencode" ? local.get(entry.id) : undefined;
+        if (server) model.local = { endpointId: server.endpointId, endpointName: server.endpointName, available: server.available };
         // Terminal profile defaults are not chat capabilities. Use the actual ACP options
         // for the catalogue models, and never infer thinking levels from context sizes.
         if (provider === "antigravity") {
@@ -1760,8 +1774,6 @@ export class ProjectChat {
           model.efforts = entry.efforts ?? effortOptionsForModel(provider, entry.id);
         } else if (provider === "grok" && /^(?:grok-4\.[567]|grok-4\.7-build-fast)$/.test(entry.id)) {
           model.efforts = entry.efforts ?? (entry.id === "grok-4.5" ? ["low", "medium", "high"] : ["low", "medium", "high", "xhigh"]);
-        } else if (provider === "opencode" && entry.id === "llama.cpp/qwen3.8-27b") {
-          model.efforts = ["low", "medium", "high", "default"];
         } else if (provider === "opencode" && /^zai\/glm-5\.3(?:-flash)?$/.test(entry.id)) {
           model.efforts = ["low", "high", "max", "default"];
         }
@@ -1771,10 +1783,30 @@ export class ProjectChat {
     return { models, fleet };
   }
 
+  /**
+   * OpenCode's environment with one provider per local model server running now, as inline configuration
+   * (`OPENCODE_CONFIG_CONTENT`), which OpenCode merges with the folder's own. Nothing is written anywhere.
+   * A provider id the folder's own `opencode.json` defines is left to that file.
+   */
+  private async openCodeEnvironmentWithLocalModels(cwd: string): Promise<NodeJS.ProcessEnv> {
+    const env = openCodeEnvironment(cwd);
+    const catalog = this.deps.localModelCatalog;
+    if (!catalog) return env;
+    try {
+      const own = await readFile(join(cwd, "opencode.json"), "utf8").catch(() => null);
+      const content = mergeLocalProviders(env.OPENCODE_CONFIG_CONTENT ?? null, await catalog.opencodeProviders(own));
+      return content === null ? env : { ...env, OPENCODE_CONFIG_CONTENT: content };
+    } catch (error) {
+      // A chat on another OpenCode model must still open when the local servers cannot be asked.
+      this.deps.log?.(`[project-chat] local model providers were not added (${error instanceof Error ? error.message : String(error)})`);
+      return env;
+    }
+  }
+
   private async resolveAccountEnv(
     provider: ChatProvider, cwd: string, settings: ProjectSettings,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
-    if (provider === "opencode") return { env: openCodeEnvironment(cwd), accountId: undefined };
+    if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
     const bound = await this.resolveAccount(provider, settings);
     if (!bound) return { env: cliChildEnvironment(), accountId: undefined };
     const { home, accountId } = bound;
@@ -2088,7 +2120,7 @@ export class ProjectChat {
         this.trackChild(exitKey, child);
         return child;
       };
-      const driver = await createChatDriver(
+      const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId },
         spawnTracked,
         {
@@ -2126,7 +2158,23 @@ export class ProjectChat {
             publish(state, { type: "error", message: reason || "Chat connection closed." });
           },
         },
-      );
+      ), this.deps.localTurnGate, {
+        modelId: parsed.modelId,
+        label: () => isTaskSession ? this.loadStore().get(exitKey)?.title || "A task" : `Project Chat of ${project.key}`,
+        // One line in the chat per model change; it is rewritten as the change goes.
+        notice: ({ id, text, failed }) => {
+          let message = conversation.messages.find((row) => row.id === id);
+          if (message) message.text = text;
+          else {
+            message = { id, role: "notice", text };
+            conversation.messages.push(message);
+          }
+          if (failed) message.status = "failed";
+          publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
+          if (state.turn) this.mirrorPlanStepRow(exitKey, state.turn, message, "replace");
+          if (state.conversation === conversation) this.persistConversation(exitKey, conversation);
+        },
+      });
       conversation.driver = driver;
       this.children.add(driver.exited);
       this.trackExit(exitKey, driver.exited);
@@ -2165,7 +2213,7 @@ export class ProjectChat {
 
   /** `recover` is the person pressing Reconnect: a chat whose last turn failed gets its CLI started again
    *  (resuming its session when it still has one) instead of being handed the same process back. */
-  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; context?: boolean } = {}): Promise<void> {
+  async stream(project: Project, res: ServerResponse, opts: { recover?: boolean; planSteps?: boolean; localModels?: boolean; context?: boolean } = {}): Promise<void> {
     const state = this.state(project);
     if (state.turn && state.conversation && state.conversation.folder !== project.folder) {
       throw new ProjectChatError(409, "The project folder changed during a turn.");
@@ -2214,6 +2262,7 @@ export class ProjectChat {
       context: null,
     } : snapshot(state);
     res.write(JSON.stringify(shown) + "\n");
+    if (opts.localModels) this.localModelStreams.add(res);
     if (opts.context) this.contextStreams.add(res);
     if (opts.planSteps) {
       // Caught up and subscribed in one go, with nothing awaited between: no step output can fall in a gap.
@@ -3166,6 +3215,11 @@ export class ProjectChat {
     return true;
   }
 
+  /** Tells every open chat that asked about a phase of a model change on a local server. */
+  broadcastLocalModel(progress: LocalModelProgress): void {
+    for (const state of this.projects.values()) publish(state, { type: "local-model", progress }, this.localModelStreams);
+  }
+
   cancel(project: Project, turnId: string): void {
     const state = this.state(project);
     const turn = state.turn;
@@ -3276,8 +3330,17 @@ export class ProjectChat {
           if (last?.status === "model") next.messages[next.messages.length - 1] = { ...last };
           const notice = recordModelSwitch(next, model, conversation.model);
           try {
-            await conversation.driver.setModel(parsed.modelId, effort);
+            // A running OpenCode knows only the local servers that were up when it started. A switch to a
+            // local model therefore ends the idle process; the next turn starts it again on the saved
+            // choice, with the servers found then.
+            const restart = isLocalModelId(parsed.provider, parsed.modelId);
+            if (!restart) await conversation.driver.setModel(parsed.modelId, effort);
             this.persistConversation(editKey, next, false, true);
+            if (restart) {
+              this.keepTranscript(editKey, next);
+              state.conversation = undefined;
+              conversation.driver.close();
+            }
           } catch (error) {
             // Some CLIs apply the model before refusing the effort. Resume from the last saved pair.
             this.keepTranscript(editKey, conversation);
@@ -4653,9 +4716,10 @@ export class ProjectChat {
         project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
       ])).digest("hex");
       const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
-      const plan = cached?.digest === digest ? cached.plan : await planQuickTask({
-        ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
-      }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn });
+      const plan = cached?.digest === digest ? cached.plan : await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
+        () => planQuickTask({
+          ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
+        }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
       const current = await this.projectSettings(project.key);
       if ((await this.resolveAccount(target.provider, current))?.accountId !== accountId) {
         throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
@@ -4672,6 +4736,37 @@ export class ProjectChat {
         "Quick Task could not prepare a usable brief. Check the selected model and retry. No worker started.");
     } finally {
       if (this.planners.get(key) === controller) this.planners.delete(key);
+    }
+  }
+
+  /**
+   * Runs `work` as a turn on `target`'s model. A model on a local server is
+   * admitted through the same gate as a chat turn: loaded or swapped in first,
+   * after any change already running on its server, and counted as a running
+   * turn until `work` ends, so no swap unloads it meanwhile. Any other model
+   * just runs `work`.
+   */
+  private async onLocalModel<T>(
+    target: { provider: ChatProvider; modelId: string }, label: string, signal: AbortSignal, work: () => Promise<T>,
+  ): Promise<T> {
+    const gate = this.deps.localTurnGate;
+    if (!gate || target.provider !== "opencode") return work();
+    let release: () => void;
+    let model = target.modelId;
+    try {
+      const ref = await gate.resolve(target.modelId);
+      if (!ref) return work();
+      model = ref.model;
+      release = await gate.lifecycle.admitTurn({ ...ref, label, signal });
+    } catch (error) {
+      if (signal.aborted) throw new ProjectChatError(409, "Planning was cancelled. Retry Quick Task.");
+      if (error instanceof LocalModelLifecycleError) throw new ProjectChatError(409, turnRefusalText(error, model));
+      throw error;
+    }
+    try {
+      return await work();
+    } finally {
+      release();
     }
   }
 
@@ -5267,7 +5362,7 @@ export class ProjectChat {
         this.trackChild(key, child);
         return child;
       };
-      const driver = await createChatDriver(
+      const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)) },
         spawnTracked,
         {
@@ -5290,7 +5385,12 @@ export class ProjectChat {
           onSessionId: () => {},
           onClose: () => {},
         },
-      );
+      ), this.deps.localTurnGate, {
+        modelId: parsed.modelId,
+        label: () => `Step ${stepNum} of ${row.title || "a task"}`,
+        notice: ({ id, text, failed }) => this.recordPlanStepRow(key, stepIndex, (recorder) =>
+          recorder.upsert({ id, role: "notice", text, ...(failed ? { status: "failed" } : {}) }, "replace")),
+      });
       worker.driver = driver;
       if (worker.cancelled || this.disposed) {
         driver.close();

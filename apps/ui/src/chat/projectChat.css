@@ -6416,3 +6416,50 @@ button.plan-track-step-open:hover {
   font-size: 12.5px;
   color: var(--text-dim);
 }
+
+/* Models on a local server: a "Local" block inside OpenCode's group, one sub-block per server. Each row
+   carries a state word, and a second line says what picking it does on the server or how that is going. */
+.model-local { margin-top: 3px; }
+.model-local h5, .model-local h6 {
+  margin: 0;
+  padding: 6px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.model-local h6 { padding-left: 14px; font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 11px; }
+.model-local-server .model-row { margin-left: 6px; }
+.model-row[data-local] { flex-wrap: wrap; }
+.model-main .model-state {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.model-main .model-state[data-state="loaded"] { color: var(--ok-text); border-color: currentColor; }
+.model-main .model-state[data-state="cannot-swap"] { color: var(--warn-text); }
+/* The state word is the row's meaning: it stays while the effort levels show. */
+.model-row:is(:hover, :focus-within):has(.model-levels) small.model-state { display: inline; }
+.chat-model-list .model-row .model-swap {
+  flex-basis: 100%;
+  margin: -2px 8px 5px 29px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-dim);
+}
+.chat-model-list .model-row .model-swap[data-tone="busy"] { color: var(--indigo); }
+.chat-model-list .model-row .model-swap[data-tone="error"] { color: var(--err-text); }
+.model-row[aria-busy="true"] .model-main { cursor: progress; }
+.chat-model-trigger .model-local-chip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-dim);
+}

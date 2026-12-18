@@ -88,11 +88,11 @@
     "opencode": {
       "efforts": ["n/a"],
       "models": [
-        { "id": "llama.cpp/qwen3.8-27b", "label": "Local Qwen 3.8", "aliases": ["qwen3.8-27b"] },
         { "id": "zai/glm-5.3", "label": "GLM 5.3", "group": "zai-coding-plan" },
         { "id": "zai/glm-5.3-flash", "label": "GLM 5.3 Flash", "group": "zai-coding-plan" }
       ],
-      "legacy": {}
+      "legacy": {},
+      "retiredProviders": ["llama.cpp"]
     },
     "muse": {
       "efforts": ["n/a"],

@@ -28,7 +28,7 @@ import {
 /*  Helpers                                                           */
 /* ------------------------------------------------------------------ */
 
-const SEED_CONTENT = '{"schema":"https://opencode.ai/config.json","model":"llama.cpp/qwen3.8-27b"}';
+const SEED_CONTENT = '{"schema":"https://opencode.ai/config.json","model":"example-local/qwen9.9-11b"}';
 
 const tempDirs: string[] = [];
 

@@ -54,7 +54,9 @@ const earlierSession = (value: unknown): value is ProjectChatEarlierSession =>
 const model = (value: unknown): value is ProjectChatModel =>
   object(value) && string(value.id) && string(value.label) &&
   (value.efforts === undefined || (Array.isArray(value.efforts) && value.efforts.every(string))) &&
-  (value.variantEffort === undefined || string(value.variantEffort));
+  (value.variantEffort === undefined || string(value.variantEffort)) &&
+  (value.local === undefined || (object(value.local) && string(value.local.endpointId) && string(value.local.endpointName) &&
+    typeof value.local.available === "boolean"));
 const permission = (value: unknown): value is ProjectChatPermission | null =>
   value === null || (object(value) && string(value.id) && string(value.title) &&
     Array.isArray(value.options) && value.options.every((option) =>

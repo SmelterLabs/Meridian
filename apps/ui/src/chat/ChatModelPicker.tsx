@@ -8,6 +8,16 @@ import {
   formatProviderModelLabel,
   providerDisplayName,
 } from "../mc/modelDisplayName";
+import { useConfirmDialog } from "../components/ConfirmDialog";
+import {
+  changeLocalModel,
+  conflictQuestion,
+  groupLocalModels,
+  localModelView,
+  progressText,
+  useLocalModels,
+  type LocalModelView,
+} from "../models/localModels";
 import antigravityIcon from "./icons/antigravity.svg";
 import geminiIcon from "./icons/gemini.svg";
 import museIcon from "./icons/muse.svg";
@@ -135,6 +145,11 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [error, setError] = useState("");
+  /** The local model being made ready after a click, and what went wrong with the last one. */
+  const [changing, setChanging] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ key: string; message: string } | null>(null);
+  const local = useLocalModels();
+  const { confirm, dialog } = useConfirmDialog();
   const [position, setPosition] = useState<ReturnType<typeof pickerPosition>>();
   const rows = useMemo(() => modelRows(models), [models]);
   const groups = useMemo(() => {
@@ -145,6 +160,15 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
     }
     return providers;
   }, [rows]);
+  /** How each local row reads: its server, its state word and what picking it would do. */
+  const views = useMemo(() => {
+    const map = new Map<string, LocalModelView>();
+    for (const row of rows) {
+      const view = localModelView(row.key, local, row.variants[0]?.local?.endpointName);
+      if (view) map.set(row.key, view);
+    }
+    return map;
+  }, [rows, local]);
   const unavailable = disabled || !rows.length;
   const open = visible && !unavailable;
   const active = models.find((item) => item.id === model);
@@ -219,13 +243,34 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
     return row !== current && level === "default" ? undefined : level;
   }
 
-  function pick(row: ModelRow, wanted = carriedLevel(row)) {
+  function choose(row: ModelRow, wanted: string | undefined) {
     const choice = rowChoice(row, wanted);
     close();
     if (choice.model !== model || choice.effort !== level) {
       restoreAfterSave.current = true;
       onSelect(choice.model, choice.effort);
     }
+  }
+
+  function pick(row: ModelRow, wanted = carriedLevel(row)) {
+    const view = views.get(row.key);
+    // A local model that is not in memory is loaded first, and chosen only once the server has it.
+    // A failure leaves the selection as it was.
+    if (view?.serverId && view.swap) {
+      if (changing) return;
+      setChanging(row.key);
+      setRefused(null);
+      // The one question a pick can ask: starting a model beside a program on its saved conflict port.
+      void changeLocalModel(view.serverId, view.model, {
+        confirm: (plan) => confirm({ ...conflictQuestion(plan), tone: "default" }),
+      }).then((result) => {
+        setChanging(null);
+        if (result.outcome === "done") choose(row, wanted);
+        else if (result.outcome === "refused") setRefused({ key: row.key, message: result.message });
+      });
+      return;
+    }
+    choose(row, wanted);
   }
 
   function levels(row: ModelRow, footer = false) {
@@ -248,13 +293,22 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
   function renderRow(row: ModelRow, pinned = false) {
     const selected = row === current;
     const starred = favorites.includes(row.key);
+    const view = views.get(row.key);
+    const busy = changing === row.key;
+    const progress = busy && view?.serverId ? local.progress[view.serverId] : undefined;
+    const detail = busy ? (progress ? progressText(progress) : "Checking the server…")
+      : refused?.key === row.key ? refused.message
+      : view?.swap ?? null;
     return (
-      <div className="model-row" key={row.key} data-current={selected}>
-        <button type="button" className="model-main" data-nav="" aria-pressed={selected}
-          title={`${providerName(row.provider)} · ${row.name}`} onClick={() => pick(row)}>
+      <div className="model-row" key={row.key} data-current={selected} data-local={view ? "" : undefined} aria-busy={busy || undefined}>
+        <button type="button" className="model-main" data-nav="" aria-pressed={selected} disabled={changing !== null && !busy}
+          title={view ? `${view.serverName} · ${row.name} · ${view.word}` : `${providerName(row.provider)} · ${row.name}`}
+          onClick={() => pick(row)}>
           <ProviderIcon model={row.key} size={14} />
           <span>{row.name}</span>
-          {(query || pinned) && <small>{providerName(row.provider)}</small>}
+          {view && <small className="model-state" data-state={view.word.replace(/ /g, "-")}>{view.word}</small>}
+          {view && (query || pinned) && <small>{view.serverName}</small>}
+          {!view && (query || pinned) && <small>{providerName(row.provider)}</small>}
           {selected && <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M2 8l4 4 8-9" stroke="currentColor" strokeWidth="2" fill="none" />
           </svg>}
@@ -269,10 +323,29 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
               strokeLinejoin="round" stroke="currentColor" fill={starred ? "currentColor" : "none"} />
           </svg>
         </button>
+        {detail && <p className="model-swap" data-testid="model-swap" role={refused?.key === row.key && !busy ? "alert" : "status"}
+          data-tone={refused?.key === row.key && !busy ? "error" : busy ? "busy" : undefined}>{detail}</p>}
       </div>
     );
   }
 
+  /** A provider's rows: its own models, then the ones on local servers under "Local", one block per server. */
+  function renderGroup(items: ModelRow[]) {
+    const { other, local: servers } = groupLocalModels(items, (row) => row.key, local, (row) => row.variants[0]?.local?.endpointName);
+    return <>
+      {other.map((row) => renderRow(row))}
+      {servers.length > 0 && <div className="model-local" role="group" aria-label="Local">
+        <h5>Local</h5>
+        {servers.map((server) => <div className="model-local-server" key={server.serverName} role="group" aria-label={server.serverName}>
+          <h6>{server.serverName}{server.offline && <small> · server offline</small>}</h6>
+          {server.items.map(({ item }) => renderRow(item))}
+        </div>)}
+      </div>}
+    </>;
+  }
+
+  const currentView = current ? views.get(current.key) : undefined;
+  const currentProgress = currentView?.serverId ? local.progress[currentView.serverId] : undefined;
   const pinned = favorites.flatMap((key) => rows.filter((row) => row.key === key));
   const matches = query ? matchingRows(rows, query, favorites) : [];
   return (
@@ -289,7 +362,11 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
         }}>
         <ProviderIcon model={model} size={16} />
         <span>{current?.name ?? title}</span>
-        <span className="model-current-effort">· {levelName(level)}</span>
+        {/* A local model has no effort to show: the room goes to the word "local", and to a swap while one runs. */}
+        {currentView && <span className="model-local-chip" data-testid="model-local-chip">local</span>}
+        {currentProgress && currentProgress.phase !== "ready"
+          ? <span className="model-current-effort" role="status">· {progressText(currentProgress)}</span>
+          : !currentView && <span className="model-current-effort">· {levelName(level)}</span>}
         <span aria-hidden="true">{(placement === "up") !== open ? "▴" : "▾"}</span>
       </button>
       {open && createPortal(
@@ -327,7 +404,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
                       <ProviderIcon model={provider} size={13} />{providerName(provider)}
                       <small>{folded && current?.provider === provider && "● "}{items.length}</small>
                     </button>
-                    {!folded && <div className="model-group">{items.map((row) => renderRow(row))}</div>}
+                    {!folded && <div className="model-group">{renderGroup(items)}</div>}
                   </div>;
                 })}
               </section>
@@ -340,6 +417,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
               <span>{level ? `${levelName(level)} is fixed for this variant.` : "This model has no adjustable effort in chat."}</span>}
           </div>
         </div>, document.body)}
+      {dialog}
     </div>
   );
 }

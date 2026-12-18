@@ -37,7 +37,7 @@ const sheets = [
 
 const primaries = [
   "Antigravity · Gemini 4 Neon", "Claude · Opus 5.5 · 1M", "Grok · Grok 4.7",
-  "Codex · GPT-6.1 Spark", "Opencode · Qwen3.8", "Muse · Muse Spark 1.3",
+  "Codex · GPT-6.1 Spark", "Opencode · Qwen9.9", "Muse · Muse Spark 1.3",
 ];
 
 // A terminal panel at three heights; the content inside each is 384px tall.

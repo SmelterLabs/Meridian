@@ -17,6 +17,7 @@ import {
   MUSE_SUBSCRIPTION_PROFILE_MODEL,
   OPENCODE_MODEL,
   SELECTABLE_MODELS,
+  SHARED_MODELS,
   effortOptionsForModel,
   isModelSelectable,
   normalizePersistedModel,
@@ -79,6 +80,28 @@ describe("model-defaults baseline and seed", () => {
     });
   });
 
+  it("has no default, catalogue entry or seeded provider under a retired provider id", async () => {
+    const seed = JSON.parse(await readFile(join(dirname(POLICY_PATH), "opencode.seed.json"), "utf8")) as {
+      provider: Record<string, unknown>;
+    };
+    for (const harness of MODEL_DEFAULTS_HARNESSES) {
+      const retired = SHARED_MODELS.harnesses[harness]?.retiredProviders ?? [];
+      const ids = [MODEL_DEFAULTS_BASELINE[harness].primary.model, ...SELECTABLE_MODELS[harness]];
+      for (const provider of retired) {
+        expect(ids.filter((id) => id.startsWith(`${provider}/`)), `${harness}: ${provider}`).toEqual([]);
+        // A default under a retired provider would upgrade to itself for ever.
+        expect(normalizePersistedModel(harness, `${provider}/any-model`)).toBe(MODEL_DEFAULTS_BASELINE[harness].primary.model);
+        if (harness === "opencode") expect(Object.keys(seed.provider)).not.toContain(provider);
+      }
+    }
+    expect(SHARED_MODELS.harnesses.opencode?.retiredProviders?.length).toBeGreaterThan(0);
+    expect(normalizePersistedModel("opencode", "example-local/any-model")).toBe("example-local/any-model");
+    // A model on a local server is never upgraded away: its server may simply be switched off.
+    for (const id of ["ollama/sparrow:7b", "lmstudio/aviary/kestrel-12b", "llamacpp/osprey-9b-q4", "local-ep-0a1b2c3d/nest/osprey-9b:Q4"]) {
+      expect(normalizePersistedModel("opencode", id)).toBe(id);
+    }
+  });
+
   it("anchors primary baselines to the shared coding-model-policy golden file", async () => {
     const policy = JSON.parse(await readFile(POLICY_PATH, "utf8")) as SharedPolicy;
     for (const harness of MODEL_DEFAULTS_HARNESSES) {
@@ -134,7 +157,8 @@ describe("model-defaults baseline and seed", () => {
     expect(normalizePersistedModel("antigravity", "gemini-4-argon-high")).toBe("gemini-4-argon-high");
     expect(normalizePersistedModel("claude", "gemini-3.8-flash-high")).toBe("gemini-3.8-flash-high");
     // The Z.AI coding-plan rows the cockpit already offered are now in the one table.
-    expect(SELECTABLE_MODELS.opencode).toEqual([OPENCODE_MODEL, "zai/glm-5.3", "zai/glm-5.3-flash"]);
+    expect(SELECTABLE_MODELS.opencode).toEqual([OPENCODE_MODEL, "zai/glm-5.3-flash"]);
+    expect(OPENCODE_MODEL).toBe("zai/glm-5.3");
   });
 
   it("offers effort tiers per harness with the astra override", () => {

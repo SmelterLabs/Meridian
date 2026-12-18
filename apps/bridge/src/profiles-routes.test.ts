@@ -198,7 +198,7 @@ describe("PUT /profiles", () => {
     const profileId = "opencode";
     const freeMimo = "opencode/mimo-v2.5-free";
     const freeDeepSeek = "opencode/deepseek-v4-flash-free";
-    const localQwen = "llama.cpp/qwen3.8-27b";
+    const localQwen = "example-local/qwen9.9-11b";
 
     const setModel = (doc: PutBody, model: string, limits: Profile["limits"]): Profile[] =>
       doc.profiles.map((profile) =>

@@ -21,10 +21,76 @@ const MODELS = [
     id: `antigravity:gemini-4-neon-${variantEffort}`, label: "Gemini 4 Neon", variantEffort,
   })),
   { id: "opencode:zai/glm-5.3", label: "GLM 5.3", efforts: ["low", "high", "max", "default"] },
-  { id: "opencode:llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8", efforts: ["low", "medium", "high", "default"] },
+  { id: "opencode:example-local/qwen9.9-11b", label: "Local Qwen 9.9", efforts: ["low", "medium", "high", "default"] },
+  // Models on the invented local servers below: two on a running server (one loaded), one remembered
+  // from a server that is switched off.
+  { id: "opencode:ollama/sparrow:7b", label: "sparrow:7b", local: { endpointId: "default:11434", endpointName: "Ollama", available: true } },
+  { id: "opencode:ollama/heron:latest", label: "heron:latest", local: { endpointId: "default:11434", endpointName: "Ollama", available: true } },
+  { id: "opencode:local-ep-bench/osprey-9b", label: "osprey-9b", local: { endpointId: "ep-bench", endpointName: "Bench llama.cpp", available: true } },
+  { id: "opencode:local-ep-bench/pipit-2b", label: "pipit-2b", local: { endpointId: "ep-bench", endpointName: "Bench llama.cpp", available: true } },
+  { id: "opencode:local-ep-0a1b2c3d/magpie-large", label: "magpie-large", local: { endpointId: "ep-0a1b2c3d", endpointName: "Workshop PC", available: false } },
   { id: "grok:grok-4.7", label: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"] },
   { id: "muse:subscription-default", label: "Muse" },
 ];
+
+/** What `GET /models/local` answers: a running server with two models, one loaded, and a saved server that is off. */
+const LOCAL_MODELS = {
+  checkedAt: ago(1),
+  runtimes: [
+    {
+      id: "default:11434", source: "default", providerSlug: "ollama", name: "Ollama", runtime: "Ollama", kind: "ollama",
+      baseUrl: "http://127.0.0.1:11434/v1", loopback: true, status: "running", version: "9.8.7", error: null,
+      capabilities: { canLoad: true, canUnload: true, loadsOnRequest: true },
+      models: [
+        { id: "sparrow:7b", name: "sparrow:7b", contextWindow: 8192, state: "loaded" },
+        { id: "heron:latest", name: "heron:latest", contextWindow: null, state: "not_loaded" },
+      ],
+    },
+    ...[["LM Studio", 1234], ["llama.cpp", 8080], ["vLLM", 8000]].map(([name, port]) => ({
+      id: `default:${port}`, source: "default", providerSlug: `local-default-${port}`, name, runtime: null, kind: null,
+      baseUrl: `http://127.0.0.1:${port}/v1`, loopback: true, status: "not_running", version: null, error: null,
+      capabilities: { canLoad: false, canUnload: false, loadsOnRequest: false }, models: [],
+    })),
+    // A plain llama.cpp server on this computer that runs one model per process: its two models are started
+    // and stopped by saved commands, one at a time.
+    {
+      id: "ep-bench", source: "endpoint", providerSlug: "local-ep-bench", name: "Bench llama.cpp", runtime: "llama.cpp", kind: "llamacpp",
+      baseUrl: "http://127.0.0.1:8081/v1", loopback: true, status: "running", version: "b1234", error: null,
+      capabilities: { canLoad: false, canUnload: false, loadsOnRequest: false },
+      models: [
+        { id: "osprey-9b", name: "osprey-9b", contextWindow: 4096, state: "loaded", managed: { group: "gpu-0", canStart: true, canStop: true, conflictPort: null } },
+        { id: "pipit-2b", name: "pipit-2b", contextWindow: null, state: "not_loaded", managed: { group: "gpu-0", canStart: true, canStop: true, conflictPort: null } },
+      ],
+    },
+    {
+      id: "ep-0a1b2c3d", source: "endpoint", providerSlug: "local-ep-0a1b2c3d", name: "Workshop PC", runtime: null, kind: null,
+      baseUrl: "http://192.168.1.20:8000/v1", loopback: false, status: "unreachable", version: null,
+      error: { code: "unreachable", message: "The server did not answer in time." },
+      capabilities: { canLoad: false, canUnload: false, loadsOnRequest: false }, models: [],
+    },
+  ],
+  endpoints: [
+    { id: "ep-bench", name: "Bench llama.cpp", baseUrl: "http://127.0.0.1:8081/v1", apiKeyEnv: null, hasApiKey: false },
+    { id: "ep-0a1b2c3d", name: "Workshop PC", baseUrl: "http://192.168.1.20:8000/v1", apiKeyEnv: null, hasApiKey: false },
+  ],
+};
+const RUNNER = "C:\\Tools\\llama\\llama-server.exe";
+const LOCAL_COMMANDS = {
+  editable: true,
+  commands: [
+    {
+      endpointId: "ep-bench", model: "osprey-9b", group: "gpu-0", conflictPort: null,
+      start: { executable: RUNNER, args: ["-m", "C:\\Models\\osprey 9b.gguf", "--port", "8081", "--alias", "osprey-9b"] },
+      stop: { executable: "C:\\Tools\\llama\\stop-server.exe", args: ["--port", "8081"] },
+    },
+    {
+      endpointId: "ep-bench", model: "pipit-2b", group: "gpu-0", conflictPort: 7860,
+      start: { executable: RUNNER, args: ["-m", "C:\\Models\\pipit-2b.gguf", "--port", "8081", "--alias", "pipit-2b"] },
+      stop: { executable: "C:\\Tools\\llama\\stop-server.exe", args: ["--port", "8081"] },
+    },
+  ],
+};
+const LOCAL_SETTINGS = { oneModelPerServer: true };
 
 const PROJECTS = [
   { key: PROJECT, name: "Orchard", folder: "/work/orchard", createdAt: ago(90_000), lastActiveAt: ago(4), pinned: true, order: 0 },
@@ -371,6 +437,16 @@ export function answerRequest(method, url) {
   const id = query.get("session") ?? "main";
   const known = query.get("project") === PROJECT;
 
+  if (method === "POST" && path === "/models/local/plan") {
+    return { body: {
+      token: "review-ui", endpointId: "default:11434", endpointName: "Ollama", model: "heron:latest", action: "swap",
+      loaded: ["sparrow:7b"], unload: ["sparrow:7b"], load: "heron:latest", activeTurns: [], needsAllowActiveTurns: false,
+      blocked: null, message: "Ollama will unload sparrow:7b, then load heron:latest.",
+    } };
+  }
+  if (method === "POST" && path === "/models/local/apply") {
+    return { body: { endpointId: "default:11434", model: "heron:latest", action: "swap", loaded: ["heron:latest"] } };
+  }
   if (method === "POST") {
     // Nothing is changed by a capture run: every write is accepted and forgotten.
     return { body: { ok: true } };
@@ -385,6 +461,10 @@ export function answerRequest(method, url) {
       task: { cli: "codex", effort: "high" }, projectChat: { cli: "claude", model: MODELS[0].id },
       baseBranch: "main", previewCommand: "pnpm dev --port {port}",
     } : {} };
+    case "/models/local": return { body: LOCAL_MODELS };
+    case "/models/local/operations": return { body: { operations: [], turns: [], settings: LOCAL_SETTINGS } };
+    case "/models/local/settings": return { body: LOCAL_SETTINGS };
+    case "/models/local/commands": return { body: LOCAL_COMMANDS };
     case "/models/inventory": {
       const ids = ["claude", "codex", "grok", "antigravity", "opencode", "muse"];
       const entries = ids.map(id => {
@@ -996,6 +1076,110 @@ export const SHOTS = [
       await verify('document.querySelector(".model-effort").textContent.includes("no adjustable effort")');
       await page.evaluate('document.querySelector(".quick-task-input").dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}))');
       await verify('!document.querySelector(".chat-model-popover") && !!document.querySelector(".quick-task-popover")');
+    },
+  },
+  // Local models in the picker: the Local group under OpenCode, by server, with state words and the swap line.
+  {
+    file: "20-model-picker-local.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", {key:"q", ctrlKey:true, bubbles:true}))');
+      await page.click(".quick-task-popover .chat-model-trigger");
+      await page.waitFor(".model-local");
+      const seen = await page.evaluate(`(() => {
+        const local = document.querySelector(".model-local");
+        // The last server block in view: its rows and the swap line of a model started by commands.
+        [...local.querySelectorAll(".model-local-server")].at(-1).scrollIntoView({ block: "end" });
+        return {
+          servers: [...local.querySelectorAll(".model-local-server h6")].map((el) => el.textContent),
+          words: [...local.querySelectorAll(".model-state")].map((el) => el.textContent),
+          swaps: [...local.querySelectorAll("[data-testid='model-swap']")].map((el) => el.textContent),
+        };
+      })()`);
+      const want = {
+        servers: ["Ollama", "Bench llama.cpp", "Workshop PC · server offline"],
+        words: ["loaded", "not loaded", "loaded", "not loaded", "server offline"],
+        // A model started by saved commands says it stops what its group runs first.
+        swaps: ["Unloads sparrow:7b, loads heron:latest", "Stops osprey-9b, starts pipit-2b"],
+      };
+      if (JSON.stringify(seen) !== JSON.stringify(want)) throw new Error(`The Local group reads ${JSON.stringify(seen)}.`);
+    },
+  },
+  // Picking the model that is not loaded: the server swaps, then the model is the selection, marked local.
+  {
+    file: "21-model-picker-local-picked.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await page.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", {key:"q", ctrlKey:true, bubbles:true}))');
+      const trigger = ".quick-task-popover .chat-model-trigger";
+      await page.click(trigger);
+      await page.waitFor(".model-local");
+      await page.click('.model-main[title^="Ollama · Heron"]');
+      await page.waitFor(`${trigger} [data-testid='model-local-chip']`);
+      const label = await page.evaluate(`document.querySelector(${JSON.stringify(trigger)}).textContent`);
+      if (!label.includes("Heron") || !label.includes("local")) throw new Error(`The trigger reads "${label}" after picking a local model.`);
+      if (await page.evaluate('!!document.querySelector(".chat-model-popover")')) throw new Error("The picker stayed open after the model was ready.");
+    },
+  },
+  {
+    file: "22-settings-local-add-endpoint.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.click("[data-testid='local-add']");
+      await page.waitFor("[data-testid='local-endpoint-form']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-local-presets button")].find((el) => el.textContent === "LM Studio").click()`);
+      const values = await page.evaluate(`[...document.querySelectorAll("[data-testid='local-endpoint-form'] input")].map((el) => el.value)`);
+      if (values.join("|") !== "LM Studio|http://127.0.0.1:1234/v1|") throw new Error(`The preset filled ${values.join("|")}.`);
+    },
+  },
+  {
+    file: "23-settings-local-unload-confirm.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.click("[aria-label='Unload sparrow:7b']");
+      await page.waitFor("[role='alertdialog']");
+      const question = await page.evaluate(`document.querySelector("[role='alertdialog'] h2").textContent`);
+      if (question !== "Unload sparrow:7b?") throw new Error(`The unload question reads "${question}".`);
+    },
+  },
+  // A model started by saved commands: the editor, with the start and stop programs as they were saved.
+  {
+    file: "24-settings-local-commands.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.click("[data-testid='local-commands-ep-bench-pipit-2b']");
+      await page.waitFor("[data-testid='local-command-form']");
+      const values = await page.evaluate(`(() => {
+        const form = document.querySelector("[data-testid='local-command-form']");
+        form.scrollIntoView({ block: "start" });
+        return [...form.querySelectorAll("input")].map((el) => el.value);
+      })()`);
+      const want = ["C:\\Tools\\llama\\llama-server.exe", "-m C:\\Models\\pipit-2b.gguf --port 8081 --alias pipit-2b",
+        "C:\\Tools\\llama\\stop-server.exe", "--port 8081", "gpu-0", "7860"];
+      if (JSON.stringify(values) !== JSON.stringify(want)) throw new Error(`The command editor reads ${JSON.stringify(values)}.`);
+    },
+  },
+  {
+    file: "25-settings-local-models.png",
+    async prepare(page) {
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='local-models']");
+      await page.waitFor("[data-testid='local-server-default:11434']");
+      const rows = await page.evaluate(`[...document.querySelectorAll(".settings-local-server")].map((el) => el.dataset.status)`);
+      if (rows.join() !== "running,running,unreachable") throw new Error(`Local models lists ${rows.join()}.`);
     },
   },
   {

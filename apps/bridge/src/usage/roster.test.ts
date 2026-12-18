@@ -307,16 +307,16 @@ describe("UsageRosterService", () => {
     }
   });
 
-  it("derives profile accountId from accountRef else policy primary; local Qwen never meters", async () => {
+  it("derives profile accountId from accountRef else policy primary, whatever the model is called", async () => {
     const { service, homes, root } = await setup({
       profiles: [
         profile({ id: "claude-profile", harness: "claude", accountRef: "claude_work" }),
         profile({ id: "codex-profile", harness: "codex", accountRef: null }),
         profile({
-          id: "qwen-local",
+          id: "opencode-own",
           harness: "opencode",
-          model: "llama.cpp/qwen3.8-27b",
-          accountRef: "claude_personal",
+          model: "example-local/qwen9.9-11b",
+          accountRef: null,
         }),
       ],
     });
@@ -341,14 +341,37 @@ describe("UsageRosterService", () => {
             unknownWindows: ["weekly", "fiveHour"],
           },
           {
-            profileId: "qwen-local",
-            accountId: "claude_personal",
+            // OpenCode has no account policy and this profile names no account: nothing was read for it.
+            profileId: "opencode-own",
+            accountId: null,
             nearCap: false,
             reason: null,
-            unknownWindows: [],
+            unknownWindows: ["weekly", "fiveHour"],
           },
         ]),
       );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("gives a profile on a local model no account and no usage window", async () => {
+    const { service, root } = await setup({
+      profiles: [
+        // Even bound to an account that is near its cap, a local model is never measured against it.
+        profile({ id: "local-coder", harness: "opencode", model: "ollama/sparrow:7b", accountRef: "claude_personal" }),
+        profile({ id: "local-row", harness: "opencode", model: "local-ep-0a1b2c3d/nest/osprey-9b:Q4", accountRef: null }),
+        profile({ id: "cloud", harness: "opencode", model: "zai/glm-5.3", accountRef: null }),
+      ],
+    });
+    try {
+      const roster = await service.get();
+      const byId = new Map(roster.profiles.map((row) => [row.profileId, row]));
+      const none = { accountId: null, nearCap: false, reason: null, unknownWindows: [] };
+      expect(byId.get("local-coder")).toEqual({ profileId: "local-coder", ...none });
+      expect(byId.get("local-row")).toEqual({ profileId: "local-row", ...none });
+      // Another OpenCode model is not local: what was not read is still unknown.
+      expect(byId.get("cloud")).toMatchObject({ accountId: null, unknownWindows: ["weekly", "fiveHour"] });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

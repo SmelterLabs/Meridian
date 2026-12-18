@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAccountBindingRegistry, type AccountBindingRegistry } from "./account-auth.js";
 import type { Profile, ProfilesDocument } from "./profiles.js";
 import { injectAccountIntoPtyStart, PtyAccountResolutionError } from "./pty-start.js";
-import { ANTIGRAVITY_MODEL } from "./model-defaults-policy.js";
+import { ANTIGRAVITY_MODEL, OPENCODE_MODEL, SHARED_MODELS } from "./model-defaults-policy.js";
 
 function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "accountRef">): Profile {
   return {
@@ -372,5 +372,20 @@ describe("injectAccountIntoPtyStart", () => {
   it("leaves a legacy id of another harness alone (a mismatch, not a migration)", async () => {
     const input = body({ program: "codex", model: "grok-4.6" });
     expect(await injectAccountIntoPtyStart(input, deps())).toBe(input);
+  });
+
+  it("starts a model of a provider Meridian no longer configures on the OpenCode default, and logs it", async () => {
+    const [retiredProvider] = SHARED_MODELS.harnesses.opencode!.retiredProviders!;
+    const stored = `${retiredProvider}/finch-7b`;
+    const out = await injectAccountIntoPtyStart(body({ program: "opencode", model: stored }), deps());
+    expect((JSON.parse(out.toString("utf8")) as Record<string, unknown>).model).toBe(OPENCODE_MODEL);
+    expect(logs).toContain(`[bridge] pty/start: retired model "${stored}" launches as "${OPENCODE_MODEL}"`);
+
+    // Any other provider is left to OpenCode: a project may define its own.
+    const own = body({ program: "opencode", model: "example-local/finch-7b" });
+    expect(await injectAccountIntoPtyStart(own, deps())).toBe(own);
+    // The provider id is retired for OpenCode only.
+    const codex = body({ program: "codex", model: stored });
+    expect(await injectAccountIntoPtyStart(codex, deps())).toBe(codex);
   });
 });

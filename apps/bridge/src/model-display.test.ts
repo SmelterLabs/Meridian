@@ -35,7 +35,7 @@ describe("shared/model-display", () => {
     expect(formatModelDisplayName(SHARED_MODELS, "codex:gpt-6.2-sol-900k")).toBe("GPT-6.2 Sol · 900K");
     expect(formatModelDisplayName(SHARED_MODELS, "antigravity:gemini-4-neon-medium")).toBe("Gemini 4 Neon (Medium)");
     expect(formatModelDisplayName(SHARED_MODELS, "grok:grok-4.7")).toBe("Grok 4.7");
-    expect(formatModelDisplayName(SHARED_MODELS, "opencode:llama.cpp/qwen3.8-27b")).toBe("Local Qwen 3.8");
+    expect(formatModelDisplayName(SHARED_MODELS, "opencode:example-local/qwen9.9-11b")).toBe("Qwen9.9 11B");
     expect(formatModelDisplayName(SHARED_MODELS, "opencode:zai/glm-5.3")).toBe("GLM 5.3");
   });
 

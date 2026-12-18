@@ -26,6 +26,7 @@ import { DiagnosticErrors } from "./diagnostic-errors.js";
 export { probeTcpPort } from "./features/diagnostics.js";
 import { createAccounts } from "./features/accounts.js";
 import { createProfiles } from "./features/profiles.js";
+import { createLocalModelsFeature } from "./features/local-models.js";
 import { createProjects } from "./features/projects.js";
 import { createProjectChatFeature } from "./features/project-chat.js";
 import { createReviewFeature } from "./features/review.js";
@@ -61,6 +62,17 @@ export interface BridgeServerOptions {
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
+  /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
+  readonly localModels?: import("./local-models/service.js").LocalModelsService;
+  /** The known local models; the Bridge passes the one its model fleet also reads. */
+  readonly localModelCatalog?: import("./local-models/catalog.js").LocalModelCatalog;
+  /** The runner of saved start and stop commands and the port check; tests pass fakes. */
+  readonly localModelProcesses?: {
+    readonly runCommand?: import("./local-models/processes.js").CommandRunner;
+    readonly portInUse?: import("./local-models/processes.js").PortProbe;
+  };
+  /** How long a local model load may take and how often it is checked; tests shorten both. */
+  readonly localModelTiming?: { readonly budgetMs?: number; readonly pollMs?: number };
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
@@ -122,7 +134,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
-  const terminalLaunch = createTerminalLaunch(context, cliUpdatesManager, termhostProxy);
+  const terminalLaunch = createTerminalLaunch(context, cliUpdatesManager, termhostProxy,
+    async (folderConfig) => (await localModels.sessionCatalog?.opencodeProviders(folderConfig)) ?? {});
   const diagnostics = createDiagnostics(
     context,
     (projectKey) => projectChat.chat.sweepIdleTaskCaches(projectKey),
@@ -136,6 +149,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     projectChat.onAccountPolicyChanged(previous, next),
   );
   const profiles = createProfiles(context, cliUpdatesManager);
+  const localModels = createLocalModelsFeature(context, cliUpdatesManager);
   const projects = createProjects(context);
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
@@ -161,8 +175,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       is: (folder) => appUpdate.updater.isServedRepo(folder),
       onMerged: () => { void appUpdate.updater.check().catch(() => undefined); },
     },
+    localModels.gate,
+    localModels.sessionCatalog,
   );
-  const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
+  // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
+  localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
+  const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
@@ -219,6 +237,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const features: ReadonlyArray<readonly [FeatureName, FeatureHandler]> = [
     ["accounts", accounts.handle],
     ["profiles", profiles.handle],
+    ["localModels", localModels.handle],
     ["accounts", accounts.handleUsage],
     ["projects", projects.handle],
     ["projectChat", projectChat.handle],
@@ -353,6 +372,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       wsHandler.dispose();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
+      localModels.stop();
       return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));

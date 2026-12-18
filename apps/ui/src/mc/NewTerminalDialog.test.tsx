@@ -41,7 +41,7 @@ const PROFILES: RailProfile[] = [
   { id: "claude", label: "Claude", harness: "claude", model: "claude-opus-5-5", effort: "max" },
   { id: "codex", label: "Codex", harness: "codex", model: "gpt-6.2-sol" },
   { id: "grok", label: "Grok", harness: "grok", model: "grok-4.7" },
-  { id: "opencode", label: "Qwen", harness: "opencode", model: "llama.cpp/qwen3.8-27b", effort: "n/a" },
+  { id: "opencode", label: "Qwen", harness: "opencode", model: "example-local/qwen9.9-11b", effort: "n/a" },
 ];
 
 const ACCOUNTS: AccountOption[] = [
@@ -125,7 +125,7 @@ describe("New terminal: what the dialog offers and launches", () => {
     expect(launch("antigravity", "gemini-4-hydrogen-high").opts).toEqual({
       effort: "high", fast: false, terminalKind: "freeform",
     });
-    expect(launch("opencode", "llama.cpp/qwen3.8-27b").opts).toEqual({
+    expect(launch("opencode", "example-local/qwen9.9-11b").opts).toEqual({
       effort: "n/a", profileId: "opencode", fast: false, terminalKind: "freeform",
     });
     // Muse and the shell take no model whatever was picked for another program.

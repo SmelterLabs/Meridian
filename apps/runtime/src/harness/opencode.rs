@@ -1,7 +1,7 @@
 //! OpenCode harness: the open-source `opencode` terminal agent (sst/opencode),
 //! run as an interactive TUI tile. Its model is a `provider/model` pair supplied
-//! by the caller (e.g. `llama.cpp/qwen3.8-27b` for the local Qwen server, or
-//! an `opencode-go/*` cloud model) — this adapter never hardcodes a default id.
+//! by the caller (e.g. `example-local/finch-7b` for a model server on this
+//! computer, or an `opencode-go/*` cloud model) — this adapter never hardcodes a default id.
 //!
 //! Per-folder isolation: OpenCode stores its global config under `XDG_CONFIG_HOME`
 //! and its auth/storage (`auth.json`) under `XDG_DATA_HOME`
@@ -437,10 +437,10 @@ mod tests {
 
     #[test]
     fn opencode_model_args_take_provider_model_from_caller() {
-        // Local Qwen (the verified local model) — provider/model shaped.
+        // An invented local model: provider/model shaped.
         assert_eq!(
-            v1_adapter().model_args("llama.cpp/qwen3.8-27b"),
-            vec!["--model".to_string(), "llama.cpp/qwen3.8-27b".to_string()]
+            v1_adapter().model_args("example-local/finch-7b"),
+            vec!["--model".to_string(), "example-local/finch-7b".to_string()]
         );
         // A provider/model-shaped test literal (NOT a verified Go id).
         assert_eq!(
@@ -544,7 +544,7 @@ mod tests {
         let adapter = v1_adapter();
         let (_, base) = adapter.resolve_program();
         let mut argv = base;
-        argv.extend(adapter.model_args("llama.cpp/qwen3.8-27b"));
+        argv.extend(adapter.model_args("example-local/finch-7b"));
         argv.extend(adapter.resume_args("sess-abc123"));
         for a in &argv {
             let up = a.to_ascii_uppercase();

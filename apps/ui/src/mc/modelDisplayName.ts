@@ -69,7 +69,7 @@ function isVersionToken(token: string): boolean {
  * `opencode/muse-spark-1.3-contributor-free` → `Muse Spark 1.3`
  * `opencode/mimo-v2.5-free`                 → `Mimo v2.5`
  * `opencode/deepseek-v4-flash-free`         → `Deepseek v4 Flash`
- * `llama.cpp/qwen3.8-27b`                   → `Qwen3.8 27B`
+ * `example-local/qwen9.9-11b`                   → `Qwen9.9 11B`
  * `nous/openai/gpt-sol`                     → `Gpt Sol`
  * `nous/~openai/gpt-sol-latest`             → `Gpt Sol Latest` (rolling alias keeps "latest")
  * `openrouter/inclusionai/ling-3.0-flash-fin:free` → `Ling 3.0 Flash Fin` (`:free` dropped like `-free`)
@@ -83,7 +83,7 @@ export function modelDisplayName(id: string | null | undefined): string | null {
  * The model FAMILY: the leading words before the first version or size token.
  *
  * `muse-spark-1.3-contributor-free` → `Muse Spark`
- * `qwen3.8-27b`                     → `Qwen3.8`
+ * `qwen9.9-11b`                     → `Qwen9.9`
  * `deepseek-v4-flash-free`          → `Deepseek`
  *
  * This is what goes next to a harness word in a narrow rail — the full name

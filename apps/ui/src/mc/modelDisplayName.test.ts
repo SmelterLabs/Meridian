@@ -43,7 +43,7 @@ import {
 const MUSE = "opencode/muse-spark-1.3-contributor-free";
 const MIMO = "opencode/mimo-v2.5-free";
 const DEEPSEEK = "opencode/deepseek-v4-flash-free";
-const QWEN = "llama.cpp/qwen3.8-27b";
+const QWEN = "example-local/qwen9.9-11b";
 
 /** What makes "Opencode" unreadable: four profiles, one harness, four models. */
 const ZEN_PEERS = [
@@ -71,7 +71,7 @@ describe("modelDisplayName", () => {
   });
 
   it("drops the provider prefix, whatever the provider is called", () => {
-    expect(modelDisplayName(QWEN)).toBe("Qwen3.8 27B");
+    expect(modelDisplayName(QWEN)).toBe("Qwen9.9 11B");
     expect(modelDisplayName("openrouter/vendor/thing-9-free")).toBe("Thing 9");
   });
 
@@ -129,7 +129,7 @@ describe("modelFamilyName", () => {
     expect(modelFamilyName(MUSE)).toBe("Muse Spark");
     expect(modelFamilyName(MIMO)).toBe("Mimo");
     expect(modelFamilyName(DEEPSEEK)).toBe("Deepseek");
-    expect(modelFamilyName(QWEN)).toBe("Qwen3.8");
+    expect(modelFamilyName(QWEN)).toBe("Qwen9.9");
   });
 
   it("keeps every token when the id opens with a version", () => {
@@ -147,7 +147,7 @@ describe("isRawModelIdLabel / isHarnessShapedLabel", () => {
     expect(isRawModelIdLabel("Opencode", QWEN)).toBe(false);
     expect(isHarnessShapedLabel("Opencode", "opencode")).toBe(true);
     expect(isHarnessShapedLabel("OpenCode", "opencode")).toBe(true);
-    expect(isHarnessShapedLabel("Local Qwen 3.8", "opencode")).toBe(false);
+    expect(isHarnessShapedLabel("Local Qwen 9.9", "opencode")).toBe(false);
   });
 
   it("treats a slashless label identical to its model as raw", () => {
@@ -172,7 +172,7 @@ describe("Muse's label follows the model the Muse CLI is really set to", () => {
 describe("profileDisplayLabel", () => {
   it.each([
     ["Antigravity", "antigravity", "gemini-3.8-flash-high", "Antigravity 3.8 Flash"],
-    ["OpenCode", "opencode", "llama.cpp/qwen3.8-27b", "Qwen3.8 27B"],
+    ["OpenCode", "opencode", "example-local/qwen9.9-11b", "Qwen9.9 11B"],
     ["OpenCode", "opencode", "opencode/nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning"],
     ["Claude", "claude", "claude-opus-5-5", "Claude Opus 5.5"],
     ["Codex", "codex", "gpt-6-sol", "Codex GPT-6 Sol"],
@@ -196,7 +196,7 @@ describe("profileDisplayLabel", () => {
 
   it("disambiguates a generic harness label with its model family", () => {
     expect(profileDisplayLabel("Opencode", "opencode", QWEN, ZEN_PEERS)).toBe(
-      "Qwen3.8 27B",
+      "Qwen9.9 11B",
     );
     expect(profileDisplayLabel("Opencode", "opencode", MUSE, ZEN_PEERS)).toBe(
       "Muse Spark 1.3",
@@ -243,14 +243,14 @@ describe("profileDisplayLabel", () => {
       profileDisplayLabel("Antigravity", "antigravity", "gemini-3.8-flash-high", ZEN_PEERS),
     ).toBe("Antigravity 3.8 Flash");
     expect(profileDisplayLabel("Opencode", "opencode", QWEN, undefined)).toBe(
-      "Qwen3.8 27B",
+      "Qwen9.9 11B",
     );
     expect(profileDisplayLabel("Grok", "grok", "grok-4.7")).toBe("Grok 4.7");
   });
 
   it("leaves a label a human actually chose completely alone", () => {
-    expect(profileDisplayLabel("Local Qwen 3.8", "opencode", QWEN, ZEN_PEERS)).toBe(
-      "Local Qwen 3.8",
+    expect(profileDisplayLabel("Local Qwen 9.9", "opencode", QWEN, ZEN_PEERS)).toBe(
+      "Local Qwen 9.9",
     );
     expect(profileDisplayLabel("Muse Spark", "opencode", MUSE, ZEN_PEERS)).toBe(
       "Muse Spark",
@@ -269,7 +269,7 @@ describe("profileDisplayLabel", () => {
     ).toBe("Antigravity 3.8 Flash");
     expect(profileDisplayLabel(MUSE, "opencode", MUSE)).toBe("Muse Spark 1.3");
     expect(profileDisplayLabel("Opencode", "opencode", QWEN, ZEN_PEERS)).toBe(
-      "Qwen3.8 27B",
+      "Qwen9.9 11B",
     );
     for (const shown of [
       profileDisplayLabel("Claude", "claude", "opus[1m]"),
@@ -315,7 +315,7 @@ describe("formatModelDisplayName and formatProviderModelLabel", () => {
     expect(formatModelDisplayName("antigravity:gemini-4-hydrogen-xhigh")).toBe("Gemini 4 Hydrogen (XHigh)");
     expect(formatModelDisplayName("grok:grok-4.7")).toBe("Grok 4.7");
     expect(formatModelDisplayName("grok:grok-4.7-build-fast")).toBe("Grok 4.7 Build Fast");
-    expect(formatModelDisplayName("opencode:llama.cpp/qwen3.8-27b")).toBe("Local Qwen 3.8");
+    expect(formatModelDisplayName("opencode:example-local/qwen9.9-11b")).toBe("Qwen9.9 11B");
     expect(formatModelDisplayName("opencode:zai/glm-5.3")).toBe("GLM 5.3");
     expect(formatModelDisplayName("muse:muse-wonder-1.0")).toBe("Muse Wonder 1.0");
   });

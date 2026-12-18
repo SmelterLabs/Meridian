@@ -1,0 +1,82 @@
+/* Settings → Local models. Colours are theme tokens; the shapes follow the other settings cards. */
+.settings-local { display: flex; flex-direction: column; gap: 10px; }
+.settings-local-toolbar, .settings-local-form-actions, .settings-local-presets, .settings-local-server-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings-local-error { margin: 0; color: var(--err-text); font-size: 12.5px; line-height: 1.5; }
+.settings-local-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--panel-border);
+  border-radius: 10px;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.settings-local-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--panel-subtle);
+}
+.settings-local-form h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.settings-local-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }
+.settings-local-form input {
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+.settings-local-servers, .settings-local-models { margin: 0; padding: 0; list-style: none; }
+.settings-local-servers { display: flex; flex-direction: column; gap: 10px; }
+.settings-local-server {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--panel-subtle);
+}
+.settings-local-server-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-local-server-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.settings-local-server-title strong { font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
+.settings-local-server-detail { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.settings-local-server-detail code { font-family: var(--font-mono); font-size: 11.5px; }
+.settings-local-progress { margin: 0; color: var(--indigo); font-size: 12px; }
+.settings-local-models li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--panel-border);
+  font-size: 12.5px;
+}
+.settings-local-model-name { flex: 1 1 140px; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.settings-local-model-state, .settings-local-model-context { color: var(--text-dim); font-size: 11.5px; }
+.settings-local-model-state[data-state="loaded"] { color: var(--ok-text); }
+.settings-local-model-state[data-state="cannot-swap"] { color: var(--warn-text); }
+.settings-local-commands fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+}
+.settings-local-commands legend { padding: 0 4px; font-size: 12px; font-weight: 600; color: var(--text); }
+.settings-local-form-note { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
+.settings-local-form input:disabled { opacity: .7; }
+.settings-local-add-command { align-self: flex-start; }
+.settings-local-switch-note { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--text-dim); }

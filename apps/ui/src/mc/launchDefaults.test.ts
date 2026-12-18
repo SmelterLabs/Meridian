@@ -18,7 +18,7 @@ describe("harnessLaunchSpec", () => {
       opts: { effort: "high" },
     });
     expect(harnessLaunchSpec("opencode")).toEqual({
-      model: "llama.cpp/qwen3.8-27b",
+      model: "zai/glm-5.3",
       opts: { effort: "n/a" },
     });
     expect(harnessLaunchSpec("muse")).toEqual({

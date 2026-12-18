@@ -55,7 +55,7 @@ describe("parseModelFamily", () => {
 
     expect(parseModelFamily("opus[1m]")).toBeNull();
     expect(parseModelFamily("gpt-oss-120b-medium")).toBeNull();
-    expect(parseModelFamily("llama.cpp/qwen3.8-27b")).toBeNull();
+    expect(parseModelFamily("example-local/qwen9.9-11b")).toBeNull();
     expect(parseModelFamily("subscription-default")).toBeNull();
   });
 
