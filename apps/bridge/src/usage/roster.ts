@@ -83,11 +83,6 @@ export function unknownWindowsFor(meter: {
   return missing;
 }
 
-export function isLocalModel(harness: string, model: string): boolean {
-  if (harness !== "opencode") return false;
-  return /qwen|llama\.cpp/i.test(model);
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -312,16 +307,6 @@ export class UsageRosterService {
     accounts: readonly AccountMeter[],
   ): ProfileQuota {
     const accountId = profile.accountId;
-    if (profile.harness && profile.model && isLocalModel(profile.harness, profile.model)) {
-      // A local model has no provider window at all.
-      return {
-        profileId: profile.id,
-        accountId,
-        nearCap: false,
-        reason: null,
-        unknownWindows: [],
-      };
-    }
     const meter = accountId
       ? accounts.find((row) => row.accountId === accountId)
       : undefined;
@@ -399,7 +384,6 @@ export class UsageRosterService {
     profile: Profile,
     policy: AccountPolicyDocument | null,
   ): string | null {
-    if (isLocalModel(profile.harness, profile.model)) return profile.accountRef;
     if (profile.accountRef && profile.accountRef.trim().length > 0) return profile.accountRef;
     const provider =
       profile.harness === "claude" || profile.harness === "codex" ? profile.harness : null;

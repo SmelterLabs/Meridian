@@ -17,7 +17,7 @@ One rule for every harness. Split the id on `-`. The **version** is the first ru
 | `grok-4.7-build-fast` | `grok-build-fast` | 4.7 |
 | `gemini-4-hydrogen-high` | `gemini-hydrogen-high` | 4 |
 | `gemini-3.8-flash-high` | `gemini-flash-high` | 3.8 |
-| `opus[1m]`, `gpt-oss-120b-medium`, `llama.cpp/qwen3.8-27b`, `subscription-default` | none | none |
+| `opus[1m]`, `gpt-oss-120b-medium`, `example-local/finch-7b`, `subscription-default` | none | none |
 
 Versions compare numerically, part by part; a missing part is 0 (6 < 6.1 < 6.2 < 6.10).
 

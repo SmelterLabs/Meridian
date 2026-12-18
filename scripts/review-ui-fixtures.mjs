@@ -21,7 +21,7 @@ const MODELS = [
     id: `antigravity:gemini-4-neon-${variantEffort}`, label: "Gemini 4 Neon", variantEffort,
   })),
   { id: "opencode:zai/glm-5.3", label: "GLM 5.3", efforts: ["low", "high", "max", "default"] },
-  { id: "opencode:llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8", efforts: ["low", "medium", "high", "default"] },
+  { id: "opencode:example-local/qwen9.9-11b", label: "Local Qwen 9.9", efforts: ["low", "medium", "high", "default"] },
   { id: "grok:grok-4.7", label: "Grok 4.7", efforts: ["low", "medium", "high", "xhigh"] },
   { id: "muse:subscription-default", label: "Muse" },
 ];

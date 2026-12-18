@@ -173,23 +173,11 @@ pub(super) static OPENCODE_MODELS_CACHE: std::sync::Mutex<Option<OpencodeModelsC
 
 pub fn filter_opencode_models(raw: &str) -> Vec<String> {
     let mut models = Vec::new();
-    let mut has_qwen = false;
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+        if trimmed.starts_with("opencode/") && !models.contains(&trimmed.to_string()) {
+            models.push(trimmed.to_string());
         }
-        if trimmed.starts_with("llama.cpp/") || trimmed.starts_with("opencode/") {
-            if trimmed == "llama.cpp/qwen3.8-27b" {
-                has_qwen = true;
-            }
-            if !models.contains(&trimmed.to_string()) {
-                models.push(trimmed.to_string());
-            }
-        }
-    }
-    if !has_qwen {
-        models.insert(0, "llama.cpp/qwen3.8-27b".to_string());
     }
     models
 }
@@ -283,7 +271,8 @@ where
             )
         }
         _ => {
-            let fallback_models = vec!["llama.cpp/qwen3.8-27b".to_string()];
+            // The CLI could not be asked. No model is assumed to exist on this computer.
+            let fallback_models: Vec<String> = Vec::new();
             (
                 200,
                 json_response(json!({

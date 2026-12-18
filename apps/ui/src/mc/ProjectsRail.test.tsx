@@ -998,7 +998,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
 });
 
 const MUSE_MODEL = "opencode/muse-spark-1.3-contributor-free";
-const QWEN_MODEL = "llama.cpp/qwen3.8-27b";
+const QWEN_MODEL = "example-local/qwen9.9-11b";
 const CLAUDE_MODEL = "opus[1m]";
 
 const identityProject: Project = {
@@ -1093,7 +1093,7 @@ describe("showProjects primary rail identity", () => {
     );
     expect(primaries).toEqual([
       "Muse Spark 1.3 · Atlas",
-      "Qwen3.8 27B · Atlas-site",
+      "Qwen9.9 11B · Atlas-site",
       "Claude · Opus · Atlas #1",
       "Claude · Opus · Atlas #2",
       "Recovered terminal",

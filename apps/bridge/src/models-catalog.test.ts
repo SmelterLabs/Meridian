@@ -204,7 +204,7 @@ describe("quotaGroupForCatalogModel", () => {
     expect(quotaGroupForCatalogModel("opencode/paid-thing")).toBeUndefined();
     expect(quotaGroupForCatalogModel("openrouter/vendor/paid")).toBeUndefined();
     expect(quotaGroupForCatalogModel("nous/vendor/paid")).toBeUndefined();
-    expect(quotaGroupForCatalogModel("llama.cpp/qwen3.8-27b")).toBeUndefined();
+    expect(quotaGroupForCatalogModel("example-local/qwen9.9-11b")).toBeUndefined();
   });
 });
 
@@ -334,7 +334,7 @@ describe("ModelsCatalog.getCatalog", () => {
     const catalog = await makeCatalog(await makeDir(), stubs, () => nowMs);
     const first = await catalog.getCatalog();
     nowMs += MODELS_CATALOG_MIN_REFRESH_INTERVAL_MS + 1000;
-    stubs.cliIds = ["llama.cpp/qwen3.8-27b"];
+    stubs.cliIds = ["example-local/qwen9.9-11b"];
     stubs.openRouter = { data: [] };
     stubs.nous = { data: [{}] };
     const stale = await catalog.getCatalog({ refresh: true });
@@ -356,7 +356,7 @@ describe("ModelsCatalog.getCatalog", () => {
     let live = true;
     let clock = 0;
     const runtimeFetch = vi.fn(async () => ({
-      ok: true, json: async () => ({ live, fallback: !live, models: live ? ["opencode/test-free"] : ["llama.cpp/qwen3.8-27b"] }),
+      ok: true, json: async () => ({ live, fallback: !live, models: live ? ["opencode/test-free"] : ["example-local/qwen9.9-11b"] }),
     }));
     vi.stubGlobal("fetch", runtimeFetch);
     try {

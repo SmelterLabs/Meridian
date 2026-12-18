@@ -57,10 +57,10 @@ describe("HarnessMark", () => {
   });
 
   it.each([
-    "llama.cpp/qwen3.8-27b",
+    "example-local/qwen9.9-11b",
     "openrouter/qwen/qwen3.5-coder:free",
     "qwen3-coder",
-    "  local/Qwen3.8-27B  ",
+    "  local/Qwen9.9-11B  ",
   ])("uses Qwen's purple logo on an OpenCode tile running %s", (model) => {
     const html = renderToString(<HarnessMark harness="opencode" model={model} size={28} colored />);
     expect(html).toContain('data-harness-mark="qwen"');
@@ -75,7 +75,7 @@ describe("HarnessMark", () => {
   });
 
   it("does not replace a different CLI's mark just because its model contains Qwen", () => {
-    expect(renderToString(<HarnessMark harness="muse" model="qwen3.8-27b" />))
+    expect(renderToString(<HarnessMark harness="muse" model="qwen9.9-11b" />))
       .toContain('data-harness-mark="muse"');
   });
 

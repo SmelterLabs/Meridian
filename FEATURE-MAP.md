@@ -192,6 +192,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Inspect quota windows, reset times, unknown values and refreshed usage.
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
+- Detect model servers running on this computer (Ollama, LM Studio, llama.cpp, vLLM and other OpenAI-compatible servers) and list their models with loaded state and context size; save extra endpoints (API, [rules](docs/providers.md#local-models), [tests](apps/bridge/src/local-models/service.test.ts)).
 - Refresh Codex inventory by account and choose supported model variants.
 - Compare and change model and effort defaults by CLI in the [Defaults grid](apps/ui/src/fleet/FleetPanel.tsx) while preserving independent overrides.
 - See when models were last refreshed and whether any installed CLI has an update before refreshing.

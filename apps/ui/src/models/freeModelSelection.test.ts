@@ -21,7 +21,7 @@ const catalog: Catalog = {
 };
 
 const staticOptions = [
-  { id: "llama.cpp/qwen3.8-27b", label: "Local Qwen" },
+  { id: "example-local/qwen9.9-11b", label: "Local Qwen" },
   { id: "opencode/zen-free", label: "Duplicate" },
   { id: "opencode/rotated", label: "Retired free" },
   { id: "openrouter/vendor/now-paid", label: "Duplicate paid" },
@@ -32,7 +32,7 @@ const staticOptions = [
 describe("rotating provider choices", () => {
   it("shows live provider IDs only in their provider group and hides retired static IDs", () => {
     expect(staticOptionsForCatalog(staticOptions, catalog).map(({ id }) => id)).toEqual([
-      "llama.cpp/qwen3.8-27b", "nous/saved",
+      "example-local/qwen9.9-11b", "nous/saved",
     ]);
   });
 

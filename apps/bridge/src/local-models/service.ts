@@ -1,0 +1,237 @@
+/**
+ * Finds the model servers running on this computer and lists their models.
+ *
+ * It asks the loopback ports the supported runtimes publish as their defaults,
+ * plus the servers the user added, all at once. What answers is recognised
+ * from what it says about itself: the port a server listens on says nothing
+ * about which server it is. Nothing here loads, unloads or starts anything.
+ */
+import type {
+  LocalEndpoint,
+  LocalModelsSnapshot,
+  LocalRuntime,
+  LocalRuntimeError,
+  LocalRuntimeStatus,
+} from "../../../../shared/contracts/local-models.js";
+import { NO_CAPABILITIES, ProbeClient, type RuntimeAdapter } from "./adapter.js";
+import { genericAdapter } from "./adapters/generic.js";
+import { llamacppAdapter } from "./adapters/llamacpp.js";
+import { lmstudioAdapter } from "./adapters/lmstudio.js";
+import { ollamaAdapter } from "./adapters/ollama.js";
+import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
+import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
+import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, type GetResult, type ResolveHost } from "./http.js";
+
+/**
+ * Tried in this order, and the first to recognise the server wins. Ollama and
+ * LM Studio also answer the OpenAI-compatible model list, so the generic
+ * adapter must come last.
+ */
+export const RUNTIME_ADAPTERS: readonly RuntimeAdapter[] = [ollamaAdapter, lmstudioAdapter, llamacppAdapter, genericAdapter];
+
+export interface DefaultRuntimePort {
+  /** The runtime that publishes this port as its default. Used as the row's name until something answers. */
+  readonly label: string;
+  readonly port: number;
+}
+
+/** The default ports the supported runtimes document. Only `127.0.0.1` is asked. */
+export const DEFAULT_RUNTIME_PORTS: readonly DefaultRuntimePort[] = [
+  { label: "Ollama", port: 11434 },
+  { label: "LM Studio", port: 1234 },
+  { label: "llama.cpp", port: 8080 },
+  { label: "vLLM", port: 8000 },
+];
+
+/** How long one answer is reused before the servers are asked again. */
+export const LOCAL_MODELS_CACHE_MS = 5000;
+
+export interface LocalModelsServiceOptions {
+  readonly appDataDir: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly log?: (message: string) => void;
+  readonly now?: () => number;
+  readonly cacheMs?: number;
+  readonly probeTimeoutMs?: number;
+  readonly defaultPorts?: readonly DefaultRuntimePort[];
+  readonly resolveHost?: ResolveHost;
+}
+
+interface ProbeTarget {
+  readonly id: string;
+  readonly source: "default" | "endpoint";
+  readonly label: string;
+  readonly baseUrl: string;
+  readonly apiKeyEnv: string | null;
+}
+
+const ERRORS: Record<Exclude<LocalRuntimeStatus, "running" | "not_running">, LocalRuntimeError> = {
+  unreachable: { code: "unreachable", message: "The server did not answer in time." },
+  needs_key: { code: "needs_key", message: "The server asks for an API key." },
+  unrecognized: { code: "unrecognized", message: "Something answers at this address, but not as a model server." },
+  blocked: { code: "blocked_address", message: "Endpoint address is not supported." },
+};
+
+/** What a server that no adapter recognised is, judged from every answer it gave. */
+function statusOfUnrecognized(results: readonly GetResult[]): { status: LocalRuntimeStatus; error: LocalRuntimeError | null } {
+  if (results.length > 0 && results.every((result) => result.kind === "refused")) {
+    return { status: "not_running", error: null };
+  }
+  const answered = results.filter((result) => result.kind !== "refused" && result.kind !== "timeout" && result.kind !== "error");
+  if (answered.length === 0) return { status: "unreachable", error: ERRORS.unreachable };
+  if (answered.some((result) => result.kind === "auth") && !answered.some((result) => result.kind === "ok")) {
+    return { status: "needs_key", error: ERRORS.needs_key };
+  }
+  if (answered.every((result) => result.kind === "redirect")) {
+    return {
+      status: "unrecognized",
+      error: { code: "redirect_refused", message: "The server answered with a redirect, which is not followed." },
+    };
+  }
+  return { status: "unrecognized", error: ERRORS.unrecognized };
+}
+
+export class LocalModelsService {
+  private readonly store: LocalEndpointStore;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly now: () => number;
+  private readonly cacheMs: number;
+  private readonly probeTimeoutMs: number;
+  private readonly defaultPorts: readonly DefaultRuntimePort[];
+  private readonly resolveHost: ResolveHost | undefined;
+  private cached: { readonly at: number; readonly snapshot: LocalModelsSnapshot } | null = null;
+  private inFlight: Promise<LocalModelsSnapshot> | null = null;
+  /** Raised by every endpoint change, so an answer gathered before it is never cached after it. */
+  private generation = 0;
+
+  constructor(options: LocalModelsServiceOptions) {
+    this.store = new LocalEndpointStore(options.appDataDir, options.log ? { log: options.log } : {});
+    this.env = options.env ?? process.env;
+    this.now = options.now ?? Date.now;
+    this.cacheMs = options.cacheMs ?? LOCAL_MODELS_CACHE_MS;
+    this.probeTimeoutMs = options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
+    this.defaultPorts = options.defaultPorts ?? DEFAULT_RUNTIME_PORTS;
+    this.resolveHost = options.resolveHost;
+  }
+
+  /** The runtimes and their models. Reuses an answer a few seconds old unless `refresh` is set. */
+  snapshot(options: { readonly refresh?: boolean } = {}): Promise<LocalModelsSnapshot> {
+    if (!options.refresh && this.cached && this.now() - this.cached.at < this.cacheMs) {
+      return Promise.resolve(this.cached.snapshot);
+    }
+    if (this.inFlight) return this.inFlight;
+    const generation = this.generation;
+    const run = this.detect().then((snapshot) => {
+      if (generation === this.generation) this.cached = { at: this.now(), snapshot };
+      return snapshot;
+    }).finally(() => {
+      if (this.inFlight === run) this.inFlight = null;
+    });
+    this.inFlight = run;
+    return run;
+  }
+
+  /** Saves a whole replacement list of endpoints, then asks every server again. Throws `LocalEndpointsInputError`. */
+  async replaceEndpoints(body: unknown): Promise<LocalModelsSnapshot> {
+    await this.store.replace(parseEndpointsUpdate(body));
+    this.generation += 1;
+    this.cached = null;
+    this.inFlight = null;
+    return this.snapshot({ refresh: true });
+  }
+
+  private async detect(): Promise<LocalModelsSnapshot> {
+    const endpoints = await this.store.list();
+    const taken = new Set<number>();
+    for (const endpoint of endpoints) {
+      const url = new URL(endpoint.baseUrl);
+      // A saved endpoint on a default port replaces that default: one server, one row.
+      if (url.protocol === "http:" && isLoopbackUrl(url)) taken.add(Number(url.port || 80));
+    }
+    const targets: ProbeTarget[] = [
+      ...this.defaultPorts.filter((preset) => !taken.has(preset.port)).map((preset): ProbeTarget => ({
+        id: `default:${preset.port}`,
+        source: "default",
+        label: preset.label,
+        baseUrl: `http://127.0.0.1:${preset.port}/v1`,
+        apiKeyEnv: null,
+      })),
+      ...endpoints.map((endpoint): ProbeTarget => ({
+        id: endpoint.id,
+        source: "endpoint",
+        label: endpoint.name,
+        baseUrl: endpoint.baseUrl,
+        apiKeyEnv: endpoint.apiKeyEnv,
+      })),
+    ];
+    const runtimes = await Promise.all(targets.map((target) => this.probe(target)));
+    return {
+      checkedAt: new Date(this.now()).toISOString(),
+      runtimes,
+      endpoints: endpoints.map((endpoint) => this.publicEndpoint(endpoint)),
+    };
+  }
+
+  private publicEndpoint(endpoint: StoredEndpoint): LocalEndpoint {
+    return { ...endpoint, hasApiKey: this.apiKeyFor(endpoint.apiKeyEnv) !== undefined };
+  }
+
+  private apiKeyFor(name: string | null): string | undefined {
+    const value = name === null ? undefined : this.env[name]?.trim();
+    return value ? value : undefined;
+  }
+
+  private async probe(target: ProbeTarget): Promise<LocalRuntime> {
+    const paths = endpointPaths(target.baseUrl);
+    const url = new URL(target.baseUrl);
+    const base = {
+      id: target.id,
+      source: target.source,
+      name: target.label,
+      runtime: null,
+      kind: null,
+      baseUrl: paths.openaiBase,
+      loopback: isLoopbackUrl(url),
+      version: null,
+      capabilities: NO_CAPABILITIES,
+      models: [],
+    } satisfies Partial<LocalRuntime>;
+
+    let addresses;
+    try {
+      addresses = await pinAddresses(url, {
+        timeoutMs: this.probeTimeoutMs,
+        ...(this.resolveHost ? { resolve: this.resolveHost } : {}),
+      });
+    } catch (error) {
+      if (error instanceof BlockedAddressError) return { ...base, status: "blocked", error: ERRORS.blocked };
+      return { ...base, status: "unreachable", error: { code: "unresolved", message: "The host name could not be resolved." } };
+    }
+
+    const apiKey = this.apiKeyFor(target.apiKeyEnv);
+    const client = new ProbeClient(paths.root, paths.openaiBase, (address) =>
+      safeGet(address, { addresses, timeoutMs: this.probeTimeoutMs, ...(apiKey ? { apiKey } : {}) }));
+
+    const identities = await Promise.all(RUNTIME_ADAPTERS.map((adapter) => adapter.identify(client)));
+    const index = identities.findIndex((identity) => identity !== null);
+    if (index < 0) return { ...base, ...statusOfUnrecognized(client.results()) };
+
+    const adapter = RUNTIME_ADAPTERS[index]!;
+    const identity = identities[index]!;
+    const models = await adapter.listModels(client);
+    return {
+      ...base,
+      // A saved endpoint keeps the name its owner gave it.
+      name: target.source === "endpoint" ? target.label : identity.runtime,
+      runtime: identity.runtime,
+      kind: adapter.kind,
+      status: "running",
+      version: identity.version,
+      capabilities: identity.capabilities,
+      models: models ?? [],
+      error: models === null
+        ? { code: "bad_model_list", message: "The server's model list could not be read." }
+        : null,
+    };
+  }
+}

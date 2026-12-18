@@ -343,9 +343,12 @@ function validateDocument(
 function normalizePersistedProfilesDocument(value: unknown): {
   readonly value: unknown;
   readonly migrated: boolean;
+  /** One line per profile whose retired model was replaced, for the log. */
+  readonly modelNotes: readonly string[];
 } {
+  const modelNotes: string[] = [];
   if (!isPlainObject(value) || !Array.isArray(value.profiles)) {
-    return { value, migrated: false };
+    return { value, migrated: false, modelNotes };
   }
   const { defaultFleet: _retired, ...document } = value;
   let migrated = "defaultFleet" in value;
@@ -391,6 +394,9 @@ function normalizePersistedProfilesDocument(value: unknown): {
       const model = normalizePersistedModel(next.harness, next.model);
       if (model !== next.model) {
         migrated = true;
+        modelNotes.push(
+          `[bridge] profile "${String(next.id)}": retired ${next.harness} model "${next.model}" is no longer available; it now uses "${model}"`,
+        );
         next = { ...next, model };
       }
     }
@@ -403,7 +409,7 @@ function normalizePersistedProfilesDocument(value: unknown): {
       ? { ...profile, fallbackProfileId: null }
       : profile,
   );
-  return migrated ? { value: { ...document, profiles }, migrated } : { value, migrated };
+  return migrated ? { value: { ...document, profiles }, migrated, modelNotes } : { value, migrated, modelNotes };
 }
 
 function capitalize(harness: string): string {
@@ -555,6 +561,7 @@ export class ProfilesStore {
   private async readDirect(): Promise<{
     readonly doc: ProfilesDocument;
     readonly migrated: boolean;
+    readonly modelNotes: readonly string[];
   } | null> {
     let raw: string;
     try {
@@ -582,7 +589,7 @@ export class ProfilesStore {
     if (doc === null) {
       throw new MalformedProfilesError(PROFILES_MALFORMED_DOCUMENT_MESSAGE);
     }
-    return { doc, migrated: normalized.migrated };
+    return { doc, migrated: normalized.migrated, modelNotes: normalized.modelNotes };
   }
 
   private serialize<T>(run: () => Promise<T>): Promise<T> {
@@ -606,6 +613,8 @@ export class ProfilesStore {
       if (loaded !== null) {
         if (loaded.migrated) {
           await this.writeAtomic(this.filePath, `${JSON.stringify(loaded.doc, null, 2)}\n`);
+          // Logged with the write, so each replaced model is said once.
+          for (const note of loaded.modelNotes) this.log(note);
         }
         return this.backfill(loaded.doc);
       }
@@ -672,6 +681,7 @@ export class ProfilesStore {
       const loaded = await this.readDirect();
       if (loaded?.migrated) {
         await this.writeAtomic(this.filePath, `${JSON.stringify(loaded.doc, null, 2)}\n`);
+        for (const note of loaded.modelNotes) this.log(note);
       }
       const current = loaded?.doc ?? null;
       const currentRevision = current?.revision ?? 0;

@@ -26,6 +26,7 @@ import { DiagnosticErrors } from "./diagnostic-errors.js";
 export { probeTcpPort } from "./features/diagnostics.js";
 import { createAccounts } from "./features/accounts.js";
 import { createProfiles } from "./features/profiles.js";
+import { createLocalModelsFeature } from "./features/local-models.js";
 import { createProjects } from "./features/projects.js";
 import { createProjectChatFeature } from "./features/project-chat.js";
 import { createReviewFeature } from "./features/review.js";
@@ -61,6 +62,8 @@ export interface BridgeServerOptions {
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
+  /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
+  readonly localModels?: import("./local-models/service.js").LocalModelsService;
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
@@ -136,6 +139,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     projectChat.onAccountPolicyChanged(previous, next),
   );
   const profiles = createProfiles(context, cliUpdatesManager);
+  const localModels = createLocalModelsFeature(context, cliUpdatesManager);
   const projects = createProjects(context);
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
@@ -219,6 +223,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const features: ReadonlyArray<readonly [FeatureName, FeatureHandler]> = [
     ["accounts", accounts.handle],
     ["profiles", profiles.handle],
+    ["localModels", localModels.handle],
     ["accounts", accounts.handleUsage],
     ["projects", projects.handle],
     ["projectChat", projectChat.handle],

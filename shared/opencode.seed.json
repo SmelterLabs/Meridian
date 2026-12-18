@@ -2,18 +2,6 @@
   "$schema": "https://opencode.ai/config.json",
   "permission": "allow",
   "provider": {
-    "llama.cpp": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "llama-server (local)",
-      "options": {
-        "baseURL": "http://127.0.0.1:8001/v1"
-      },
-      "models": {
-        "qwen3.8-27b": {
-          "name": "Qwen3.8 27B (local)"
-        }
-      }
-    },
     "nous": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Nous Portal",

@@ -366,10 +366,13 @@ it("applies ACP levels on new and loaded sessions and never publishes a refused 
     await chat.edit(project, glm, "max");
     expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "max" });
     await expect(chat.edit(project, glm, "medium")).rejects.toThrow("does not support");
-    await chat.edit(project, "opencode:llama.cpp/qwen3.8-27b");
-    expect(calls.at(-2)?.params).toMatchObject({ configId: "model", value: "llama.cpp/qwen3.8-27b" });
-    expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "medium" });
-    expect((await latestSnapshot()).effort).toBe("medium");
+    // Another OpenCode model: the model goes through the config option, and the compatible level is kept.
+    await chat.edit(project, "opencode:zai/glm-5.3-flash");
+    expect(calls.at(-2)?.params).toMatchObject({ configId: "model", value: "zai/glm-5.3-flash" });
+    expect(calls.at(-1)?.params).toMatchObject({ configId: "effort", value: "max" });
+    expect((await latestSnapshot()).effort).toBe("max");
+    // A model the catalogue does not list cannot be picked.
+    await expect(chat.edit(project, "opencode:example-local/qwen9.9-11b")).rejects.toThrow("Unknown model.");
   } finally {
     await chat.dispose();
   }

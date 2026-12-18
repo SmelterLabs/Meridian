@@ -206,6 +206,8 @@ Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 - **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
 - **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.
 
+OpenCode starts on GLM 5.3 unless you pick another model. Meridian comes with no model server of its own: a saved OpenCode choice that pointed at the built-in local `llama.cpp` entry of earlier versions now starts on the OpenCode default.
+
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
 In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. A tool with open tiles can be skipped. Close the affected tiles only after saving work, then retry. If the outcome is uncertain, **Reconcile status** before repeating the update. Updates depend on a supported host installation.

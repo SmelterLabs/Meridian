@@ -95,6 +95,11 @@ export interface SharedHarnessModels {
   readonly models: readonly SharedModelEntry[];
   /** Retired id → the current id it launches as. */
   readonly legacy: Readonly<Record<string, string>>;
+  /**
+   * Provider ids Meridian once configured for this harness and no longer does.
+   * A `<provider>/<model>` id under one of them launches as the harness default.
+   */
+  readonly retiredProviders?: readonly string[];
 }
 
 interface SharedModelsTable {
@@ -153,8 +158,10 @@ export const MUSE_SUBSCRIPTION_EFFORT = "n/a";
 
 /**
  * The id a model launches as on `harness`: a retired id in that harness's
- * `legacy` table becomes its current id. A blank Antigravity selection uses
- * the shared launch default. Everything else (current ids,
+ * `legacy` table becomes its current id, and an id under one of the harness's
+ * `retiredProviders` becomes the harness default (no model of a provider
+ * Meridian stopped configuring can be launched, whatever its name). A blank
+ * Antigravity selection uses the shared launch default. Everything else (current ids,
  * provider-catalogue picks, another harness's legacy id, unknown harnesses)
  * comes back byte-identical. This is the one launch-time upgrade: the Bridge
  * applies it on `/pty/start` and when it writes a registry row.
@@ -165,7 +172,14 @@ export function legacyModelUpgrade(harness: string, model: string | undefined): 
   const key = harness.trim().toLowerCase();
   const selection = model?.trim();
   if (key === "antigravity" && !selection) return ANTIGRAVITY_MODEL;
-  return selection ? SHARED_MODELS.harnesses[key]?.legacy[selection] ?? model : model;
+  if (!selection) return model;
+  const table = SHARED_MODELS.harnesses[key];
+  const current = table?.legacy[selection];
+  if (current !== undefined) return current;
+  if (table?.retiredProviders?.some((provider) => selection.startsWith(`${provider}/`))) {
+    return SHARED_DEFAULTS.harnesses[key]?.model ?? model;
+  }
+  return model;
 }
 
 export function normalizePersistedModel(

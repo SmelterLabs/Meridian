@@ -142,11 +142,11 @@ describe("model registry", () => {
       label: "GPT-6.2 Sol",
     });
     expect(defaultModelForHarness("opencode")).toEqual({
-      id: "llama.cpp/qwen3.8-27b",
-      label: "Local Qwen 3.8",
+      id: "zai/glm-5.3",
+      label: "GLM 5.3",
+      group: "zai-coding-plan",
     });
     expect(modelsForHarness("opencode")).toEqual([
-      { id: "llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8" },
       {
         id: "zai/glm-5.3",
         label: "GLM 5.3",
@@ -274,7 +274,6 @@ describe("modelsForHarnessWithCatalog", () => {
 
   it("merges static entries then catalog models, free before paid, in provider order", () => {
     expect(modelsForHarnessWithCatalog("opencode", CATALOG_FIXTURE)).toEqual([
-      { id: "llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8" },
       {
         id: "zai/glm-5.3",
         label: "GLM 5.3",

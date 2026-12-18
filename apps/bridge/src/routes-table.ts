@@ -72,6 +72,9 @@ export const VISUAL_PROOF_PATHS = [
   "/project-chat/visual-proof", "/project-chat/visual-proof/image",
 ] as const;
 
+/** Model servers on the user's own computer: what is running, and the servers the user added. */
+export const LOCAL_MODELS_PATHS = ["/models/local", "/models/local/endpoints"] as const;
+
 export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/health", methods: ["GET"] },
   { path: "/token-bootstrap", methods: ["GET"] },
@@ -84,6 +87,8 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/models/inventory", methods: ["GET"] },
   { path: "/models/inventory/refresh", methods: ["POST"] },
   { path: "/models/defaults", methods: ["PUT"] },
+  { path: "/models/local", methods: ["GET"] },
+  { path: "/models/local/endpoints", methods: ["PUT"] },
   { path: "/profiles", methods: ["GET", "PUT"] },
   { path: "/usage", methods: ["GET"] },
   { path: "/usage/refresh", methods: ["POST"] },

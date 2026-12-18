@@ -50,9 +50,8 @@ describe("harness catalog", () => {
     expect(ids).toContain("cmd");
     expect(ids.filter((id) => id === "opencode")).toHaveLength(1);
     expect(ids.indexOf("opencode")).toBeLessThan(ids.indexOf("cmd"));
-    expect(defaultModelFor("opencode")).toBe("llama.cpp/qwen3.8-27b");
+    expect(defaultModelFor("opencode")).toBe("zai/glm-5.3");
     expect(modelsFor("opencode")).toEqual([
-      { id: "llama.cpp/qwen3.8-27b", label: "Local Qwen 3.8" },
       { id: "zai/glm-5.3", label: "GLM 5.3", group: "zai-coding-plan" },
       { id: "zai/glm-5.3-flash", label: "GLM 5.3 Flash", group: "zai-coding-plan" },
     ]);
@@ -73,7 +72,7 @@ describe("harness catalog", () => {
     expect(defaultModelFor("codex")).toBe("gpt-6.2-sol");
     expect(defaultModelFor("grok")).toBe("grok-4.7");
     expect(defaultModelFor("antigravity")).toBe("gemini-4-hydrogen-high");
-    expect(defaultModelFor("opencode")).toBe("llama.cpp/qwen3.8-27b");
+    expect(defaultModelFor("opencode")).toBe("zai/glm-5.3");
     expect(defaultModelFor("muse")).toBe("");
     expect(defaultModelFor("cmd")).toBe("");
     expect(defaultModelFor("nope")).toBe("");

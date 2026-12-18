@@ -119,7 +119,7 @@ export function providerDisplayName(providerOrModelId, fallback = "PM") {
 }
 
 /**
- * Strip any vendor/path prefix: `opencode/muse-spark-…` and `llama.cpp/qwen3.8-27b`
+ * Strip any vendor/path prefix: `opencode/muse-spark-…` and `example-local/qwen9.9-11b`
  * both reduce to the final segment a human says out loud.
  *
  * @param {string} id

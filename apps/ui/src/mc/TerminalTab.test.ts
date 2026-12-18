@@ -139,7 +139,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it("passes the live tile model to its mark, including after a model change", () => {
-    const params = { sessionId: "model-mark", harness: "opencode", model: "llama.cpp/qwen3.8-27b", folder: "C:/dev/Atlas" };
+    const params = { sessionId: "model-mark", harness: "opencode", model: "example-local/qwen9.9-11b", folder: "C:/dev/Atlas" };
     const { tree, api } = mount(params);
     expect(findNode(tree, (node) => node.props?.className === "mc-tab-mark").props.model).toBe(params.model);
     const updated = rerender({ ...params, model: "openrouter/nvidia/nemotron-3.5-lightning:free" }, api);

@@ -1696,8 +1696,6 @@ export class ProjectChat {
           model.efforts = entry.efforts ?? effortOptionsForModel(provider, entry.id);
         } else if (provider === "grok" && /^(?:grok-4\.[567]|grok-4\.7-build-fast)$/.test(entry.id)) {
           model.efforts = entry.efforts ?? (entry.id === "grok-4.5" ? ["low", "medium", "high"] : ["low", "medium", "high", "xhigh"]);
-        } else if (provider === "opencode" && entry.id === "llama.cpp/qwen3.8-27b") {
-          model.efforts = ["low", "medium", "high", "default"];
         } else if (provider === "opencode" && /^zai\/glm-5\.3(?:-flash)?$/.test(entry.id)) {
           model.efforts = ["low", "high", "max", "default"];
         }

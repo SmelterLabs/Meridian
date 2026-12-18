@@ -9,6 +9,8 @@ import {
   MODEL_DEFAULTS_HARNESSES,
   MUSE_SUBSCRIPTION_EFFORT,
   MUSE_SUBSCRIPTION_PROFILE_MODEL,
+  OPENCODE_MODEL,
+  SHARED_MODELS,
   type ModelDefaultsHarness,
 } from "./model-defaults-policy.js";
 import {
@@ -83,6 +85,32 @@ describe("ProfilesStore seed from baseline", () => {
 
     expect(doc.profiles.some((p) => p.id === "codex-terra-medium")).toBe(false);
     expect(byId(doc, "codex").fallbackProfileId).toBeNull();
+  });
+
+  it("moves a saved profile off a provider Meridian no longer configures, onto the harness default, and logs it once", async () => {
+    const [retiredProvider] = SHARED_MODELS.harnesses.opencode!.retiredProviders!;
+    const stored = `${retiredProvider}/finch-7b`;
+    const dir = await makeDir();
+    const seeded = JSON.parse(JSON.stringify(await makeStore(dir).getDocument()));
+    const opencode = seeded.profiles.find((profile: { harness: string }) => profile.harness === "opencode");
+    opencode.model = stored;
+    seeded.profiles.push({ ...opencode, id: "opencode-own", label: "Own provider", rank: 99, model: "example-local/finch-7b" });
+    await writeFile(join(dir, PROFILES_FILENAME), JSON.stringify(seeded), "utf8");
+
+    const logs: string[] = [];
+    const store = makeStore(dir, { log: (message) => logs.push(message) });
+    const migrated = await store.getDocument();
+    expect(byId(migrated, opencode.id).model).toBe(OPENCODE_MODEL);
+    // A provider Meridian never configured is the user's own and is left alone.
+    expect(byId(migrated, "opencode-own").model).toBe("example-local/finch-7b");
+    expect(logs).toEqual([
+      `[bridge] profile "${opencode.id}": retired opencode model "${stored}" is no longer available; it now uses "${OPENCODE_MODEL}"`,
+    ]);
+    expect(await readFile(join(dir, PROFILES_FILENAME), "utf8")).not.toContain(stored);
+
+    // Saved: the next read has nothing to migrate and says nothing.
+    await store.getDocument();
+    expect(logs).toHaveLength(1);
   });
 
   it("migrates persisted Grok 4.6 profiles to Grok 4.7 and keeps them migrated after reload", async () => {
@@ -192,7 +220,7 @@ describe("ProfilesStore seed from baseline", () => {
     expect(quotaGroupForModel("opencode/deepseek-v4-flash-free")).toBe(
       "opencode-zen-free",
     );
-    expect(quotaGroupForModel("llama.cpp/qwen3.8-27b")).toBeUndefined();
+    expect(quotaGroupForModel("example-local/qwen9.9-11b")).toBeUndefined();
     expect(quotaGroupForModel("opus[1m]")).toBeUndefined();
     expect(quotaGroupForModel("gpt-5.6-terra")).toBeUndefined();
     expect(quotaGroupForModel("grok-4.6")).toBeUndefined();

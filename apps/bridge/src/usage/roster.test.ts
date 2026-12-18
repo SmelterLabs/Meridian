@@ -307,16 +307,16 @@ describe("UsageRosterService", () => {
     }
   });
 
-  it("derives profile accountId from accountRef else policy primary; local Qwen never meters", async () => {
+  it("derives profile accountId from accountRef else policy primary, whatever the model is called", async () => {
     const { service, homes, root } = await setup({
       profiles: [
         profile({ id: "claude-profile", harness: "claude", accountRef: "claude_work" }),
         profile({ id: "codex-profile", harness: "codex", accountRef: null }),
         profile({
-          id: "qwen-local",
+          id: "opencode-own",
           harness: "opencode",
-          model: "llama.cpp/qwen3.8-27b",
-          accountRef: "claude_personal",
+          model: "example-local/qwen9.9-11b",
+          accountRef: null,
         }),
       ],
     });
@@ -341,11 +341,12 @@ describe("UsageRosterService", () => {
             unknownWindows: ["weekly", "fiveHour"],
           },
           {
-            profileId: "qwen-local",
-            accountId: "claude_personal",
+            // OpenCode has no account policy and this profile names no account: nothing was read for it.
+            profileId: "opencode-own",
+            accountId: null,
             nearCap: false,
             reason: null,
-            unknownWindows: [],
+            unknownWindows: ["weekly", "fiveHour"],
           },
         ]),
       );

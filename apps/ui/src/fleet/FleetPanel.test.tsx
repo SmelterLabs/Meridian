@@ -262,7 +262,7 @@ function fleetSnapshot(): ModelFleetSnapshot {
     claude: { source: "static", models: [{ id: "claude-opus-5-5", label: "Opus", efforts: null }, { id: "opus[1m]", label: "Opus 1m raw", efforts: null }], error: null },
     grok: { source: "static", models: [{ id: "grok-4.7", label: "Grok 4.7 raw", efforts: ["high"] }, { id: "grok-4.7-build-fast", label: "fast", efforts: ["high"] }], error: "grok models failed" },
     antigravity: { source: "live", models: [{ id: "gemini-4-hydrogen-high", label: "Hydrogen raw", efforts: ["high"] }], error: null },
-    opencode: { source: "static", models: [{ id: "llama.cpp/qwen3.8-27b", label: "qwen raw", efforts: null }], error: null },
+    opencode: { source: "static", models: [{ id: "example-local/qwen9.9-11b", label: "qwen raw", efforts: null }], error: null },
   };
   for (const harness of ORDER) harnesses[harness] = models[harness];
   defaults.muse = { model: "subscription-default", effort: "n/a" };
@@ -270,7 +270,7 @@ function fleetSnapshot(): ModelFleetSnapshot {
   defaults.claude = { model: "claude-opus-5-5", effort: "high" };
   defaults.grok = { model: "grok-4.7", effort: "high" };
   defaults.antigravity = { model: "gemini-4-hydrogen-high", effort: "high" };
-  defaults.opencode = { model: "llama.cpp/qwen3.8-27b", effort: "n/a" };
+  defaults.opencode = { model: "example-local/qwen9.9-11b", effort: "n/a" };
   return {
     schema: "meridian-model-fleet/v1",
     refreshedAt: "2026-11-18T15:04:00.000Z",
