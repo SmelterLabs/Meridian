@@ -54,6 +54,7 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { NOTHING_COMMITTED } from "./commitBlocked";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
+import { ModelOptions } from "../models/ModelOptions";
 import "./taskReviewPanel.css";
 
 /* ------------------------------------------------------------------ */
@@ -1626,9 +1627,7 @@ export function TaskReviewPanel({
             {modelOptions.length === 0 ? (
               <option value="">No models available</option>
             ) : (
-              modelOptions.map((item) => (
-                <option key={item.id} value={item.id}>{item.label}</option>
-              ))
+              <ModelOptions options={modelOptions} />
             )}
           </select>
           {snapshot?.authorModel && (

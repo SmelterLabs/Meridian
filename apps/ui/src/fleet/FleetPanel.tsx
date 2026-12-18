@@ -15,6 +15,7 @@ import {
   type ModelSelectionInput,
 } from "../transport/modelFleet";
 import "../cliUpdates/cliUpdates.css";
+import { ModelOptions } from "../models/ModelOptions";
 import "./fleet.css";
 
 export interface FleetControllerApi {
@@ -118,7 +119,7 @@ function DefaultRow({
       <td>
         {inventory.models.length > 1 ? (
           <select className="fleet-select" aria-label={`${name} model`} disabled={locked} value={saved.model} onChange={(event) => saveModel(event.target.value)}>
-            {choices.map((model) => <option key={model.id} value={model.id}>{modelOptionLabel(harness, model)}</option>)}
+            <ModelOptions options={choices.map((model) => ({ id: model.id, label: modelOptionLabel(harness, model) }))} />
           </select>
         ) : <span>{inventory.models.length === 0 ? "No models" : modelText}</span>}
       </td>

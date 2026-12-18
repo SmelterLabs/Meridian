@@ -12,6 +12,7 @@ import {
   ZAI_CODING_PLAN_LABEL,
   type ModelOption,
 } from "./registry";
+import { groupLocalModels, useLocalModels } from "./localModels";
 import "./ProviderModelPicker.css";
 
 /**
@@ -238,6 +239,7 @@ export function ProviderModelPicker({
     writeCollapse(rootRef.current, harness, toStore);
   };
 
+  const local = useLocalModels();
   const staticGroups = STATIC_GROUPS.map((group) => ({
     ...group,
     options: visibleStatics
@@ -406,7 +408,22 @@ export function ProviderModelPicker({
             </button>
             {!collapsed && (
               <div className="mpk-group-body" id={bodyId}>
-                {group.options.map((option) => renderOption(option.id, option.label))}
+                {(() => {
+                  // Models on a local server sit under their server's name, each with its state word.
+                  const { other, local: servers } = groupLocalModels(group.options, (option) => option.id, local);
+                  return <>
+                    {other.map((option) => renderOption(option.id, option.label))}
+                    {servers.map((server) => (
+                      <div key={server.serverName} className="mpk-local-server" role="group" aria-label={server.serverName}>
+                        <div className="mpk-local-server-name">
+                          {server.serverName}{server.offline ? " · server offline" : ""}
+                        </div>
+                        {server.items.map(({ item, view }) =>
+                          renderOption(item.id, server.offline ? item.label : `${item.label} · ${view.word}`))}
+                      </div>
+                    ))}
+                  </>;
+                })()}
               </div>
             )}
           </section>

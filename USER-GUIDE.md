@@ -208,10 +208,6 @@ Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 
 OpenCode starts on GLM 5.3 unless you pick another model. Meridian comes with no model server of its own: a saved OpenCode choice that pointed at the built-in local `llama.cpp` entry of earlier versions now starts on the OpenCode default.
 
-**Picking a model on your own computer.** A model served by Ollama, LM Studio, llama.cpp, vLLM or another OpenAI-compatible server on this computer appears among the OpenCode models wherever Meridian lists models, once that server has been seen running. It can run a chat, a task, a review or an OpenCode terminal, and can be saved as the OpenCode default. Such a model has no account and no quota. If its server is not running when you send a message, the chat says which server to start; your choice is kept. Meridian never picks a local model as the reviewer by itself, though you can choose one. A project with its own `opencode.json` keeps it untouched.
-
-**Models on your own computer.** When a message is sent to a model on a local model server (Ollama, LM Studio, or llama.cpp started as a router) and that model is not in memory, Meridian loads it first and the chat shows one line that follows along: unloading the other model, loading yours, ready. A large model can take a few minutes the first time; **Stop** ends the wait. By default a server keeps one model in memory, so picking a model unloads the others on that server.
-
 - Meridian will not swap a model out from under its own work. If another task or chat is in the middle of a reply on the model that would be unloaded, your message is not sent and the chat names the task to wait for or stop.
 - Meridian only knows about its own tasks and chats. A terminal, another app or another computer using the same server is not seen, and a swap can take its model away.
 - A server that serves one fixed model (plain llama.cpp, vLLM and most other OpenAI-compatible servers) cannot be changed from Meridian: a message to a model it is not serving fails with a line that says so.
@@ -221,6 +217,37 @@ In Terminals, expand **Quota** to see available provider windows and reset infor
 In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. A tool with open tiles can be skipped. Close the affected tiles only after saving work, then retry. If the outcome is uncertain, **Reconcile status** before repeating the update. Updates depend on a supported host installation.
 
 Use **Refresh models** to rediscover models. Check **Defaults** and **Last changes** before launching another terminal; a refresh can also replace retired choices. Pick model and effort where supported. Provider lists can be stale or unavailable. A model listed by the tool may still require a different plan. The CLI and model notification lists changes. **Recheck** can update saved defaults; reopen Settings → Updates if the picker still shows old choices. Dismiss a model or choose **Mark all seen** to acknowledge discoveries without installing an update.
+
+## Coding on a local model
+
+Meridian can run OpenCode on a model served by your own computer, in a chat, a task, a review or a terminal.
+
+**What Meridian finds.** It looks for Ollama, LM Studio, llama.cpp and vLLM on the ports they use by default on this computer, and recognises each by what it answers, not by its port. Open **Settings → Local models** to see every server found, its kind, address and status, and each model with its state. **Rescan** looks again. With nothing running, the page says what to start.
+
+**Adding a server.** Choose **Add endpoint**, pick one of the suggestions to fill in a runtime's usual address or type your own, give it a name and **Save**. This is how you add a server on another computer on your network or one on an unusual port. If the server needs a key, enter the name of an environment variable that holds it; Meridian never stores the key itself. **Edit** and **Remove** are on the server's row; removing a server changes nothing on the server.
+
+**Picking a model.** Local models are listed under OpenCode in every model picker, in a **Local** group, by server. Each has one word beside it:
+
+| Word | Meaning |
+| --- | --- |
+| loaded | In the server's memory now. |
+| not loaded | On the server, not in memory. Picking it loads it. |
+| server offline | Its server is not running. You can still pick it; a message sent to it tells you which server to start. |
+| cannot swap | The server serves a fixed model and cannot be told to load this one. |
+
+A model that is not loaded shows what picking it will do, for example **Unloads sparrow:7b, loads heron:latest**. Click it and the server makes the change while the row follows along (Unloading…, Loading…, Ready); the model becomes your selection once it is ready. A large model can take a few minutes the first time. If the change is refused or fails, the row says why and your previous selection stays. A change that would unload a model one of your tasks is running on is refused until that task finishes. The model button then shows the model's name and **local**.
+
+A message sent to a model that is not in memory also loads it first, and the chat shows one line that follows along; **Stop** ends the wait.
+
+**One model per server.** By default a server keeps one model in memory, so picking a model unloads the others on that server. Turn off **Keep one model loaded per server** in Settings → Local models to only ever load. **Unload** on a loaded model's row frees its memory after you confirm; if one of your tasks is running on it, the question names the task.
+
+**Limits.**
+
+- Only OpenCode runs local models. The other CLIs use their own providers.
+- Meridian knows only about its own running turns. A terminal tile, another program or another computer using the same server is invisible to it, and a swap can take a model away from them.
+- How well a local model edits code and uses tools depends on the model. Meridian does not rate or recommend models.
+- A local model has no account and no quota, and Meridian never picks one as the reviewer by itself; you can choose one.
+- A project with its own `opencode.json` keeps it untouched.
 
 ## Update Meridian itself
 

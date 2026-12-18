@@ -10,19 +10,26 @@
  * never written into a project folder.
  */
 import type { LocalEndpoint, LocalRuntime, LocalRuntimeKind } from "../../../../shared/contracts/local-models.js";
+import {
+  LOCAL_KIND_PROVIDER_SLUGS,
+  LOCAL_ROW_PROVIDER_PREFIX,
+  isLocalCanonicalModel,
+  isLocalModelId,
+  isLocalProviderSlug,
+  splitLocalModelId,
+} from "../../../../shared/local-model-id.js";
 
 /**
  * The runtimes whose own name is the provider id of the server found on a
  * default port. They are also the ids OpenCode itself uses for these runtimes.
  * Any other OpenAI-compatible server has no name of its own to go by.
  */
-const KIND_SLUGS: Partial<Record<LocalRuntimeKind, string>> = {
-  ollama: "ollama",
-  lmstudio: "lmstudio",
-  llamacpp: "llamacpp",
-};
+const KIND_SLUGS: Partial<Record<LocalRuntimeKind, string>> = LOCAL_KIND_PROVIDER_SLUGS;
 
-const ROW_SLUG_PREFIX = "local-";
+const ROW_SLUG_PREFIX = LOCAL_ROW_PROVIDER_PREFIX;
+
+// The rules that say whether an id is a local model's are shared with the cockpit.
+export { isLocalCanonicalModel, isLocalModelId, isLocalProviderSlug, splitLocalModelId };
 
 /** The provider id every row can be reached by, whatever answers there: `local-<row id>`, lowercase. */
 export function rowProviderSlug(rowId: string): string {
@@ -48,34 +55,6 @@ export function assignProviderSlugs(
     slugs.set(runtime.id, slug);
   }
   return slugs;
-}
-
-/** True for a provider id of the kind Meridian gives a local server. Says nothing about whether one exists. */
-export function isLocalProviderSlug(slug: string): boolean {
-  return slug.startsWith(ROW_SLUG_PREFIX) ? slug.length > ROW_SLUG_PREFIX.length : Object.values(KIND_SLUGS).includes(slug);
-}
-
-/** `<provider>/<model>` split at the first slash: a model id may contain slashes and colons of its own. */
-export function splitLocalModelId(modelId: string): { readonly slug: string; readonly model: string } | null {
-  const slash = modelId.indexOf("/");
-  if (slash <= 0 || slash === modelId.length - 1) return null;
-  const slug = modelId.slice(0, slash);
-  return isLocalProviderSlug(slug) ? { slug, model: modelId.slice(slash + 1) } : null;
-}
-
-/**
- * True when `model` on `harness` is, by its id, a model on a local server.
- * Only OpenCode runs local models. Such a model has no account, no usage
- * window and no paid lane.
- */
-export function isLocalModelId(harness: string, model: string): boolean {
-  return harness === "opencode" && splitLocalModelId(model.trim()) !== null;
-}
-
-/** The same question for a canonical `<cli>:<model>` id. */
-export function isLocalCanonicalModel(fullId: string): boolean {
-  const colon = fullId.indexOf(":");
-  return colon > 0 && isLocalModelId(fullId.slice(0, colon), fullId.slice(colon + 1));
 }
 
 /** One provider of an OpenCode configuration, in the shape of its `provider` map. */

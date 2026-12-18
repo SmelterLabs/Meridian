@@ -20,6 +20,8 @@ import { overflowMenuLayer } from "./overflowMenu";
 import type { RailProfile } from "./railLabel";
 import type { TerminalPlace } from "./terminalPlaces";
 import "../settings/settings-window.css";
+import { getLiveFleetInventory } from "../models/fleetInventoryClient";
+import { useLocalModels, withLocalModelOptions as addLocalModelOptions } from "../models/localModels";
 import "./newTerminalDialog.css";
 
 /** What a terminal can run, in the order the dialog offers it. `cmd` is the plain shell. */
@@ -225,6 +227,9 @@ export function NewTerminalDialog({
   const [harness, setHarness] = useState<string>(TERMINAL_PROGRAMS[0].id);
   // The model and account picked for each CLI in this dialog; "" = its default.
   const [modelPicks, setModelPicks] = useState<Record<string, string>>({});
+  const localModels = useLocalModels();
+  const withLocalModelOptions = <T extends { id: string; label: string }>(options: T[], local: typeof localModels) =>
+    addLocalModelOptions(options, local, getLiveFleetInventory()?.harnesses.opencode?.models ?? []);
   const [accountPicks, setAccountPicks] = useState<Record<string, string>>({});
   const fast = useSyncExternalStore(
     subscribeFastMode,
@@ -311,7 +316,7 @@ export function NewTerminalDialog({
               value={model}
               onChange={(id) => setModelPicks((picks) => ({ ...picks, opencode: id }))}
               catalog={catalog}
-              staticOptions={terminalModelOptions("opencode", profiles, null)}
+              staticOptions={withLocalModelOptions(terminalModelOptions("opencode", profiles, null), localModels)}
               harness="opencode"
             />
           </div>

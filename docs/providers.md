@@ -14,7 +14,7 @@ Written for `docs/`, so every link is relative to that folder.
 | Usage | [`usage/roster.ts`](../apps/bridge/src/usage/roster.ts) | `GET /usage`, `POST /usage/refresh` | Quota strip at the foot of the Terminals screen ([`UsageStrip.tsx`](../apps/ui/src/mc/UsageStrip.tsx), [`usageRoster.ts`](../apps/ui/src/mc/usageRoster.ts)) |
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
-| Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints`; [`local-models/lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), [`local-models/turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts): `POST /models/local/plan`, `/apply`, `/cancel`, `GET /models/local/operations`, `GET`/`PUT /models/local/settings` | None yet |
+| Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints`; [`local-models/lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), [`local-models/turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts): `POST /models/local/plan`, `/apply`, `/cancel`, `GET /models/local/operations`, `GET`/`PUT /models/local/settings` | The Local group of every model picker and select ([`models/localModels.ts`](../apps/ui/src/models/localModels.ts), [`ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`ModelOptions.tsx`](../apps/ui/src/models/ModelOptions.tsx)); Settings → Local models ([`LocalModelsSettings.tsx`](../apps/ui/src/settings/LocalModelsSettings.tsx)) |
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
@@ -397,6 +397,39 @@ sparrow:7b. Pick another model, or add sparrow:7b to that server.` A model whose
 the provider id and says to start the server or pick another model. The CLI is asked nothing in each case.
 A terminal tile is not gated: OpenCode in a terminal shows its own error.
 
+**In the cockpit.** One store reads `GET /models/local` and `GET /models/local/operations` for the whole page
+([`models/localModels.ts`](../apps/ui/src/models/localModels.ts)); every picker and the Settings section read
+it, so they cannot disagree about a server.
+
+- *No second picker.* The chat picker (composer, Quick Task, the sidebar's new task and draft editors) draws a
+  **Local** group inside OpenCode's group, one block per server. The New terminal picker draws the same blocks
+  in its Local group. The four native selects (project defaults, the Defaults grid, the reviewer ranking and a
+  task's reviewer) get their options from one component, `ModelOptions`, which puts local models in
+  `Local · <server>` option groups.
+- *Four state words*, from `localModelView`: `loaded`; `not loaded` (the server can load it, by request or by
+  itself); `server offline` (no running server has that provider id; the model is one the Bridge remembers,
+  and stays selectable); `cannot swap` (the server serves what it was started with, or no longer lists the
+  model).
+- *The swap line is a forecast, the click is a plan.* A row that is not loaded says what picking it would do
+  (`Unloads A, loads B`), worked out from the last look at the server and the one-model setting. The click
+  asks the Bridge for a plan and applies it, so what happens is decided from the server's state at that
+  moment, and the row then shows each phase from `GET /models/local/operations`, read every 700 ms while the
+  change runs. The model is selected only when the server reports it ready. A refusal or a failure is said on
+  the row in the Bridge's words and the selection stays as it was. Reason: a selection that changed before
+  the model was there would send the next message to a model the server does not have.
+- *A model that needs nothing from its server is selected at once:* one already loaded, one on a server that
+  cannot be changed, and one whose server is off (the turn then says which server to start).
+- *The confirmation dialog is for unloads.* The Bridge refuses a load or swap that would unload a model one
+  of Meridian's turns is running on, so the picker has nothing to confirm: it shows that refusal. **Unload**
+  in Settings always asks first, through the shared confirm dialog, and names the turns it would stop.
+- *The trigger says "local".* A local model's button shows its name and the word `local` in place of an
+  effort, and the phase of a change running on its server.
+- *Settings → Local models* lists every server that answered and every saved endpoint, whatever its state; a
+  default port with nothing on it is not a server and is left out. Add, edit and remove each save the whole
+  endpoint list. The four runtimes' published addresses are one-click suggestions for a new row. Opening the
+  section asks every server again.
+- *No usage meter.* A local profile has no account, so the usage strip has nothing to draw for it.
+
 **No local provider is built in.** Meridian's OpenCode provider settings
 ([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or
 model on anyone's computer. `llama.cpp` is listed under OpenCode's `retiredProviders` in `shared/models.json`
@@ -533,5 +566,6 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 | Usage | `usage/roster` | `mc/UsageStrip`, `mc/usageRoster`, `mc/usageRosterCapped`, `transport/usage` |
 | Profiles | `profiles`, `profiles-routes`, `live-harness-models` | `transport/profiles` |
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
+| Local models (cockpit) | none | `models/localModels` (state words, forecast, plan and apply, confirmation), `chat/ChatModelPicker.local` (Local group, swap line, progress, refusal), `models/ProviderModelPicker.local`, `settings/LocalModelsSettings` (servers, add, edit, remove, unload, the switch, the empty state, grouped selects) |
 | Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes), `local-models/lifecycle` (stateful fake servers per runtime: swap, load only, unload, state changed between plan and apply, a turn running, timeout, cancel, server dies mid-load, two servers at once), `local-models/turn-gate`, `features/local-model-lifecycle` (routes), `project-chat-local-models` (a chat turn through the gate) | none |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |
