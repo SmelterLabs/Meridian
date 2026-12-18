@@ -11,6 +11,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Install the responsive web app; load fresh pages rather than an offline workspace.
 - Switch between Tasks and Terminals without ending host processes.
 - Delay loading terminal workspaces on small or touch screens.
+- On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
 - Restore browser-local selections, drafts and panel choices across reloads.
@@ -18,6 +19,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Set Compact, Default or Comfortable text and spacing for chat and text size for terminals in [Settings → Appearance](TECHNICAL-GUIDE.md#appearance). Open terminals refit in place.
 - Choose a code and terminal font or enter a locally installed family. Preview the result in [Appearance](apps/ui/src/settings/AppearanceControls.tsx).
 - Pick one of six [accent colors](apps/ui/src/theme/contrast.test.ts) or return to the theme default. Choices follow theme switches and [survive reloads](apps/ui/src/theme/theme.test.ts).
+- With the system's reduced-motion setting on, decorative motion stops while [activity indicators keep a calm fade](TECHNICAL-GUIDE.md#browser-behavior). Verify with the [style test](apps/ui/src/styles.behavior.test.ts).
 - Navigate modal dialogs with focus containment, Escape and focus return.
 - Check build identity, stale page notices and the UTC and Central clocks.
 
@@ -61,8 +63,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Conversations](docs/chat.md) · [Composer](apps/ui/src/chat/ChatComposer.tsx) · [Session tests](apps/ui/src/chat/chatClient.test.ts)
 
 - Discuss a repository in its main folder and hand work off to tasks.
-- Create, select and close additional project chat tabs; start a new conversation.
+- Create, select and close additional project chat tabs.
+- Start a [new session](docs/chat.md#54-new-session-edit-with-no-model-post-project-chatnew) in a Project Chat from its header or right-click menu: the conversation is archived, the CLI starts with an empty context and is briefed again, and each earlier session stays readable above the chat. Not offered for a task ([Bridge tests](apps/bridge/src/project-chat.test.ts), [store tests](apps/bridge/src/project-chat/store.test.ts), [UI tests](apps/ui/src/chat/ProjectChat.test.tsx)). Check by hand: start one mid-conversation, ask the CLI what was said before, then open the earlier session and restart Meridian to see it still listed.
 - [Search models across providers](TECHNICAL-GUIDE.md#chat-models-and-reasoning-effort), star favorites and choose a model or an inline effort in two clicks. Context windows have separate rows.
+- [See how full the session's context window is](TECHNICAL-GUIDE.md#context-usage-ring) from the ring beside the model picker, in Project Chat and tasks: green, amber from 50%, red from 80%, and an empty ring that says why when the CLI has reported nothing. Hover, focus or click for tokens used of the window, what is left and what counts; the figure survives a reload and a restart ([extraction](apps/bridge/src/usage/context-usage.test.ts), [drivers](apps/bridge/src/project-chat/cli-drivers-context.test.ts), [session](apps/bridge/src/project-chat-context.test.ts), [rules](apps/ui/src/chat/contextUsage.test.ts), [ring](apps/ui/src/chat/ContextRing.test.tsx)).
 - See the effective reasoning level, change it between turns and resume with the saved choice ([picker tests](apps/ui/src/chat/ChatModelPicker.test.tsx), [driver tests](apps/bridge/src/project-chat.test.ts)).
 - Change model or account with resume or a structured task handoff brief (goal, commits, changed files, open review blockers and recent context) when starting a new CLI session.
 - Send with Enter and add lines with Shift+Enter.
@@ -137,6 +141,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Track a send-back through working, fixes ready or a reply without new commits.
 - Re-review changed work with Round 2+ locked to verifying prior blockers and direct regressions.
 - Cap automated review at 2 rounds and present a 4-action Decision Card (One more targeted fix, Switch model & fix, Ship anyway, Stop & rethink) instead of looping.
+- Read a review's severity from its colour: red for an open blocker, amber for warnings, in the decision card, the Review badge, the round status and the sidebar row. See the latest round first, and each finding tagged new this round, still open or fixed. [Review colour is severity](TECHNICAL-GUIDE.md#review-verdicts-and-findings); verify with `pnpm review:ui 02-task-review`.
 - Detect outdated results, unchanged work and recurring disagreements.
 - Recommend a next action using current lane, review, task and conflict evidence.
 - Post a completed review to an open GitHub PR by explicit choice.
@@ -189,7 +194,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Choose a primary and order verified fallbacks for automatic failover at launch. Keep other accounts available for manual selection.
 - Check installation and saved sign-ins for OpenCode, Grok, Antigravity and Muse, and see each CLI’s sign-in command.
 - Inspect the GitHub CLI connection under **Accounts → Integrations** and rescan after sign-in.
-- Inspect quota windows, reset times, unknown values and refreshed usage.
+- Inspect quota windows, reset times, unknown values and refreshed usage. This is the account's allowance; one conversation's context window is the ring in its composer ("Chat and steer work").
 - Read and update revisioned launch profiles and derived policy (API).
 - Discover tool models and provider catalogs with stale and unavailable states.
 - Save start and stop commands, a group and a conflict port for models on a server that runs one model per process, then pick them like any other local model; commands are saved only from a browser on this computer ([rules](docs/providers.md#local-models), [engine tests](apps/bridge/src/local-models/managed.test.ts), [route tests](apps/bridge/src/features/local-model-commands.test.ts), [editor tests](apps/ui/src/settings/LocalModelCommands.test.tsx)).

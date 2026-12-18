@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import { composerViewport, watchComposerBounds } from "./composerViewport";
+import { isPhoneScreen } from "../smallScreen";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { AttachmentPicker, ComposerAttachments, DropOverlay, pasteImages, useFileDrop, useImagePreviews } from "./ChatComposer";
 import { ImageLightbox } from "./TranscriptView";
@@ -74,8 +75,10 @@ function useQuickPosition(floating: boolean) {
     function place(point = preferred) {
       const view = composerViewport();
       const { width, height } = card.getBoundingClientRect();
-      const x = point?.left ?? view.left + (view.width - width) / 2;
-      const y = point?.top ?? view.top + Math.min(view.height * 0.18, 140);
+      // On a phone it is a sheet along the bottom of what is visible, so it sits on the keyboard.
+      const sheet = isPhoneScreen();
+      const x = sheet ? view.left : point?.left ?? view.left + (view.width - width) / 2;
+      const y = sheet ? view.top + view.height - height : point?.top ?? view.top + Math.min(view.height * 0.18, 140);
       const left = Math.max(view.left, Math.min(x, view.left + view.width - width));
       const top = Math.max(view.top, Math.min(y, view.top + view.height - height));
       card.style.left = `${left}px`;

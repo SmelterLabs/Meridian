@@ -673,6 +673,7 @@ export function TranscriptView({
   openImage,
   onResume,
   hidden = false,
+  lead,
 }: {
   projectName: string;
   connection: ReturnType<ChatSession["getState"]>["connection"];
@@ -701,6 +702,8 @@ export function TranscriptView({
   onResume: () => void;
   /** Kept mounted but out of view (a plan step's inspector is shown instead), so its scroll place survives. */
   hidden?: boolean;
+  /** Drawn above the conversation: a Project Chat's earlier sessions. */
+  lead?: ReactNode;
 }) {
   const connected = connection === "connected";
   return (
@@ -719,6 +722,7 @@ export function TranscriptView({
       onTouchMove={onTouchMove}
     >
       <div className="project-chat-reading" ref={contentRef} onClickCapture={onContentClickCapture}>
+        {lead}
         {connection === "loading" && (firstMessage && messages.length === 0 ? (
           <FirstMessageSent
             text={firstMessage.text}

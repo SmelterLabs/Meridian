@@ -85,6 +85,13 @@ with 409 when `<task home>/<project>` would lie inside any registered project's 
 * `refreshDraftWaits` runs on every index save and delete, so draft prerequisite evidence is refreshed
   in the same write that changes a PR state or removes a row.
 
+* `project-chat-earlier/<transcriptFileName(key) without .json>/<id>.json`: one file per earlier session
+  of a Project Chat (§5.4), in the transcript's own format and under the same ceilings (so the last 200
+  messages of a longer conversation, as a restart would have left it). The row's `earlier`
+  list (`{ id, endedAt, messageCount, model? }`, oldest first, at most `MAX_EARLIER_SESSIONS` = 200) is the
+  only way to a file: `readEarlier` turns an id into a path only when the row lists it. Closing the
+  chat deletes the folder with its transcript (`deleteTranscriptFile`).
+
 In memory, a live conversation holds up to `MAX_MESSAGES` (800) messages and `MAX_HISTORY` (2 MiB of
 text, counted in characters) plus 8 Mi characters of images; idle eviction keeps that longer transcript
 in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not truncate to 200.
@@ -120,6 +127,9 @@ in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not t
 NDJSON with `TCP_NODELAY`, `flushHeaders()`, and a blank-line keep-alive every 5 s that is skipped while
 earlier data is queued. Each stream begins with a full snapshot, so reconnecting the reader does not require resubmitting a message.
 
+A Project Chat's snapshot also carries `earlier`, the list of its earlier sessions (§5.4), when it has any;
+`GET /project-chat/earlier?project[&session]&id` returns `{ ok, messages }` for one of them.
+
 Chat events (`ProjectChatEvent`): `snapshot`, `message` (`append` sends only the new suffix; `replace`
 the whole message), `model`, `title`, `turn` (`running` → `interrupting`? → `finished` | `interrupted` |
 `failed`), `permission`, `error`. A stream whose unsent buffer exceeds 16 MiB is destroyed
@@ -129,6 +139,13 @@ With `planSteps=1` the chat stream also carries `ProjectChatPlanStepEvent` lines
 `plan-step`, `plan-step-message` and `plan-step-settled`, each naming its step. A stream that does not ask
 is never sent them. `GET /project-chat/plan/step?project&session&step=N` reads one step in full
 (`TaskPlanStepLog`).
+
+The snapshot also carries `context`, the session's latest context reading (`ProjectChatContextUsage`, or
+`null` when its CLI has reported none). With `context=1` the stream is sent a `context` event each time the
+reading changes, which can be once per model request during a turn. A reading that stops describing the
+session (New conversation, another CLI or account, a refused resume) is cleared by the snapshot that
+follows the new session. How each CLI's figure is read, and why it is the latest request and not the
+turn's total, is in the [technical guide](../TECHNICAL-GUIDE.md#context-usage-ring).
 
 With `localModels=1` it also carries `{ type: "local-model", progress }` lines: each phase of a model being
 loaded, swapped or unloaded on a local server, whichever chat or setting asked for it
@@ -263,6 +280,33 @@ launches a restart (§11).
 
 `dispose()` clears the timer. A resumed row reports `running` in `listSessions` and its stream like any
 other turn, so the sidebar and task view need nothing extra.
+
+### 5.4 New session (`edit` with no model, `POST /project-chat/new`)
+
+New session starts a Project Chat over in place: the same tab, title, model and effort, with a CLI session
+that knows nothing of what was said. It exists because a long planning conversation fills the CLI's context,
+and the only other way to an empty one was a new tab, which leaves the old tab to be closed by hand.
+
+1. Refused with 409 while a turn or another edit is running (`Project chat is busy.`), for a merged task,
+   and for a task. A task keeps one conversation because its reviews read it: the request shown to the
+   reviewer, the last reply, and which findings were sent back and answered all come from the task's
+   transcript (§9), so emptying it would change review state. A task that needs a new CLI session changes
+   model or account, which hands the conversation over (§5).
+2. `archiveSession` copies the conversation (the live one in memory, else the evicted copy, else the saved
+   transcript) to a file of its own under `project-chat-earlier/`, lists it on the row and saves the index.
+   An empty conversation is not archived. If the copy cannot be written or the index cannot be saved, the
+   request fails with 507 and nothing has changed; at 200 earlier sessions it fails with 409.
+3. `open(reset)` starts a CLI with no resume id and saves the row with the new session id, an empty
+   transcript and no `briefed` mark. If the CLI cannot start, the archive made in step 2 is taken back
+   (`unarchiveEarlier`), but only while the chat still holds its own copy of the conversation: the order
+   is copy, then empty, so no failure leaves the conversation in neither place.
+4. The open stream gets a snapshot with no messages and the new `earlier` list.
+5. The next message is the new session's first, so it carries Project Chat's briefing again (`briefed`
+   does not match the new id) and no handoff of the earlier conversation.
+
+Nothing is deleted by New session, and nothing but the chat's own row and files is written: the project
+folder, its tasks and their copies are not read or touched. Earlier sessions are read-only: they are not
+searched by Quick Task's project knowledge, cannot be resumed, and go when the chat itself is closed.
 
 ## 6. End-of-turn commit (`commitTaskWork`)
 
@@ -700,6 +744,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
     and never marks a pull request turn or a Project Chat tab (§5.3).
 15. What a Bridge restart waits for and what is marked to resume come from `restartMarkFor` alone. Work
     is either marked, and cut off by a restart, or unmarked, and waited for; never neither.
+16. New session copies a conversation before it empties it, and never applies to a task (§5.4).
 
 ## 13. Tests
 
@@ -715,6 +760,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Open-task limit | [`project-chat-open-task-limit.test.ts`](../apps/bridge/src/project-chat-open-task-limit.test.ts) |
 | Idle prune | [`project-chat-prune.test.ts`](../apps/bridge/src/project-chat-prune.test.ts) |
 | Orphaned tool rows | [`project-chat-recovery.test.ts`](../apps/bridge/src/project-chat-recovery.test.ts) |
+| Context reading: stream, save, restart, replaced session | [`project-chat-context.test.ts`](../apps/bridge/src/project-chat-context.test.ts); per-CLI extraction in [`usage/context-usage.test.ts`](../apps/bridge/src/usage/context-usage.test.ts) and [`project-chat/cli-drivers-context.test.ts`](../apps/bridge/src/project-chat/cli-drivers-context.test.ts) |
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |

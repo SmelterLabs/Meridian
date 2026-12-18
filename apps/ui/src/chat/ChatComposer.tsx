@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode, type RefObject } from "react";
 import { getAppearance, subscribeAppearance } from "../theme/appearance";
 import { chatEffort } from "../../../../shared/chat-effort.js";
-import type { ProjectChatAttachment, ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatAttachment, ProjectChatContextUsage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
 import {
   ChatSession, closeChatSession, startDraftSession, updateDraftSession,
   type ChatSessionSummary,
 } from "./chatClient";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { ChatModelPicker } from "./ChatModelPicker";
+import { ContextRing } from "./ContextRing";
 import { PlanProgressTrack } from "./PlanProgressTrack";
 import { FirstMessageSent, ImageLightbox } from "./TranscriptView";
 import {
@@ -791,6 +792,7 @@ export function ChatComposer({
   models,
   model,
   effort,
+  context,
   lightboxOpen,
   fileError,
   textareaRef,
@@ -803,6 +805,8 @@ export function ChatComposer({
   onSend,
   onCancelTurn,
 }: {
+  /** The open session's context reading (`ContextRing`). */
+  context: ProjectChatContextUsage | null | undefined;
   projectName: string;
   activeProvider: string;
   readOnly: boolean;
@@ -878,6 +882,9 @@ export function ChatComposer({
                 placement="up"
                 onSelect={onSelectModel}
               />
+            )}
+            {model && !readOnly && (
+              <ContextRing context={context} model={model} models={models} running={turnId !== null} />
             )}
           </div>
 

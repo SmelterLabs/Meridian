@@ -400,6 +400,103 @@
 }
 @keyframes model-open { from { opacity: 0; transform: translateY(5px); } }
 @media (prefers-reduced-motion: reduce) { .chat-model-popover { animation: none; } }
+
+/* The context ring beside the model picker, and its popover. The level colours the ring and the dot beside
+   the number; the number itself is always given in words. */
+.context-ring-root { display: inline-flex; flex: none; }
+.context-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.context-ring:hover,
+.context-ring[aria-expanded="true"] { background: var(--panel-subtle); }
+.context-ring:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.context-ring svg { width: 17px; height: 17px; }
+/* The ring's arc and the popover's dot take the level from the text colour of their own element. */
+.context-ring[data-level="ok"], [data-level="ok"] > .context-ring-body .context-ring-dot { color: var(--ok); }
+.context-ring[data-level="warn"], [data-level="warn"] > .context-ring-body .context-ring-dot { color: var(--warn); }
+.context-ring[data-level="danger"], [data-level="danger"] > .context-ring-body .context-ring-dot { color: var(--err); }
+/* A faint full circle, and over it the arc in the level's colour. */
+.context-ring-track { stroke: var(--text-dim); opacity: .38; }
+.context-ring-arc { transition: stroke-dasharray 240ms ease; }
+
+.context-ring-panel {
+  position: fixed;
+  z-index: calc(var(--layer-modal, 10000) + 1);
+  box-sizing: border-box;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font: 12px/1.45 var(--font);
+}
+/* Bridges the gap to the ring, so the pointer can reach the popover without leaving it. */
+.context-ring-panel::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+}
+.context-ring-panel[data-side="below"]::after { inset: auto 0 100%; }
+.context-ring-body { overflow-y: auto; padding: 10px 12px; }
+.context-ring-body p { margin: 0; }
+.context-ring-title { font-size: 11px; color: var(--text-dim); }
+.context-ring-headline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 1px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.context-ring-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  color: var(--text-dim);
+  background: currentColor;
+}
+[data-level="unknown"] > .context-ring-body .context-ring-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.context-ring-rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 7px 0 0;
+}
+.context-ring-rows > div { display: contents; }
+.context-ring-rows dt { color: var(--text-dim); }
+.context-ring-rows dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.context-ring-body .context-ring-note {
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-ring, .context-ring-arc { transition: none; }
+}
 .chat-model-popover button {
   min-width: 0;
   display: flex;
@@ -604,6 +701,14 @@
 .project-chat-new-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.project-chat-new-btn {
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .project-chat-new-btn-rest { display: none; }
 }
 
 .project-chat-pill-btn {
@@ -1957,12 +2062,16 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .project-chat-conn-dot,
+  /* Activity keeps a calm pulse (motion.css): the ring stands still and fades, and the three dots
+     fade one after another without leaving their line. */
+  .project-chat-conn-dot:is([data-state="working"], [data-state="merging"], [data-state="loading"], [data-state="reconnecting"]),
   .project-chat-activity-spinner,
   .project-chat-working-dots span,
   .project-chat-message[data-streaming="true"] .project-chat-assistant-head h4::after {
-    animation: none;
+    animation: var(--activity-calm);
   }
+  .project-chat-working-dots span:nth-child(2) { animation-delay: 0.3s; }
+  .project-chat-working-dots span:nth-child(3) { animation-delay: 0.6s; }
   .project-chat-details,
   .right-rail-section,
   .right-rail-section-chevron,
@@ -1980,6 +2089,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   .project-chat-new-btn,
   .project-chat-stop-btn { height: 40px; }
   .chat-model-trigger { min-height: 44px; }
+  .context-ring { width: 40px; height: 40px; }
+  .context-ring svg { width: 20px; height: 20px; }
 }
 
 /* No room for both: the panel takes the cockpit's place until closed. */
@@ -2059,25 +2170,61 @@ a.project-chat-pill-btn { text-decoration: none; }
    the task list and conversation otherwise compete for the same few pixels. */
 .project-chat[data-main="true"] .project-chat-sessions { max-width: max(210px, calc(100% - 320px)); }
 
+/* The bar a phone moves between its panes with. Wider screens show the panes side by side, without it. */
+.phone-pane-bar { display: none; }
+
+/* A phone is too narrow for two panes: it shows the task list, the conversation or Details, one at a
+   time and full size, and the bar along the bottom chooses. A hidden pane stays mounted, so a reply
+   keeps streaming and a half-written message is kept while another pane is looked at. */
 @media (max-width: 600px) {
   .project-chat-workspace { flex-direction: column; }
-  .project-chat .project-chat-workspace > .project-chat-sessions {
-    width: 100% !important;
-    max-width: 100%;
-    height: min(32dvh, 260px);
-    overflow-y: auto;
-    border-bottom: 1px solid var(--line);
-  }
+  .project-chat .project-chat-workspace > .project-chat-sessions,
   :root .project-chat .project-chat-workspace > .project-chat-details {
-    background: var(--bg);
-    position: absolute;
-    inset: 0 0 0 auto;
-    z-index: 5;
+    flex: 1 1 0;
     width: 100% !important;
     max-width: 100%;
+    border-inline: 0;
+    background: var(--bg);
   }
-  .project-chat-sidebar-resizer, .project-chat-details-resizer { display: none; }
+  .project-chat-workspace:not([data-phone-pane="tasks"]) > .project-chat-sessions,
+  .project-chat-workspace:not([data-phone-pane="chat"]) > .project-chat-shell,
+  .project-chat-workspace:not([data-phone-pane="details"]) > .project-chat-details { display: none; }
+  .phone-pane-bar {
+    flex: none;
+    display: flex;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .phone-pane-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .phone-pane-tab[aria-current="page"] { color: var(--accent); font-weight: 600; }
+  .phone-pane-tab:disabled { opacity: 0.4; cursor: default; }
+  .phone-pane-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* The conversation's own bottom padding makes room for the home indicator; the bar now sits there. */
+  .project-chat-workspace > .project-chat-shell .project-chat-bottom { padding-bottom: 8px; }
+  .project-chat-sidebar-resizer, .project-chat-details-resizer, .project-chat-details-expand-btn { display: none; }
+  /* Details is one page that scrolls: each section is as tall as what it holds, and none scrolls inside
+     another. There is no height to share out, so nothing to drag between sections. */
+  .project-chat-details .right-rail-section { flex: none !important; min-height: 0 !important; }
+  .project-chat-details .right-rail-section-body { flex: none; overflow: visible; }
+  .project-chat-details .right-rail-splitter { visibility: hidden; flex-basis: 10px; height: 10px; }
   .project-chat-composer-left .chat-model-picker { max-width: calc(100% - 36px); }
+  .project-chat-composer-left:has(.context-ring) .chat-model-picker { max-width: calc(100% - 80px); }
 }
 
 .project-chat-sidebar-resizer {
@@ -2917,10 +3064,19 @@ a.project-chat-pill-btn { text-decoration: none; }
   .quick-task-docked .quick-task-actions kbd { display: none; }
   .quick-task-docked .quick-task-actions button { padding: 0 6px; }
 }
+/* On a phone Quick Task is not docked above the task list, where it took the room the list needs: the
+   bar's Quick Task button opens the composer as a sheet along the bottom. */
 @media (max-width: 600px) {
-  .project-chat .project-chat-workspace > .project-chat-sessions:has(.quick-task-docked) {
-    height: min(42dvh, 330px);
+  .project-chat-sessions .quick-task-slot { display: none; }
+  .project-chat-composer-card.quick-task-popover {
+    width: 100vw;
+    max-width: 100vw !important;
+    border-radius: 14px 14px 0 0;
   }
+  /* A sheet does not move, has no dock to go back to, and a phone has no keys to hint at. */
+  .quick-task-head { cursor: default; }
+  .quick-task-popover :is(.quick-task-return, .quick-task-hint, .quick-task-label > svg, kbd) { display: none; }
+  .quick-task-popover .quick-task-close { margin-left: auto; }
 }
 
 .quick-task-popover {
@@ -3463,15 +3619,14 @@ a.project-chat-pill-btn { text-decoration: none; }
   to { transform: rotate(360deg); }
 }
 
-/* Without motion the ring stands still; its one bright arc and the word beside it still say Working. */
+/* Without motion the ring stands still and its bright arc fades in and out, so it still reads as running
+   (the calm pulse in motion.css). The pulsing marks keep pulsing, at the same calm pace. */
 @media (prefers-reduced-motion: reduce) {
   .project-chat-task-spinner,
-  .project-chat-task-status[data-kind="merging"],
-  .project-chat-task-status[data-kind="reviewing"],
-  .project-chat-group-summary > span[data-kind="merging"] > svg,
-  .project-chat-group-summary > span[data-kind="reviewing"] > svg,
-  .project-chat-session-dot[data-merging="true"],
-  .project-chat-session-dot[data-reviewing="true"] { animation: none; }
+  .project-chat-task-status:is([data-kind="merging"], [data-kind="reviewing"]),
+  .project-chat-group-summary > span:is([data-kind="merging"], [data-kind="reviewing"]) > svg {
+    animation: var(--activity-calm);
+  }
   .project-chat-group-toggle > svg { transition: none; }
   .project-chat-details-disclosure > svg { transition: none; }
 }
@@ -3573,6 +3728,9 @@ a.project-chat-pill-btn { text-decoration: none; }
 
 [data-tone="active"] .project-chat-session-dot {
   animation: project-chat-pulse 1.2s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-tone="active"] .project-chat-session-dot { animation: var(--activity-calm); }
 }
 
 .project-chat-session-text {
@@ -3797,6 +3955,95 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 1 1 0;
   height: 1px;
   background: var(--line);
+}
+
+/* A Project Chat's earlier sessions, above the current conversation: one folded divider each. */
+.project-chat-earlier {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.project-chat-earlier-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.project-chat-earlier-line {
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.project-chat-earlier-toggle {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-subtle);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.project-chat-earlier-toggle:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.project-chat-earlier-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.project-chat-earlier-chevron {
+  display: inline-flex;
+  transition: transform 0.12s ease;
+}
+
+.project-chat-earlier-toggle[aria-expanded="true"] .project-chat-earlier-chevron {
+  transform: rotate(90deg);
+}
+
+/* Read, not live: set back a little from the conversation the CLI is in. */
+.project-chat-earlier-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px + 2 * var(--density-offset, 0px));
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  opacity: 0.86;
+}
+
+.project-chat-earlier-note {
+  margin: 4px 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+
+.project-chat-earlier-error {
+  color: var(--err-text);
+}
+
+@media (pointer: coarse) {
+  .project-chat-earlier-toggle { min-height: 36px; padding: 6px 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-chat-earlier-chevron { transition: none; }
 }
 
 .project-chat-model-switch-pill {
@@ -4174,6 +4421,13 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--warn-text);
 }
 
+/* An open blocker is red wherever the review's state is shown; amber is for warnings. */
+.project-chat-section-review-indicator[data-severity="blocker"] {
+  border-color: color-mix(in srgb, var(--err) 40%, var(--panel-border));
+  background: var(--err-soft);
+  color: var(--err-text);
+}
+
 .project-chat-section-review-indicator[data-state="running"] {
   border-color: color-mix(in srgb, var(--accent) 38%, var(--panel-border));
   background: var(--accent-soft);
@@ -4193,6 +4447,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 .project-chat-section-review-dot:is([data-state="issues"], [data-state="advisory"], [data-state="canceled"], [data-state="fixes_ready"], [data-state="comment"]),
 .project-chat-section-review-dot[data-state="stale"],
 .project-chat-section-review-dot[data-state="warnings"] { background: var(--warn); }
+.project-chat-section-review-dot[data-severity="blocker"] { background: var(--err); }
 
 .project-chat-section-review-spinner {
   width: 10px;
@@ -4249,6 +4504,12 @@ a.project-chat-pill-btn { text-decoration: none; }
   border-color: color-mix(in srgb, var(--warn) 42%, var(--panel-border));
   background: var(--warn-soft);
   color: var(--warn-text);
+}
+
+.project-chat-review-pill[data-severity="blocker"] {
+  border-color: color-mix(in srgb, var(--err) 42%, var(--panel-border));
+  background: var(--err-soft);
+  color: var(--err-text);
 }
 
 .project-chat-review-pill[data-state="running"] {

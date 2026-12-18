@@ -728,6 +728,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       type="button"
                       className="project-chat-review-pill"
                       data-state={reviewStatus.kind}
+                      data-severity={reviewStatus.severity}
                       data-testid="pr-review-pill"
                       title="Jump to Review section"
                       onClick={focusReviewSection}
@@ -1039,12 +1040,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         <span
           className="project-chat-section-review-indicator"
           data-state={reviewStatus.kind}
+          data-severity={reviewStatus.severity}
           title={reviewStatus.pillLabel}
         >
           {reviewStatus.kind === "running" ? (
             <span className="project-chat-task-spinner project-chat-section-review-spinner" aria-hidden="true" />
           ) : (
-            <span className="project-chat-section-review-dot" data-state={reviewStatus.kind} aria-hidden="true" />
+            <span className="project-chat-section-review-dot" data-state={reviewStatus.kind} data-severity={reviewStatus.severity} aria-hidden="true" />
           )}
           <span>{reviewStatus.shortLabel}</span>
         </span>

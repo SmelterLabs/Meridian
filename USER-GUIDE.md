@@ -32,7 +32,7 @@ In **Settings → Appearance**, try **Compact** for more conversation on screen 
 
 Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands, and many permission requests are allowed automatically.
 
-Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New** starts over in the current conversation; use another tab instead if you need both. Closing an extra tab removes that conversation after confirmation.
+Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New session** starts the current chat over when a long conversation has filled the CLI's memory: it asks first, then archives the conversation on screen and starts the CLI with an empty context that remembers nothing said before. The archived conversation is not deleted. It stays at the top of the chat as **Earlier session** with the time it ended; click it to read it, and click again to fold it away. The project's files and tasks are not touched. The button is unavailable while a reply is running, and the same action is in the chat's right-click menu. Tasks have no New session, because a task's reviews read its conversation: to give a task a fresh CLI session, change its model. Use another tab instead if you want two conversations side by side. Closing an extra tab removes that conversation after confirmation.
 
 ## Choose a model and reasoning effort
 
@@ -58,7 +58,7 @@ Double-click a task row to rename it. A supplied title is kept; a task started w
 Use **Quick Task** above **Project Chats** to start work without switching tabs. Check **To** before sending. The project you choose stays selected even when you read another conversation. Pinned projects appear first in sidebar order, followed by the remaining projects in their usual order.
 
 - Type a prompt and select a model and effort. Changing **To** moves your prompt and files together. If the destination already has unsent work, use its sidebar lightning button to reopen that work separately.
-- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a small screen, scroll the left pane to reach the list below.
+- Select the **Quick Task** heading to collapse or expand it. It starts expanded and remembers your choice separately from **Project Chats**. On a short window, scroll the left pane to reach the list below.
 - **Pop out Quick Task** moves the current composer over the tab. Drag its header to reposition it. **Dock Quick Task** returns it to the sidebar with the same project, prompt, files, model and effort.
 - **Ctrl+Q** opens the floating composer for the active project. A project row’s lightning button opens it for that project. If you were writing for another project, its text and files stay with it. Look for **(unsent)** in the list. Unsent work lasts until you reload the page.
 - Paste a screenshot, drop files onto the composer, or choose **Attach files**. You can include up to six files totaling 4 MiB. Images can be PNG, JPEG, GIF or WebP. Select a thumbnail to enlarge it or use **×** to remove one item. You can send files alone. Pasting text still inserts text.
@@ -113,7 +113,7 @@ Right-clicking in Meridian opens a menu in Meridian's own style. Everything in i
 | A project in the sidebar | **Quick Task**, **New task**, **Open Project Chat**, **Open Terminals**, **Pin to top** or **Unpin**, **Move up**, **Move down**, **Copy folder path**, **Project settings…** and **Remove from Meridian…**. The project's actions button opens the same menu. |
 | A task in the sidebar | **Rename**, **Preview** (when the project has a preview command saved), **Copy branch name**, **Mark done** or **Reopen**, and **Close task**. |
 | A draft in the sidebar | **Start draft**, **Edit** and **Discard draft**. |
-| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Task** and **Show Details panel** or **Hide Details panel**. |
+| A conversation (Project Chat or a task) | **Copy selection** when text is highlighted, **Copy link address** on a link, **Copy code block** on a code block (the code only, without the language label), **Copy tool output** on an expanded tool call, **Copy message** on a message, then **Quick Task** and **Show Details panel** or **Hide Details panel**. In Project Chat, **New session…** comes last. |
 | Elsewhere in the Tasks view, including the Details panel | **Copy selection** and **Copy link address** when they apply, **Quick Task** and the Details panel item. |
 | The title bar | **Open Terminals** or **Show Tasks & Chat**, and **Open Settings** or **Close Settings**. |
 | Settings, dialogs and other areas | **Copy selection** and **Copy link address** when they apply. Where there is nothing to offer, no menu opens. |
@@ -144,6 +144,7 @@ Open **Details** and expand the sections you need. **Refresh details** rechecks 
 - **Preview** (in **Pull Request**, on a task that has not merged) runs the project's web app from that task's copy so you can click through the change before shipping. The pill shows **Starting on port …**, then the address; click it to open the app in a new tab. **Stop preview** ends it. Closing or merging the task, or restarting Meridian, ends it too. If it fails, read the reason and expand **Output**. The address opens only in a browser on the computer that runs Meridian. A preview shows the web page only; an app that needs its own backend still needs it running.
 - The project section shows the main folder and branch, outstanding changes and stray task folders. A clean task does not imply a clean main folder.
 - A recommendation suggests a next step from the current review, commits and conflicts. It is advice, not an action. It may disappear while work runs or there is nothing to decide.
+- A review's colour is how serious its open findings are: **red** for a blocker, **amber** for warnings, green when nothing is open. The Review badge, the task's row and the decision card all use it, and a blocker is named (**1 blocker**, **Blocker · decide**). When a review needs your decision, the card's first line is the latest round and its top finding; earlier rounds and the task's reply to them follow in smaller text. In the findings list each finding is tagged **new this round**, **still open** or **fixed** against the round before, with open blockers first. **Fixed** means the reviewer did not raise it again; it is not a separate check.
 
 ## Review a change
 
@@ -196,6 +197,18 @@ Switch projects in the rail. Expand a project to find its terminals and select a
 ### Restart or return after a disconnect
 
 Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
+
+## See how full the context window is
+
+The small ring beside the model button shows how much of the model's context window this conversation is using. It is on Project Chat and on every task.
+
+- **Reading the ring.** It fills clockwise as the conversation grows. Green is under half, amber is from 50% and red is from 80%. An empty grey ring means the figure is not known yet, not that the window is empty.
+- **The detail.** Point at the ring, or move to it with Tab, to see the percent, the tokens in context out of the window, what is left, and which model's window it is. Click it (or press Enter) to keep the detail open; Escape, a click elsewhere or a second click closes it. On a touchscreen, tap the ring. Hold the pointer over a shortened figure such as **76.8k** for the exact number.
+- **What counts.** For Claude, Codex and Grok the figure is everything sent in the latest model request: new input plus what was read from and written to the cache. The reply and earlier requests are not added on top, so it is the size of the conversation as the model sees it, not what the turn cost. Antigravity, OpenCode and Muse report one figure of their own, and the detail says **Counted by** that tool.
+- **When it updates.** After each model request, so it can move several times during one reply, and it is kept when you reload the page or Meridian restarts. A new conversation, or a switch to another tool or account, starts a fresh session and empties the ring until its first reply.
+- **`~` before the percent.** Claude names a model's window only when a reply ends. During a session's first reply Meridian uses the window Claude last reported for that model and marks the percent with `~` until the reply ends.
+- **Not known.** If a tool has reported nothing yet, the detail says the figure appears after its next reply. If a tool reports tokens and no window size, the detail gives the tokens and the ring stays empty. Meridian never fills in a number the tool did not report.
+- **Not your account's limit.** The ring is one conversation's context window. Your account's allowance is the **Quota** panel in Terminals (below).
 
 ## Accounts, models and usage
 
@@ -276,9 +289,12 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
 - **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
+- **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Phone and tablet
 
-Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. If the layout is cramped, close Details or rotate the device.
+Use your private HTTPS address while the host and its services are available. Install the page from the browser's home-screen menu for a standalone window. This is not offline access. On small or touch screens the terminal workspace waits until you open it. A tablet has everything the desktop has: the open task's tick box and X, each tab's X and each reply's Copy are always on screen. On a tablet, if the layout is cramped, close Details or rotate the device.
+
+A phone shows one screen at a time. The bar along the bottom moves between **Tasks** (the project and task list), **Chat** (the open conversation) and **Details** (pull request, review and Ship & Merge). Tapping a task opens its conversation. **Quick Task** in the bar slides the Quick Task composer up from the bottom; it is not docked above the list on a phone.
 
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.

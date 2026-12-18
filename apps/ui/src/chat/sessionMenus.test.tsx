@@ -164,6 +164,24 @@ describe("session menu items", () => {
     expect(shape(items(prose, "", { onQuickTask: undefined, onToggleDetails: undefined }))).toEqual(["Copy message"]);
   });
 
+  it("puts a Project Chat's New session last, after its own divider, disabled while a turn runs", () => {
+    const { canvas, prose } = conversation();
+    const onNewSession = vi.fn();
+    const idle = items(canvas, "", { onNewSession });
+    expect(shape(idle)).toEqual(["Quick Task", "Show Details panel", "|", "New session…"]);
+    expect(pick(idle, "New session…").disabled).toBe(false);
+    pick(idle, "New session…").onSelect();
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(pick(items(canvas, "", { onNewSession, newSessionDisabled: true }), "New session…").disabled).toBe(true);
+    // On a message it still comes last; where there is no such button (a task) there is no item.
+    expect(shape(items(prose, "", { onNewSession })).at(-1)).toBe("New session…");
+    expect(labels(items(canvas))).not.toContain("New session…");
+    // Under a dialog the page is inert, this item included.
+    const text = el("p", {}, "Close this task?");
+    el("div", { role: "dialog", "aria-modal": "true" }, text);
+    expect(items(text, "", { onNewSession })).toEqual([]);
+  });
+
   it("offers only the copy items inside a dialog", () => {
     const text = el("p", {}, "Close this task?");
     el("div", { role: "dialog", "aria-modal": "true" }, text);

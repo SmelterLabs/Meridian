@@ -728,6 +728,7 @@
 }
 
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-group-menu,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .context-ring-panel,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .chat-model-popover {
   border-color: var(--glass-hairline-strong);
   background: var(--glass-float);
@@ -765,7 +766,8 @@
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-pill-btn,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-file-chip,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-composer-file,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-model-switch-pill {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-model-switch-pill,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .project-chat-earlier-toggle {
   border-color: transparent;
   background: var(--glass-pill);
   box-shadow: var(--g-pill-shadow);

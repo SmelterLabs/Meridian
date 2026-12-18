@@ -271,6 +271,21 @@ describe("Quick Task in the workspace", () => {
     expect(card.style).toMatchObject({ left: "1100px", top: "660px" });
   });
 
+  it("is a sheet along the bottom of a phone, where it cannot be dragged away", () => {
+    Object.assign(window, { innerWidth: 384, innerHeight: 832, matchMedia: () => ({ matches: true }) });
+    const { card, head } = openMovablePrompt();
+    const bottom = `${832 - card.rectHeight}px`;
+    expect(card.style).toMatchObject({ left: "0px", top: bottom });
+    pointer(head, "pointerdown", 20, 10);
+    pointer(head, "pointermove", 200, 100);
+    pointer(head, "pointerup", 200, 100);
+    expect(card.style).toMatchObject({ left: "0px", top: bottom });
+    // The keyboard takes the lower half of what is visible: the sheet rests on it.
+    Object.assign(window, { innerHeight: 500 });
+    window.dispatchEvent(new Event("resize"));
+    expect(card.style.top).toBe(`${500 - card.rectHeight}px`);
+  });
+
   it("leaves the project picker, close button and input alone", () => {
     const { card, head } = openMovablePrompt();
     const capture = vi.spyOn(head, "setPointerCapture");

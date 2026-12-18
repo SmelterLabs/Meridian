@@ -56,11 +56,48 @@ export interface ProjectChatMessage {
   images?: ProjectChatAttachment[];
   files?: ProjectChatFileRef[];
 }
+/** One earlier session of a Project Chat: the conversation New session set aside. A snapshot lists them
+ *  oldest first; GET /project-chat/earlier?project=KEY[&session=ID]&id=ID returns { ok, messages } for one. */
+export interface ProjectChatEarlierSession {
+  id: string;
+  /** When New session ended it. */
+  endedAt: string;
+  messageCount: number;
+  /** The model it last ran on. */
+  model?: string;
+}
+/** How much of the model's context window one session's CLI last reported in use. Per session, never per
+ *  account: the account's quota is a separate reading (the usage strip). A session whose CLI has reported
+ *  nothing yet has no reading (`null`); a number is never made up. */
+export interface ProjectChatContextUsage {
+  /** Tokens in the context window. */
+  used: number;
+  /** The model's context window as the CLI reported it; null when it has not said. */
+  window: number | null;
+  /** The window is the one this CLI last reported for the same model, in an earlier reply or another
+   *  session, and is not yet confirmed for this reading. */
+  windowAssumed?: boolean;
+  /** `request`: the whole input of the latest model request (uncached input, cache read and cache write).
+   *  `gauge`: the CLI's own context figure, as it reported it. */
+  basis: "request" | "gauge";
+  /** The parts of a `request` reading. */
+  input?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  /** `<provider>:<modelId>` the session was set to when the CLI reported the reading. */
+  model: string;
+  /** ISO time of the reading. */
+  at: string;
+}
 /** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
- *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines, and with `localModels=1`
- *  `ProjectChatLocalModelEvent` lines. */
+ *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines, with `context=1`
+ *  `ProjectChatContextEvent` lines, and with `localModels=1` `ProjectChatLocalModelEvent` lines. */
 export type ProjectChatEvent =
-  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
+  | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null;
+      /** The session's latest context reading. Absent from a Bridge older than the field. */
+      context?: ProjectChatContextUsage | null;
+      /** A Project Chat's earlier sessions, oldest first; absent when it has none. */
+      earlier?: ProjectChatEarlierSession[] | undefined }
   | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
   | { type: "model"; model: string; effort?: string | undefined }
   | { type: "title"; title: string }
@@ -174,8 +211,13 @@ export type ProjectChatPlanStepEvent =
 /** Sent only to a stream opened with `localModels=1`: one phase of a model being loaded, swapped or unloaded
  *  on a local server, whichever chat or setting asked for it. */
 export type ProjectChatLocalModelEvent = { type: "local-model"; progress: import("./local-model-lifecycle.js").LocalModelProgress };
-/** Every line a stream can carry when it asks for all of them. */
-export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatLocalModelEvent;
+/** A new context reading, or `null` when the session's CLI session was replaced and the old reading no
+ *  longer describes it. Sent only to a stream opened with `context=1`, for the same reason plan step events
+ *  are opt-in. */
+export type ProjectChatContextEvent = { type: "context"; context: ProjectChatContextUsage | null };
+/** Every line a stream can carry once it has asked for the opt-in kinds. */
+export type ProjectChatStreamEvent =
+  ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatContextEvent | ProjectChatLocalModelEvent;
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   /** Main chat only. The resolved project task model, when a task CLI or model is configured. */
@@ -375,4 +417,6 @@ export interface TaskCommitFailure {
   /** Everything the commit wrote, standard output and error together, cut to a bounded length. */
   output?: string;
 }
-/** POST /project-chat/new takes { project }, followed by a fresh snapshot on the open stream. */
+/** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: New session. The
+ *  conversation is archived as an earlier session and the CLI starts with an empty context, followed by a
+ *  fresh snapshot on the open stream. Refused (409) during a turn and for a task. */

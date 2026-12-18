@@ -135,10 +135,24 @@ function plan(state, titles, done = 0) {
   };
 }
 
+// Two rounds: the first approved with warnings, and the fix for them brought in a blocker.
+const REVIEW_ROUND_1 = {
+  id: "review-cart-1", revision: 1, round: 1, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The cart endpoints work. Two things to tidy before this grows.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
+    { severity: "warning", file: "api/cart/shipping.ts", line: 9, title: "The shipping threshold is a magic number", detail: "Read it from the store settings." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(120), finishedAt: ago(116), sentBackAt: ago(110), error: null,
+};
+
 const REVIEW_RUN = {
-  id: "review-cart-1", revision: 1, round: 1, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  id: "review-cart-2", revision: 1, round: 2, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
-  summary: "The cart endpoints work for the cases covered, but an empty cart is priced as free shipping eligible.",
+  summary: "Both warnings are fixed, but the new settings read lets an empty cart through as free shipping eligible.",
+  coderReply: "Both review findings are fixed: totals are rounded once on the order, and the threshold comes from the store settings.",
   riskLevel: "medium", lane: "standard", effort: "standard",
   changeGroups: [
     { title: "Cart totals", summary: "Totals are computed on the server and returned with each cart read.", files: ["api/cart/totals.ts"] },
@@ -146,14 +160,13 @@ const REVIEW_RUN = {
   ],
   findings: [
     { severity: "blocker", file: "api/cart/shipping.ts", line: 18, title: "An empty cart qualifies for free shipping", detail: "The threshold check runs before the empty-cart guard, so a cart with no items reports free shipping." },
-    { severity: "warning", file: "api/cart/totals.ts", line: 42, title: "Totals are rounded per line", detail: "Rounding each line before summing can differ from the order total by a cent." },
   ],
   screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
 };
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
-  verdict: "changes_requested", findingCount: 2, blockerCount: 1, warningCount: 1, nitCount: 0, round: 1,
+  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 2,
   stale: false, finishedAt: REVIEW_RUN.finishedAt,
 };
 
@@ -232,6 +245,26 @@ const UI_SURVEY = [
   id: `ui-survey-${index}`, role: "tool", title: `${name}: ${arg}`, status, durationMs,
   text: status === "failed" ? "File does not exist." : name === "Bash" ? `$ ${arg}` : "",
 }));
+
+/** The conversation Project Chat held before New session, and how the snapshot lists it. */
+const EARLIER_MESSAGES = [
+  { id: "e-1", role: "user", text: "Which pages does a shopper pass through between the cart and the receipt?" },
+  { id: "e-2", role: "assistant", model: MODELS[0].id, text: "Three: the cart, the order summary and the payment page. The receipt is an email, not a page." },
+  { id: "e-3", role: "user", text: "Good. Checkout is the next piece of work then." },
+];
+const EARLIER_SESSION = { id: "7d1f0c52-3b8e-4a6f-9c1d-2e5a8b4f6071", endedAt: "2026-03-02T16:20:00.000Z", messageCount: EARLIER_MESSAGES.length, model: MODELS[0].id };
+/** Each session's context reading, one per state of the composer's ring: green on the task that opens
+ *  first, red on the reviewed task, amber from a CLI's own gauge in Project Chat. Every other session has
+ *  none, which is the ring's unknown state. */
+const reading = (used, extra = {}) => ({
+  used, window: 200_000, basis: "request", input: 1_200, cacheRead: used - 5_200, cacheWrite: 4_000,
+  model: MODELS[0].id, at: ago(4), ...extra,
+});
+const CONTEXT = {
+  [TASK_UI]: reading(76_800),
+  [TASK_REVIEWED]: reading(172_400),
+  main: { used: 131_000, window: 200_000, basis: "gauge", model: MODELS[0].id, at: ago(30) },
+};
 
 const TRANSCRIPTS = {
   main: [
@@ -319,7 +352,7 @@ function reviewSnapshot(id) {
   const ui = id === TASK_UI;
   return {
     latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN] : [],
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed ? REVIEW_RUN.commitSha : null,
@@ -472,7 +505,12 @@ export function answerRequest(method, url) {
     case "/project-chat/stream": return ndjson([{
       type: "snapshot", messages: (known && TRANSCRIPTS[id]) || [], models: MODELS,
       model: MODELS[0].id, turnId: null, interrupting: false, permission: null,
+      // Project Chat was started over once: the conversation before that is listed above the current one.
+      ...(known && id === "main" ? { earlier: [EARLIER_SESSION] } : {}),
+      context: (known && CONTEXT[id]) || null,
     }]);
+    case "/project-chat/earlier":
+      return known && id === "main" && query.get("id") === EARLIER_SESSION.id ? { body: { ok: true, messages: EARLIER_MESSAGES } } : null;
     default: return null;
   }
 }
@@ -486,8 +524,68 @@ export const FIXTURE_STORAGE = {
   "meridian.projectChat.detailsWidth": "480",
 };
 
+/**
+ * A fixture answer is a whole body, so a chat stream ends as soon as it is read and the page shows the chat
+ * as reconnecting, with everything that needs a live chat disabled. For a state that needs one, the chat
+ * streams opened after this call are held open once their fixture lines have been read, as the Bridge's are.
+ */
+async function holdChatStreamsOpen(page) {
+  await page.evaluate(`(() => {
+    const real = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await real(input, init);
+      const url = String(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (!url.includes("/project-chat/stream") || !response.body) return response;
+      const reader = response.body.getReader();
+      const held = new ReadableStream({
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (done) return new Promise(() => {});
+          controller.enqueue(value);
+        },
+      });
+      return new Response(held, { status: response.status, headers: response.headers });
+    };
+  })()`);
+}
+
 /** Selects a task row by its title, the way a person would. */
+/** The size the phone states are captured at. They run in the desktop sweep and the phone sweep, not on a tablet. */
+const PHONE = { width: 384, height: 832, phone: true };
+
+/** Presses a button of the bar along the bottom of a phone. */
+async function phoneTab(page, label) {
+  await page.waitFor(".phone-pane-bar");
+  const pressed = await page.evaluate(`(() => {
+    const tab = [...document.querySelectorAll(".phone-pane-tab")].find((el) => el.textContent.trim() === ${JSON.stringify(label)});
+    if (!tab || tab.disabled) return false;
+    tab.click();
+    return true;
+  })()`);
+  if (!pressed) throw new Error(`The phone bar has no "${label}" to press.`);
+}
+
+/** On a phone exactly one pane is on screen, between the title bar and the bar, and nothing scrolls sideways. */
+async function onePhonePane(page, shown) {
+  await page.settle();
+  const fault = await page.evaluate(`(() => {
+    const seen = [".project-chat-sessions", ".project-chat-shell", ".project-chat-details"]
+      .filter((selector) => document.querySelector(".project-chat-workspace > " + selector)?.getClientRects().length);
+    if (seen.join() !== ${JSON.stringify(shown)}) return "shows " + (seen.join(" and ") || "no pane");
+    const pane = document.querySelector(".project-chat-workspace > " + ${JSON.stringify(shown)}).getBoundingClientRect();
+    const bar = document.querySelector(".phone-pane-bar").getBoundingClientRect();
+    if (Math.abs(pane.width - innerWidth) > 1) return "pane is " + Math.round(pane.width) + "px wide";
+    if (Math.abs(bar.bottom - innerHeight) > 1 || Math.abs(pane.bottom - bar.top) > 1) return "bar is not under the pane";
+    if (document.querySelector(".quick-task-docked")?.getClientRects().length) return "Quick Task is docked";
+    if (document.documentElement.scrollWidth > innerWidth + 1) return "page scrolls sideways";
+    return "";
+  })()`);
+  if (fault) throw new Error(`A phone should show only ${shown}: ${fault}.`);
+}
+
 async function openTask(page, title) {
+  // A phone shows one pane at a time: the task list is behind the bar's Tasks button.
+  await page.evaluate(`document.querySelector(".phone-pane-bar")?.getClientRects().length && document.querySelector(".phone-pane-tab").click()`);
   await page.waitFor(".project-chat-session");
   const clicked = await page.evaluate(`(() => {
     const row = [...document.querySelectorAll(".project-chat-session")]
@@ -592,9 +690,9 @@ async function checkSidebarRows(page) {
   await measure("open, under the pointer");
   if (faults.length) throw new Error([...new Set(faults)].join("; "));
 
-  // At short and phone sizes the entire pane scrolls. Both the actions and the
+  // At a short size the entire pane scrolls. Both the actions and the
   // first chat must still be reachable, without scrolling sideways.
-  for (const [width, height] of [[1440, 900], [980, 540], [390, 780]]) {
+  for (const [width, height] of [[1440, 900], [980, 540]]) {
     await page.viewport(width, height);
     await page.settle();
     const clipped = await page.evaluate(`(() => {
@@ -651,12 +749,56 @@ export const SHOTS = [
     },
   },
   {
+    // A phone opens on the conversation, alone and full size, with the bar under it.
     file: "05-task-narrow.png",
-    width: 420,
-    height: 860,
+    ...PHONE,
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
+      await onePhonePane(page, ".project-chat-shell");
+    },
+  },
+  {
+    file: "05a-phone-tasks.png",
+    ...PHONE,
+    async prepare(page) {
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+      await onePhonePane(page, ".project-chat-sessions");
+      // Opening a task from the list goes to its conversation, and the list can be come back to.
+      await openTask(page, "Checkout: Cart API");
+      await page.waitFor(".project-chat-transcript");
+      await onePhonePane(page, ".project-chat-shell");
+      await phoneTab(page, "Tasks");
+      await page.waitFor(".project-chat-session");
+    },
+  },
+  {
+    file: "05b-phone-details.png",
+    ...PHONE,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await phoneTab(page, "Details");
+      await page.waitFor("[data-testid='task-review-panel']");
+      await onePhonePane(page, ".project-chat-details");
+    },
+  },
+  {
+    file: "05c-phone-quick-task.png",
+    ...PHONE,
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await phoneTab(page, "Quick Task");
+      await page.waitFor(".quick-task-popover .quick-task-input");
+      await page.settle();
+      // A sheet: as wide as the screen, resting on its bottom edge.
+      const off = await page.evaluate(`(() => {
+        const box = document.querySelector(".quick-task-popover").getBoundingClientRect();
+        return Math.abs(box.left) > 1 || Math.abs(box.right - innerWidth) > 1 || Math.abs(box.bottom - innerHeight) > 1
+          ? Math.round(box.left) + "," + Math.round(box.right) + "," + Math.round(box.bottom) : "";
+      })()`);
+      if (off) throw new Error(`The Quick Task sheet is at left,right,bottom ${off} on a ${PHONE.width}×${PHONE.height} screen.`);
     },
   },
   {
@@ -831,6 +973,40 @@ export const SHOTS = [
     },
   },
   {
+    // The context ring beside the model picker, with its detail pinned open by a click. Measured too: the
+    // ring keeps clear of the picker and of Send, and the popover is whole inside the window.
+    file: "16-context-ring.png",
+    width: 1040,
+    height: 720,
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      // One session per state of the ring, each read from that session's own reading.
+      const ring = (level) => `.project-chat-composer:not([hidden]) .context-ring[data-level='${level}']`;
+      for (const [title, level] of [["Checkout: Cart API", "danger"], ["Project chat", "warn"], ["Wishlist with sharing", "unknown"]]) {
+        await openTask(page, title);
+        await page.waitFor(ring(level));
+      }
+      await openTask(page, "Checkout: Order summary panel");
+      await page.waitFor(ring("ok"));
+      await page.click(".project-chat-composer .context-ring");
+      await page.waitFor(".context-ring-panel[data-pinned='true']");
+      const fault = await page.evaluate(`(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const ring = box(".project-chat-composer .context-ring");
+        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        for (const other of [".project-chat-composer .chat-model-trigger", ".project-chat-composer .project-chat-send-btn"]) {
+          if (!apart(ring, box(other))) return "the ring overlaps " + other;
+        }
+        const panel = box(".context-ring-panel");
+        if (panel.left < 0 || panel.top < 0 || panel.right > innerWidth || panel.bottom > innerHeight) return "the popover leaves the window";
+        const top = document.elementFromPoint(panel.left + panel.width / 2, panel.top + 12);
+        if (!top?.closest(".context-ring-panel")) return "the popover is covered";
+        if (!document.querySelector(".context-ring-panel").textContent.includes("38% used")) return "the popover does not give the share";
+      })()`);
+      if (fault) throw new Error(`Context ring: ${fault}.`);
+    },
+  },
+  {
     file: "model-picker.png",
     checkOnly: true,
     storage: { "meridian.taskDetailsOpen": "0" },
@@ -904,7 +1080,7 @@ export const SHOTS = [
   },
   // Local models in the picker: the Local group under OpenCode, by server, with state words and the swap line.
   {
-    file: "16-model-picker-local.png",
+    file: "20-model-picker-local.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
@@ -932,7 +1108,7 @@ export const SHOTS = [
   },
   // Picking the model that is not loaded: the server swaps, then the model is the selection, marked local.
   {
-    file: "18-model-picker-local-picked.png",
+    file: "21-model-picker-local-picked.png",
     storage: { "meridian.taskDetailsOpen": "0" },
     async prepare(page) {
       await page.waitFor(".project-chat-transcript");
@@ -948,7 +1124,7 @@ export const SHOTS = [
     },
   },
   {
-    file: "19-settings-local-add-endpoint.png",
+    file: "22-settings-local-add-endpoint.png",
     async prepare(page) {
       await page.waitFor("[data-testid='task-review-panel']");
       await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
@@ -962,7 +1138,7 @@ export const SHOTS = [
     },
   },
   {
-    file: "20-settings-local-unload-confirm.png",
+    file: "23-settings-local-unload-confirm.png",
     async prepare(page) {
       await page.waitFor("[data-testid='task-review-panel']");
       await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
@@ -976,7 +1152,7 @@ export const SHOTS = [
   },
   // A model started by saved commands: the editor, with the start and stop programs as they were saved.
   {
-    file: "21-settings-local-commands.png",
+    file: "24-settings-local-commands.png",
     async prepare(page) {
       await page.waitFor("[data-testid='task-review-panel']");
       await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
@@ -995,7 +1171,7 @@ export const SHOTS = [
     },
   },
   {
-    file: "17-settings-local-models.png",
+    file: "25-settings-local-models.png",
     async prepare(page) {
       await page.waitFor("[data-testid='task-review-panel']");
       await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
@@ -1004,6 +1180,63 @@ export const SHOTS = [
       await page.waitFor("[data-testid='local-server-default:11434']");
       const rows = await page.evaluate(`[...document.querySelectorAll(".settings-local-server")].map((el) => el.dataset.status)`);
       if (rows.join() !== "running,running,unreachable") throw new Error(`Local models lists ${rows.join()}.`);
+    },
+  },
+  {
+    // Project Chat after New session: the conversation before it is a folded divider above the current
+    // one, and opens to be read.
+    file: "17-new-session-earlier.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-earlier-toggle[aria-expanded='false']");
+      const header = await page.evaluate(`document.querySelector(".project-chat-new-btn").textContent.trim()`);
+      if (header !== "New session") throw new Error(`The header button reads "${header}".`);
+      await page.click(".project-chat-earlier-toggle");
+      await page.waitFor(".project-chat-earlier-body .project-chat-message");
+      const read = await page.evaluate(`document.querySelector(".project-chat-earlier-body").textContent`);
+      if (!read.includes("Three: the cart, the order summary and the payment page.")) throw new Error(`The earlier session reads "${read}".`);
+      // A message of the opened session can be copied from the right-click menu, like one of the chat's own.
+      await page.rightClick(".project-chat-earlier-body .project-chat-message[data-role='assistant'] .project-chat-prose");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      const first = await page.evaluate(`document.querySelector(".ctx-menu [role='menuitem']").textContent.trim()`);
+      if (first !== "Copy message") throw new Error(`The menu on an earlier message starts with "${first}".`);
+    },
+  },
+  {
+    // New session asks first, saying what is kept and what the CLI forgets.
+    file: "18-new-session-confirm.png",
+    storage: { "meridian.theme": "night-circuit", "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-new-btn:enabled");
+      await page.click(".project-chat-new-btn");
+      await page.waitFor(".meridian-confirm-dialog");
+      const asked = await page.evaluate(`document.querySelector(".meridian-confirm-detail").textContent`);
+      for (const part of ["archived, not deleted", "empty context", "files and its tasks are not touched"]) {
+        if (!asked.includes(part)) throw new Error(`The question does not say "${part}": "${asked}".`);
+      }
+    },
+  },
+  {
+    // A task has no New session, in its header or in its right-click menu: its reviews read its one conversation.
+    file: "19-new-session-menu.png",
+    storage: { "meridian.taskDetailsOpen": "0" },
+    async prepare(page) {
+      await page.waitFor(".project-chat-transcript");
+      const onTask = await page.evaluate(`document.querySelectorAll(".project-chat-new-btn").length`);
+      if (onTask !== 0) throw new Error("A task's header offers New session.");
+      await holdChatStreamsOpen(page);
+      await openTask(page, "Project chat");
+      await page.waitFor(".project-chat-new-btn:enabled");
+      await page.rightClick(".project-chat-message[data-role='assistant'] .project-chat-prose");
+      await page.waitFor(".ctx-menu [role='menuitem']");
+      const last = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).textContent.trim()`);
+      if (last !== "New session…") throw new Error(`The menu ends with "${last}".`);
+      const off = await page.evaluate(`[...document.querySelectorAll(".ctx-menu [role='menuitem']")].at(-1).getAttribute("aria-disabled")`);
+      if (off === "true") throw new Error("New session is disabled in the menu of an idle Project Chat.");
     },
   },
   // The sidebar at its narrowest, in every theme, grouped by status so each group a row can sit in is on

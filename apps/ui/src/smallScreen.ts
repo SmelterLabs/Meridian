@@ -13,3 +13,16 @@ export function isSmallOrTouchScreen(): boolean {
     return false;
   }
 }
+
+/** A phone: too narrow for two panes side by side. The stylesheet's phone rules use the same width. */
+export const PHONE_QUERY = "(max-width: 600px)";
+
+/** True while the window is phone-width. Read when asked: a window can be resized across the line. */
+export function isPhoneScreen(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return window.matchMedia(PHONE_QUERY).matches;
+  } catch {
+    return false;
+  }
+}

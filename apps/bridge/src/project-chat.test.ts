@@ -22,7 +22,7 @@ import { sameFolder } from "./post-merge-deploy.js";
 import { PreviewRunner, type PreviewChild } from "./project-chat/preview.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
-import { ARCHIVE_TRIM_SUFFIX, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
+import { ARCHIVE_TRIM_SUFFIX, EARLIER_DIR_NAME, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { visualProofDropDir } from "./project-chat/visual-proof.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
@@ -1913,7 +1913,7 @@ describe("Project Chat's standing instructions", () => {
   });
 });
 
-it("keeps a task told when its running CLI gives the session a new id, and tells a reset one again", async () => {
+it("keeps a task told when its running CLI gives the session a new id, and refuses it a new session", async () => {
   await gitRepo(alpha);
   const data = join(root, "store-briefing-claude");
   const prompts: string[] = [];
@@ -1954,18 +1954,215 @@ it("keeps a task told when its running CLI gives the session a new id, and tells
     await say(chat, inTask, "three");
     expect(prompts.slice(1)).toEqual(["two", "three"]);
     expect(resumed).toEqual([undefined, "claude-session-1"]);
-    // A reset is a session that has been told nothing, on this run and on the next.
-    await chat.edit(inTask);
-    const row = (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>)[`alpha\u0000${task.id}`]!;
-    expect(row.briefed).toBeUndefined();
-    await chat.dispose();
-    chat = new ProjectChat(data, { spawnCli });
+    // New session is for Project Chat: a task's reviews read its conversation, so it is kept whole.
+    await expect(chat.edit(inTask)).rejects.toThrow(/New session is for Project Chat/);
+    const row = (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string; sessionId: string; earlier?: unknown }>)[`alpha\u0000${task.id}`]!;
+    expect(row.briefed).toBe("3:claude-session-2");
+    expect(row.earlier).toBeUndefined();
+    expect((await readTranscript(data, `alpha\u0000${task.id}`)).filter(({ role }) => role === "user").map(({ text }) => text))
+      .toEqual(["one", "two", "three"]);
     await say(chat, inTask, "four");
-    expect(prompts[3]).toMatch(/^\[Meridian\] You are a task session/);
-    expect(resumed.slice(2).every((id) => id === undefined)).toBe(true);
+    expect(prompts[3]).toBe("four");
   } finally {
     await chat.dispose();
   }
+});
+
+describe("New session in a Project Chat", () => {
+  type Row = { sessionId: string; briefed?: string; messageCount: number; earlier?: Array<{ id: string; endedAt: string; messageCount: number; model?: string }> };
+  /** An ACP CLI whose sessions are numbered, with a switch that makes the next start fail and one that holds a turn open. */
+  function cli() {
+    const seen = { prompts: [] as string[], started: [] as string[], loaded: [] as string[], failStart: false, hold: false, release: () => {} };
+    let sessions = 0;
+    const spawnCli: ChatSpawnFn = () => fakeChild((frame, emit) => {
+      const { id, method } = frame;
+      if (method === "initialize") {
+        if (seen.failStart) emit({ jsonrpc: "2.0", id, error: { code: -32000, message: "Not signed in." } });
+        else emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } });
+        return;
+      }
+      if (method === "session/new") {
+        const sessionId = `cli-session-${++sessions}`;
+        seen.started.push(sessionId);
+        emit({ jsonrpc: "2.0", id, result: { sessionId } });
+        return;
+      }
+      if (method === "session/load") {
+        seen.loaded.push((frame.params as { sessionId: string }).sessionId);
+        emit({ jsonrpc: "2.0", id, result: {} });
+        return;
+      }
+      if (method === "session/prompt") {
+        const { sessionId, prompt } = frame.params as { sessionId: string; prompt: Array<{ text: string }> };
+        seen.prompts.push(prompt[0]!.text);
+        const end = () => {
+          emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `reply ${seen.prompts.length}` } } } });
+          emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        };
+        if (seen.hold) seen.release = end;
+        else end();
+        return;
+      }
+      if (id !== undefined) emit({ jsonrpc: "2.0", id, result: {} });
+    });
+    return { seen, spawnCli };
+  }
+  const project = () => ({ key: "alpha", folder: alpha });
+  /** A Bridge on the fake CLI's provider, as the person would pick it in the model menu. */
+  const startChat = async (data: string, spawnCli: ChatSpawnFn) => {
+    const chat = new ProjectChat(data, { spawnCli });
+    await chat.edit(project(), "grok:grok-4.7");
+    return chat;
+  };
+  const open = async (chat: ProjectChat) => {
+    const chunks: string[] = [];
+    await chat.stream(project(), mockStreamRes(chunks) as never);
+    return chunks;
+  };
+  const events = (chunks: string[]) => chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line) as ProjectChatEvent);
+  const lastSnapshot = (chunks: string[]) => events(chunks).filter((event) => event.type === "snapshot").at(-1)!;
+  const say = async (chat: ProjectChat, text: string) => {
+    const chunks = await open(chat);
+    chat.send(project(), text, []);
+    for (let attempt = 0; !chunks.join("").includes('"state":"finished"'); attempt++) {
+      if (attempt > 300) throw new Error("The turn did not finish.");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const row = async (data: string) => (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, Row>).alpha!;
+  const userTexts = (messages: Array<{ role: string; text: string }>) => messages.filter(({ role }) => role === "user").map(({ text }) => text);
+
+  it("archives the conversation, starts a CLI session that knows none of it, and briefs that session again", async () => {
+    const data = join(root, "store-new-session");
+    const { seen, spawnCli } = cli();
+    let chat = await startChat(data, spawnCli);
+    try {
+      await say(chat, "first");
+      await say(chat, "second");
+      expect(seen.prompts[0]).toMatch(/^\[Meridian\] You are Project Chat for the project "alpha"/);
+      expect(seen.prompts[1]).toBe("second");
+      const before = await row(data);
+      expect(before.sessionId).toBe("cli-session-1");
+      expect(before.briefed).toBe("project-6:cli-session-1");
+
+      const chunks = await open(chat);
+      await chat.edit(project());
+      // The CLI session id is replaced and marked as told nothing; the transcript is empty.
+      const after = await row(data);
+      expect(after.sessionId).toBe("cli-session-2");
+      expect(after.briefed).toBeUndefined();
+      expect(after.messageCount).toBe(0);
+      expect(existsSync(join(data, TRANSCRIPTS_DIR_NAME, transcriptFileName("alpha")))).toBe(false);
+      expect(seen.started).toEqual(["cli-session-1", "cli-session-2"]);
+      // The old conversation is kept whole, listed on the row and on the page's next snapshot.
+      expect(after.earlier).toHaveLength(1);
+      const [earlier] = after.earlier!;
+      expect(earlier).toMatchObject({ messageCount: before.messageCount, model: "grok:grok-4.7" });
+      const shown = lastSnapshot(chunks);
+      // The context reading described the session that is gone: the ring starts over with the new one.
+      expect(shown).toMatchObject({ messages: [], earlier: [earlier], context: null });
+      const kept = chat.earlierSession("alpha", undefined, earlier!.id);
+      expect(userTexts(kept)).toEqual(["first", "second"]);
+      expect(kept.filter(({ role }) => role === "assistant").map(({ text }) => text)).toEqual(["reply 1", "reply 2"]);
+      expect(() => chat.earlierSession("alpha", undefined, "00000000-0000-4000-8000-000000000000")).toThrow(/not available/);
+
+      // The next message opens with the briefing and carries nothing of the earlier conversation.
+      await say(chat, "third");
+      // Exactly the briefing and the message: no handoff of the earlier conversation rides along.
+      expect(seen.prompts[2]).toBe(projectChatBriefing("alpha", alpha) + "third");
+      await say(chat, "fourth");
+      expect(seen.prompts[3]).toBe("fourth");
+      expect((await row(data)).briefed).toBe("project-6:cli-session-2");
+
+      // A restart resumes the new session and still lists the earlier one.
+      await chat.dispose();
+      chat = new ProjectChat(data, { spawnCli });
+      const reopened = lastSnapshot(await open(chat));
+      expect(seen.loaded.at(-1)).toBe("cli-session-2");
+      expect(reopened.type === "snapshot" && reopened.earlier).toEqual([earlier]);
+      expect(reopened.type === "snapshot" && userTexts(reopened.messages)).toEqual(["third", "fourth"]);
+      expect(userTexts(chat.earlierSession("alpha", undefined, earlier!.id))).toEqual(["first", "second"]);
+
+      // A second new session is listed after the first: oldest first.
+      await chat.edit(project());
+      const twice = (await row(data)).earlier!;
+      expect(twice.map(({ id }) => id)).toEqual([earlier!.id, twice[1]!.id]);
+      expect(userTexts(chat.earlierSession("alpha", undefined, twice[1]!.id))).toEqual(["third", "fourth"]);
+      // With nothing said since, there is nothing to archive.
+      await chat.edit(project());
+      expect((await row(data)).earlier).toHaveLength(2);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("is refused while a turn is running, and the conversation is untouched", async () => {
+    const data = join(root, "store-new-session-busy");
+    const { seen, spawnCli } = cli();
+    const chat = await startChat(data, spawnCli);
+    try {
+      await say(chat, "first");
+      seen.hold = true;
+      const chunks = await open(chat);
+      chat.send(project(), "still going", []);
+      for (let attempt = 0; seen.prompts.length < 2; attempt++) {
+        if (attempt > 300) throw new Error("The turn did not start.");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await expect(chat.edit(project())).rejects.toThrow(/busy/);
+      expect((await row(data)).earlier).toBeUndefined();
+      expect((await row(data)).sessionId).toBe("cli-session-1");
+      seen.hold = false;
+      seen.release();
+      for (let attempt = 0; !chunks.join("").includes('"state":"finished"'); attempt++) {
+        if (attempt > 300) throw new Error("The turn did not finish.");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(userTexts(await readTranscript(data, "alpha"))).toEqual(["first", "still going"]);
+      expect(seen.started).toEqual(["cli-session-1"]);
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("keeps the conversation as it was, with no copy left over, when the new CLI session cannot start", async () => {
+    const data = join(root, "store-new-session-failed");
+    const { seen, spawnCli } = cli();
+    const chat = await startChat(data, spawnCli);
+    try {
+      await say(chat, "first");
+      seen.failStart = true;
+      await expect(chat.edit(project())).rejects.toThrow();
+      const kept = await row(data);
+      expect(kept.earlier).toBeUndefined();
+      expect(kept.sessionId).toBe("cli-session-1");
+      expect(userTexts(await readTranscript(data, "alpha"))).toEqual(["first"]);
+      const folders = await readdir(join(data, EARLIER_DIR_NAME)).catch(() => []);
+      for (const folder of folders) expect(await readdir(join(data, EARLIER_DIR_NAME, folder))).toEqual([]);
+      // The same conversation goes on, on the session it had.
+      seen.failStart = false;
+      await say(chat, "second");
+      expect(seen.prompts.at(-1)).toBe("second");
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("serves an earlier session over HTTP, and only to a request that names one the chat lists", async () => {
+    const stream = await connect();
+    expect((await post("send", { text: "hello", attachments: [] })).status).toBe(200);
+    await stream.until("turn", (event) => event.state === "finished");
+    expect((await post("new", {})).status).toBe(200);
+    const shown = await stream.until("snapshot", (event) => Boolean(event.earlier?.length));
+    expect(shown.messages).toEqual([]);
+    const id = shown.earlier![0]!.id;
+    const read = await fetch(`${base}/earlier?project=alpha&id=${id}`, { headers });
+    expect(read.status).toBe(200);
+    expect(userTexts((await read.json() as { messages: ProjectChatMessage[] }).messages)).toEqual(["hello"]);
+    expect((await fetch(`${base}/earlier?project=alpha&id=nope`, { headers })).status).toBe(404);
+    expect((await fetch(`${base}/earlier?project=alpha`, { headers })).status).toBe(400);
+    expect((await fetch(`${base}/earlier?project=alpha&id=${id}`, { method: "POST", headers, body: "{}" })).status).toBe(405);
+  });
 });
 
 it("keeps a refused commit on the task, tells the task with the person's next message, and forgets it once a commit goes through", async () => {

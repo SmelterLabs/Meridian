@@ -444,3 +444,69 @@ describe("a tool row's duration", () => {
     expect(loaded.map((message) => message.durationMs)).toEqual([1235, undefined, undefined, undefined]);
   });
 });
+
+describe("a chat's earlier sessions", () => {
+  const row = { provider: "grok", model: "grok:grok-4.7", sessionId: "cli-1", messageCount: 0, lastAssistantMessageId: null };
+  const messages: PersistedMessage[] = [
+    { id: "u1", role: "user", text: "first question" },
+    { id: "a1", role: "assistant", text: "first answer" },
+  ];
+
+  it("sets a transcript aside in its own file, lists it on the row and reads it back after a restart", () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({ alpha: row }));
+    const store = new ProjectChatStore(dir);
+    store.saveMessages("alpha", messages);
+    const entry = store.archiveEarlier("alpha", messages, "grok:grok-4.7")!;
+    expect(entry).toMatchObject({ messageCount: 2, model: "grok:grok-4.7" });
+    expect(Number.isNaN(Date.parse(entry.endedAt))).toBe(false);
+    expect(store.saveIndex()).toBe(true);
+    // The chat's own transcript is a separate file: emptying it for the new session leaves the earlier one.
+    store.saveMessages("alpha", []);
+    expect(existsSync(store.transcriptPath("alpha"))).toBe(false);
+    expect(readdirSync(store.earlierDir("alpha"))).toEqual([`${entry.id}.json`]);
+
+    const reopened = new ProjectChatStore(dir);
+    expect(reopened.load().get("alpha")!.earlier).toEqual([entry]);
+    expect(reopened.readEarlier("alpha", entry.id)!.map(({ text }) => text)).toEqual(["first question", "first answer"]);
+    expect(reopened.getMessages("alpha")).toEqual([]);
+  });
+
+  it("reads only a session the row lists, so an id can never name another file", () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({ alpha: row, beta: row }));
+    const store = new ProjectChatStore(dir);
+    const entry = store.archiveEarlier("alpha", messages, "grok:grok-4.7")!;
+    expect(store.readEarlier("alpha", "../alpha")).toBeUndefined();
+    expect(store.readEarlier("beta", entry.id)).toBeUndefined();
+    expect(store.readEarlier("alpha", "00000000-0000-4000-8000-000000000000")).toBeUndefined();
+    // No row, nothing kept.
+    expect(store.archiveEarlier("missing", messages, "grok:grok-4.7")).toBeUndefined();
+  });
+
+  it("drops a listed entry it cannot trust on load and keeps the rest", () => {
+    const dir = tempDir();
+    const good = { id: "11111111-2222-4333-8444-555555555555", endedAt: "2026-01-02T03:04:05.000Z", messageCount: 3 };
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({
+      alpha: { ...row, earlier: [good, { id: "../escape", endedAt: "x", messageCount: 1 }, { id: good.id, endedAt: "x", messageCount: -1 }, "nope"] },
+    }));
+    expect(new ProjectChatStore(dir).load().get("alpha")!.earlier).toEqual([good]);
+  });
+
+  it("takes an entry back when the new session did not go through, and deletes them all with the chat", () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "project-chat.json"), JSON.stringify({ alpha: row }));
+    const store = new ProjectChatStore(dir);
+    const first = store.archiveEarlier("alpha", messages, "grok:grok-4.7")!;
+    const second = store.archiveEarlier("alpha", messages, "grok:grok-4.7")!;
+    store.unarchiveEarlier("alpha", second.id);
+    expect(store.load().get("alpha")!.earlier).toEqual([first]);
+    expect(readdirSync(store.earlierDir("alpha"))).toEqual([`${first.id}.json`]);
+    store.unarchiveEarlier("alpha", first.id);
+    expect(store.load().get("alpha")!.earlier).toBeUndefined();
+
+    store.archiveEarlier("alpha", messages, "grok:grok-4.7");
+    expect(store.deleteSession("alpha")).toBe(true);
+    expect(existsSync(store.earlierDir("alpha"))).toBe(false);
+  });
+});
