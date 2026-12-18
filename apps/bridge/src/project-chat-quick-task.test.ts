@@ -15,6 +15,8 @@ import { ProfilesStore } from "./profiles.js";
 import { transcriptFileName, TRANSCRIPTS_DIR_NAME } from "./project-chat/store.js";
 import { planQuickTask, supportsQuickPlanning, type QuickPlanAcpSpawn } from "./project-chat/quick-planner.js";
 import { ProjectChat, conversationHandoff } from "./project-chat.js";
+import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
+import type { LocalTurnGate } from "./local-models/turn-gate.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import {
@@ -594,6 +596,58 @@ describe("quick task create", () => {
       expect(planner.mock.calls[2]![2]!.stdin).toContain("Export the tax summary");
       expect(received).toHaveLength(2);
     } finally { await chat.dispose(); }
+  });
+
+  it("plans on a local model only after the model is loaded, and holds it as a running turn until planning ends", async () => {
+    const project = { key: "local", folder: tempDir("local-plan-repo-") };
+    initGitRepo(project.folder);
+    const data = tempDir("local-plan-data-");
+    vi.stubEnv("USERPROFILE", data);
+    const order: string[] = [];
+    const acpPlanner = vi.fn<QuickPlanAcpSpawn>((...args) => {
+      order.push("planner started");
+      return createFakeAcpPlanner()(...args);
+    });
+    let admitted: { endpointId: string; model: string; label: string } | null = null;
+    const localTurnGate: LocalTurnGate = {
+      resolve: async (modelId) => modelId === "zai/glm-5.3" ? { endpointId: "default:1", model: "glm-5.3" } : null,
+      lifecycle: {
+        admitTurn: async (admission) => {
+          admitted = { endpointId: admission.endpointId, model: admission.model, label: admission.label };
+          order.push("model ready");
+          return () => { order.push("turn released"); };
+        },
+      },
+    };
+    const chat = new ProjectChat(data, { taskHome: tempDir("local-plan-home-"), quickPlanRunner, quickPlanAcpSpawn: acpPlanner,
+      spawnCli: refuseSpawn(), localTurnGate, prepare: async () => ({ copied: [], linked: [] }) });
+    try {
+      const draft = await chat.createSession(project, { ...quick, model: "opencode:zai/glm-5.3" });
+      await vi.waitFor(async () => expect((await chat.listSessions(project.key)).find(r => r.id === draft.id)?.title).toBe(exportPlan.title));
+      expect(admitted).toEqual({ endpointId: "default:1", model: "glm-5.3", label: "Quick Task in local" });
+      expect(order).toEqual(["model ready", "planner started", "turn released"]);
+    } finally { await chat.dispose(); vi.unstubAllEnvs(); }
+  });
+
+  it("does not plan when the local model cannot be made ready, and says why", async () => {
+    const project = { key: "local", folder: tempDir("local-refused-repo-") };
+    initGitRepo(project.folder);
+    const data = tempDir("local-refused-data-");
+    vi.stubEnv("USERPROFILE", data);
+    const acpPlanner = vi.fn<QuickPlanAcpSpawn>(createFakeAcpPlanner());
+    const localTurnGate: LocalTurnGate = {
+      resolve: async () => ({ endpointId: "default:1", model: "glm-5.3" }),
+      lifecycle: {
+        admitTurn: async () => { throw new LocalModelLifecycleError(409, "server_unavailable", "Nest is not running. Start it, then try again."); },
+      },
+    };
+    const chat = new ProjectChat(data, { taskHome: tempDir("local-refused-home-"), quickPlanRunner, quickPlanAcpSpawn: acpPlanner,
+      spawnCli: refuseSpawn(), localTurnGate, prepare: async () => ({ copied: [], linked: [] }) });
+    try {
+      await expect(chat.createSession(project, { ...quick, draft: false, start: true, model: "opencode:zai/glm-5.3", requestId: "f".repeat(32) }))
+        .rejects.toMatchObject({ status: 409, message: "glm-5.3 cannot be used right now: Nest is not running. Start it, then try again." });
+      expect(acpPlanner).not.toHaveBeenCalled();
+    } finally { await chat.dispose(); vi.unstubAllEnvs(); }
   });
 
   describe.each(["grok:grok-4.7", "opencode:zai/glm-5.3", "antigravity:gemini-4-neon-high", "muse:subscription-default"])(

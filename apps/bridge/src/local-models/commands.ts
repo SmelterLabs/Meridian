@@ -185,12 +185,15 @@ export class LocalModelCommandStore {
 
   /** Drops the entries of server rows that no longer exist. */
   async prune(rowIds: ReadonlySet<string>): Promise<void> {
-    const entries = await this.list();
-    const kept = entries.filter((entry) => rowIds.has(entry.endpointId));
-    if (kept.length === entries.length) return;
-    const run = this.queue.then(() => replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, commands: kept }, null, 2)}\n`, {
-      ensureDir: true, description: "The local model commands file",
-    }));
+    // Read and written in the queue, like `set`: a save that lands meanwhile is never written over.
+    const run = this.queue.then(async () => {
+      const entries = await this.list();
+      const kept = entries.filter((entry) => rowIds.has(entry.endpointId));
+      if (kept.length === entries.length) return;
+      await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, commands: kept }, null, 2)}\n`, {
+        ensureDir: true, description: "The local model commands file",
+      });
+    });
     this.queue = run.catch(() => undefined);
     await run;
   }

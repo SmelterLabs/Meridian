@@ -368,7 +368,7 @@ out a plan, not a second engine: the same routes, plan and token, lock, budgets,
 **A turn that starts on a model that is not loaded** runs the same engine by itself: this is what makes
 picking a model enough. [`turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts) wraps the chat driver
 where each one is created (Project Chat and task turns, serial and parallel plan steps, a review and a
-reviewer follow-up), so every prompt is admitted first and the engine is told when the reply ends. The
+reviewer follow-up), and Quick Task's planning run is admitted the same way (`onLocalModel` in `project-chat.ts`), so every prompt is admitted first and the engine is told when the reply ends. The
 phases show in that chat as one notice line that is rewritten as the change goes. Stop during the wait ends
 the wait and the change that turn started; the CLI was asked nothing. When the swap would interrupt another
 turn it is not made: the turn fails with a sentence naming the busy turn. A model on a server that cannot be

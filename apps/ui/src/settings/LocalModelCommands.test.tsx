@@ -50,7 +50,11 @@ describe("arguments typed in one field", () => {
   });
 
   it("writes arguments back as a line that reads the same", () => {
-    for (const args of [["-m", "C:\\Models\\pipit 2b.gguf"], ['say "hi"'], [""], ["[not json]"], ["trailing\\"]]) {
+    for (const args of [
+      ["-m", "C:\\Models\\pipit 2b.gguf"], ['say "hi"'], [""], ["[not json]"], ["trailing\\"],
+      // Adjacent quotes, and quotes after backslashes: each one is escaped, none is skipped.
+      ['--json={"a":""}'], ['x""y'], ['""""'], ['a\\"b'], ['a\\\\"b c'],
+    ]) {
       expect(parseCommandArgs(formatCommandArgs(args)), JSON.stringify(args)).toEqual(args);
     }
   });

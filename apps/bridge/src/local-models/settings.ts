@@ -60,7 +60,9 @@ export class LocalModelSettingsStore {
   }
 
   async write(settings: LocalModelSettings): Promise<LocalModelSettings> {
-    await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, ...settings }, null, 2)}\n`);
+    await replaceFileAtomic(this.path, `${JSON.stringify({ version: 1, ...settings }, null, 2)}\n`, {
+      ensureDir: true, description: "The local model settings file",
+    });
     this.current = settings;
     return settings;
   }

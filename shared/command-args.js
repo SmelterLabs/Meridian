@@ -78,8 +78,7 @@ export function formatCommandArgs(args) {
     if (arg.length === 0) return '""';
     if (!/[\s"']/.test(arg) && !arg.startsWith("[")) return arg;
     const escaped = arg
-      .replace(/(\\+)(")/g, (_, slashes) => slashes + slashes + '\\"')
-      .replace(/(^|[^\\])"/g, '$1\\"')
+      .replace(/(\\*)"/g, (_, slashes) => slashes + slashes + '\\"')
       .replace(/(\\+)$/g, "$1$1");
     return `"${escaped}"`;
   }).join(" ");

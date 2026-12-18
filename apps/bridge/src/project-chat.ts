@@ -45,7 +45,8 @@ import {
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
-import { gateLocalTurns, type LocalTurnGate } from "./local-models/turn-gate.js";
+import { gateLocalTurns, turnRefusalText, type LocalTurnGate } from "./local-models/turn-gate.js";
+import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
 import type { LocalModelCatalog } from "./local-models/catalog.js";
 import { isLocalModelId, mergeLocalProviders } from "./local-models/provider.js";
 import {
@@ -4488,9 +4489,10 @@ export class ProjectChat {
         project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
       ])).digest("hex");
       const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
-      const plan = cached?.digest === digest ? cached.plan : await planQuickTask({
-        ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
-      }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn });
+      const plan = cached?.digest === digest ? cached.plan : await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
+        () => planQuickTask({
+          ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
+        }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
       const current = await this.projectSettings(project.key);
       if ((await this.resolveAccount(target.provider, current))?.accountId !== accountId) {
         throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
@@ -4507,6 +4509,37 @@ export class ProjectChat {
         "Quick Task could not prepare a usable brief. Check the selected model and retry. No worker started.");
     } finally {
       if (this.planners.get(key) === controller) this.planners.delete(key);
+    }
+  }
+
+  /**
+   * Runs `work` as a turn on `target`'s model. A model on a local server is
+   * admitted through the same gate as a chat turn: loaded or swapped in first,
+   * after any change already running on its server, and counted as a running
+   * turn until `work` ends, so no swap unloads it meanwhile. Any other model
+   * just runs `work`.
+   */
+  private async onLocalModel<T>(
+    target: { provider: ChatProvider; modelId: string }, label: string, signal: AbortSignal, work: () => Promise<T>,
+  ): Promise<T> {
+    const gate = this.deps.localTurnGate;
+    if (!gate || target.provider !== "opencode") return work();
+    let release: () => void;
+    let model = target.modelId;
+    try {
+      const ref = await gate.resolve(target.modelId);
+      if (!ref) return work();
+      model = ref.model;
+      release = await gate.lifecycle.admitTurn({ ...ref, label, signal });
+    } catch (error) {
+      if (signal.aborted) throw new ProjectChatError(409, "Planning was cancelled. Retry Quick Task.");
+      if (error instanceof LocalModelLifecycleError) throw new ProjectChatError(409, turnRefusalText(error, model));
+      throw error;
+    }
+    try {
+      return await work();
+    } finally {
+      release();
     }
   }
 

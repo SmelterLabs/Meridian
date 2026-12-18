@@ -297,6 +297,21 @@ describe("when it goes wrong", () => {
 });
 
 describe("saved commands and server rows", () => {
+  it("never writes back a list from before a save that lands while server rows are being removed", async () => {
+    const saving = service.commands.set("ep-pipit", "pipit-4b", {
+      start: fakeProgram("serve", String(pipit.port), "pipit-4b"), stop: null, group: "gpu-0", conflictPort: null,
+    });
+    const pruning = service.commands.prune(new Set(["ep-pipit"]));
+    await Promise.all([saving, pruning]);
+    expect((await service.commands.list()).map((entry) => entry.model).sort()).toEqual(["pipit-2b", "pipit-4b"]);
+  });
+
+  it("writes the settings file into a data folder that does not exist yet", async () => {
+    const fresh = join(dir, "not-yet", "made");
+    await new LocalModelSettingsStore(fresh).write({ oneModelPerServer: false });
+    expect(await new LocalModelSettingsStore(fresh).read()).toEqual({ oneModelPerServer: false });
+  });
+
   it("forgets the commands of a server row that is removed", async () => {
     await service.replaceEndpoints({ endpoints: [{ id: "ep-pipit", name: "Pipit box", baseUrl: pipit.base }] });
     expect((await service.commands.list()).map((entry) => entry.model)).toEqual(["pipit-2b"]);
