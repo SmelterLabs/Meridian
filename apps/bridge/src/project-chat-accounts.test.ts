@@ -570,6 +570,10 @@ describe("ProjectChat account switching", () => {
   it("recognizes usage-limit failures on normal turns and plan steps, offers fallback without auto-retry, and moves Retry step to the fallback account", async () => {
     expect(isAccountUsageLimitFailure("You've hit your Fable limit · resets Dec 19, 1pm.")).toBe(true);
     expect(isAccountUsageLimitFailure("You have hit your usage limit.")).toBe(true);
+    expect(isAccountUsageLimitFailure("Credit limit exceeded")).toBe(true);
+    expect(isAccountUsageLimitFailure("HTTP 429 Too Many Requests")).toBe(false);
+    expect(isAccountUsageLimitFailure("Transient rate limit error")).toBe(false);
+    expect(isAccountUsageLimitFailure("Disk quota exceeded")).toBe(false);
     expect(isAccountUsageLimitFailure("Random syntax error in file")).toBe(false);
 
     const h = await startHarness({ gitInit: true });

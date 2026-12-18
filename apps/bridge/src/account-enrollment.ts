@@ -227,15 +227,22 @@ export async function refreshAccountIdentities(deps: IdentityServices & {
   for (const account of accounts) {
     if (deps.accountIds && !deps.accountIds.includes(account.id)) continue;
     const previous = account.checkedAt ? Date.parse(account.checkedAt) : Number.NaN;
+    const resetAt = account.resetAt ? Date.parse(account.resetAt) : Number.NaN;
+    const readyStillFresh =
+      account.state === "ready" &&
+      Number.isFinite(previous) &&
+      deps.now.getTime() - previous <= deps.staleAfterMs;
+    const exhaustedStillFresh =
+      account.state === "exhausted" && (
+        Number.isFinite(resetAt)
+          ? deps.now.getTime() < resetAt
+          : Number.isFinite(previous) && deps.now.getTime() - previous <= deps.staleAfterMs
+      );
     if (
       !newlyBound.has(account.id) &&
       account.identityVerified &&
       deps.bindings.resolve(account.id) &&
-      (account.state === "exhausted" || (
-        account.state === "ready" &&
-        Number.isFinite(previous) &&
-        deps.now.getTime() - previous <= deps.staleAfterMs
-      ))
+      (readyStillFresh || exhaustedStillFresh)
     ) continue;
     await verifyAccount(deps, account);
   }

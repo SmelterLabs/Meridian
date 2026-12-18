@@ -454,7 +454,7 @@ function modelSwitchLabel(models: readonly ProjectChatModel[], modelId: string):
 }
 
 const ACCOUNT_USAGE_LIMIT_PATTERN =
-  /you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b|\b(?:usage|rate|credit|spending|message|session|weekly|daily)[\s-]+limit\b|\blimit reached\b|\bquota\b|\btoo many requests\b|\b429\b|\bout of credits\b|\binsufficient[\s-]+(?:balance|credits|quota)\b/i;
+  /you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b|\b(?:usage|credit|spending|weekly|daily)[\s-]+limit(?:\s+reached|\s+exceeded)?\b|\bout of credits\b|\binsufficient[\s-]+credits\b/i;
 const SOLE_USAGE_LIMIT_REPLY_PATTERN =
   /^you(?:'ve| have) hit your\b[^.\n]{0,80}\blimit\b/i;
 
