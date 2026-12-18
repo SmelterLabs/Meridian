@@ -37,7 +37,8 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * The screens a sweep can be captured as. A touch screen has a finger for a pointer and nothing that
  * hovers, which is what the UI's `(pointer: coarse)` and `(hover: none)` rules answer to, so a tablet
  * is not a desktop window of the same size. On one, every state is captured at the device's own size
- * and the states that only measure a desktop pointer are left out.
+ * and the states that only measure a desktop pointer are left out. A phone shows one pane at a time,
+ * so it has states of its own (`phone` in the fixtures) and a phone sweep runs only those.
  */
 const DEVICES = {
   desktop: { width: 1440, height: 900, touch: false },
@@ -324,7 +325,8 @@ async function main() {
   mkdirSync(outDir, { recursive: true });
   const only = process.argv.slice(2).filter((arg) => !arg.startsWith("-"));
   const named = only.length ? SHOTS.filter((shot) => only.some((name) => shot.file.includes(name))) : SHOTS;
-  const shots = VIEWPORT.touch ? named.filter((shot) => !shot.checkOnly) : named;
+  // A phone sweep runs the states made for a phone; a tablet sweep runs the others; a desktop sweep runs all.
+  const shots = VIEWPORT.touch ? named.filter((shot) => !shot.checkOnly && Boolean(shot.phone) === (DEVICE_NAME === "phone")) : named;
 
   const executable = findBrowser();
   if (!executable) {
