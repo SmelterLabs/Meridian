@@ -28,6 +28,53 @@ export interface RuntimeAdapter {
   identify(client: ProbeClient): Promise<RuntimeIdentity | null>;
   /** The server's models. Null when its model list could not be read. */
   listModels(client: ProbeClient): Promise<LocalModel[] | null>;
+  /**
+   * Asks the server to put a model in memory. Present only on a runtime that
+   * has such a request; whether this server offers it is `capabilities.canLoad`.
+   * It may answer before or after the model is ready: readiness is always
+   * judged afterwards from the model list, never from this answer.
+   */
+  load?(io: RuntimeIo, model: string, options: OperationOptions): Promise<OperationResult>;
+  /** Asks the server to take a model out of memory. See `load`. */
+  unload?(io: RuntimeIo, model: string, options: OperationOptions): Promise<OperationResult>;
+}
+
+/** How a load or unload reaches its server: fresh reads, and bounded POSTs to the same checked address. */
+export interface RuntimeIo {
+  /** A new probe: every read through it asks the server again. */
+  probe(): ProbeClient;
+  /** A POST on the server's root, such as `/api/generate`. */
+  post(path: string, body: unknown, options: OperationOptions): Promise<GetResult>;
+}
+
+export interface OperationOptions {
+  /** The whole request must finish within this. A cold load of a large model takes minutes. */
+  readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
+}
+
+export type OperationResult =
+  /** `wakesOnRequest`: nothing was sent because the model is asleep in memory and its next request wakes it. */
+  | { readonly ok: true; readonly wakesOnRequest?: boolean }
+  /** `message` is shown to the user. It never carries anything the server said. */
+  | { readonly ok: false; readonly message: string };
+
+/** Why a load or unload request did not succeed, in words for the user. */
+export function describeFailure(result: GetResult, what: string): OperationResult {
+  switch (result.kind) {
+    case "ok": return { ok: true };
+    case "refused": return { ok: false, message: `The server stopped answering while ${what}.` };
+    case "timeout": return { ok: false, message: `The server did not finish ${what} in time.` };
+    case "auth": return { ok: false, message: `The server refused ${what} for want of an API key.` };
+    case "http": return { ok: false, message: result.status === 404
+      ? `The server does not know that model, or cannot do ${what}.`
+      : `The server refused ${what} (HTTP ${result.status}).` };
+    case "redirect": return { ok: false, message: `The server answered ${what} with a redirect, which is not followed.` };
+    case "invalid": return { ok: true };
+    case "error": return { ok: false, message: result.code === "ABORTED"
+      ? "Cancelled."
+      : `The connection to the server failed while ${what}.` };
+  }
 }
 
 export const NO_CAPABILITIES: LocalRuntimeCapabilities = { canLoad: false, canUnload: false, loadsOnRequest: false };

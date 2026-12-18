@@ -51,7 +51,8 @@ export interface ProjectChatMessage {
   files?: ProjectChatFileRef[];
 }
 /** GET /project-chat/stream?project=KEY: UTF-8 NDJSON, one event per line. A snapshot always starts a stream.
- *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines. */
+ *  With `planSteps=1` the stream also carries `ProjectChatPlanStepEvent` lines, and with `localModels=1`
+ *  `ProjectChatLocalModelEvent` lines. */
 export type ProjectChatEvent =
   | { type: "snapshot"; messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort?: string | undefined; turnId: string | null; interrupting: boolean; permission: ProjectChatPermission | null }
   | { type: "message"; message: ProjectChatMessage; mode: "append" | "replace" }
@@ -164,8 +165,11 @@ export type ProjectChatPlanStepEvent =
   | { type: "plan-step-message"; stepIndex: number; stepId: string; message: ProjectChatMessage; mode: "append" | "replace" }
   /** The attempt ended. `messages` is left out: the client already holds them. */
   | { type: "plan-step-settled"; step: Omit<TaskPlanStepLog, "messages"> };
-/** Every line a `planSteps=1` stream can carry. */
-export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent;
+/** Sent only to a stream opened with `localModels=1`: one phase of a model being loaded, swapped or unloaded
+ *  on a local server, whichever chat or setting asked for it. */
+export type ProjectChatLocalModelEvent = { type: "local-model"; progress: import("./local-model-lifecycle.js").LocalModelProgress };
+/** Every line a stream can carry when it asks for all of them. */
+export type ProjectChatStreamEvent = ProjectChatEvent | ProjectChatPlanStepEvent | ProjectChatLocalModelEvent;
 /** One session returned by GET /project-chat/sessions or POST /project-chat/session/create. */
 export interface ProjectChatSessionSummary {
   /** Main chat only. The resolved project task model, when a task CLI or model is configured. */

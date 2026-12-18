@@ -64,6 +64,8 @@ export interface BridgeServerOptions {
   readonly modelFleet?: ModelFleet | null;
   /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */
   readonly localModels?: import("./local-models/service.js").LocalModelsService;
+  /** How long a local model load may take and how often it is checked; tests shorten both. */
+  readonly localModelTiming?: { readonly budgetMs?: number; readonly pollMs?: number };
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
@@ -165,8 +167,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       is: (folder) => appUpdate.updater.isServedRepo(folder),
       onMerged: () => { void appUpdate.updater.check().catch(() => undefined); },
     },
+    localModels.gate,
   );
-  const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle);
+  // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
+  localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
+  const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
@@ -358,6 +363,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       wsHandler.dispose();
       const stopUpdater = cliUpdates.stop();
       const stopTaskSweeper = taskSweeper.dispose();
+      localModels.stop();
       return Promise.all([stopUpdater, stopPostUpdateRefresh, stopTaskSweeper, review.stop(), preview.stop(), projectChat.stop()]).then(() => new Promise((resolve, reject) => {
         server.closeAllConnections();
         server.close((error) => (error ? reject(error) : resolve()));

@@ -208,6 +208,12 @@ Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 
 OpenCode starts on GLM 5.3 unless you pick another model. Meridian comes with no model server of its own: a saved OpenCode choice that pointed at the built-in local `llama.cpp` entry of earlier versions now starts on the OpenCode default.
 
+**Models on your own computer.** When a message is sent to a model on a local model server (Ollama, LM Studio, or llama.cpp started as a router) and that model is not in memory, Meridian loads it first and the chat shows one line that follows along: unloading the other model, loading yours, ready. A large model can take a few minutes the first time; **Stop** ends the wait. By default a server keeps one model in memory, so picking a model unloads the others on that server.
+
+- Meridian will not swap a model out from under its own work. If another task or chat is in the middle of a reply on the model that would be unloaded, your message is not sent and the chat names the task to wait for or stop.
+- Meridian only knows about its own tasks and chats. A terminal, another app or another computer using the same server is not seen, and a swap can take its model away.
+- A server that serves one fixed model (plain llama.cpp, vLLM and most other OpenAI-compatible servers) cannot be changed from Meridian: a message to a model it is not serving fails with a line that says so.
+
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
 In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. A tool with open tiles can be skipped. Close the affected tiles only after saving work, then retry. If the outcome is uncertain, **Reconcile status** before repeating the update. Updates depend on a supported host installation.

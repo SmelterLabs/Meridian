@@ -14,7 +14,7 @@ Written for `docs/`, so every link is relative to that folder.
 | Usage | [`usage/roster.ts`](../apps/bridge/src/usage/roster.ts) | `GET /usage`, `POST /usage/refresh` | Quota strip at the foot of the Terminals screen ([`UsageStrip.tsx`](../apps/ui/src/mc/UsageStrip.tsx), [`usageRoster.ts`](../apps/ui/src/mc/usageRoster.ts)) |
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
-| Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints` | None yet |
+| Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints`; [`local-models/lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), [`local-models/turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts): `POST /models/local/plan`, `/apply`, `/cancel`, `GET /models/local/operations`, `GET`/`PUT /models/local/settings` | None yet |
 | CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
@@ -34,6 +34,7 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 | `model-inventory.json` | `createModelInventoryService` | Last refresh per harness, `known` ids per live harness, `pending` supersessions | Temp file then rename |
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
 | `local-endpoints.json` | `LocalEndpointStore` | Model servers the user added: `{ version, endpoints: [{ id, name, baseUrl, apiKeyEnv }] }`. Never a key | Atomic replace; an invalid row is skipped on read |
+| `local-model-settings.json` | `LocalModelSettingsStore` | `{ version, oneModelPerServer }` | Atomic replace; a missing or unreadable file means the defaults |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
 
 Browser-side keys: `meridian.seenProviderModels.v1` (new-model badge), `meridian.fastMode.<cli>` (Fast switch),
@@ -154,8 +155,9 @@ model Muse will really run, read from its own `settings.json`, because Meridian 
 The Bridge finds model servers running on the user's own computer and lists their models
 ([`local-models/`](../apps/bridge/src/local-models/), routes in
 [`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
-[`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). It only reads: nothing here
-loads, unloads or starts a model, and no picker shows these models yet.
+[`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads. A
+model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below); nothing
+starts or stops a server, and no picker shows these models yet.
 
 **What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
 only, plus every endpoint the user added. All are asked at once.
@@ -181,7 +183,8 @@ Reason: any of these servers can be started on any port, and a development serve
 | `llamacpp` | `GET /props` has `build_info` or `default_generation_settings`, or the model list says `owned_by: "llamacpp"` or carries a `status` per model | Started with one model: that model, loaded, with the context from `/props`. Started as a router: every model with its `status.value`; only `loaded` is loaded, and models still downloading are left out | router: yes / yes; one model: no / no | router: yes, unless it was started with autoload off; one model: no |
 | `generic` | `GET <base>/models` has a `data` list with at least one id | Ids only; the state is `unknown`. vLLM is named from `owned_by: "vllm"`: its models are loaded, its context is `max_model_len` and its version comes from `GET /version` | no / no | no |
 
-The capability flags describe what the server offers; Meridian does not call any of those requests here.
+The capability flags describe what the server offers. Detection calls none of those requests; the
+lifecycle engine does, and only on a server whose flags say it has them.
 
 **What a row says.** `GET /models/local` returns `{ checkedAt, runtimes, endpoints }`. Each runtime has a
 `status`:
@@ -219,6 +222,10 @@ fetches, so:
   A probe is at most two rounds of parallel requests, so one server costs at most about three seconds, and
   servers are asked side by side, so a silent one never delays the others.
 - *Normal TLS checks* against the host name for an `https` endpoint.
+- *A load or an unload is the only other request:* a POST with a small JSON body naming the model, sent by
+  the same function to the address the server's last read was checked against and pinned to, with the same
+  rules for redirects, proxies and keys. Its limit is what is left of the change's ten minutes, not 1.5
+  seconds, and its answer is read only as success or failure: nothing a server says in it is kept or shown.
 - *Only a few fields survive.* Model ids (up to 512 characters, 500 per server), display names, a version
   string and token counts, each checked for type, length and control characters. Nothing else from a body is
   kept, returned or logged.
@@ -241,6 +248,80 @@ in the data folder would end up in backups and support bundles. A request that c
 **Cache and CLI updates.** An answer is reused for five seconds; `?refresh=1` asks again, and a save always
 does. Concurrent reads share one probe. While a CLI update run is active both routes answer 503
 `cli_update_in_progress`, the same rule as `/models/catalog`.
+
+**Loading, swapping and unloading.** One engine changes what a server has in memory
+([`lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), shapes in
+[`shared/contracts/local-model-lifecycle.d.ts`](../shared/contracts/local-model-lifecycle.d.ts)), and every
+change goes through the same two steps, whoever asked:
+
+| Route | Does |
+|---|---|
+| `POST /models/local/plan` `{ endpointId, model, unload? }` | Reads the server and answers what would happen: `action` (`load`, `swap`, `unload`, `none`, `unavailable`), the models to `unload`, the model to `load`, `loaded` now, `activeTurns` on models that would be unloaded, `blocked`, `needsAllowActiveTurns`, a sentence for the user, and a `token`. Changes nothing. `token` is null when there is nothing to apply |
+| `POST /models/local/apply` `{ token, allowActiveTurns? }` | Takes the server's exclusive lock, reads the server again and refuses with 409 `state_changed` (and the new plan) when the answer is not the planned one. Then unloads, loads and waits. Answers when the model is ready: `{ endpointId, model, action, loaded }` |
+| `POST /models/local/cancel` `{ endpointId }` | Stops the change running on that server. `{ cancelled }` says whether one was |
+| `GET /models/local/operations` | The latest phase of each change still running, Meridian's turns on local models, and the settings |
+| `GET`, `PUT /models/local/settings` | `{ oneModelPerServer }` |
+
+- *The token is the state.* It is a hash of the request, the server's kind and capabilities, the models in
+  memory and the setting. `apply` computes it again under the lock; a different value means the plan the user
+  confirmed is not what would now happen. A token is used once and forgotten after ten minutes.
+- *Ready is what the server lists, not what it answered.* After the load request the engine reads the model
+  list every 3 seconds until the model is in memory. With one model per server it must be the only one: if
+  another program loaded a second model meanwhile, the change fails instead of reporting a state nobody asked
+  for. While the load request is still unanswered the reads only watch for a server that died, because a
+  model can be listed while it is still loading and ending the request then could end the load.
+- *Ten minutes for the whole change,* because a cold load of a large model takes minutes. Past it the change
+  fails with 504 `timeout`. Every wait ends at once on cancel, which also ends the request in flight. A cancel
+  does not undo an unload that already happened.
+- *Phases.* `Unloading <model>`, `Loading <model>`, `Ready`, or `Failed: <reason>` (`cancelled: true` when
+  the user stopped it). They go to every chat stream opened with `localModels=1` as
+  `{ type: "local-model", progress }`; a stream that does not ask is never sent them, for the same reason as
+  plan step events. A client that opens late reads `GET /models/local/operations`.
+- *After any change the model list is asked again:* the five-second cache is dropped.
+
+What each runtime is asked, from its own documentation:
+
+| Kind | Load | Unload | When it cannot |
+|---|---|---|---|
+| `ollama` | `POST /api/generate` with the model, no prompt and `keep_alive: "30m"`; answered once loaded. The keep-alive only covers the gap until the turn's first request, which sets it again from the server's own setting | The same request with `keep_alive: 0` | |
+| `lmstudio` | `POST /api/v1/models/load` `{ model }`; answered once loaded | `POST /api/v1/models/unload` `{ instance_id }` for each loaded instance of the model | A build with only `/api/v0`: no load or unload request exists, so nothing is sent; the server loads a model on request |
+| `llamacpp` router | `POST /models/load` `{ model }`; answered at once, so readiness is the model's `status` turning `loaded`. A `sleeping` model is ready as it is: its next request wakes it | `POST /models/unload?wait=1` `{ model }` | Started with one model: that model is what is served |
+| `generic` | none | none | Whatever `GET <base>/models` lists is what is available |
+
+A server that cannot be changed plans `none` for a model it lists ("served by this server; it cannot be
+changed from Meridian") and `unavailable` for one it does not; nothing is ever sent to it.
+
+**One model per server.** `oneModelPerServer` (default on, `local-model-settings.json`) makes picking a
+model unload every other loaded model on that server first. Off, a pick only loads. Reason for the default:
+a second large model rarely fits beside the first, and a server that tries anyway runs both badly.
+
+**The lock, and turns.** Each server has its own lock, so a slow load on one never holds up another.
+
+- A change holds the lock exclusively. A second `apply` on the same server is refused with 409
+  `operation_running` rather than queued.
+- A turn on a local model is admitted under the shared lock, so a turn cannot start in the middle of a
+  swap: it waits until the swap reports `Ready` (the chat says it is waiting). First come, first served, so
+  new turns cannot starve a waiting swap.
+- The engine keeps the turns it admitted, each with the server, the model and a label (the task's title,
+  "Project Chat of <project>", "Review of <task>"), until the reply ends.
+- A load or a swap is refused (409 `turn_running`, naming the turn) while a turn runs on a model it would
+  unload. An unload the user asked for is not refused: its plan counts those turns, `apply` then needs
+  `allowActiveTurns`, and a count that rose after the plan is `state_changed`, so a turn is never stopped
+  without the user having been told.
+- **Meridian sees only its own turns.** A terminal tile, another program or another computer using the same
+  server is invisible here, and a swap can take a model away from it.
+
+**A turn that starts on a model that is not loaded** runs the same engine by itself: this is what makes
+picking a model enough. [`turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts) wraps the chat driver
+where each one is created (Project Chat and task turns, serial and parallel plan steps, a review and a
+reviewer follow-up), so every prompt is admitted first and the engine is told when the reply ends. The
+phases show in that chat as one notice line that is rewritten as the change goes. Stop during the wait ends
+the wait and the change that turn started; the CLI was asked nothing. When the swap would interrupt another
+turn it is not made: the turn fails with a sentence naming the busy turn. A model on a server that cannot be
+changed and is not serving it fails the same way, with that server's sentence. Only OpenCode drivers are
+wrapped, and a model id is matched to a server by its provider id (`localProviderSlugs`: the runtime's kind
+for a server on a default port, `local-<row id>` for any row); an id that matches no running server is not
+gated.
 
 **No local provider is built in.** Meridian's OpenCode provider settings
 ([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or
@@ -345,8 +426,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - `shared/models.json` is the only model table; a retired id is upgraded only by `legacyModelUpgrade`.
 - Nothing in the repository names a model server, port or model on one person's computer. Local servers
   are found at run time or added by the user; fixtures use invented ids.
-- A local model server is only ever sent a bounded GET to a checked, pinned address, with no redirect
-  followed and no proxy. A key for one is named by environment variable and never stored, returned or logged.
+- A local model server is only ever sent a bounded GET, or the POST that loads or unloads a model, to a
+  checked, pinned address, with no redirect followed and no proxy. A key for one is named by environment variable and never stored, returned or logged.
 - A supersession moves saved defaults once, when the new model is first seen; later manual choices stick.
 - Open tiles are never restarted by an account, default or CLI change; the change applies at the next
   Open or Restart.
@@ -378,5 +459,5 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 | Usage | `usage/roster` | `mc/UsageStrip`, `mc/usageRoster`, `mc/usageRosterCapped`, `transport/usage` |
 | Profiles | `profiles`, `profiles-routes`, `live-harness-models` | `transport/profiles` |
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
-| Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes) | none |
+| Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes), `local-models/lifecycle` (stateful fake servers per runtime: swap, load only, unload, state changed between plan and apply, a turn running, timeout, cancel, server dies mid-load, two servers at once), `local-models/turn-gate`, `features/local-model-lifecycle` (routes), `project-chat-local-models` (a chat turn through the gate) | none |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |
