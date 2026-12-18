@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { ProviderModelPicker } from "./ProviderModelPicker";
+import type { ModelOption } from "./registry";
 import { SNAPSHOT } from "./localModels.fixture";
 import { resetLocalModelsForTesting, withLocalModelOptions } from "./localModels";
 
@@ -11,7 +12,7 @@ afterEach(() => resetLocalModelsForTesting());
 
 it("lists local models in the New terminal picker's Local group, by server, with their state", () => {
   const options = withLocalModelOptions(
-    [{ id: "zai/glm-5.3", label: "GLM 5.3", group: "zai-coding-plan" }], state,
+    [{ id: "zai/glm-5.3", label: "GLM 5.3", group: "zai-coding-plan" } as ModelOption], state,
     [{ id: "lmstudio/aviary/wren-3b", label: "Wren 3B" }],
   );
   const html = renderToStaticMarkup(

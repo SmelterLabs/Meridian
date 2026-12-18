@@ -131,36 +131,9 @@ export class TestNode extends EventTarget {
     return this.attributes.has(name);
   }
 
-  /** True when `other` is this node or inside it. */
-  contains(other: TestNode | null): boolean {
-    for (let node = other; node; node = node.parentNode) if (node === this) return true;
-    return false;
-  }
-
-  /**
-   * The first descendant matching a tag name (`input`), a class (`.name`) or one
-   * attribute (`[data-current="true"]`, `[data-nav]`): the selectors the components use.
-   */
+  /** The first descendant `querySelectorAll` would find. */
   querySelector(selector: string): TestNode | null {
     return this.querySelectorAll(selector)[0] ?? null;
-  }
-
-  querySelectorAll(selector: string): TestNode[] {
-    const attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
-    const matches = (node: TestNode): boolean => attribute
-      ? node.hasAttribute(attribute[1]!) && (attribute[2] === undefined || node.getAttribute(attribute[1]!) === attribute[2])
-      : selector.startsWith(".")
-        ? (node.getAttribute("class") ?? "").split(/\s+/).includes(selector.slice(1))
-        : node.tagName === selector.toUpperCase();
-    const out: TestNode[] = [];
-    const visit = (node: TestNode): void => {
-      for (const child of node.children) {
-        if (matches(child)) out.push(child);
-        visit(child);
-      }
-    };
-    visit(this);
-    return out;
   }
 
   focus() {
@@ -277,7 +250,11 @@ function matchesSimpleSelector(node: TestNode, selector: string): boolean {
       return m ? node.getAttribute("data-testid") === m[1] : false;
     }
     if (part.includes("button") && node.tagName === "BUTTON" && !node.disabled) return true;
-    return false;
+    // One attribute (`[data-nav]`, `[data-current="true"]`), one class (`.name`) or a bare tag name (`input`).
+    const attribute = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+    if (attribute) return node.hasAttribute(attribute[1]!) && (attribute[2] === undefined || node.getAttribute(attribute[1]!) === attribute[2]);
+    if (/^\.[\w-]+$/.test(part)) return (node.getAttribute("class") ?? "").split(/\s+/).includes(part.slice(1));
+    return /^[a-z]+$/i.test(part) && node.tagName === part.toUpperCase();
   });
 }
 

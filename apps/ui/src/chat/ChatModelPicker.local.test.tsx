@@ -11,7 +11,7 @@ import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom 
 let doc: TestDocument;
 let container: TestNode;
 let root: Root | null = null;
-let onSelect: ReturnType<typeof vi.fn>;
+let onSelect: ReturnType<typeof vi.fn<(id: string, effort?: string) => void>>;
 
 const cls = (name: string) => (node: TestNode) => (node.getAttribute("class") ?? "").split(/\s+/).includes(name);
 const popover = () => findOptional(doc.body, cls("chat-model-popover"));
@@ -41,7 +41,7 @@ beforeEach(() => {
   resetLocalModelsForTesting({ snapshot: SNAPSHOT, settings: { oneModelPerServer: true } });
   vi.spyOn(transport, "fetchLocalModels").mockResolvedValue(SNAPSHOT);
   vi.spyOn(transport, "fetchLocalModelOperations").mockResolvedValue({ operations: [], turns: [], settings: { oneModelPerServer: true } });
-  onSelect = vi.fn();
+  onSelect = vi.fn<(id: string, effort?: string) => void>();
 });
 
 afterEach(async () => {
