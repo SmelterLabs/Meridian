@@ -48,12 +48,19 @@ export interface LocalModelPlan {
   readonly blocked: { readonly code: string; readonly message: string } | null;
   /** One sentence for the user saying what will happen, or why nothing can. */
   readonly message: string;
+  /**
+   * A port another program is listening on, which the model being started is
+   * saved to compete with. `apply` then needs `allowConflict`.
+   */
+  readonly conflictPort?: number | null;
 }
 
 /** The body of `POST /models/local/apply`. */
 export interface LocalModelApplyRequest {
   readonly token: string;
   readonly allowActiveTurns?: boolean;
+  /** The user's yes to starting a model while the plan's conflict port is in use. */
+  readonly allowConflict?: boolean;
 }
 
 export interface LocalModelApplyResult {

@@ -19,6 +19,11 @@
  * same server are not known here.
  *
  * Each server has its own lock, so a slow load on one never holds up another.
+ *
+ * A model with saved start and stop commands (a server that runs one model per
+ * process) goes through the same steps: its plan is made from what every
+ * server of its group serves, "unloading" runs a stop command and "loading" a
+ * start command. Its lock is its group's, since the group shares hardware.
  */
 import { createHash, randomUUID } from "node:crypto";
 
@@ -33,8 +38,14 @@ import type {
   LocalModelSettings,
   LocalModelTurn,
 } from "../../../../shared/contracts/local-model-lifecycle.js";
-import type { LocalRuntime } from "../../../../shared/contracts/local-models.js";
+import type { LocalModelCommand, LocalModelProgram, LocalRuntime } from "../../../../shared/contracts/local-models.js";
 import type { OperationResult } from "./adapter.js";
+import type { LocalModelCommandStore } from "./commands.js";
+import {
+  computeManagedPlan, groupEndpoints, isRefusal, managedLockKey, servedState,
+  type ManagedPlan, type ServedState,
+} from "./managed.js";
+import { portInUse as defaultPortInUse, runCommand as defaultRunCommand, type CommandRunner, type PortProbe } from "./processes.js";
 import type { LocalModelsService, RuntimeHandle } from "./service.js";
 import { LocalModelSettingsStore, parseLocalModelSettings } from "./settings.js";
 
@@ -66,6 +77,12 @@ export interface LocalModelLifecycleOptions {
   readonly now?: () => number;
   readonly budgetMs?: number;
   readonly pollMs?: number;
+  /** The start and stop commands saved for models. Absent: no model has any. */
+  readonly commands?: Pick<LocalModelCommandStore, "list">;
+  /** Runs a saved command; tests pass a fake. */
+  readonly runCommand?: CommandRunner;
+  /** Whether a port is in use on this computer; tests pass a fake. */
+  readonly portInUse?: PortProbe;
 }
 
 export interface TurnAdmission {
@@ -241,6 +258,21 @@ interface PlanRecord {
   readonly at: number;
 }
 
+/** What `read` found: a plan over the server's API, or one over a group's saved commands. */
+type Reading =
+  | { readonly kind: "api"; readonly plan: LocalModelPlan; readonly handle: RuntimeHandle }
+  | { readonly kind: "managed"; readonly plan: LocalModelPlan; readonly managed: ManagedPlan };
+
+/** What a running change has to work with: its phases, its deadline and its stop signal. */
+interface OperationContext {
+  readonly signal: AbortSignal;
+  readonly deadline: number;
+  emit(phase: LocalModelPhase, model: string | null, message: string): void;
+  options(): { timeoutMs: number; signal: AbortSignal };
+  fail(message: string, status?: number, code?: string): never;
+  wait(ms: number, early: Promise<unknown> | null): Promise<void>;
+}
+
 export class LocalModelLifecycle {
   private readonly service: LocalModelLifecycleOptions["service"];
   private readonly settingsStore: LocalModelSettingsStore;
@@ -252,6 +284,11 @@ export class LocalModelLifecycle {
   private readonly plans = new Map<string, PlanRecord>();
   private readonly turns = new Map<string, LocalModelTurn>();
   private readonly listeners = new Set<(progress: LocalModelProgress) => void>();
+  private readonly commands: Pick<LocalModelCommandStore, "list"> | undefined;
+  private readonly runCommand: CommandRunner;
+  private readonly portInUse: PortProbe;
+  /** The locks a change is running under, so a second change is refused at once instead of queued. */
+  private readonly busy = new Set<string>();
 
   constructor(options: LocalModelLifecycleOptions) {
     this.service = options.service;
@@ -259,6 +296,9 @@ export class LocalModelLifecycle {
     this.now = options.now ?? Date.now;
     this.budgetMs = options.budgetMs ?? LIFECYCLE_BUDGET_MS;
     this.pollMs = options.pollMs ?? LIFECYCLE_POLL_MS;
+    this.commands = options.commands;
+    this.runCommand = options.runCommand ?? defaultRunCommand;
+    this.portInUse = options.portInUse ?? defaultPortInUse;
   }
 
   /** Every phase of every change, for the event stream. Returns the function that stops listening. */
@@ -287,8 +327,7 @@ export class LocalModelLifecycle {
   /** What a request would do. Reads the server; changes nothing. */
   async plan(body: unknown): Promise<LocalModelPlan> {
     const request = parsePlanRequest(body);
-    const { runtime } = await this.observe(request.endpointId);
-    const plan = computePlan(runtime, request, await this.settings(), [...this.turns.values()]);
+    const { plan } = await this.read(request);
     if (plan.token !== null) this.remember(plan.token, { request, activeTurns: plan.activeTurns.length, at: this.now() });
     return plan;
   }
@@ -296,7 +335,8 @@ export class LocalModelLifecycle {
   /** Carries out a plan, if the server is still as the plan saw it. Resolves when the model is ready. */
   async apply(body: unknown): Promise<LocalModelApplyResult> {
     const input = body !== null && typeof body === "object" ? body as Partial<LocalModelApplyRequest> : {};
-    if (typeof input.token !== "string" || (input.allowActiveTurns !== undefined && typeof input.allowActiveTurns !== "boolean")) {
+    if (typeof input.token !== "string" || (input.allowActiveTurns !== undefined && typeof input.allowActiveTurns !== "boolean") ||
+      (input.allowConflict !== undefined && typeof input.allowConflict !== "boolean")) {
       throw new LocalModelLifecycleError(400, "bad_request", "Apply needs the token of a plan.");
     }
     const record = this.recall(input.token);
@@ -304,13 +344,14 @@ export class LocalModelLifecycle {
       throw new LocalModelLifecycleError(409, "plan_expired", "This plan is no longer current. Plan again.");
     }
     const { endpointId } = record.request;
-    if (this.operations.has(endpointId)) {
+    const key = await this.lockKey(endpointId, record.request.model);
+    if (this.busy.has(key)) {
       throw new LocalModelLifecycleError(409, "operation_running", "Another model change is running on this server.");
     }
-    const release = await this.lock(endpointId).acquire(true);
+    const release = await this.lock(key).acquire(true);
     try {
-      const { handle, runtime } = await this.observe(endpointId);
-      const plan = computePlan(runtime, record.request, await this.settings(), [...this.turns.values()]);
+      const reading = await this.read(record.request);
+      const { plan } = reading;
       if (plan.token !== input.token || plan.activeTurns.length > record.activeTurns) {
         if (plan.token !== null) this.remember(plan.token, { request: record.request, activeTurns: plan.activeTurns.length, at: this.now() });
         throw new LocalModelLifecycleError(409, "state_changed",
@@ -323,8 +364,12 @@ export class LocalModelLifecycle {
           `${count} ${count === 1 ? "turn is" : "turns are"} running on ${plan.model}. Unloading it stops ${count === 1 ? "it" : "them"}.`,
           { plan });
       }
+      if (plan.conflictPort != null && input.allowConflict !== true) {
+        throw new LocalModelLifecycleError(409, "conflict_port",
+          `Port ${plan.conflictPort} is in use by another program. Starting ${plan.model} may compete with it.`, { plan });
+      }
       this.plans.delete(input.token);
-      const loaded = await this.execute(handle, plan);
+      const loaded = await this.carryOut(reading, key);
       return { endpointId, model: plan.model, action: plan.action, loaded };
     } finally {
       release();
@@ -347,17 +392,17 @@ export class LocalModelLifecycle {
   async admitTurn(admission: TurnAdmission): Promise<() => void> {
     const { endpointId, model, signal } = admission;
     const request: LocalModelPlanRequest = { endpointId, model };
-    const lock = this.lock(endpointId);
+    const key = await this.lockKey(endpointId, model);
+    const lock = this.lock(key);
     const register = (): (() => void) => {
       const turn: LocalModelTurn = { id: randomUUID(), endpointId, model, label: admission.label };
       this.turns.set(turn.id, turn);
       return () => void this.turns.delete(turn.id);
     };
-    const read = async (): Promise<{ handle: RuntimeHandle; plan: LocalModelPlan }> => {
-      const { handle, runtime } = await this.observe(endpointId);
-      const plan = computePlan(runtime, request, await this.settings(), [...this.turns.values()]);
-      if (plan.action === "unavailable") throw new LocalModelLifecycleError(409, "model_unavailable", plan.message);
-      return { handle, plan };
+    const read = async (): Promise<Reading> => {
+      const reading = await this.read(request);
+      if (reading.plan.action === "unavailable") throw new LocalModelLifecycleError(409, "model_unavailable", reading.plan.message);
+      return reading;
     };
 
     if (lock.changing) admission.onWait?.();
@@ -372,10 +417,17 @@ export class LocalModelLifecycle {
     if (lock.changing) admission.onWait?.();
     const releaseExclusive = await lock.acquire(true, signal);
     try {
-      const { handle, plan } = await read();
+      const reading = await read();
+      const { plan } = reading;
       if (plan.action === "none") return register();
       if (plan.blocked) throw new LocalModelLifecycleError(409, plan.blocked.code, plan.blocked.message);
-      await this.execute(handle, plan, admission);
+      // A turn cannot ask whether to start a model beside another program's: that needs a person.
+      if (plan.conflictPort != null) {
+        throw new LocalModelLifecycleError(409, "conflict_port",
+          `Port ${plan.conflictPort} is in use by another program, so ${model} was not started. ` +
+          "Pick the model again to confirm starting it anyway, or close the other program.");
+      }
+      await this.carryOut(reading, key, admission);
       return register();
     } finally {
       releaseExclusive();
@@ -412,6 +464,54 @@ export class LocalModelLifecycle {
     return record ?? null;
   }
 
+  /** The saved commands of a model, or null when it has none (its server is changed through its API). */
+  private async commandFor(endpointId: string, model: string): Promise<{ target: LocalModelCommand; all: LocalModelCommand[] } | null> {
+    const all = (await this.commands?.list()) ?? [];
+    const target = all.find((entry) => entry.endpointId === endpointId && entry.model === model);
+    return target ? { target, all } : null;
+  }
+
+  /** The lock a change to this model takes: its group's when it has commands, else its server's. */
+  private async lockKey(endpointId: string, model: string): Promise<string> {
+    const managed = await this.commandFor(endpointId, model);
+    return managed ? managedLockKey(managed.target) : endpointId;
+  }
+
+  /** Reads what is needed to plan `request`, and plans it. */
+  private async read(request: LocalModelPlanRequest): Promise<Reading> {
+    const managed = await this.commandFor(request.endpointId, request.model);
+    if (!managed) {
+      const { handle, runtime } = await this.observe(request.endpointId);
+      return { kind: "api", handle, plan: computePlan(runtime, request, await this.settings(), [...this.turns.values()]) };
+    }
+    const { target, all } = managed;
+    const served = new Map<string, ServedState>();
+    const names = new Map<string, string>();
+    await Promise.all(groupEndpoints(target, all).map(async (endpointId) => {
+      const state = await this.served(endpointId);
+      served.set(endpointId, state.state);
+      names.set(endpointId, state.name);
+    }));
+    const conflictInUse = target.conflictPort !== null ? await this.portInUse(target.conflictPort) : undefined;
+    const result = computeManagedPlan(request, target, all, { served, names, conflictInUse }, [...this.turns.values()]);
+    if (isRefusal(result)) throw new LocalModelLifecycleError(409, result.code, result.message);
+    return { kind: "managed", plan: result.plan, managed: result };
+  }
+
+  /** What a one-model server is serving now, and its name. A row that no longer exists cannot be read. */
+  private async served(endpointId: string): Promise<{ state: ServedState; name: string }> {
+    const handle = await this.service.open(endpointId);
+    if (!handle) return { state: { kind: "unknown" }, name: endpointId };
+    const runtime = await handle.inspect();
+    return { state: servedState(runtime), name: runtime.name };
+  }
+
+  private carryOut(reading: Reading, key: string, caller?: Pick<TurnAdmission, "signal" | "onProgress">): Promise<string[]> {
+    return reading.kind === "api"
+      ? this.execute(reading.handle, reading.plan, key, caller)
+      : this.executeManaged(reading.managed, key, caller);
+  }
+
   private async observe(endpointId: string): Promise<{ handle: RuntimeHandle; runtime: LocalRuntime }> {
     const handle = await this.service.open(endpointId);
     if (!handle) throw new LocalModelLifecycleError(404, "unknown_endpoint", "There is no such model server.");
@@ -425,15 +525,23 @@ export class LocalModelLifecycle {
     return { handle, runtime };
   }
 
-  /** Unloads, loads and waits for the server to say so. Resolves with the models in memory at the end. */
-  private async execute(handle: RuntimeHandle, plan: LocalModelPlan, caller?: Pick<TurnAdmission, "signal" | "onProgress">): Promise<string[]> {
-    const adapter = handle.adapter();
+  /**
+   * Runs one change: registers it, sends its phases, gives it a deadline and a
+   * stop signal, and turns whatever ends it into a `failed` phase and an error.
+   */
+  private async operate(
+    plan: LocalModelPlan,
+    key: string,
+    caller: Pick<TurnAdmission, "signal" | "onProgress"> | undefined,
+    body: (context: OperationContext) => Promise<string[]>,
+  ): Promise<string[]> {
     const operation: Operation = { id: randomUUID(), abort: new AbortController(), latest: null };
     const { signal } = operation.abort;
     const stop = (): void => operation.abort.abort();
     if (caller?.signal?.aborted) stop();
     caller?.signal?.addEventListener("abort", stop, { once: true });
     this.operations.set(plan.endpointId, operation);
+    this.busy.add(key);
 
     const emit = (phase: LocalModelPhase, model: string | null, message: string, wasCancelled = false): void => {
       const progress: LocalModelProgress = {
@@ -450,6 +558,31 @@ export class LocalModelLifecycle {
     const fail = (message: string, status = 502, code = "failed"): never => {
       throw new LocalModelLifecycleError(status, code, message);
     };
+    const context: OperationContext = {
+      signal, deadline, emit, options, fail,
+      wait: (ms, early) => this.wait(ms, signal, early),
+    };
+    try {
+      return await body(context);
+    } catch (error) {
+      const aborted = signal.aborted;
+      const reason = aborted ? "Cancelled." : error instanceof Error ? error.message : "The model server could not be changed.";
+      emit("failed", plan.load ?? plan.unload[0] ?? plan.model, `Failed: ${reason}`, aborted);
+      throw aborted ? cancelled() : error instanceof LocalModelLifecycleError ? error : new LocalModelLifecycleError(502, "failed", reason);
+    } finally {
+      // A request or a command still on its way is ended with the change that sent it.
+      stop();
+      caller?.signal?.removeEventListener("abort", stop);
+      this.operations.delete(plan.endpointId);
+      this.busy.delete(key);
+      this.service.invalidate();
+    }
+  }
+
+  /** Unloads, loads and waits for the server to say so. Resolves with the models in memory at the end. */
+  private execute(handle: RuntimeHandle, plan: LocalModelPlan, key: string, caller?: Pick<TurnAdmission, "signal" | "onProgress">): Promise<string[]> {
+    return this.operate(plan, key, caller, async ({ signal, deadline, emit, options, fail, wait }) => {
+    const adapter = handle.adapter();
     const refused = (result: OperationResult): void => {
       if (signal.aborted) throw cancelled();
       if (!result.ok) fail(result.message);
@@ -469,11 +602,11 @@ export class LocalModelLifecycle {
         if (this.now() >= deadline) {
           fail(`${plan.endpointName} was still ${what} after ${Math.round(this.budgetMs / 60000) || 1} minutes.`, 504, "timeout");
         }
-        await this.wait(Math.min(this.pollMs, Math.max(1, deadline - this.now())), signal, pending?.() ?? null);
+        await wait(Math.min(this.pollMs, Math.max(1, deadline - this.now())), pending?.() ?? null);
       }
     };
 
-    try {
+    {
       if (!adapter) return fail(`${plan.endpointName} is no longer recognised as a model server.`);
       for (const model of plan.unload) {
         emit("unloading", model, `Unloading ${model}`);
@@ -515,18 +648,86 @@ export class LocalModelLifecycle {
       const runtime = await handle.inspect();
       emit("ready", model, "Ready");
       return runtime.status === "running" ? loadedModels(runtime) : [];
-    } catch (error) {
-      const aborted = signal.aborted;
-      const reason = aborted ? "Cancelled." : error instanceof Error ? error.message : "The model server could not be changed.";
-      emit("failed", plan.load ?? plan.unload[0] ?? plan.model, `Failed: ${reason}`, aborted);
-      throw aborted ? cancelled() : error instanceof LocalModelLifecycleError ? error : new LocalModelLifecycleError(502, "failed", reason);
-    } finally {
-      // A load request still on its way is ended with the change that sent it.
-      stop();
-      caller?.signal?.removeEventListener("abort", stop);
-      this.operations.delete(plan.endpointId);
-      this.service.invalidate();
     }
+    });
+  }
+
+  /**
+   * Stops the group's running model with its stop command and starts the
+   * target with its start command. A stop counts only once the command has
+   * exited successfully and the model's port has closed; a start only once the
+   * server lists exactly the target model.
+   */
+  private executeManaged(managed: ManagedPlan, key: string, caller?: Pick<TurnAdmission, "signal" | "onProgress">): Promise<string[]> {
+    const { plan, current, target } = managed;
+    return this.operate(plan, key, caller, async ({ signal, deadline, emit, fail, wait }) => {
+      const minutes = Math.round(this.budgetMs / 60000) || 1;
+      /** Runs `program` and asks `settled` every few seconds until it says yes. */
+      const run = async (
+        program: LocalModelProgram,
+        what: "start" | "stop",
+        model: string,
+        settled: (exited: boolean) => Promise<boolean>,
+      ): Promise<void> => {
+        let child;
+        try {
+          child = this.runCommand(program);
+        } catch {
+          return fail(`The ${what} command for ${model} could not be run. Check its program path.`);
+        }
+        let exit: { code: number | null } | null = null;
+        void child.exited.then((result) => { exit = result; });
+        const ended = (): { code: number | null } | null => exit;
+        let ok = false;
+        try {
+          for (;;) {
+            if (signal.aborted) throw cancelled();
+            const result = ended();
+            if (result !== null && result.code !== 0) {
+              fail(`The ${what} command for ${model} ended with ${result.code === null ? "a signal" : `exit code ${result.code}`}.`);
+            }
+            if (await settled(result !== null)) {
+              ok = true;
+              return;
+            }
+            if (this.now() >= deadline) {
+              fail(what === "start"
+                ? `${plan.endpointName} did not serve ${model} within ${minutes} minutes of its start command.`
+                : result === null
+                  ? `The stop command for ${model} did not finish within ${minutes} minutes.`
+                  : `${model} still answers after its stop command finished.`, 504, "timeout");
+            }
+            await wait(Math.min(this.pollMs, Math.max(1, deadline - this.now())), result === null ? child.exited : null);
+          }
+        } finally {
+          // A command that has not settled is ended; a start that worked may be the server itself, and stays.
+          if (!ok && ended() === null) await child.kill();
+        }
+      };
+
+      if (current && plan.unload.length > 0) {
+        emit("unloading", current.model, `Stopping ${current.model}`);
+        await run(current.stop!, "stop", current.model,
+          async (exited) => exited && (await this.served(current.endpointId)).state.kind === "down");
+      }
+      if (plan.load !== null) {
+        // Nothing may have come up on the target's port while the other model stopped.
+        const before = (await this.served(target.endpointId)).state;
+        if (before.kind !== "down") {
+          fail(`${plan.endpointName} is already answering, so ${plan.load} was not started. Check the plan again.`, 409, "state_changed");
+        }
+        emit("loading", plan.load, `Starting ${plan.load}`);
+        await run(target.start!, "start", plan.load, async () => {
+          const now = (await this.served(target.endpointId)).state;
+          if (now.kind === "serving" && now.model !== target.model) {
+            fail(`${plan.endpointName} started serving ${now.model}, not ${target.model}. Check the start command.`, 502, "wrong_model");
+          }
+          return now.kind === "serving";
+        });
+      }
+      emit("ready", plan.load, "Ready");
+      return plan.load !== null ? [plan.load] : [];
+    });
   }
 
   /** Waits `ms`, or until `early` settles, or until the change is cancelled. */

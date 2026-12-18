@@ -115,21 +115,25 @@ export class LocalModelCatalog {
     const slugs = assignProviderSlugs(snapshot.runtimes);
     const models: LocalCatalogModel[] = [];
     const taken = new Set<string>();
+    const listed = (runtime: (typeof snapshot.runtimes)[number]): boolean =>
+      runtime.status === "running" || runtime.models.some((model) => model.managed !== undefined);
     for (const runtime of snapshot.runtimes) {
-      if (runtime.status !== "running") continue;
+      if (!listed(runtime)) continue;
       const providerSlug = slugs.get(runtime.id)!;
       taken.add(providerSlug);
       for (const model of runtime.models) {
         models.push({
           id: `${providerSlug}/${model.id}`, providerSlug, endpointId: runtime.id, endpointName: runtime.name,
-          model: model.id, name: model.name, contextWindow: model.contextWindow, available: true, state: model.state,
+          model: model.id, name: model.name, contextWindow: model.contextWindow,
+          // A model with a start command is available while its server is off: starting it is a turn's first step.
+          available: runtime.status === "running" || model.managed?.canStart === true, state: model.state,
         });
       }
     }
     for (const runtime of snapshot.runtimes) {
       const row = seen[runtime.id];
       // A provider id belongs to one server at a time: a running server's claim wins over a remembered one.
-      if (runtime.status === "running" || !row || taken.has(row.providerSlug)) continue;
+      if (listed(runtime) || !row || taken.has(row.providerSlug)) continue;
       taken.add(row.providerSlug);
       for (const model of row.models) {
         models.push({

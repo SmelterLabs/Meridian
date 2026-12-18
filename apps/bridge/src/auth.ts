@@ -128,6 +128,23 @@ function requestChannel(input: RequestOriginInput): RequestChannel | null {
   return isLoopbackHost(input.host) ? "loopback" : null;
 }
 
+/** Request headers a proxy or a forwarding hop adds. Any of them means the request came from elsewhere. */
+const FORWARDING_HEADER = /^(?:forwarded|x-forwarded-.+|x-real-ip|via|tailscale-.+)$/;
+
+/**
+ * True only for a request from a browser on the computer the Bridge runs on:
+ * a loopback peer, a loopback `Host` (the direct cockpit, never the served
+ * origin a proxy presents) and no header a proxy adds. A browser on another
+ * device reaches the Bridge only through such a proxy, so it is never one.
+ * Used for what must not be settable from another device: which programs the
+ * Bridge runs.
+ */
+export function isThisComputerRequest(input: Pick<RequestOriginInput, "peerAddress" | "host" | "headerNames">): boolean {
+  return isLoopbackAddress(input.peerAddress) &&
+    isLoopbackHost(input.host) &&
+    !hasHeader(input.headerNames, (name) => FORWARDING_HEADER.test(name));
+}
+
 /**
  * Origin admission for bearer-authenticated Bridge routes. The bearer stays
  * required; this only decides which browser origins may present it. A

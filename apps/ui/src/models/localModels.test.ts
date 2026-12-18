@@ -127,7 +127,7 @@ describe("changing what a server has loaded", () => {
     const change = changeLocalModel("default:11434", "heron:latest");
     await vi.advanceTimersByTimeAsync(10);
     expect(planned).toHaveBeenCalledWith("default:11434", "heron:latest", false);
-    expect(applied).toHaveBeenCalledWith("token-1", false);
+    expect(applied).toHaveBeenCalledWith("token-1", false, false);
     expect(getLocalModelsState().progress["default:11434"]?.phase).toBe("unloading");
 
     vi.mocked(transport.fetchLocalModelOperations).mockResolvedValue(operations([progress("loading", "heron:latest")]));
@@ -172,7 +172,7 @@ describe("changing what a server has loaded", () => {
 
     await expect(changeLocalModel("default:11434", "sparrow:7b", { unload: true, confirm: async () => true })).resolves.toEqual({ outcome: "done" });
     expect(transport.planLocalModel).toHaveBeenLastCalledWith("default:11434", "sparrow:7b", true);
-    expect(applied).toHaveBeenCalledWith("token-1", true);
+    expect(applied).toHaveBeenCalledWith("token-1", true, false);
 
     // Nobody to ask: a change that would stop turns is not made.
     applied.mockClear();

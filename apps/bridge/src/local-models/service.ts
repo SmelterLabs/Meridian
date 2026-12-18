@@ -9,6 +9,7 @@
  * unload requests to, through the same checked address.
  */
 import type {
+  LocalModelCommand,
   LocalEndpoint,
   LocalModelsSnapshot,
   LocalRuntime,
@@ -21,6 +22,7 @@ import { llamacppAdapter } from "./adapters/llamacpp.js";
 import { lmstudioAdapter } from "./adapters/lmstudio.js";
 import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
+import { LocalModelCommandStore } from "./commands.js";
 import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
 import { assignProviderSlugs, rowProviderSlug } from "./provider.js";
 import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, safeRequest, type GetResult, type PinnedAddress, type ResolveHost } from "./http.js";
@@ -103,7 +105,33 @@ function statusOfUnrecognized(results: readonly GetResult[]): { status: LocalRun
   return { status: "unrecognized", error: ERRORS.unrecognized };
 }
 
+/**
+ * `runtime` with the models that have saved commands on it marked `managed`.
+ * Such a model is listed even while its server is off: starting it is how it
+ * is loaded, so it is a model of that server either way. It reads `loaded`
+ * only while the server serves exactly it.
+ */
+export function withManagedModels(runtime: LocalRuntime, commands: readonly LocalModelCommand[]): LocalRuntime {
+  const mine = commands.filter((entry) => entry.endpointId === runtime.id);
+  if (mine.length === 0) return runtime;
+  const serving = runtime.status === "running" && runtime.models.length === 1 ? runtime.models[0]!.id : null;
+  const managed = (entry: LocalModelCommand) => ({
+    group: entry.group, canStart: entry.start !== null, canStop: entry.stop !== null, conflictPort: entry.conflictPort,
+  });
+  const models = runtime.models.map((model) => {
+    const entry = mine.find((row) => row.model === model.id);
+    return entry ? { ...model, state: model.id === serving ? "loaded" as const : "not_loaded" as const, managed: managed(entry) } : model;
+  });
+  for (const entry of mine) {
+    if (models.some((model) => model.id === entry.model)) continue;
+    models.push({ id: entry.model, name: entry.model, contextWindow: null, state: "not_loaded", managed: managed(entry) });
+  }
+  return { ...runtime, models };
+}
+
 export class LocalModelsService {
+  /** The start and stop commands saved for models; the lifecycle engine runs them. */
+  readonly commands: LocalModelCommandStore;
   private readonly store: LocalEndpointStore;
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
@@ -118,6 +146,7 @@ export class LocalModelsService {
 
   constructor(options: LocalModelsServiceOptions) {
     this.store = new LocalEndpointStore(options.appDataDir, options.log ? { log: options.log } : {});
+    this.commands = new LocalModelCommandStore(options.appDataDir, options.log ? { log: options.log } : {});
     this.env = options.env ?? process.env;
     this.now = options.now ?? Date.now;
     this.cacheMs = options.cacheMs ?? LOCAL_MODELS_CACHE_MS;
@@ -145,9 +174,17 @@ export class LocalModelsService {
 
   /** Saves a whole replacement list of endpoints, then asks every server again. Throws `LocalEndpointsInputError`. */
   async replaceEndpoints(body: unknown): Promise<LocalModelsSnapshot> {
-    await this.store.replace(parseEndpointsUpdate(body));
+    const next = parseEndpointsUpdate(body);
+    await this.store.replace(next);
+    // Commands saved for a server that is no longer listed would run against nothing.
+    await this.commands.prune(new Set(this.targets(next).map((target) => target.id)));
     this.invalidate();
     return this.snapshot({ refresh: true });
+  }
+
+  /** The server rows that exist now: the default ports not taken by a saved endpoint, and the saved endpoints. */
+  async rows(): Promise<{ readonly id: string; readonly baseUrl: string; readonly name: string }[]> {
+    return this.targets(await this.store.list()).map((target) => ({ id: target.id, baseUrl: target.baseUrl, name: target.label }));
   }
 
   /** Drops the reused answer: the next read asks every server again. Called after a load or an unload. */
@@ -195,7 +232,11 @@ export class LocalModelsService {
 
   private async detect(): Promise<LocalModelsSnapshot> {
     const endpoints = await this.store.list();
-    const probed = await Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime));
+    const [raw, commands] = await Promise.all([
+      Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime)),
+      this.commands.list(),
+    ]);
+    const probed = raw.map((runtime) => withManagedModels(runtime, commands));
     // Provider ids are given across the whole list: two default ports can answer as the same runtime.
     const slugs = assignProviderSlugs(probed);
     const runtimes = probed.map((runtime) => ({ ...runtime, providerSlug: slugs.get(runtime.id)! }));

@@ -14,7 +14,11 @@ import { LocalEndpointsInputError } from "../local-models/endpoints.js";
 import { LocalModelLifecycle, LocalModelLifecycleError } from "../local-models/lifecycle.js";
 import { LocalModelsService } from "../local-models/service.js";
 import { LocalModelSettingsInputError, LocalModelSettingsStore } from "../local-models/settings.js";
+import { isThisComputerRequest } from "../auth.js";
+import { isLoopbackUrl } from "../local-models/address.js";
 import { LocalModelCatalog } from "../local-models/catalog.js";
+import { LocalModelCommandInputError, parseCommandFields } from "../local-models/commands.js";
+import type { LocalModelCommands } from "../../../../shared/contracts/local-models.js";
 import type { LocalTurnGate } from "../local-models/turn-gate.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
@@ -28,8 +32,47 @@ export function createLocalModelsFeature(
   const lifecycle = new LocalModelLifecycle({
     service,
     settings: new LocalModelSettingsStore(config.appDataDir),
+    commands: service.commands,
     ...options.localModelTiming,
+    ...options.localModelProcesses,
   });
+
+  /** Whether this request may set which programs the Bridge runs: only from a browser on this computer. */
+  const fromThisComputer = (req: IncomingMessage): boolean => isThisComputerRequest({
+    peerAddress: req.socket.remoteAddress, host: req.headers.host, headerNames: Object.keys(req.headers),
+  });
+
+  async function commandsView(req: IncomingMessage): Promise<LocalModelCommands> {
+    return { editable: fromThisComputer(req), commands: await service.commands.list() };
+  }
+
+  /** Saves or removes one model's commands, after checking the server it is for. */
+  async function saveCommand(req: IncomingMessage, body: unknown): Promise<LocalModelCommands> {
+    const record = body !== null && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+    const unknown = record ? Object.keys(record).find((key) => !["endpointId", "model", "command"].includes(key)) : undefined;
+    if (!record || unknown !== undefined || typeof record.endpointId !== "string" || typeof record.model !== "string" ||
+      record.model.trim() === "" || record.model.length > 512 || /[\u0000-\u001f\u007f]/.test(record.model) ||
+      record.command === undefined) {
+      throw new LocalModelCommandInputError('The body must be { "endpointId", "model", "command" }, with "command": null to remove one.');
+    }
+    const row = (await service.rows()).find((candidate) => candidate.id === record.endpointId);
+    if (!row) throw new LocalModelCommandInputError("There is no such model server.");
+    const fields = record.command === null ? null : parseCommandFields(record.command);
+    if (fields) {
+      // A program started here serves on this computer: a server on another computer cannot be one.
+      if (!isLoopbackUrl(new URL(row.baseUrl))) {
+        throw new LocalModelCommandInputError(`${row.name} is on another computer. Start and stop commands are for servers on this one.`);
+      }
+      const runtime = (await service.snapshot()).runtimes.find((candidate) => candidate.id === row.id);
+      if (runtime?.status === "running" && runtime.capabilities.canLoad) {
+        throw new LocalModelCommandInputError(`${runtime.name} loads and unloads models itself; it needs no commands.`);
+      }
+    }
+    await service.commands.set(row.id, record.model.trim(), fields);
+    service.invalidate();
+    log(`[bridge] start and stop commands for a local model were ${fields ? "saved" : "removed"}`);
+    return commandsView(req);
+  }
   const catalog = options.localModelCatalog ?? new LocalModelCatalog({ service, appDataDir: config.appDataDir, log });
   /**
    * What every turn on a local model passes through before its CLI is asked
@@ -60,7 +103,7 @@ export function createLocalModelsFeature(
     } catch (error) {
       if (error instanceof LocalModelLifecycleError) {
         sendJson(res, error.status, { error: error.message, code: error.code, ...error.detail });
-      } else if (error instanceof LocalModelSettingsInputError) {
+      } else if (error instanceof LocalModelSettingsInputError || error instanceof LocalModelCommandInputError) {
         sendJson(res, 400, { error: error.message, code: "bad_request" });
       } else if (error instanceof FileInUseError) {
         sendJson(res, 503, { error: error.message, code: "file_in_use" });
@@ -159,6 +202,31 @@ export function createLocalModelsFeature(
         }
         const parsed = await readJson(req, res);
         if (parsed) await answer(res, () => lifecycle.saveSettings(parsed.body));
+        return true;
+      }
+
+      if (path === "/models/local/commands") {
+        if (!requireAuth(req, res)) return true;
+        if (method === "GET") {
+          await answer(res, () => commandsView(req));
+          return true;
+        }
+        if (method !== "PUT") {
+          methodNotAllowed(res, "GET, PUT");
+          return true;
+        }
+        // Which programs the Bridge runs is set only from the computer it runs on. A browser on another device
+        // may start and stop a model whose commands are saved, but never say what is executed.
+        if (!fromThisComputer(req)) {
+          req.resume();
+          sendJson(res, 403, {
+            error: "Start and stop commands can be changed only from a browser on the computer Meridian runs on.",
+            code: "commands_local_only",
+          });
+          return true;
+        }
+        const parsed = await readJson(req, res);
+        if (parsed) await answer(res, () => saveCommand(req, parsed.body));
         return true;
       }
 

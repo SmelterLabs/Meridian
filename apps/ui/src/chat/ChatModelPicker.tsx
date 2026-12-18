@@ -8,8 +8,10 @@ import {
   formatProviderModelLabel,
   providerDisplayName,
 } from "../mc/modelDisplayName";
+import { useConfirmDialog } from "../components/ConfirmDialog";
 import {
   changeLocalModel,
+  conflictQuestion,
   groupLocalModels,
   localModelView,
   progressText,
@@ -147,6 +149,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
   const [changing, setChanging] = useState<string | null>(null);
   const [refused, setRefused] = useState<{ key: string; message: string } | null>(null);
   const local = useLocalModels();
+  const { confirm, dialog } = useConfirmDialog();
   const [position, setPosition] = useState<ReturnType<typeof pickerPosition>>();
   const rows = useMemo(() => modelRows(models), [models]);
   const groups = useMemo(() => {
@@ -257,7 +260,10 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
       if (changing) return;
       setChanging(row.key);
       setRefused(null);
-      void changeLocalModel(view.serverId, view.model).then((result) => {
+      // The one question a pick can ask: starting a model beside a program on its saved conflict port.
+      void changeLocalModel(view.serverId, view.model, {
+        confirm: (plan) => confirm({ ...conflictQuestion(plan), tone: "default" }),
+      }).then((result) => {
         setChanging(null);
         if (result.outcome === "done") choose(row, wanted);
         else if (result.outcome === "refused") setRefused({ key: row.key, message: result.message });
@@ -411,6 +417,7 @@ export function ChatModelPicker({ models, model, effort, disabled, placement = "
               <span>{level ? `${levelName(level)} is fixed for this variant.` : "This model has no adjustable effort in chat."}</span>}
           </div>
         </div>, document.body)}
+      {dialog}
     </div>
   );
 }

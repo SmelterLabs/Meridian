@@ -1,5 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { LocalEndpoint, LocalEndpointInput, LocalRuntime } from "../../../../shared/contracts/local-models";
+import type {
+  LocalEndpoint,
+  LocalEndpointInput,
+  LocalModelCommand,
+  LocalModelCommands,
+  LocalRuntime,
+} from "../../../../shared/contracts/local-models";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import {
   changeLocalModel,
@@ -9,7 +15,13 @@ import {
   publishLocalModels,
   useLocalModels,
 } from "../models/localModels";
-import { saveLocalEndpoints, saveLocalModelSettings } from "../transport/localModels";
+import {
+  fetchLocalModelCommands,
+  saveLocalEndpoints,
+  saveLocalModelCommand,
+  saveLocalModelSettings,
+} from "../transport/localModels";
+import { LocalModelCommandEditor, draftFor } from "./LocalModelCommandEditor";
 import "./localModelsSettings.css";
 
 /**
@@ -70,10 +82,37 @@ export function LocalModelsSection() {
   // What a server holds changes outside this page: read it again each time the section is opened.
   useEffect(() => { void loadLocalModels({ refresh: true }); }, []);
 
+  /** The saved start/stop commands, and whether this browser may change them. */
+  const [commands, setCommands] = useState<LocalModelCommands | null>(null);
+  /** The command editor that is open: a server and a model, or a new model on that server. */
+  const [editing, setEditing] = useState<{ serverId: string; model: string | null } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void fetchLocalModelCommands().then((next) => { if (live) setCommands(next); }, () => undefined);
+    return () => { live = false; };
+  }, []);
+  const savedCommand = (serverId: string, model: string): LocalModelCommand | null =>
+    commands?.commands.find((entry) => entry.endpointId === serverId && entry.model === model) ?? null;
+
+  async function writeCommand(serverId: string, model: string, command: Omit<LocalModelCommand, "endpointId" | "model"> | null): Promise<string | null> {
+    try {
+      setCommands(await saveLocalModelCommand({ endpointId: serverId, model, command }));
+      setEditing(null);
+      void loadLocalModels({ refresh: true });
+      return null;
+    } catch (error) {
+      return error instanceof Error && error.message ? error.message : "The commands could not be saved.";
+    }
+  }
+
   const snapshot = local.snapshot;
   const endpoints = snapshot?.endpoints ?? [];
   // A default port with nothing on it is not a server; a saved endpoint is always shown, whatever answers.
-  const servers = (snapshot?.runtimes ?? []).filter((runtime) => runtime.source === "endpoint" || runtime.status !== "not_running");
+  // A default port with nothing on it is not a server, unless commands are saved for it: then it is one that is off.
+  const servers = (snapshot?.runtimes ?? []).filter((runtime) => runtime.source === "endpoint" || runtime.status !== "not_running" ||
+    runtime.models.some((model) => model.managed !== undefined));
+  /** Commands are for a server on this computer that cannot change its model through its API. */
+  const takesCommands = (server: LocalRuntime): boolean => server.loopback && !(server.status === "running" && server.capabilities.canLoad);
 
   async function saveEndpoints(next: readonly LocalEndpointInput[]): Promise<boolean> {
     setSaving(true);
@@ -259,13 +298,22 @@ export function LocalModelsSection() {
                 <ul className="settings-local-models">
                   {server.models.map((model) => {
                     const word = model.state === "loaded" ? "loaded"
-                      : server.capabilities.canLoad || server.capabilities.loadsOnRequest ? "not loaded" : "cannot swap";
+                      : server.capabilities.canLoad || server.capabilities.loadsOnRequest || model.managed?.canStart ? "not loaded" : "cannot swap";
+                    const unloadable = model.managed ? model.managed.canStop : server.capabilities.canUnload;
                     return (
                       <li key={model.id} data-testid={`local-model-${server.id}-${model.id}`}>
                         <span className="settings-local-model-name" title={model.id}>{model.name}</span>
                         <span className="settings-local-model-state" data-state={word.replace(/ /g, "-")}>{word}</span>
                         {contextLabel(model.contextWindow) && <span className="settings-local-model-context">{contextLabel(model.contextWindow)}</span>}
-                        {model.state === "loaded" && server.capabilities.canUnload && (
+                        {model.managed && <span className="settings-local-model-context">group {model.managed.group}</span>}
+                        {takesCommands(server) && (
+                          <button type="button" className="settings-project-button" aria-label={`Start/stop commands for ${model.name}`}
+                            data-testid={`local-commands-${server.id}-${model.id}`}
+                            onClick={() => setEditing({ serverId: server.id, model: model.id })}>
+                            {model.managed ? "Commands" : "Add commands"}
+                          </button>
+                        )}
+                        {model.state === "loaded" && unloadable && (
                           <button type="button" className="settings-project-button" disabled={busy !== null}
                             aria-label={`Unload ${model.name}`} onClick={() => void unload(server, model.id)}>
                             {busy === `${server.id}/${model.id}` ? "Unloading…" : "Unload"}
@@ -275,6 +323,25 @@ export function LocalModelsSection() {
                     );
                   })}
                 </ul>
+              )}
+              {takesCommands(server) && editing?.serverId !== server.id && (
+                <button type="button" className="settings-project-button settings-local-add-command"
+                  data-testid={`local-add-command-${server.id}`} onClick={() => setEditing({ serverId: server.id, model: null })}>
+                  Add a model with start/stop commands
+                </button>
+              )}
+              {editing?.serverId === server.id && (
+                <LocalModelCommandEditor
+                  key={editing.model ?? "new"}
+                  serverName={server.name}
+                  initial={draftFor(editing.model ?? "", editing.model ? savedCommand(server.id, editing.model) : null)}
+                  isNew={editing.model === null}
+                  saved={editing.model !== null && savedCommand(server.id, editing.model) !== null}
+                  editable={commands?.editable === true}
+                  onSave={(model, command) => writeCommand(server.id, model, command)}
+                  onRemove={(model) => writeCommand(server.id, model, null)}
+                  onCancel={() => setEditing(null)}
+                />
               )}
             </li>
           );

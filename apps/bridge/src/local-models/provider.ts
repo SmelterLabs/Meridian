@@ -44,12 +44,15 @@ export function rowProviderSlug(rowId: string): string {
  * whatever is started there later.
  */
 export function assignProviderSlugs(
-  runtimes: readonly Pick<LocalRuntime, "id" | "kind" | "source">[],
+  runtimes: readonly (Pick<LocalRuntime, "id" | "kind" | "source"> & { readonly models?: LocalRuntime["models"] })[],
 ): Map<string, string> {
   const slugs = new Map<string, string>();
   const taken = new Set<string>();
   for (const runtime of runtimes) {
-    const named = runtime.source === "default" && runtime.kind !== null ? KIND_SLUGS[runtime.kind] : undefined;
+    // A server whose models are started by saved commands is off half the time and then has no kind:
+    // its models keep one id by going by the row's.
+    const managed = runtime.models?.some((model) => model.managed !== undefined) === true;
+    const named = !managed && runtime.source === "default" && runtime.kind !== null ? KIND_SLUGS[runtime.kind] : undefined;
     const slug = named !== undefined && !taken.has(named) ? named : rowProviderSlug(runtime.id);
     taken.add(slug);
     slugs.set(runtime.id, slug);
@@ -87,7 +90,9 @@ export function opencodeLocalProviders(
   const slugs = assignProviderSlugs(runtimes);
   const providers: Record<string, OpencodeProviderConfig> = {};
   for (const runtime of runtimes) {
-    if (runtime.status !== "running" || runtime.models.length === 0) continue;
+    // A server that is off still gets its provider when it has models with saved commands: a turn starts it.
+    const managed = runtime.models.some((model) => model.managed !== undefined);
+    if ((runtime.status !== "running" && !managed) || runtime.models.length === 0) continue;
     const apiKeyEnv = endpoints.find((endpoint) => endpoint.id === runtime.id)?.apiKeyEnv ?? null;
     const models: OpencodeProviderConfig["models"] = {};
     for (const model of runtime.models) {

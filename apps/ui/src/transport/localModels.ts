@@ -4,7 +4,12 @@ import type {
   LocalModelPlan,
   LocalModelSettings,
 } from "../../../../shared/contracts/local-model-lifecycle";
-import type { LocalEndpointInput, LocalModelsSnapshot } from "../../../../shared/contracts/local-models";
+import type {
+  LocalEndpointInput,
+  LocalModelCommandUpdate,
+  LocalModelCommands,
+  LocalModelsSnapshot,
+} from "../../../../shared/contracts/local-models";
 import { browserEndpoints, requestBridge } from "./http";
 import { HttpTransportError } from "./types";
 
@@ -68,8 +73,10 @@ export function planLocalModel(endpointId: string, model: string, unload = false
 }
 
 /** Carries out a plan. Answers once the server reports the result. */
-export function applyLocalModel(token: string, allowActiveTurns = false): Promise<LocalModelApplyResult> {
-  return read(send("POST", "/apply", { token, ...(allowActiveTurns ? { allowActiveTurns: true } : {}) }),
+export function applyLocalModel(token: string, allowActiveTurns = false, allowConflict = false): Promise<LocalModelApplyResult> {
+  return read(send("POST", "/apply", {
+    token, ...(allowActiveTurns ? { allowActiveTurns: true } : {}), ...(allowConflict ? { allowConflict: true } : {}),
+  }),
     (body) => typeof body.action === "string" && Array.isArray(body.loaded));
 }
 
@@ -82,6 +89,16 @@ export function cancelLocalModel(endpointId: string): Promise<{ cancelled: boole
 export function fetchLocalModelOperations(signal?: AbortSignal): Promise<LocalModelOperations> {
   return read(requestBridge(url("/operations"), signal ? { signal } : {}),
     (body) => Array.isArray(body.operations) && Array.isArray(body.turns) && isRecord(body.settings));
+}
+
+/** The start and stop commands saved for models, and whether this browser may change them. */
+export function fetchLocalModelCommands(): Promise<LocalModelCommands> {
+  return read(requestBridge(url("/commands"), {}), (body) => typeof body.editable === "boolean" && Array.isArray(body.commands));
+}
+
+/** Saves one model's commands, or removes them with `command: null`. Refused (403) from another device. */
+export function saveLocalModelCommand(update: LocalModelCommandUpdate): Promise<LocalModelCommands> {
+  return read(send("PUT", "/commands", update), (body) => typeof body.editable === "boolean" && Array.isArray(body.commands));
 }
 
 export function saveLocalModelSettings(settings: LocalModelSettings): Promise<LocalModelSettings> {

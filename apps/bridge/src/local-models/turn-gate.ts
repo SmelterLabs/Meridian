@@ -64,11 +64,16 @@ export interface GatedTurnOptions {
   readonly notice: (line: { id: string; text: string; failed: boolean }) => void;
 }
 
+function lowerFirst(text: string): string {
+  return text ? text[0]!.toLowerCase() + text.slice(1) : text;
+}
+
 /** The text of a swap's line in the chat. */
 export function progressText(progress: LocalModelProgress): string {
   switch (progress.phase) {
-    case "unloading": return `${progress.endpointName}: unloading ${progress.model}…`;
-    case "loading": return `${progress.endpointName}: loading ${progress.model}…`;
+    // The engine words each step for what it does: "Stopping …" for a model with saved commands.
+    case "unloading": return `${progress.endpointName}: ${lowerFirst(progress.message) || `unloading ${progress.model}`}…`;
+    case "loading": return `${progress.endpointName}: ${lowerFirst(progress.message) || `loading ${progress.model}`}…`;
     case "ready": return `${progress.endpointName}: ${progress.model ?? "the model"} is ready.`;
     case "failed": return `${progress.endpointName}: ${progress.cancelled ? "the model change was cancelled." : progress.message}`;
   }

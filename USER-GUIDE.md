@@ -241,6 +241,15 @@ A message sent to a model that is not in memory also loads it first, and the cha
 
 **One model per server.** By default a server keeps one model in memory, so picking a model unloads the others on that server. Turn off **Keep one model loaded per server** in Settings → Local models to only ever load. **Unload** on a loaded model's row frees its memory after you confirm; if one of your tasks is running on it, the question names the task.
 
+**Servers that run one model per process.** A plain llama.cpp server or vLLM serves the model it was started with and cannot be told to load another. To switch between such models from Meridian, open **Settings → Local models**, choose **Commands** beside a model (or **Add a model with start/stop commands** under the server) and enter:
+
+- **Start**: the full path of the program that starts the server with this model, and its arguments. Type the arguments as you would in a terminal (`-m "C:\Models\my model.gguf" --port 8080`) or as a JSON list.
+- **Stop**: the program and arguments that stop it.
+- **Group**: a name shared by the models that use the same graphics card. Only one model of a group runs at a time.
+- **Conflict port** (optional): a port another program uses on the same hardware. If something is listening there, Meridian asks before starting the model.
+
+The model then appears in the pickers like any other. Picking it stops the model of its group that is running, waits until its server has really gone, starts yours and waits until the server reports exactly that model. Meridian runs the programs exactly as entered and never through a command shell. Commands can be saved only in a browser on the computer Meridian runs on; from a tablet or another computer you can pick the model, but not change what it runs.
+
 **Limits.**
 
 - Only OpenCode runs local models. The other CLIs use their own providers.

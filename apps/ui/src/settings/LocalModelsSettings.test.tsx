@@ -50,6 +50,7 @@ async function submit() {
 async function mount(snapshot: LocalModelsSnapshot = SNAPSHOT) {
   vi.spyOn(transport, "fetchLocalModels").mockResolvedValue(snapshot);
   vi.spyOn(transport, "fetchLocalModelOperations").mockResolvedValue({ operations: [], turns: [], settings: { oneModelPerServer: true } });
+  vi.spyOn(transport, "fetchLocalModelCommands").mockResolvedValue({ editable: true, commands: [] });
   root = createRoot(container as unknown as Element);
   act(() => root!.render(<LocalModelsSection />));
   await flush();
@@ -190,7 +191,7 @@ it("asks before unloading, names the turns it would stop, and says why when it i
   expect(applied).not.toHaveBeenCalled();
   click(button("Unload", dialog));
   await flush();
-  expect(applied).toHaveBeenCalledWith("token-1", true);
+  expect(applied).toHaveBeenCalledWith("token-1", true, false);
   expect(byTestId("local-server-default:11434").textContent).toContain("Ollama did not unload sparrow:7b.");
 });
 

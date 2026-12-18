@@ -35,6 +35,7 @@ The app-data folder is `%APPDATA%\com.smelterlabs.meridian` unless `MERIDIAN_APP
 | `model-changes.json` | `model-defaults-apply.ts` | What refreshes and default changes rewrote, newest first, capped at 50 | Temp file then rename |
 | `local-endpoints.json` | `LocalEndpointStore` | Model servers the user added: `{ version, endpoints: [{ id, name, baseUrl, apiKeyEnv }] }`. Never a key | Atomic replace; an invalid row is skipped on read |
 | `local-models-seen.json` | `LocalModelCatalog` | What each local server listed when it was last seen running: `{ version, rows: { <row id>: { providerSlug, name, models } } }` | Atomic replace; a row's entry goes when the row does |
+| `local-model-commands.json` | `LocalModelCommandStore` | Start and stop commands per server row and model: `{ version, commands: [{ endpointId, model, start, stop, group, conflictPort }] }`, each program `{ executable, args }` | Atomic replace; an invalid entry is skipped on read and runs nothing; a row's entries go when the row does |
 | `local-model-settings.json` | `LocalModelSettingsStore` | `{ version, oneModelPerServer }` | Atomic replace; a missing or unreadable file means the defaults |
 | `models-catalog.json` | `ModelsCatalog` | OpenCode provider catalogue (Zen, OpenRouter, Nous), stripped to picker fields | Serves stale on fetch failure |
 
@@ -296,6 +297,58 @@ changed from Meridian") and `unavailable` for one it does not; nothing is ever s
 model unload every other loaded model on that server first. Off, a pick only loads. Reason for the default:
 a second large model rarely fits beside the first, and a server that tries anyway runs both badly.
 
+**Start and stop commands.** A plain llama.cpp `llama-server`, vLLM and similar servers serve one model per
+process: changing the model means stopping one process and starting another, which no request to the server
+can do. For a model on such a server the user may save a start program and a stop program (each a full path
+plus a list of arguments), a group and an optional conflict port
+([`commands.ts`](../apps/bridge/src/local-models/commands.ts), [`managed.ts`](../apps/bridge/src/local-models/managed.ts),
+[`processes.ts`](../apps/bridge/src/local-models/processes.ts)). This is one more way for the same engine to carry
+out a plan, not a second engine: the same routes, plan and token, lock, budgets, progress phases and turn rules.
+
+- *Where they live.* `local-model-commands.json` in the Bridge's data folder, one entry per server row and model,
+  replaced atomically. Never in the repository or a project folder. Removing a server row removes its entries.
+- *What a model with commands is.* It is listed under its server even while the server is off (`managed` on
+  the model: group, `canStart`, `canStop`, conflict port), reads `loaded` only while the server lists exactly
+  it, and its server's provider id is always `local-<row id>`, so the model's id does not change between the
+  server being off (no runtime kind) and on (`llamacpp`). OpenCode is told about such a server while it is off,
+  because a turn's first step may be starting it.
+- *Groups.* Models in one group share hardware, so at most one of them runs, on whichever port. The plan reads
+  every server the group's models are saved on: nothing listening is "off", exactly one listed model is "serving
+  it", anything else cannot be read and the plan is refused. A server serving a model with no commands in the
+  group, or two of the group's models running at once, is refused with what to do, because Meridian cannot know
+  what stopping it would mean. The lock is the group's, not one server's.
+- *Running a command.* The executable and its arguments go straight to the operating system: `shell: false`,
+  no standard input or output, no console window on Windows, an environment with secrets and Meridian's own
+  variables removed. The path must be absolute (nothing is looked up on `PATH`) and on Windows must name an
+  `.exe` (a `.cmd` or `.bat` would be run by a shell). A started process is detached, so a server outlives a
+  Bridge restart; it is stopped by its own stop command.
+- *Stopping.* The stop command must exit with 0, and then the model's port must refuse connections, before
+  anything is started. A stop that exits with an error fails the change; a port that stays open fails it at the
+  end of the ten-minute budget.
+- *Starting.* The target's port must be closed first. The start command runs; the change succeeds when the
+  server lists exactly the target model, and fails at once when it lists another one (the start command loads
+  the wrong model) or when the command exits with an error. A start command may go on running as the server
+  itself, so a successful start is never killed; a failed, cancelled or timed-out one is.
+- *Conflict port.* A port another program uses (a game, another model server). When something listens on it,
+  the plan carries `conflictPort` and `apply` needs `allowConflict`: the picker asks first. A turn that would
+  start such a model is refused instead, since it has no person to ask.
+- *Who may set commands.* `GET /models/local/commands` answers `{ editable, commands }`; `PUT` takes
+  `{ endpointId, model, command }` (`command: null` removes). Saving or removing is accepted only from a browser on
+  the computer the Bridge runs on: a loopback peer, a loopback `Host` (never the served origin a proxy
+  presents) and none of the headers a proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`,
+  `Tailscale-*`); anything else gets 403 `commands_local_only` (`isThisComputerRequest` in
+  [`auth.ts`](../apps/bridge/src/auth.ts)). Reason: these are programs the Bridge runs on the computer with the
+  user's rights. A browser on another device holds the same bearer token, so the token cannot be what stops it
+  from choosing a program; where the request came from can. Another device may still plan and apply, which only
+  runs a command someone at the computer already chose. A local reverse proxy that adds none of those headers
+  and passes a loopback `Host` is indistinguishable from a local browser; the supported remote access, the
+  served origin, is not.
+- *What may be saved.* Commands only for a server row on this computer (a loopback base URL), and not for a
+  server that is running and can load models itself. At least one command, a group name, and a conflict port
+  from 1 to 65535. Arguments are a list; the Settings form reads them from one line (quotes group, a backslash
+  escapes a double quote inside double quotes, other backslashes are kept so Windows paths need none) or a JSON
+  array ([`shared/command-args.js`](../shared/command-args.js)).
+
 **The lock, and turns.** Each server has its own lock, so a slow load on one never holds up another.
 
 - A change holds the lock exclusively. A second `apply` on the same server is refused with 409
@@ -429,6 +482,10 @@ it, so they cannot disagree about a server.
   endpoint list. The four runtimes' published addresses are one-click suggestions for a new row. Opening the
   section asks every server again.
 - *No usage meter.* A local profile has no account, so the usage strip has nothing to draw for it.
+- *Start/stop commands* are edited per model in Settings → Local models, on servers on this computer that cannot
+  change their model through their API. On a browser that is not on that computer the form is read-only and says
+  so. A model with commands is offered by the pickers like any other: its swap line says what it stops and starts
+  (`Stops A, starts B`), and its progress reads `Stopping …` and `Starting …`.
 
 **No local provider is built in.** Meridian's OpenCode provider settings
 ([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or

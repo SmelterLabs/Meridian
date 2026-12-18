@@ -62,8 +62,24 @@ export function isLocalModel(id: string): boolean {
   return modelId !== null && splitLocalModelId(modelId) !== null;
 }
 
+/** A server whose models can be picked now: one that is running, or one with models started by saved commands. */
+function usable(runtime: LocalRuntime): boolean {
+  return runtime.status === "running" || runtime.models.some((model) => model.managed !== undefined);
+}
+
 function runtimeFor(snapshot: LocalModelsSnapshot | null, slug: string): LocalRuntime | undefined {
-  return snapshot?.runtimes.find((runtime) => runtime.status === "running" && runtime.providerSlug === slug);
+  return snapshot?.runtimes.find((runtime) => usable(runtime) && runtime.providerSlug === slug);
+}
+
+/**
+ * The forecast for a model started by a saved command: the model of its group
+ * that runs now, wherever it runs, is stopped first.
+ */
+function managedForecast(snapshot: LocalModelsSnapshot | null, model: string, group: string): string {
+  const running = (snapshot?.runtimes ?? []).flatMap((runtime) => runtime.models)
+    .filter((entry) => entry.managed?.group === group && entry.state === "loaded" && entry.id !== model)
+    .map((entry) => entry.id);
+  return running.length ? `Stops ${names(running)}, starts ${model}` : `Starts ${model}`;
 }
 
 function names(models: readonly string[]): string {
@@ -104,6 +120,15 @@ export function localModelView(
       serverName: runtime?.name ?? serverName ?? LOCAL_KIND_PROVIDER_NAMES[split.slug] ?? split.slug,
       // A running server that no longer lists the model cannot be made to serve it.
       word: runtime ? "cannot swap" : "server offline",
+    };
+  }
+  if (listed.managed) {
+    // Started and stopped by saved commands: startable whether or not its server is on now.
+    const { canStart, group } = listed.managed;
+    return {
+      id: modelId, serverId: runtime.id, serverName: runtime.name, model: split.model, contextWindow: listed.contextWindow,
+      word: listed.state === "loaded" ? "loaded" : canStart ? "not loaded" : "cannot swap",
+      swap: listed.state !== "loaded" && canStart ? managedForecast(state.snapshot, split.model, group) : null,
     };
   }
   const changeable = runtime.capabilities.canLoad || runtime.capabilities.loadsOnRequest;
@@ -148,8 +173,9 @@ export function groupLocalModels<T>(
 /** The phase of a change as the picker and Settings show it. */
 export function progressText(progress: LocalModelProgress): string {
   switch (progress.phase) {
-    case "unloading": return `Unloading ${progress.model ?? "the model"}…`;
-    case "loading": return `Loading ${progress.model ?? "the model"}…`;
+    // The Bridge words each step for what it does ("Stopping …" for a model with saved commands).
+    case "unloading": return `${progress.message || `Unloading ${progress.model ?? "the model"}`}…`;
+    case "loading": return `${progress.message || `Loading ${progress.model ?? "the model"}`}…`;
     case "ready": return "Ready";
     case "failed": return progress.cancelled ? "Cancelled" : progress.message;
   }
@@ -240,6 +266,16 @@ export interface LocalModelChangeOptions {
   readonly alwaysConfirm?: boolean;
 }
 
+/** The question a start beside another program's port asks, for the confirm dialog. */
+export function conflictQuestion(plan: LocalModelPlan): { title: string; detail: string; confirmLabel: string } {
+  return {
+    title: `Start ${plan.load ?? plan.model} anyway?`,
+    detail: `Port ${plan.conflictPort} is in use by another program. ${plan.load ?? plan.model} is saved as competing with it ` +
+      "for the same hardware, so one of them may run slowly or fail.",
+    confirmLabel: "Start anyway",
+  };
+}
+
 /**
  * Loads, swaps to or unloads a model: plan, ask when the plan needs it, apply,
  * and follow the phases in the store until the server reports the result.
@@ -256,7 +292,8 @@ export async function changeLocalModel(
     if (plan.action === "unavailable") return { outcome: "refused", message: plan.message };
     if (plan.blocked) return { outcome: "refused", message: plan.blocked.message };
     if (plan.token === null || plan.action === "none") return { outcome: "done" };
-    if (plan.needsAllowActiveTurns || options.alwaysConfirm) {
+    const conflict = plan.conflictPort != null;
+    if (plan.needsAllowActiveTurns || options.alwaysConfirm || conflict) {
       if (!options.confirm) return { outcome: "refused", message: plan.message };
       if (!(await options.confirm(plan))) return { outcome: "declined" };
     }
@@ -268,7 +305,7 @@ export async function changeLocalModel(
     };
     poll = setInterval(follow, POLL_MS);
     follow();
-    await applyLocalModel(plan.token, plan.needsAllowActiveTurns);
+    await applyLocalModel(plan.token, plan.needsAllowActiveTurns, conflict);
     const { [serverId]: _done, ...rest } = state.progress;
     set({ progress: rest });
     return { outcome: "done" };

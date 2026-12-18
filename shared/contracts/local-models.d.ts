@@ -33,6 +33,52 @@ export interface LocalModel {
   /** Tokens. For a loaded model, the context it was loaded with. Null when the server reports none. */
   readonly contextWindow: number | null;
   readonly state: LocalModelLoadState;
+  /**
+   * Set when the model is started and stopped by commands saved for it (a server
+   * that runs one model per process). Such a model is listed even while its
+   * server is not running, because starting it is how it is loaded.
+   */
+  readonly managed?: LocalModelManaged;
+}
+
+export interface LocalModelManaged {
+  /** Models in one group share hardware: only one of them runs at a time. */
+  readonly group: string;
+  readonly canStart: boolean;
+  readonly canStop: boolean;
+  readonly conflictPort: number | null;
+}
+
+/** A program Meridian runs: the executable and each argument, passed as they are, with no shell. */
+export interface LocalModelProgram {
+  readonly executable: string;
+  readonly args: readonly string[];
+}
+
+/** The commands saved for one model on one server. */
+export interface LocalModelCommand {
+  readonly endpointId: string;
+  /** The model id the server reports once it is started. */
+  readonly model: string;
+  readonly start: LocalModelProgram | null;
+  readonly stop: LocalModelProgram | null;
+  readonly group: string;
+  /** A port another program uses; something listening on it makes a start ask first. */
+  readonly conflictPort: number | null;
+}
+
+/** `GET /models/local/commands`. */
+export interface LocalModelCommands {
+  /** Whether this browser may save commands: only one on the computer the Bridge runs on. */
+  readonly editable: boolean;
+  readonly commands: readonly LocalModelCommand[];
+}
+
+/** `PUT /models/local/commands`: one model's commands, or `command: null` to remove them. */
+export interface LocalModelCommandUpdate {
+  readonly endpointId: string;
+  readonly model: string;
+  readonly command: Omit<LocalModelCommand, "endpointId" | "model"> | null;
 }
 
 export interface LocalRuntimeCapabilities {

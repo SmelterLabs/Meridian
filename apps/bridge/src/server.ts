@@ -66,6 +66,11 @@ export interface BridgeServerOptions {
   readonly localModels?: import("./local-models/service.js").LocalModelsService;
   /** The known local models; the Bridge passes the one its model fleet also reads. */
   readonly localModelCatalog?: import("./local-models/catalog.js").LocalModelCatalog;
+  /** The runner of saved start and stop commands and the port check; tests pass fakes. */
+  readonly localModelProcesses?: {
+    readonly runCommand?: import("./local-models/processes.js").CommandRunner;
+    readonly portInUse?: import("./local-models/processes.js").PortProbe;
+  };
   /** How long a local model load may take and how often it is checked; tests shorten both. */
   readonly localModelTiming?: { readonly budgetMs?: number; readonly pollMs?: number };
   /** Fake CLI child for tests; production starts Claude, Codex, or Antigravity lazily. */
