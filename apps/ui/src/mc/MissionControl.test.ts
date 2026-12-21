@@ -504,7 +504,7 @@ describe("MissionControl workspace refresh seam", () => {
       expect(mockNextAddTerminal).toHaveBeenCalledWith(
         "claude",
         NEXT_FOLDER,
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         { effort: "high", resume: "claude-history-session" },
       );
     });

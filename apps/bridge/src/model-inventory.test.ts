@@ -678,4 +678,60 @@ describe("createModelInventoryService", () => {
       expect(err).not.toContain("/");
     }
   });
+
+  it("reads live Claude models, detects Claude family supersessions once, and falls back to static on failure", async () => {
+    const dir = await makeTempDir();
+    let claudeRes: { ok: true; models: Array<{ id: string; label: string; efforts: string[] | null }> } | { ok: false; error: string } = {
+      ok: true,
+      models: [
+        { id: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "claude-sonnet-5-6", label: "Sonnet 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      ],
+    };
+    let tick = 0;
+
+    const service = createModelInventoryService(
+      baseDeps(dir, {
+        claudeModels: { load: async () => claudeRes },
+        now: () => new Date(Date.parse("2026-12-21T20:00:00.000Z") + tick++ * 1000),
+      }),
+    );
+
+    const r1 = await service.refresh();
+    expect(r1.harnesses.claude).toEqual({
+      source: "live",
+      models: [
+        { id: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "claude-sonnet-5-6", label: "Sonnet 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      ],
+      error: null,
+    });
+    expect(r1.supersessions).toEqual([]);
+
+    // Next release arrives: Opus 5.7 supersedes Opus 5.6 once.
+    claudeRes = {
+      ok: true,
+      models: [
+        { id: "claude-opus-5-7", label: "Opus 5.7", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+        { id: "claude-sonnet-5-6", label: "Sonnet 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+      ],
+    };
+    const r2 = await service.refresh();
+    expect(r2.supersessions).toEqual([
+      { harness: "claude", from: "claude-opus-5-6", to: "claude-opus-5-7" },
+    ]);
+    await service.acknowledge(r2.supersessions);
+
+    const r3 = await service.refresh();
+    expect(r3.supersessions).toEqual([]);
+
+    // Transient Claude failure falls back to static without clobbering known.
+    claudeRes = { ok: false, error: "Claude CLI timed out" };
+    const r4 = await service.refresh();
+    expect(r4.harnesses.claude.source).toBe("static");
+    expect(r4.harnesses.claude.error).toBe("Claude CLI timed out");
+    const snap = await service.snapshot();
+    expect(snap.known.claude).toContain("claude-opus-5-7");
+  });
 });

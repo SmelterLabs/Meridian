@@ -11,6 +11,11 @@ import {
   defaultFileSystem,
   type FileSystemDeps,
 } from "./cli-update-providers.js";
+import {
+  parseClaudeInitializeModels,
+  probeClaudeModels,
+  type ClaudeModelsLoader,
+} from "./claude-models.js";
 import type { CodexModelsLoader } from "./codex-models.js";
 import {
   MODEL_DEFAULTS_HARNESSES,
@@ -39,6 +44,7 @@ export interface ModelInventoryStoreIo {
 
 export interface ModelInventoryServiceDeps {
   readonly appDataDir: string;
+  readonly claudeModels?: Pick<ClaudeModelsLoader, "load">;
   readonly codexModels: Pick<CodexModelsLoader, "load">;
   readonly runner?: ProcessRunner;
   readonly fs?: Pick<FileSystemDeps, "fileExists">;
@@ -84,6 +90,8 @@ const GROK_MODEL_LINE_RE = /^\s*[*-]\s+(\S+)(?:\s+\(default\))?\s*$/;
 function stripAnsi(value: string): string {
   return value.replace(ANSI_ESCAPE_RE, "");
 }
+
+export { parseClaudeInitializeModels as parseClaudeModels };
 
 /**
  * Parse `grok models` stdout into inventory entries.
@@ -484,10 +492,28 @@ export function createModelInventoryService(
     }
   }
 
+  async function readClaudeLive(): Promise<HarnessInventory> {
+    try {
+      const result = deps.claudeModels
+        ? await deps.claudeModels.load()
+        : await probeClaudeModels({}, { platform, env, fs, runner, timeoutMs: CLI_MODELS_TIMEOUT_MS });
+      if (!result.ok) {
+        return toStaticInventory(staticModels.claude, result.error);
+      }
+      if (result.models.length === 0) {
+        return toStaticInventory(staticModels.claude, "Claude CLI returned no models");
+      }
+      return { source: "live", models: [...result.models], error: null };
+    } catch {
+      return toStaticInventory(staticModels.claude, "Claude CLI failed");
+    }
+  }
+
   async function runRefresh(): Promise<ModelInventoryRefresh> {
     const stored = await readStored();
 
-    const [codex, grok, antigravity] = await Promise.all([
+    const [claude, codex, grok, antigravity] = await Promise.all([
+      readClaudeLive(),
       readCodexLive(),
       readCliLive("grok", "Grok", resolveGrokSpec(platform, env), parseGrokModels),
       readCliLive(
@@ -499,7 +525,7 @@ export function createModelInventoryService(
     ]);
 
     const harnesses: FleetInventory = {
-      claude: toStaticInventory(staticModels.claude),
+      claude,
       codex,
       grok,
       antigravity,
@@ -518,7 +544,8 @@ export function createModelInventoryService(
     }
 
     const supersessions: ModelSupersession[] = [];
-    const liveHarnesses: readonly ("codex" | "grok" | "antigravity")[] = [
+    const liveHarnesses: readonly ("claude" | "codex" | "grok" | "antigravity")[] = [
+      "claude",
       "codex",
       "grok",
       "antigravity",

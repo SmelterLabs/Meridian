@@ -328,7 +328,7 @@ describe("injectAccountIntoPtyStart", () => {
   it.each([
     ["codex", "gpt-5.6-terra-900k", "gpt-5.6-sol-900k"],
     ["codex", "gpt-5.3-codex-spark", "gpt-5.6-sol"],
-    ["claude", "claude-sonnet-5", "claude-sonnet-5-5"],
+    ["claude", "claude-sonnet-5", "claude-sonnet-5-6"],
     ["grok", "grok-4.6", "grok-4.7"],
     ["antigravity", "gemini-3.7-flash", "gemini-4-hydrogen-high"],
   ])("upgrades a legacy %s model %s to %s with no account requested", async (program, legacy, current) => {

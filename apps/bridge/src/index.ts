@@ -4,6 +4,7 @@ import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
 import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
 import { loadDaemonToken } from "./auth.js";
+import { ClaudeModelsLoader } from "./claude-models.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { loadConfig } from "./config.js";
 import { LocalModelCatalog, localInventoryModels } from "./local-models/catalog.js";
@@ -58,12 +59,17 @@ async function main(): Promise<void> {
       staleAfterMs: IDENTITY_STALE_AFTER_MS,
     });
 
+  const claudeModels = new ClaudeModelsLoader({
+    accountManager,
+    accountBindings,
+  });
   const codexModels = new CodexModelsLoader({
     accountManager,
     accountBindings,
   });
   const modelInventory = createModelInventoryService({
     appDataDir: config.appDataDir,
+    claudeModels,
     codexModels,
   });
   let modelFleet: ModelFleet | null = null;
@@ -119,6 +125,7 @@ async function main(): Promise<void> {
     profilesStore,
     usageRoster,
     modelsCatalog,
+    claudeModels,
     codexModels,
     localModels,
     localModelCatalog,

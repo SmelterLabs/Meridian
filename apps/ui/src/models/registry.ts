@@ -106,14 +106,14 @@ function findIn(
  *    is a visible live model;
  *  - a visible live model the static table does not know is appended as a
  *    selectable entry with the Bridge's label (hidden ones resolve, unselectable).
- * Grok and Antigravity follow the Fleet inventory the same way when that
+ * Claude, Grok and Antigravity follow the Fleet inventory the same way when that
  * harness's source is "live": a static entry stays selectable only if its id
  * is in the live list, and an unknown live id is appended with the inventory
- * label. A static source, or no snapshot, leaves them unchanged. Claude,
- * OpenCode and Muse are never overlaid. With neither live list this is
+ * label. A static source, or no snapshot, leaves them unchanged. OpenCode
+ * and Muse are never overlaid. With neither live list this is
  * MODEL_REGISTRY itself.
  */
-const FLEET_OVERLAY_HARNESSES = ["grok", "antigravity"] as const;
+const FLEET_OVERLAY_HARNESSES = ["claude", "grok", "antigravity"] as const;
 
 let effectiveCache: {
   live: readonly CodexModel[] | null;
