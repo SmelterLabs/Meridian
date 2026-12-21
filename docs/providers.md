@@ -519,15 +519,16 @@ and no longer does) to that harness's default; the cockpit applies the same rule
 Display names go through [`shared/model-display.js`](../shared/model-display.js); canonical
 `<provider>:<modelId>` values are never reformatted for storage or flags.
 
-**Inventory.** `POST /models/inventory/refresh` reads three CLIs live and uses the static catalogue for the
-other three ([`model-inventory.ts`](../apps/bridge/src/model-inventory.ts)):
+**Inventory.** `POST /models/inventory/refresh` reads four CLIs live and uses the static catalogue for the
+other two ([`model-inventory.ts`](../apps/bridge/src/model-inventory.ts)):
 
 | Harness | Source | How |
 |---|---|---|
+| Claude | live | For each bound Claude account (or the ambient environment when none are bound), sends a `stream-json` `initialize` control request to the npm-installed `claude.exe` (`--no-session-persistence --setting-sources "" --strict-mcp-config`, 30 s, accounts in parallel; [`claude-models.ts`](../apps/bridge/src/claude-models.ts)). Non-overflow models are kept in CLI order with their `resolvedModel` id and `supportedEffortLevels`. |
 | Codex | live | For each bound Codex account, the npm-installed `codex app-server --stdio` with that `CODEX_HOME`, `initialize` then every page of `model/list`, 20 s per account, accounts in parallel ([`codex-models.ts`](../apps/bridge/src/codex-models.ts)). A failed probe falls back to that home's `models_cache.json`. A `-900k` variant is added for each family the static list offers one for. |
 | Grok | live | `~\.grok\bin\grok.exe models`, 30 s, with its self-updater disabled |
 | Antigravity | live | `%LOCALAPPDATA%\agy\bin\agy.exe models`, 30 s |
-| Claude, OpenCode, Muse | static | `shared/models.json`. OpenCode's list also gets the [local models](#local-models) Meridian knows, added by the model fleet after the inventory |
+| OpenCode, Muse | static | `shared/models.json`. OpenCode's list also gets the [local models](#local-models) Meridian knows, added by the model fleet after the inventory |
 
 A live read that fails, times out or returns nothing falls back to the static list and says why in
 `error`. Grok and Antigravity live reads are Windows-only. Retired ids are filtered from what the routes
@@ -634,7 +635,7 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 | Accounts | `account-api`, `account-auth`, `account-enrollment`, `account-store`, `project-chat-accounts` | `AccountSettings`, `accountClient`, `mc/accountChoice` |
 | Usage | `usage/roster` | `mc/UsageStrip`, `mc/usageRoster`, `mc/usageRosterCapped`, `transport/usage` |
 | Profiles | `profiles`, `profiles-routes`, `live-harness-models` | `transport/profiles` |
-| Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
+| Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `claude-models`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
 | Local models (cockpit) | none | `models/localModels` (state words, forecast, plan and apply, confirmation), `chat/ChatModelPicker.local` (Local group, swap line, progress, refusal), `models/ProviderModelPicker.local`, `settings/LocalModelsSettings` (servers, add, edit, remove, unload, the switch, the empty state, grouped selects) |
 | Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes), `local-models/lifecycle` (stateful fake servers per runtime: swap, load only, unload, state changed between plan and apply, a turn running, timeout, cancel, server dies mid-load, two servers at once), `local-models/turn-gate`, `features/local-model-lifecycle` (routes), `project-chat-local-models` (a chat turn through the gate) | none |
 | CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |

@@ -1,5 +1,6 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { readBodyBuffer, sendJson } from "../http-util.js";
+import { ClaudeModelsLoader } from "../claude-models.js";
 import { CodexModelsLoader } from "../codex-models.js";
 import { ModelChangeApplyError } from "../model-defaults-apply.js";
 import { MODEL_DEFAULTS_BASELINE, policyViewFromProfiles } from "../model-defaults-policy.js";
@@ -13,6 +14,13 @@ import { CliUpdatesManager, validateRefreshBody } from "../cli-updates.js";
 import type { FeatureContext, FeatureRoute } from "./context.js";
 
 export function createProfiles({ options, config, log, requireAuth, isClosing }: FeatureContext, cliUpdatesManager: CliUpdatesManager) {
+  const claudeModels =
+    options.claudeModels ??
+    new ClaudeModelsLoader({
+      accountManager: options.accountManager,
+      ...(options.accountBindings ? { accountBindings: options.accountBindings } : {}),
+      log,
+    });
   const codexModels =
     options.codexModels ??
     new CodexModelsLoader({
@@ -24,6 +32,7 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
     if (options.modelFleet !== undefined) return options.modelFleet;
     const inventory = createModelInventoryService({
       appDataDir: config.appDataDir,
+      claudeModels,
       codexModels,
     });
     return createModelFleet({

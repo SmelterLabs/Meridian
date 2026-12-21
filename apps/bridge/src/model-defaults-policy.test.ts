@@ -53,10 +53,12 @@ interface SharedModels {
 }
 
 describe("model-defaults baseline and seed", () => {
-  it("uses Opus 5.5 and the real GPT-6 Sol as fresh primary defaults without rewriting Sol", () => {
-    expect(DEFAULT_CLAUDE_MODEL).toBe("claude-opus-5-5");
+  it("uses Opus 5.6 and the real GPT-6 Sol as fresh primary defaults without rewriting Sol", () => {
+    expect(DEFAULT_CLAUDE_MODEL).toBe("claude-opus-5-6");
     expect(CODEX_MODEL).toBe("gpt-6.2-sol");
+    expect(isModelSelectable("claude", "claude-opus-5-6")).toBe(true);
     expect(isModelSelectable("claude", "claude-opus-5-5")).toBe(true);
+    expect(isModelSelectable("claude", "claude-sonnet-5-6")).toBe(true);
     expect(isModelSelectable("codex", "gpt-6-sol")).toBe(true);
     expect(normalizePersistedModel("codex", "gpt-6-sol")).toBe("gpt-6-sol");
   });

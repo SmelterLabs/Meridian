@@ -164,11 +164,11 @@ describe("resurrectWorkspace", () => {
       "grok-4.7",
       { effort: "high" },
     );
-    // Claude tile: keep recorded harness; the fresh launch default is Opus 5.5.
+    // Claude tile: keep recorded harness; the fresh launch default is Opus 5.6.
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Atlas-claude",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       { effort: "high" },
     );
   });
@@ -224,7 +224,7 @@ describe("resurrectWorkspace", () => {
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Atlas",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       { effort: "high" },
     );
     expect(stage.addTerminal).toHaveBeenCalledWith(
@@ -257,7 +257,7 @@ describe("resurrectWorkspace", () => {
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Atlas-claude",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       { effort: "high" },
     );
   });

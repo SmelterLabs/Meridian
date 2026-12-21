@@ -23,7 +23,7 @@ describe("restartSpecForSession", () => {
       sessionId: "s2",
       harness: "claude",
       folder: "C:\\dev\\Atlas-claude",
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "high",
       permissionMode: "bypassPermissions",
       resume: "latest",

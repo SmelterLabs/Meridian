@@ -4,8 +4,10 @@ import { modelsFor, defaultModelFor, HARNESSES } from "./harnesses";
 describe("harness catalog", () => {
   it("lists each harness's current selectable models with the largest first", () => {
     expect(modelsFor("claude")).toEqual([
+      { id: "claude-opus-5-6", label: "Opus 5.6" },
       { id: "claude-opus-5-5", label: "Opus 5.5" },
       { id: "opus[1m]", label: "Opus 5 · 1M" },
+      { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
       { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
       { id: "claude-fable-5-2", label: "Fable 5.2" },
       { id: "claude-haiku-5-5", label: "Haiku 5.5" },
@@ -68,7 +70,7 @@ describe("harness catalog", () => {
   });
 
   it("default model mirrors the Builder coding policy for each harness", () => {
-    expect(defaultModelFor("claude")).toBe("claude-opus-5-5");
+    expect(defaultModelFor("claude")).toBe("claude-opus-5-6");
     expect(defaultModelFor("codex")).toBe("gpt-6.2-sol");
     expect(defaultModelFor("grok")).toBe("grok-4.7");
     expect(defaultModelFor("antigravity")).toBe("gemini-4-hydrogen-high");

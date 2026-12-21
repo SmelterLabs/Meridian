@@ -844,7 +844,7 @@ describe("project settings", () => {
     rows[0].project_settings = "damaged";
     await writeFile(path, JSON.stringify(rows));
     expect(await (await settings()).json()).toEqual({});
-    expect((await connect()).first.model).toBe("claude:claude-opus-5-5");
+    expect((await connect()).first.model).toBe("claude:claude-opus-5-6");
     expect(await (await settings({ task: null, accounts: null, reviewLane: null })).json()).toEqual({});
     expect(JSON.parse(await readFile(path, "utf8"))[0]).toEqual({ key: "alpha", folder: alpha });
   });
@@ -877,7 +877,7 @@ describe("project settings", () => {
     expect((await runGit(["rev-parse", "HEAD"], task.folder)).stdout.trim()).toBe(original);
     await settings({ task: null, projectChat: null, baseBranch: null });
     expect(await main()).not.toHaveProperty("defaultTaskModel");
-    expect((await create({ draft: true })).model).toBe("claude:claude-opus-5-5");
+    expect((await create({ draft: true })).model).toBe("claude:claude-opus-5-6");
     expect((await connect()).first.model).toBe(initial.projectChat.model);
     const started = await post("session/start", { session: draft.id });
     expect(started.status).toBe(200);

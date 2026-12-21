@@ -1,19 +1,21 @@
 {
-  "_comment": "Meridian's one model table, read by the Bridge (model-defaults-policy.ts) and the UI (models/sharedModels.ts). Per harness: the effort tiers it accepts, its static model catalogue (picker order; 'efforts' overrides the harness tiers for one model; 'aliases' are other spellings shown with the same label; 'selectable': false keeps an old id readable but unoffered), and 'legacy', retired ids and the current id each one launches as. The Bridge applies 'legacy' on /pty/start and when it writes a registry row; the UI labels with the same table. Default model and effort per harness stay in coding-model-policy.json, which the Runtime also reads. Live inventories (Codex, Grok, Antigravity) overlay the catalogue at run time.",
+  "_comment": "Meridian's one model table, read by the Bridge (model-defaults-policy.ts) and the UI (models/sharedModels.ts). Per harness: the effort tiers it accepts, its static model catalogue (picker order; 'efforts' overrides the harness tiers for one model; 'aliases' are other spellings shown with the same label; 'selectable': false keeps an old id readable but unoffered), and 'legacy', retired ids and the current id each one launches as. The Bridge applies 'legacy' on /pty/start and when it writes a registry row; the UI labels with the same table. Default model and effort per harness stay in coding-model-policy.json, which the Runtime also reads. Live inventories (Claude, Codex, Grok, Antigravity) overlay the catalogue at run time.",
   "harnesses": {
     "claude": {
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "models": [
+        { "id": "claude-opus-5-6", "label": "Opus 5.6", "aliases": ["claude-opus-5.6"] },
         { "id": "claude-opus-5-5", "label": "Opus 5.5", "aliases": ["claude-opus-5.5"] },
         { "id": "opus[1m]", "label": "Opus 5 · 1M", "aliases": ["opus", "opus5", "claude-opus-5", "claude-opus-5[1m]"] },
-        { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "aliases": ["sonnet", "claude-sonnet-5.5"] },
+        { "id": "claude-sonnet-5-6", "label": "Sonnet 5.6", "aliases": ["sonnet", "claude-sonnet-5.6"] },
+        { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "aliases": ["claude-sonnet-5.5"] },
         { "id": "claude-fable-5-2", "label": "Fable 5.2", "aliases": ["fable", "fable5.2", "fable5.1", "claude-fable-5.2"] },
         { "id": "claude-haiku-5-5", "label": "Haiku 5.5", "aliases": ["haiku", "haiku5.5", "claude-haiku-5", "claude-haiku-5.5"] },
         { "id": "claude-opus-4-8", "label": "Opus 4.8", "aliases": ["claude-opus-4-8[1m]", "opus4.8"], "selectable": false },
         { "id": "claude-haiku-4-5", "label": "Haiku 4.5", "aliases": ["claude-haiku-4-5-20251001"], "selectable": false }
       ],
       "legacy": {
-        "claude-sonnet-5": "claude-sonnet-5-5",
+        "claude-sonnet-5": "claude-sonnet-5-6",
         "claude-fable-5": "claude-fable-5-2",
         "claude-fable-5-1": "claude-fable-5-2"
       }

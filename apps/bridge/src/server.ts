@@ -7,6 +7,7 @@ import { allowedMethodsFor, isTermhostProxyPath } from "./routes-table.js";
 import type { AccountBindingRegistry } from "./account-auth.js";
 import type { AccountManager } from "./account-types.js";
 import { BUILD_IDENTITY, DEFAULT_ALLOWED_ORIGINS, SERVICE_NAME, SERVICE_VERSION, type BridgeConfig } from "./config.js";
+import { ClaudeModelsLoader } from "./claude-models.js";
 import { CodexModelsLoader } from "./codex-models.js";
 import { type ModelFleet } from "./model-fleet.js";
 import type { ModelsCatalog } from "./models-catalog.js";
@@ -60,6 +61,7 @@ export interface BridgeServerOptions {
   readonly diagnosticsProbeRuntimeWs?: () => Promise<PortProbe>;
   readonly cliUpdatesManager?: CliUpdatesManager;
   readonly cliUpdatesDeps?: Partial<CliUpdatesManagerDeps>;
+  readonly claudeModels?: ClaudeModelsLoader;
   readonly codexModels?: CodexModelsLoader;
   readonly modelFleet?: ModelFleet | null;
   /** Local model server detection for `/models/local`; tests inject one aimed at fake servers. */

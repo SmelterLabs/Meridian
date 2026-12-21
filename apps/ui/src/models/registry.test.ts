@@ -18,8 +18,9 @@ describe("model registry", () => {
   it("resolves GPT-6 Sol and Claude Opus 5.5 as themselves, not their older counterparts", () => {
     expect(canonicalModelId("gpt-6-sol")).toBe("gpt-6-sol");
     expect(canonicalModelId("claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(canonicalModelId("claude-opus-5-6")).toBe("claude-opus-5-6");
     expect(defaultModelForHarness("codex")?.id).toBe("gpt-6.2-sol");
-    expect(defaultModelForHarness("claude")?.id).toBe("claude-opus-5-5");
+    expect(defaultModelForHarness("claude")?.id).toBe("claude-opus-5-6");
   });
   it("resolves every canonical id and alias to the configured label", () => {
     for (const model of MODEL_REGISTRY) {
@@ -44,7 +45,7 @@ describe("model registry", () => {
   it("migrates the legacy Fable ids to Fable 5.2", () => {
     expect(canonicalModelId("claude-fable-5")).toBe("claude-fable-5-2");
     expect(canonicalModelId("claude-fable-5-1")).toBe("claude-fable-5-2");
-    expect(canonicalModelId("claude-sonnet-5")).toBe("claude-sonnet-5-5");
+    expect(canonicalModelId("claude-sonnet-5")).toBe("claude-sonnet-5-6");
     expect(modelLabel("fable")).toBe("Fable 5.2");
     expect(modelLabel("claude-fable-5")).toBe("Fable 5.2");
   });
@@ -91,8 +92,10 @@ describe("model registry", () => {
 
   it("lists the real Codex selections and preserves retired ids only as migrations", () => {
     expect(modelsForHarness("claude")).toEqual([
+      { id: "claude-opus-5-6", label: "Opus 5.6" },
       { id: "claude-opus-5-5", label: "Opus 5.5" },
       { id: "opus[1m]", label: "Opus 5 · 1M" },
+      { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
       { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
       { id: "claude-fable-5-2", label: "Fable 5.2" },
       { id: "claude-haiku-5-5", label: "Haiku 5.5" },
@@ -134,8 +137,8 @@ describe("model registry", () => {
 
   it("returns the registry-marked default model for each harness", () => {
     expect(defaultModelForHarness("claude")).toEqual({
-      id: "claude-opus-5-5",
-      label: "Opus 5.5",
+      id: "claude-opus-5-6",
+      label: "Opus 5.6",
     });
     expect(defaultModelForHarness("codex")).toEqual({
       id: "gpt-6.2-sol",
@@ -397,8 +400,10 @@ describe("live Codex model list", () => {
   it("leaves other harnesses alone", () => {
     setLiveCodexModelsForTesting([live("gpt-5.6-sol")]);
     expect(modelsForHarness("claude").map((o) => o.id)).toEqual([
+      "claude-opus-5-6",
       "claude-opus-5-5",
       "opus[1m]",
+      "claude-sonnet-5-6",
       "claude-sonnet-5-5",
       "claude-fable-5-2",
       "claude-haiku-5-5",
@@ -429,7 +434,7 @@ function fleetSnapshot(grok: HarnessInventory, antigravity: HarnessInventory): M
   return { schema: "meridian-model-fleet/v1", refreshedAt: null, harnesses, defaults, lastChanges: [] };
 }
 
-describe("live Fleet inventory for Grok and Antigravity", () => {
+describe("live Fleet inventory for Claude, Grok and Antigravity", () => {
   afterEach(() => resetFleetInventoryForTesting());
 
   const staticGrok = [
@@ -442,7 +447,7 @@ describe("live Fleet inventory for Grok and Antigravity", () => {
     { id: "gemini-4-neon-high", label: "Gemini 4 Neon" },
   ];
 
-  it("adds an unknown live Grok id and drops a static Antigravity id the live list lacks", () => {
+  it("adds unknown live Claude and Grok ids and drops static ids the live list lacks", () => {
     const snapshot = fleetSnapshot(
       {
         source: "live",
@@ -462,7 +467,14 @@ describe("live Fleet inventory for Grok and Antigravity", () => {
         error: null,
       },
     );
-    snapshot.harnesses.claude = { source: "live", models: [{ id: "claude-new", label: "New Claude", efforts: null }], error: null };
+    snapshot.harnesses.claude = {
+      source: "live",
+      models: [
+        { id: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "medium", "high"] },
+        { id: "claude-opus-5-7", label: "Opus 5.7", efforts: ["low", "medium", "high"] },
+      ],
+      error: null,
+    };
     publishFleetInventory(snapshot);
     expect(modelsForHarness("grok")).toEqual([
       { id: "grok-4.7", label: "Grok 4.7" },
@@ -474,7 +486,11 @@ describe("live Fleet inventory for Grok and Antigravity", () => {
     ]);
     expect(modelsForHarness("antigravity").map((option) => option.id)).not.toContain("gemini-4-argon-high");
     expect(modelLabel("grok-5-nova")).toBe("Grok 5 Nova");
-    expect(modelsForHarness("claude").map((option) => option.id)).not.toContain("claude-new");
+    expect(modelsForHarness("claude")).toEqual([
+      { id: "claude-opus-5-6", label: "Opus 5.6" },
+      { id: "claude-opus-5-7", label: "Opus 5.7" },
+    ]);
+    expect(modelLabel("claude-opus-5-7")).toBe("Opus 5.7");
   });
 
   it("leaves the registry unchanged when the inventory source is static", () => {
@@ -486,9 +502,8 @@ describe("live Fleet inventory for Grok and Antigravity", () => {
     expect(modelsForHarness("antigravity")).toEqual(staticAntigravity);
   });
 
-  it("does not overlay Claude, OpenCode, Muse or Codex from the Fleet snapshot", () => {
+  it("does not overlay OpenCode, Muse or Codex from the Fleet snapshot", () => {
     const before = {
-      claude: modelsForHarness("claude"),
       opencode: modelsForHarness("opencode"),
       muse: modelsForHarness("muse"),
       codex: modelsForHarness("codex"),
@@ -497,12 +512,10 @@ describe("live Fleet inventory for Grok and Antigravity", () => {
       { source: "static", models: [], error: null },
       { source: "static", models: [], error: null },
     );
-    snapshot.harnesses.claude = { source: "live", models: [{ id: "claude-new", label: "New Claude", efforts: null }], error: null };
     snapshot.harnesses.codex = { source: "live", models: [{ id: "gpt-9", label: "GPT-9", efforts: null }], error: null };
     snapshot.harnesses.opencode = { source: "live", models: [{ id: "opencode/new", label: "New", efforts: null }], error: null };
     snapshot.harnesses.muse = { source: "live", models: [{ id: "muse-new", label: "Muse New", efforts: null }], error: null };
     publishFleetInventory(snapshot);
-    expect(modelsForHarness("claude")).toEqual(before.claude);
     expect(modelsForHarness("opencode")).toEqual(before.opencode);
     expect(modelsForHarness("muse")).toEqual(before.muse);
     expect(modelsForHarness("codex")).toEqual(before.codex);

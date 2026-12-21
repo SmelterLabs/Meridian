@@ -2,12 +2,12 @@ import { describe, expect, it } from "vitest";
 import { harnessLaunchSpec, resolveBuilderFleetSpawn } from "./launchDefaults";
 
 describe("harnessLaunchSpec", () => {
-  it("launches the requested real Opus 5.5 and GPT-6 Sol models", () => {
-    expect(harnessLaunchSpec("claude").model).toBe("claude-opus-5-5");
+  it("launches the requested real Opus 5.6 and GPT-6 Sol models", () => {
+    expect(harnessLaunchSpec("claude").model).toBe("claude-opus-5-6");
     expect(harnessLaunchSpec("codex").model).toBe("gpt-6.2-sol");
   });
   it("returns the approved best-model/high table for every coding harness", () => {
-    expect(harnessLaunchSpec("claude")).toEqual({ model: "claude-opus-5-5", opts: { effort: "high" } });
+    expect(harnessLaunchSpec("claude")).toEqual({ model: "claude-opus-5-6", opts: { effort: "high" } });
     expect(harnessLaunchSpec("codex")).toEqual({
       model: "gpt-6.2-sol",
       opts: { effort: "medium" },

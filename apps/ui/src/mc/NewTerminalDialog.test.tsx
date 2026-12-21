@@ -90,7 +90,7 @@ describe("New terminal: what the dialog offers and launches", () => {
     const grok = terminalModelOptions("grok", PROFILES, null);
     expect(defaultTerminalModel("grok", PROFILES, grok)).toBe("grok-4.7");
     const claude = terminalModelOptions("claude", [], null);
-    expect(defaultTerminalModel("claude", [], claude)).toBe("claude-opus-5-5");
+    expect(defaultTerminalModel("claude", [], claude)).toBe("claude-opus-5-6");
     expect(defaultTerminalModel("claude", [], [{ id: "only", label: "Only" }])).toBe("only");
     expect(defaultTerminalModel("cmd", PROFILES, [])).toBe("");
   });
