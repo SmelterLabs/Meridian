@@ -136,22 +136,14 @@ describe("model-defaults baseline and seed", () => {
   });
 
   it("lists selectable models per harness", () => {
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6-astra");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6-astra-900k");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-5.6-sol");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-5.6-sol-900k");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-5.6-terra");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-5.6-luna-900k");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-5.5");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6-sol");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6-luna");
-    expect(SELECTABLE_MODELS.codex).not.toContain("gpt-5.3-codex-spark");
+    expect(SELECTABLE_MODELS.codex).toEqual(
+      ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"].flatMap((id) => [id, `${id}-900k`]),
+    );
+    // Not offered, but a profile already on one still saves.
+    expect(isModelSelectable("codex", "gpt-6-sol")).toBe(true);
     expect(SELECTABLE_MODELS.claude).toContain("claude-fable-5-2");
     expect(SELECTABLE_MODELS.claude).toContain(DEFAULT_CLAUDE_MODEL);
     expect(SELECTABLE_MODELS.claude).toContain("claude-haiku-5-5");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6.2-sol");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6.2-astra-900k");
-    expect(SELECTABLE_MODELS.codex).toContain("gpt-6.1-terra");
     expect(SELECTABLE_MODELS.grok).toEqual([GROK_MODEL, "grok-4.7-build-fast"]);
     expect(SELECTABLE_MODELS.antigravity[0]).toBe(ANTIGRAVITY_MODEL);
     expect(SELECTABLE_MODELS.antigravity).not.toContain("gemini-3.8-flash-high");
@@ -181,13 +173,13 @@ describe("model-defaults baseline and seed", () => {
     expect(normalizePersistedModel("claude", "claude-sonnet-5-5")).toBe("claude-sonnet-5-6");
     expect(normalizePersistedModel("claude", "claude-haiku-4-5")).toBe("claude-haiku-5-5");
     expect(normalizePersistedModel("grok", "grok-4.6")).toBe(GROK_MODEL);
-    expect(normalizePersistedModel("codex", "gpt-5.3-codex-spark")).toBe("gpt-5.6-sol");
-    expect(normalizePersistedModel("codex", "gpt-5.6-terra")).toBe("gpt-5.6-terra");
-    expect(normalizePersistedModel("codex", "gpt-5.6-sol")).toBe("gpt-5.6-sol");
+    expect(normalizePersistedModel("codex", "gpt-5.3-codex-spark")).toBe("gpt-6.2-sol");
+    expect(normalizePersistedModel("codex", "gpt-5.6-terra")).toBe("gpt-6.1-terra");
+    expect(normalizePersistedModel("codex", "gpt-5.6-sol")).toBe("gpt-6.2-sol");
     expect(normalizePersistedModel("codex", "gpt-6-sol")).toBe("gpt-6-sol");
-    expect(normalizePersistedModel("codex", "gpt-5.6")).toBe("gpt-5.6-sol");
-    expect(normalizePersistedModel("codex", "gpt-5.6-sol-high")).toBe("gpt-5.6-sol");
-    expect(normalizePersistedModel("codex", "gpt-5.6-terra-900k")).toBe("gpt-5.6-sol-900k");
+    expect(normalizePersistedModel("codex", "gpt-5.6")).toBe("gpt-6.2-sol");
+    expect(normalizePersistedModel("codex", "gpt-5.6-sol-high")).toBe("gpt-6.2-sol");
+    expect(normalizePersistedModel("codex", "gpt-5.6-terra-900k")).toBe("gpt-6.1-terra-900k");
     expect(normalizePersistedModel("claude", "grok-4.6")).toBe("grok-4.6");
     expect(normalizePersistedModel("opencode", "nous/nemotron")).toBe("nous/nemotron");
   });

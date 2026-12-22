@@ -102,8 +102,8 @@ function findIn(
  * The registry with the live Codex list applied (see codexModelsClient). The
  * static table stays the source of labels, aliases and the 900K variants; the
  * live list decides Codex selectability:
- *  - a static Codex entry is selectable only if it already was AND its base id
- *    is a visible live model;
+ *  - a static Codex entry is selectable when its base id is a visible live model
+ *    (the Bridge marks only the newest version of each family visible);
  *  - a visible live model the static table does not know is appended as a
  *    selectable entry with the Bridge's label (hidden ones resolve, unselectable).
  * Claude, Grok and Antigravity follow the Fleet inventory the same way when that
@@ -132,9 +132,7 @@ function applyLiveCodex(registry: ModelDefinition[], live: readonly CodexModel[]
   );
   for (const model of registry) {
     if (model.harness !== "codex") continue;
-    model.selectable =
-      model.selectable &&
-      visibleIds.has(normalize(codexBaseModelId(model.canonicalId)));
+    model.selectable = visibleIds.has(normalize(codexBaseModelId(model.canonicalId)));
   }
   for (const model of live) {
     // A retired id a live list still carries is never offered again (shared legacy table).

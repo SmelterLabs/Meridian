@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { newestPerFamily } from "./model-family.js";
+import { newestPerFamily, withoutOutdated } from "./model-family.js";
 import { offeredModel } from "./offered-model.js";
 import { pickReviewerModel } from "./review-settings.js";
 
@@ -11,6 +11,15 @@ describe("newestPerFamily", () => {
     expect(newestPerFamily(models(
       "claude-opus-5-6", "claude-opus-5-10", "claude-fable-5-2", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5", "opus",
     )).map(({ id }) => id)).toEqual(["claude-opus-5-10", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5", "opus"]);
+  });
+});
+
+describe("withoutOutdated", () => {
+  it("drops another CLI's overtaken models at every thinking level and keeps the rest", () => {
+    const listed = models("gemini-4-neon-high", "gemini-pro-orchestrator", "claude-opus-5-5-low", "claude-opus-5-5-high", "claude-sonnet-5-6-medium");
+    expect(withoutOutdated(listed, models("claude-opus-5-6", "claude-sonnet-5-6")).map(({ id }) => id))
+      .toEqual(["gemini-4-neon-high", "gemini-pro-orchestrator", "claude-sonnet-5-6-medium"]);
+    expect(withoutOutdated(listed, [])).toHaveLength(5);
   });
 });
 

@@ -326,8 +326,8 @@ describe("injectAccountIntoPtyStart", () => {
   /* S0-G (UI-6): /pty/start is where a retired model id becomes the current one, for every
    * harness, so the Runtime never sees a legacy id and the tile label cannot disagree. */
   it.each([
-    ["codex", "gpt-5.6-terra-900k", "gpt-5.6-sol-900k"],
-    ["codex", "gpt-5.3-codex-spark", "gpt-5.6-sol"],
+    ["codex", "gpt-5.6-terra-900k", "gpt-6.1-terra-900k"],
+    ["codex", "gpt-5.3-codex-spark", "gpt-6.2-sol"],
     ["claude", "claude-sonnet-5", "claude-sonnet-5-6"],
     ["grok", "grok-4.6", "grok-4.7"],
     ["antigravity", "gemini-3.7-flash", "gemini-4-hydrogen-high"],
@@ -345,7 +345,7 @@ describe("injectAccountIntoPtyStart", () => {
       deps(),
     );
     const parsed = JSON.parse(out.toString("utf8")) as Record<string, unknown>;
-    expect(parsed.model).toBe("gpt-5.6-sol-900k");
+    expect(parsed.model).toBe("gpt-6.1-terra-900k");
     expect(parsed.env).toEqual({ CODEX_HOME: codexHome });
   });
 

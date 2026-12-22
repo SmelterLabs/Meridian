@@ -70,6 +70,16 @@ export function newestPerFamily<T extends { readonly id: string }>(models: reado
   });
 }
 
+/** Drop each id whose family has a later version in `current` (another CLI's list). A thinking level in the id is not part of the family. */
+export function withoutOutdated<T extends { readonly id: string }>(models: readonly T[], current: readonly { readonly id: string }[]): T[] {
+  const parse = (id: string) => parseModelFamily(id.replace(/-(?:none|minimal|low|medium|high|xhigh|max)$/, ""));
+  const others = current.map(({ id }) => parse(id)).filter((entry) => entry !== null);
+  return models.filter(({ id }) => {
+    const own = parse(id);
+    return !own || !others.some((other) => other.family === own.family && compareVersions(other.version, own.version) > 0);
+  });
+}
+
 /**
  * Detect supersessions for one live-read harness:
  * - A successor is a current id not in `known` that has a family and is the

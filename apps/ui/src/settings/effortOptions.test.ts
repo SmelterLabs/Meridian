@@ -15,13 +15,13 @@ describe("chatEffortOptions", () => {
   afterEach(() => setLiveCodexModelsForTesting(null));
 
   it("uses the static tables with no live list", () => {
-    expect(ids(chatEffortOptions("codex", "gpt-5.6-sol"))).toEqual([
+    expect(ids(chatEffortOptions("codex", "gpt-future"))).toEqual([
       "low",
       "medium",
       "high",
       "xhigh",
     ]);
-    expect(ids(chatEffortOptions("codex", "gpt-6-astra-900k"))).toEqual([
+    expect(ids(chatEffortOptions("codex", "gpt-6.3-astra-900k"))).toEqual([
       "low",
       "medium",
       "high",
@@ -35,21 +35,21 @@ describe("chatEffortOptions", () => {
   /* S0-G (UI-7): the effort table is read from shared/models.json, so the two 900K GPT-6
    * models the UI copy missed offer the same tiers the Bridge accepts. */
   it("offers the shared tiers for the GPT-6 Sol and Luna 900K models", () => {
-    expect(ids(chatEffortOptions("codex", "gpt-6-sol-900k"))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+    expect(ids(chatEffortOptions("codex", "gpt-6.2-sol-900k"))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
     expect(ids(chatEffortOptions("codex", "gpt-6-luna-900k"))).toEqual(["low", "medium", "high", "xhigh", "max"]);
     for (const id of ["gpt-6.3-astra", "gpt-6.3-astra-900k"]) {
       expect(ids(chatEffortOptions("codex", id))).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
     }
-    expect(chatEffortOptions("codex", "gpt-6-sol-900k").map((option) => option.label)).toEqual([
+    expect(chatEffortOptions("codex", "gpt-6.2-sol-900k").map((option) => option.label)).toEqual([
       "Low", "Medium", "High", "Extra high", "Max", "Ultra",
     ]);
   });
 
   it("takes Codex efforts from the live list, labelled, in live order", () => {
     setLiveCodexModelsForTesting([
-      live("gpt-5.6-sol", ["low", "medium", "high", "xhigh", "max", "ultra"]),
+      live("gpt-6.2-sol", ["low", "medium", "high", "xhigh", "max", "ultra"]),
     ]);
-    expect(chatEffortOptions("codex", "gpt-5.6-sol")).toEqual([
+    expect(chatEffortOptions("codex", "gpt-6.2-sol")).toEqual([
       { id: "low", label: "Low" },
       { id: "medium", label: "Medium" },
       { id: "high", label: "High" },
@@ -60,16 +60,16 @@ describe("chatEffortOptions", () => {
   });
 
   it("gives a -900k variant its base model's live efforts", () => {
-    setLiveCodexModelsForTesting([live("gpt-5.6-sol", ["low", "high"])]);
-    expect(ids(chatEffortOptions("codex", "gpt-5.6-sol-900k"))).toEqual([
+    setLiveCodexModelsForTesting([live("gpt-6.2-sol", ["low", "high"])]);
+    expect(ids(chatEffortOptions("codex", "gpt-6.2-sol-900k"))).toEqual([
       "low",
       "high",
     ]);
   });
 
   it("falls back to the static table when the live model lists no efforts", () => {
-    setLiveCodexModelsForTesting([live("gpt-6-astra", [])]);
-    expect(ids(chatEffortOptions("codex", "gpt-6-astra"))).toContain("ultra");
+    setLiveCodexModelsForTesting([live("gpt-6.3-astra", [])]);
+    expect(ids(chatEffortOptions("codex", "gpt-6.3-astra"))).toContain("ultra");
   });
 
   it("offers live efforts for a live-only model", () => {

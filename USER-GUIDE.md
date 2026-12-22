@@ -182,7 +182,7 @@ In **Pull Request**, review the branch and uncommitted files first. Check the st
 Choose **Terminals** and select a project, or choose **Open Terminals** from the project's menu in Tasks. Pick **+ New terminal**.
 
 1. In **Where**, select the project folder or an open task. To reproduce a task's result, choose its copy, not the project's main folder. Drafts and finished tasks aren't working folders in this picker.
-2. In **Run**, select **Shell** for a prompt or choose Claude Code, Codex, OpenCode, Grok, Antigravity or Muse. Pick a model when available. For Claude, only the newest Opus, Sonnet, Fable and Haiku are listed, and a new terminal starts on Opus at medium effort unless your saved default says otherwise. Muse uses its subscription selection.
+2. In **Run**, select **Shell** for a prompt or choose Claude Code, Codex, OpenCode, Grok, Antigravity or Muse. Pick a model when available. Only the newest version of each model is listed. A new Claude terminal starts on Opus at medium effort unless your saved default says otherwise. Muse uses its subscription selection.
 3. For Claude Code and Codex, check the account. **Fast** appears for Codex, is remembered, and can use more of your plan. Check the provider's terms before enabling it.
 4. Select **Open terminal**. Answer any folder trust prompt in the tile only if you trust the folder. The terminal does not create a branch. Multiple terminals in the same folder can edit the same files.
 

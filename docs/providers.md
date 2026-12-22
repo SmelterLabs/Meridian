@@ -534,16 +534,22 @@ A live read that fails, times out or returns nothing falls back to the static li
 `error`. Grok and Antigravity live reads are Windows-only. Retired ids are filtered from what the routes
 return.
 
-**Only the newest Claude models are offered.** Claude Code lists earlier versions beside the current ones. The
-model fleet keeps the highest version of each Claude family (`newestPerFamily`), so the pickers show one Opus,
-one Sonnet, one Fable and one Haiku, and a new version replaces the old one without an edit here. A model that
-is no longer offered is refused when it is asked for by name.
+**Only the newest models are offered.** The CLIs list earlier versions beside the current ones. For every
+harness the model fleet keeps the highest version of each family (`newestPerFamily`), so the pickers show one
+Opus, one Sonnet, one Codex Sol (and its 900K variant) and so on, and a new version replaces the old one
+without an edit here. The newest is the newest the account's CLI lists: an account without the latest version is
+offered the one before it. `GET /models/codex` marks the same models `visible`. Antigravity resells Claude
+models; one that Claude Code's own live list has overtaken is dropped there too (`withoutOutdated`). In
+`shared/models.json` an earlier version the CLI still accepts is `selectable: false` (readable, and a saved
+profile on it still saves), and one the CLI dropped is in `legacy`. A chat or task that asks for a model no
+longer offered is refused.
 
 **A saved choice follows its family.** A chat, task, draft, plan step, project default or reviewer ranking that
 names a model no longer offered continues on `offeredModel`
 ([`offered-model.ts`](../apps/bridge/src/offered-model.ts)): the id it was retired to, else the newest later
 version of the same family on the same CLI. Only when the family is gone does the choice fall back to another
 model of that CLI. A Sonnet chat therefore never moves to Opus because its version was retired.
+`GET /review/settings` returns the ranking the same way, so Settings names the model a review would use.
 
 **Claude has no Fast switch.** `fastMode` passed at launch changes nothing for the models offered: Opus 5.6 has
 no fast mode on the Anthropic API, and Fable 5.2 needs `/fast` typed in the session. The Runtime and the policy
