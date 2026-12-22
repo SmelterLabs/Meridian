@@ -1,6 +1,7 @@
 # Swap the staged Runtime build into the live one and restart it. Success requires the full
 # readiness contract (service-readiness.ps1); if the new build does not fully recover, the
-# backup is restored, restarted, and the script throws.
+# backup is restored, restarted, and the script throws. The Runtime is started through its
+# scheduled task when there is one and directly otherwise (see service-readiness.ps1).
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'service-readiness.ps1')
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -16,7 +17,7 @@ function Get-MeridianRuntimePids {
 # ports included) plus any 8750/8850 listener. Wait on an absolute 20-second deadline and
 # verify none remain; the exe is never copied over while one is still running.
 function Stop-MeridianRuntime {
-  Stop-ScheduledTask -TaskName 'Meridian Runtime' -ErrorAction SilentlyContinue
+  Stop-MeridianServiceLauncher -Service runtime -HasTask $hasTask
   $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -in 8750, 8850 } | Select-Object -ExpandProperty OwningProcess)
   $targets = @(@(Get-MeridianRuntimePids) + $listeners | Sort-Object -Unique)
   foreach ($p in $targets) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue; "stopped pid $p" }
@@ -29,11 +30,11 @@ function Stop-MeridianRuntime {
   throw "runtime pid(s) $($alive -join ', ') still running after 20 s; not copying over a live exe. Previous runtime backup: $backup"
 }
 
-# Start the task and poll readiness every 2 seconds until an absolute 90-second deadline,
+# Start the Runtime and poll readiness every 2 seconds until an absolute 90-second deadline,
 # checked before every attempt; each attempt's HTTP wait is bounded inside the check.
 function Start-MeridianRuntimeReady {
   $startedAfter = Get-Date
-  Start-ScheduledTask -TaskName 'Meridian Runtime'
+  Start-MeridianServiceLauncher -Service runtime -HasTask $hasTask
   $deadline = (Get-Date).AddSeconds(90)
   do {
     Start-Sleep -Seconds 2
@@ -43,6 +44,9 @@ function Start-MeridianRuntimeReady {
 }
 
 if (-not (Test-Path $staged)) { throw "no staged build at $staged" }
+# Read before anything is stopped: how the Runtime will be started again.
+$hasTask = Test-MeridianServiceTask -Service runtime
+Assert-MeridianServiceStartable -Service runtime -HasTask $hasTask -Exe $live
 Copy-Item $live $backup -Force
 "backup: $backup ($((Get-Item $backup).Length) bytes)"
 Stop-MeridianRuntime

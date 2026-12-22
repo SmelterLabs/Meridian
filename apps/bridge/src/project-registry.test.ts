@@ -6,7 +6,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ProjectRegistryUnavailableError,
+  createRegistryOnFirstRun,
   defaultProjectRegistryPath,
+  hasSavedProjectData,
+  readInstallAtStart,
   readProjectRegistryRows,
   toDaemonProjectRow,
 } from "./project-registry.js";
@@ -33,17 +36,56 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
     const rows = [
-      { key: "home-base", name: "Home Base", folder: "C:\\hb", permanent: true },
-      { key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", order: 0 },
+      { key: "notes", name: "Notes", folder: "D:\\work\\notes", permanent: true },
+      { key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor", order: 0 },
     ];
-    await writeFile(path, JSON.stringify(rows, null, 2), "utf8");
+    const raw = JSON.stringify(rows, null, 2);
+    await writeFile(path, raw, "utf8");
     expect(await readProjectRegistryRows(path)).toEqual(rows);
+    // An existing list is served as it is and not rewritten.
+    expect(await readFile(path, "utf8")).toBe(raw);
+  });
+
+  describe("a list from a version that seeded a built-in desk row", () => {
+    const desk = { key: "home-base", name: "Home Base", folder: "D:\\notes\\desk", permanent: true, order: 3, layout: "sibling" };
+    const other = { key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor", pinned: true, project_settings: { reviewLane: "deep" } };
+
+    it("keeps that row out of the terminal and settings lists by saving `hidden` on it, once", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const raw = JSON.stringify([desk, other]);
+      await writeFile(path, raw, "utf8");
+      const expected = [{ ...desk, hidden: true }, other];
+      expect(await readProjectRegistryRows(path)).toEqual(expected);
+      // Every other field and row is as it was, and the original bytes are backed up.
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(expected);
+      expect(await readFile(path + ".bak", "utf8")).toBe(raw);
+      const migrated = await readFile(path, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual(expected);
+      expect(await readFile(path, "utf8")).toBe(migrated);
+    });
+
+    it("respects a `hidden` value already on the row", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const raw = JSON.stringify([{ ...desk, hidden: false }]);
+      await writeFile(path, raw, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual([{ ...desk, hidden: false }]);
+      expect(await readFile(path, "utf8")).toBe(raw);
+    });
+
+    it("leaves alone a project a person registered under the same name", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const mine = { key: "home-base", name: "Home Base", folder: "D:\\work\\home-base" };
+      const raw = JSON.stringify([mine]);
+      await writeFile(path, raw, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual([mine]);
+      expect(await readFile(path, "utf8")).toBe(raw);
+    });
   });
 
   it("throws `missing` rather than inventing projects when the registry is gone", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas", folder: "C:\\dev\\Atlas" }]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor", folder: "C:\\dev\\Arbor" }]), "utf8");
     await rename(path, join(dir, "projects.json.bak"));
 
     const error = await readProjectRegistryRows(path).then(
@@ -90,7 +132,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("throws `row-not-an-object` and names the index of the bad row", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas" }, "nope"]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor" }, "nope"]), "utf8");
     await expect(readProjectRegistryRows(path)).rejects.toMatchObject({
       failure: "row-not-an-object",
     });
@@ -140,7 +182,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("leaves clean registry bytes alone", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    const legacy = [{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas" }];
+    const legacy = [{ key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor" }];
     await writeFile(path, JSON.stringify(legacy), "utf8");
     const rows = await readProjectRegistryRows(path);
     expect(rows).toEqual(legacy);
@@ -163,17 +205,112 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("re-reads the file on every call so a moved registry is noticed at once", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas", folder: "C:\\dev\\Atlas" }]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor", folder: "C:\\dev\\Arbor" }]), "utf8");
     expect(await readProjectRegistryRows(path)).toHaveLength(1);
     await rename(path, join(dir, "projects.json.bak"));
     await expect(readProjectRegistryRows(path)).rejects.toMatchObject({ failure: "missing" });
   });
 });
 
+describe("createRegistryOnFirstRun: a new install starts empty", () => {
+  async function home(): Promise<{ registry: string; appData: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "meridian-registry-firstrun-"));
+    const appData = join(dir, "appdata");
+    await mkdir(appData);
+    // The `.meridian` folder itself does not exist yet on a new install.
+    return { registry: join(dir, ".meridian", "projects.json"), appData };
+  }
+
+  it("creates an empty list when nothing shows the install was used, and the list then loads", async () => {
+    const { registry, appData } = await home();
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(true);
+    expect(await readProjectRegistryRows(registry)).toEqual([]);
+    // The second start finds the list and changes nothing.
+    await writeFile(registry, JSON.stringify([{ key: "alpha", name: "Alpha", folder: "D:\\work\\alpha" }]), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    expect(await readProjectRegistryRows(registry)).toHaveLength(1);
+  });
+
+  it("an install with saved chats keeps failing closed when its list is gone", async () => {
+    const { registry, appData } = await home();
+    await writeFile(join(appData, "project-chat.json"), JSON.stringify({ "alpha::main": { title: "Chat" } }), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "missing" });
+  });
+
+  it("a backup of an earlier list means the install was used", async () => {
+    const { registry, appData } = await home();
+    await mkdir(join(registry, ".."), { recursive: true });
+    await writeFile(registry + ".bak", JSON.stringify([{ key: "alpha" }]), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "missing" });
+    expect(await readFile(registry + ".bak", "utf8")).toContain("alpha");
+  });
+
+  it("never replaces a list that exists, whatever it holds", async () => {
+    const { registry, appData } = await home();
+    await mkdir(join(registry, ".."), { recursive: true });
+    await writeFile(registry, "[{ not json", "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    expect(await readFile(registry, "utf8")).toBe("[{ not json");
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "unparseable" });
+  });
+
+  it("reads saved chats: none or an empty index is a new install, anything unreadable is not", async () => {
+    const { appData } = await home();
+    const index = join(appData, "project-chat.json");
+    expect(await hasSavedProjectData(appData)).toBe(false);
+    await writeFile(index, "{}", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(false);
+    await writeFile(index, "{ not json", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
+    await writeFile(index, "[]", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
+    await writeFile(index, JSON.stringify({ pad: "x".repeat(70 * 1024) }), "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
+  });
+});
+
+describe("readInstallAtStart: is this an install that was already in use?", () => {
+  async function home(): Promise<{ registry: string; appData: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "meridian-install-at-start-"));
+    const appData = join(dir, "appdata");
+    await mkdir(appData);
+    return { registry: join(dir, ".meridian", "projects.json"), appData };
+  }
+  const start = ({ registry, appData }: { registry: string; appData: string }) =>
+    readInstallAtStart(registry, () => hasSavedProjectData(appData));
+
+  it("a new install gets its empty list and is not an existing one", async () => {
+    const paths = await home();
+    expect(await start(paths)).toEqual({ created: true, existingInstall: false });
+    // Still not one at the next start, while it has no projects.
+    expect(await start(paths)).toEqual({ created: false, existingInstall: false });
+  });
+
+  it("a list with projects is an existing install", async () => {
+    const paths = await home();
+    await mkdir(join(paths.registry, ".."), { recursive: true });
+    await writeFile(paths.registry, JSON.stringify([{ key: "alpha", name: "Alpha", folder: "D:\\work\\alpha" }]), "utf8");
+    expect(await start(paths)).toEqual({ created: false, existingInstall: true });
+  });
+
+  it("a list that cannot be served belongs to an install that was used, so its earlier behaviour is kept", async () => {
+    const damaged = await home();
+    await mkdir(join(damaged.registry, ".."), { recursive: true });
+    await writeFile(damaged.registry, "[{ not json", "utf8");
+    expect(await start(damaged)).toMatchObject({ created: false, existingInstall: true, error: { failure: "unparseable" } });
+
+    const gone = await home();
+    await writeFile(join(gone.appData, "project-chat.json"), JSON.stringify({ "alpha::main": { title: "Chat" } }), "utf8");
+    expect(await start(gone)).toMatchObject({ created: false, existingInstall: true, error: { failure: "missing" } });
+  });
+});
+
 describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
   it("applies the runtime's permanent/pinned defaults without overriding the file", () => {
-    expect(toDaemonProjectRow({ key: "atlas", pinned: true })).toEqual({
-      key: "atlas",
+    expect(toDaemonProjectRow({ key: "arbor", pinned: true })).toEqual({
+      key: "arbor",
       permanent: false,
       pinned: true,
     });
@@ -186,9 +323,9 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
 
   it("orders keys the way the runtime's BTreeMap serialiser does, recursively", () => {
     const shaped = toDaemonProjectRow({
-      name: "Atlas",
-      key: "atlas",
-      folder: "C:\\dev\\Atlas",
+      name: "Arbor",
+      key: "arbor",
+      folder: "C:\\dev\\Arbor",
       items: [{ label: "Example", id: "example", folder: "C:\\dev\\Example" }],
     });
     expect(Object.keys(shaped)).toEqual([
@@ -220,9 +357,9 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
   });
 
   it("leaves the source row untouched", () => {
-    const row = { key: "atlas" };
+    const row = { key: "arbor" };
     toDaemonProjectRow(row);
-    expect(row).toEqual({ key: "atlas" });
+    expect(row).toEqual({ key: "arbor" });
   });
 });
 

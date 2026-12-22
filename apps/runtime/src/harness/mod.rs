@@ -51,7 +51,9 @@ pub trait HarnessAdapter: Send + Sync {
         vec![]
     }
 
-    /// Per-harness permission flag. Empty `permission_mode` -> no flag.
+    /// Per-harness permission flag. Empty `permission_mode` -> no flag: the tool
+    /// asks by its own rules. A harness with a no-prompt start emits its flag only
+    /// for a mode `is_no_prompt_mode` accepts; the caller decides, never the adapter.
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
         let _ = permission_mode;
         vec![]
@@ -69,10 +71,24 @@ pub trait HarnessAdapter: Send + Sync {
         vec![]
     }
 
-    /// Subscription-billing discipline: keep the OAuth/subscription token, strip
-    /// API-key env vars so the CLI cannot fall back to pay-per-call billing.
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    /// Environment work that does not depend on the key setting and always runs:
+    /// session markers, per-folder homes, generated configuration.
+    fn prepare_env(&self, cmd: &mut CommandBuilder) {
         let _ = cmd;
+    }
+
+    /// Remove API keys and tokens from the child's environment, so the CLI uses
+    /// its own sign-in. Skipped when the person chose to pass keys on. The default
+    /// removes nothing: a plain shell or a literal program keeps the environment
+    /// it inherits, whatever the setting.
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
+        let _ = cmd;
+    }
+
+    /// The environment of a start with keys removed, which is the default.
+    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+        self.prepare_env(cmd);
+        self.strip_api_keys(cmd);
     }
 
     /// Filesystem preparation that must happen before the child starts, given
@@ -83,8 +99,14 @@ pub trait HarnessAdapter: Send + Sync {
     }
 }
 
+/// The `permission_mode` values that ask for a tool's no-prompt start. Anything
+/// else, the empty string included, starts the tool asking by its own rules.
+pub fn is_no_prompt_mode(permission_mode: &str) -> bool {
+    matches!(permission_mode, "bypassPermissions" | "unrestricted" | "yolo")
+}
+
 /// Patterns in an uppercased env-var name that mark it as an API-key / secret.
-/// Substring match — same idea as the phone bridge `cliChildEnvironment` catch-all.
+/// Substring match — same idea as the Bridge's `cliChildEnvironment` catch-all.
 const API_KEY_ENV_PATTERNS: &[&str] = &[
     "API_KEY",
     "APIKEY",
@@ -168,48 +190,119 @@ pub fn resolve_opencode_bin() -> String {
     }
 }
 
-fn installed_opencode() -> OpenCodeInstall {
-    let root = std::env::var_os("LOCALAPPDATA").map(|local| {
-        PathBuf::from(local)
-            .join("hermes")
-            .join("node")
-            .join("node_modules")
-    });
-    let override_bin = std::env::var("OPENCODE_BIN").ok();
-    resolve_opencode_install(root.as_deref(), override_bin.as_deref())
+/// Where OpenCode is looked for, in order. OpenCode is installed in different
+/// places on different computers, so no single folder is assumed:
+/// 1. npm's global folder for the user (`%APPDATA%\npm`), where
+///    `npm install -g opencode-ai` puts it;
+/// 2. every folder on `PATH`, as an npm prefix (`<folder>\node_modules`) and as
+///    a folder holding the program itself;
+/// 3. OpenCode's own installer folder (`%USERPROFILE%\.opencode\bin`);
+/// 4. a Node tree under `%LOCALAPPDATA%` that earlier setups installed OpenCode
+///    into, kept last so those installs keep starting.
+struct OpenCodeSearch {
+    /// `node_modules` folders that may hold an OpenCode package.
+    roots: Vec<PathBuf>,
+    /// Folders that may hold `opencode.exe` or `opencode.cmd` directly.
+    program_dirs: Vec<PathBuf>,
 }
 
-fn resolve_opencode_install(root: Option<&Path>, override_bin: Option<&str>) -> OpenCodeInstall {
-    if let Some(bin) = override_bin.filter(|bin| !bin.trim().is_empty()) {
-        let path = bin.replace('\\', "/").to_ascii_lowercase();
-        if path.contains("/node_modules/@opencode/cli/") {
-            return OpenCodeInstall::V2(bin.to_owned());
-        }
-        return OpenCodeInstall::V1(bin.to_owned());
+fn opencode_search(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> OpenCodeSearch {
+    let mut roots = Vec::new();
+    let mut program_dirs = Vec::new();
+    if let Some(appdata) = env("APPDATA") {
+        roots.push(PathBuf::from(appdata).join("npm").join("node_modules"));
     }
-    if let Some(root) = root {
-        // Use the package's own command, which remains unambiguous while both
-        // packages coexist and avoids cmd.exe's worktree-path quoting issues.
-        let v2 = root
-            .join("@opencode")
-            .join("cli")
-            .join("bin")
-            .join("opencode.exe");
-        if v2.is_file() {
-            return OpenCodeInstall::V2(v2.to_string_lossy().into_owned());
-        }
-        for package in ["opencode-ai", "opencode-windows-x64"] {
-            let bin = root.join(package).join("bin").join("opencode.exe");
-            if bin.exists() {
-                return OpenCodeInstall::V1(bin.to_string_lossy().into_owned());
+    if let Some(path) = env("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.as_os_str().is_empty() {
+                continue;
             }
+            roots.push(dir.join("node_modules"));
+            program_dirs.push(dir);
         }
-        let shim = root.join(".bin").join("opencode.cmd");
-        if shim.exists() {
-            return OpenCodeInstall::V1(shim.to_string_lossy().into_owned());
+    }
+    if let Some(home) = env("USERPROFILE") {
+        program_dirs.push(PathBuf::from(home).join(".opencode").join("bin"));
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        roots.push(
+            PathBuf::from(local)
+                .join("hermes")
+                .join("node")
+                .join("node_modules"),
+        );
+    }
+    OpenCodeSearch { roots, program_dirs }
+}
+
+fn installed_opencode() -> OpenCodeInstall {
+    let search = opencode_search(&|name| std::env::var_os(name));
+    let override_bin = std::env::var("OPENCODE_BIN").ok();
+    resolve_opencode_search(&search, override_bin.as_deref())
+}
+
+/// An OpenCode package under one `node_modules` folder, if it holds one.
+fn opencode_in_root(root: &Path) -> Option<OpenCodeInstall> {
+    // Use the package's own command, which remains unambiguous while both
+    // packages coexist and avoids cmd.exe's worktree-path quoting issues.
+    let v2 = root
+        .join("@opencode")
+        .join("cli")
+        .join("bin")
+        .join("opencode.exe");
+    if v2.is_file() {
+        return Some(OpenCodeInstall::V2(v2.to_string_lossy().into_owned()));
+    }
+    for package in ["opencode-ai", "opencode-windows-x64"] {
+        let bin = root.join(package).join("bin").join("opencode.exe");
+        if bin.exists() {
+            return Some(OpenCodeInstall::V1(bin.to_string_lossy().into_owned()));
+        }
+    }
+    let shim = root.join(".bin").join("opencode.cmd");
+    if shim.exists() {
+        return Some(OpenCodeInstall::V1(shim.to_string_lossy().into_owned()));
+    }
+    None
+}
+
+fn opencode_override(override_bin: Option<&str>) -> Option<OpenCodeInstall> {
+    let bin = override_bin.filter(|bin| !bin.trim().is_empty())?;
+    let path = bin.replace('\\', "/").to_ascii_lowercase();
+    if path.contains("/node_modules/@opencode/cli/") {
+        return Some(OpenCodeInstall::V2(bin.to_owned()));
+    }
+    Some(OpenCodeInstall::V1(bin.to_owned()))
+}
+
+fn resolve_opencode_search(search: &OpenCodeSearch, override_bin: Option<&str>) -> OpenCodeInstall {
+    if let Some(install) = opencode_override(override_bin) {
+        return install;
+    }
+    if let Some(install) = search.roots.iter().find_map(|root| opencode_in_root(root)) {
+        return install;
+    }
+    // A program that is not an npm package: the full path is returned, so a
+    // `.cmd` is run through cmd.exe and is not handed to CreateProcess by name.
+    for dir in &search.program_dirs {
+        for name in ["opencode.exe", "opencode.cmd"] {
+            let program = dir.join(name);
+            if program.is_file() {
+                return OpenCodeInstall::V1(program.to_string_lossy().into_owned());
+            }
         }
     }
     OpenCodeInstall::V1("opencode".to_string())
+}
+
+/// One `node_modules` folder and the override: the single-folder form the adapter tests use.
+#[cfg(test)]
+fn resolve_opencode_install(root: Option<&Path>, override_bin: Option<&str>) -> OpenCodeInstall {
+    let search = OpenCodeSearch {
+        roots: root.map(Path::to_path_buf).into_iter().collect(),
+        program_dirs: Vec::new(),
+    };
+    resolve_opencode_search(&search, override_bin)
 }
 
 /// A `.cmd`/`.bat` shim cannot be handed to CreateProcess as the program; run
@@ -266,6 +359,73 @@ mod tests {
         assert_eq!(adapter_for("unlisted").id(), "literal");
     }
 
+    fn opencode_fixture(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("meridian-oc-search-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+
+    fn program(install: OpenCodeInstall) -> (PathBuf, bool) {
+        match install {
+            OpenCodeInstall::V1(bin) => (PathBuf::from(bin), false),
+            OpenCodeInstall::V2(bin) => (PathBuf::from(bin), true),
+        }
+    }
+
+    #[test]
+    fn opencode_is_looked_for_in_the_usual_places_before_the_earlier_one() {
+        let dir = opencode_fixture("order");
+        let (appdata, local, home) = (dir.join("Roaming"), dir.join("Local"), dir.join("home"));
+        let on_path = dir.join("tools");
+        let path = std::env::join_paths([dir.join("empty"), on_path.clone()]).unwrap();
+        let env = |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "APPDATA" => Some(appdata.clone().into()),
+                "LOCALAPPDATA" => Some(local.clone().into()),
+                "USERPROFILE" => Some(home.clone().into()),
+                "PATH" => Some(path.clone()),
+                _ => None,
+            }
+        };
+        let npm = appdata.join("npm/node_modules/opencode-ai/bin/opencode.exe");
+        let path_npm = on_path.join("node_modules/@opencode/cli/bin/opencode.exe");
+        let path_cmd = on_path.join("opencode.cmd");
+        let installer = home.join(".opencode/bin/opencode.exe");
+        let earlier = local.join("hermes/node/node_modules/opencode-ai/bin/opencode.exe");
+
+        // Nothing installed anywhere: the bare name, as before.
+        let found = |over: Option<&str>| program(resolve_opencode_search(&opencode_search(&env), over));
+        assert_eq!(found(None), (PathBuf::from("opencode"), false));
+
+        // Only the earlier location: an install from before still starts.
+        touch(&earlier);
+        assert_eq!(found(None), (earlier.clone(), false));
+        // OpenCode's own installer folder is a usual place and comes before it.
+        touch(&installer);
+        assert_eq!(found(None), (earlier.clone(), false), "a package in any npm folder wins over a bare program");
+        std::fs::remove_file(&earlier).unwrap();
+        assert_eq!(found(None), (installer.clone(), false));
+        // A `.cmd` on PATH is returned by its full path, never by bare name.
+        touch(&path_cmd);
+        assert_eq!(found(None), (path_cmd.clone(), false));
+        assert_eq!(spawn_via_shell_if_shim(path_cmd.to_string_lossy().into_owned()).0, "cmd.exe");
+        // An npm prefix on PATH, then npm's own global folder, each ahead of what came before.
+        touch(&earlier);
+        touch(&path_npm);
+        assert_eq!(found(None), (path_npm.clone(), true));
+        touch(&npm);
+        assert_eq!(found(None), (npm.clone(), false));
+        // The override still wins over everything.
+        assert_eq!(found(Some("D:\\tools\\opencode.exe")), (PathBuf::from("D:\\tools\\opencode.exe"), false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn is_known_harness_allowlist() {
         for id in KNOWN_CLI_HARNESSES {
@@ -284,6 +444,10 @@ mod tests {
         assert!(lit.fast_lane_args(false).is_empty());
         assert!(lit.effort_args("medium").is_empty());
         assert!(lit.permission_args("bypassPermissions").is_empty());
+        assert!(is_no_prompt_mode("bypassPermissions"));
+        for asks in ["", "default", "acceptEdits", "plan", "on-request"] {
+            assert!(!is_no_prompt_mode(asks), "{asks} must not switch prompts off");
+        }
         assert!(lit.resume_args("latest").is_empty());
         assert!(lit.extra_spawn_args("tile").is_empty());
     }

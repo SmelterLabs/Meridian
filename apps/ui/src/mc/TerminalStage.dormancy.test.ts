@@ -134,11 +134,11 @@ describe("stage dormancy gates", () => {
     vi.unstubAllGlobals();
   });
 
-  it("hidden stage ignores atlas:builder-shown", () => {
+  it("hidden stage ignores meridian:builder-shown", () => {
     expect(shouldRefreshOnBuilderShown(false)).toBe(false);
   });
 
-  it("active stage handles atlas:builder-shown", () => {
+  it("active stage handles meridian:builder-shown", () => {
     expect(shouldRefreshOnBuilderShown(true)).toBe(true);
   });
 
@@ -155,7 +155,7 @@ describe("stage dormancy gates", () => {
   it("shows the empty-stage guidance, keeps tiles mounted, and forgets a removed panel", () => {
     const { api, stage, element } = mount(true);
     expect(textOf(element)).toContain("+ New terminal");
-    stage.addTerminal("codex", "C:\\dev\\Atlas", "gpt", { sessionId: "pty-1" });
+    stage.addTerminal("codex", "C:\\dev\\Arbor", "gpt", { sessionId: "pty-1" });
     const added = api.addPanel.mock.calls[0][0] as { renderer?: string; params: { stageActive?: boolean } };
     expect(added.renderer).toBe("always");
     expect(added.params.stageActive).toBe(true);
@@ -189,7 +189,7 @@ describe("stage dormancy gates", () => {
 
   it.each([true, false])("refreshes only while the stage is active (active=%s)", (active) => {
     const { api, stage, listeners } = mount(active);
-    stage.addTerminal("codex", "C:\\dev\\Atlas", "gpt", { sessionId: "pty-2" });
+    stage.addTerminal("codex", "C:\\dev\\Arbor", "gpt", { sessionId: "pty-2" });
     const failures: unknown[] = [];
     for (const effect of hooks.effects) {
       try {

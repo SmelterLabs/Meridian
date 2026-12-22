@@ -1,4 +1,4 @@
-/* Mission Control, the Projects section: rows, status dots, dormant stages, Home Base zone, pin toggle. Part of missionControl.css (imported from there, in order). */
+/* Mission Control, the Projects section: rows, status dots, dormant stages, the permanent-project zone, pin toggle. Part of missionControl.css (imported from there, in order). */
 /* Projects section styles.
    Natural height of header + rows — never flex-collapse under later rail
    siblings when the viewport is short. Whole-rail overflow-y is the scroller. */
@@ -361,7 +361,7 @@
   }
 }
 
-/* Home Base zone (above PROJECTS header, distinct but uses only theme tokens) */
+/* Permanent-project zone (above PROJECTS header, distinct but uses only theme tokens) */
 .mc-home-row-wrap {
   margin-bottom: 4px;
 }

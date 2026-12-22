@@ -63,6 +63,26 @@ export function stripRetiredFields(row: Record<string, unknown>): boolean {
   return changed;
 }
 
+/**
+ * Earlier versions seeded one built-in row (key `home-base`, permanent) and the terminal and
+ * settings lists left it out by that key. Lists now leave a row out only when it says `hidden`,
+ * so the row from such a list is given the flag once and keeps behaving as it did. A row that
+ * already has a `hidden` value, or was not seeded (not permanent), is left alone: a project a
+ * person registers under the same name is an ordinary project.
+ */
+function hideSeededDeskRow(row: Record<string, unknown>): boolean {
+  if (row.key !== "home-base" || row.permanent !== true || Object.hasOwn(row, "hidden")) return false;
+  row.hidden = true;
+  return true;
+}
+
+/** Bring one stored row up to date in place. True when it changed and the file should be rewritten. */
+export function migrateRegistryRow(row: Record<string, unknown>): boolean {
+  const stripped = stripRetiredFields(row);
+  const hidden = hideSeededDeskRow(row);
+  return stripped || hidden;
+}
+
 export interface RegistryWriterIo {
   readFile: typeof readFile;
   writeFile: typeof writeFile;
@@ -130,7 +150,7 @@ export async function replaceRegistry(path: string, raw: string | undefined, con
 function serializeProjectList(list: ProjectEntry[]): string {
   const output = list.map((entry) => {
     const row = { ...entry };
-    stripRetiredFields(row);
+    migrateRegistryRow(row);
     if (!row.permanent) delete row.permanent;
     if (!row.pinned) delete row.pinned;
     return row;
@@ -168,7 +188,7 @@ export class RegistryWriter {
         throw new Error("registry is not a project list");
       }
       const list: ProjectEntry[] = parsed as ProjectEntry[];
-      for (const entry of list) stripRetiredFields(entry);
+      for (const entry of list) migrateRegistryRow(entry);
       if (options.operation) validateProjectEntries(list);
       const { list: updated, result, skipWrite, afterCommit } = await mutate(list);
       if (skipWrite) return result;

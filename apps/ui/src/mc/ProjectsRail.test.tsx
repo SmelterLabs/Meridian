@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McRail } from "./McRail";
 import { ProjectsRail } from "./ProjectsRail";
 import { ProjectsSettings } from "../settings/ProjectsSettings";
-import { HOME_BASE_FOLDER } from "./homeBase";
 import type { Project } from "./projectModel";
 import { HttpTransportError } from "../transport/types";
 import type { WorkspaceState } from "./workspaces";
@@ -23,6 +22,11 @@ vi.mock("../transport", () => ({
   }),
 }));
 
+// The folder new projects go in is the Bridge's setting; the rail asks for it before creating.
+vi.mock("../transport/projectsFolder", async (original) => ({
+  ...await original<typeof import("../transport/projectsFolder")>(),
+  getProjectsFolder: async () => ({ folder: "D:\\Work\\Projects", defaultFolder: "D:\\Work\\Projects", saved: false }),
+}));
 vi.mock("../transport/profiles", () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
 }));
@@ -488,8 +492,8 @@ describe("ProjectsRail production interactions", () => {
     const [alpha, beta, gamma] = baseProjects;
     const live = mountRail([
       ...baseProjects,
-      { ...alpha!, key: "home-base", folder: "D:/old-desk", name: "Moved desk", permanent: true },
-      { ...alpha!, folder: HOME_BASE_FOLDER.toLowerCase() + "/", name: "Legacy desk" },
+      // The row an earlier version seeded: the Bridge saves `hidden` on it when it loads the list.
+      { ...alpha!, key: "notes", folder: "D:/old-desk", name: "Moved desk", permanent: true, hidden: true },
       { ...beta!, folder: "D:/hidden", name: "Hidden", hidden: true },
       { ...gamma!, folder: "D:/retired", name: "Retired", retired: true },
     ], true);
@@ -957,10 +961,10 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     const rail = mountRail([
       ...baseProjects,
       {
-        key: "atlas",
+        key: "arbor",
         permanent: true,
-        name: "Atlas",
-        folder: "C:\\dev\\Atlas",
+        name: "Arbor",
+        folder: "C:\\dev\\Arbor",
         createdAt: "2026-07-01",
         lastActiveAt: "2026-07-01",
         order: 3,
@@ -968,7 +972,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     ]);
     await rail.ready();
 
-    expect(byTestId(rail.container, "mc-project-actions-c-dev-atlas-trigger")).toBeUndefined();
+    expect(byTestId(rail.container, "mc-project-actions-c-dev-arbor-trigger")).toBeUndefined();
     await openAlphaMenu(rail.container);
     expect(menuItemLabels(menuScope(rail.container))).toEqual([
       "Close project — keeps its files",
@@ -981,10 +985,10 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     const rail = mountRail([
       ...baseProjects,
       {
-        key: "atlas",
+        key: "arbor",
         permanent: true,
-        name: "Atlas",
-        folder: "D:\\work\\Atlas",
+        name: "Arbor",
+        folder: "D:\\work\\Arbor",
         createdAt: "2026-07-01",
         lastActiveAt: "2026-07-01",
         order: 3,
@@ -992,7 +996,7 @@ describe("project rows put close and delete in a labeled overflow menu", () => {
     ]);
     await rail.ready();
 
-    expect(byTestId(rail.container, "mc-project-actions-d-work-atlas-trigger")).toBeUndefined();
+    expect(byTestId(rail.container, "mc-project-actions-d-work-arbor-trigger")).toBeUndefined();
     await rail.unmount();
   });
 });
@@ -1002,8 +1006,8 @@ const QWEN_MODEL = "example-local/qwen9.9-11b";
 const CLAUDE_MODEL = "opus[1m]";
 
 const identityProject: Project = {
-  name: "Atlas",
-  folder: "C:\\dev\\Atlas",
+  name: "Arbor",
+  folder: "C:\\dev\\Arbor",
   createdAt: "2026-07-01",
   lastActiveAt: "2026-07-01",
 };
@@ -1019,41 +1023,41 @@ describe("showProjects primary rail identity", () => {
     const staleSessions = [
       {
         id: "term:1",
-        label: "opencode · Atlas",
+        label: "opencode · Arbor",
         status: "live",
-        folder: "C:\\dev\\Atlas",
+        folder: "C:\\dev\\Arbor",
         harness: "opencode",
         model: MUSE_MODEL,
       },
       {
         id: "term:2",
-        label: "opencode · Atlas-site",
+        label: "opencode · Arbor-site",
         status: "live",
-        folder: "C:\\dev\\Atlas-site",
+        folder: "C:\\dev\\Arbor-site",
         harness: "opencode",
         model: QWEN_MODEL,
       },
       {
         id: "term:3",
-        label: "claude · Atlas",
+        label: "claude · Arbor",
         status: "live",
-        folder: "C:\\dev\\Atlas",
+        folder: "C:\\dev\\Arbor",
         harness: "claude",
         model: CLAUDE_MODEL,
         profileId: "claude",
       },
       {
         id: "term:4",
-        label: "claude · Atlas",
+        label: "claude · Arbor",
         status: "live",
-        folder: "C:\\dev\\Atlas",
+        folder: "C:\\dev\\Arbor",
         harness: "claude",
         model: CLAUDE_MODEL,
       },
       // A row with no CLI of its own keeps the label it was given.
-      { id: "term:5", label: "Recovered terminal", status: "live", folder: "C:\\dev\\Atlas" },
+      { id: "term:5", label: "Recovered terminal", status: "live", folder: "C:\\dev\\Arbor" },
     ];
-    const sessionsByWorkspace = new Map([["C:\\dev\\Atlas", staleSessions]]);
+    const sessionsByWorkspace = new Map([["C:\\dev\\Arbor", staleSessions]]);
     publishUsageRoster(section3Fixture());
     callMock.mockResolvedValue([]);
 
@@ -1092,15 +1096,15 @@ describe("showProjects primary rail identity", () => {
       (element) => element.textContent,
     );
     expect(primaries).toEqual([
-      "Muse Spark 1.3 · Atlas",
-      "Qwen9.9 11B · Atlas-site",
-      "Claude · Opus · Atlas #1",
-      "Claude · Opus · Atlas #2",
+      "Muse Spark 1.3 · Arbor",
+      "Qwen9.9 11B · Arbor-site",
+      "Claude · Opus · Arbor #1",
+      "Claude · Opus · Arbor #2",
       "Recovered terminal",
     ]);
     const labels = primaries.join("\n");
-    expect(labels).not.toContain("opencode · Atlas");
-    expect(labels).not.toContain("claude · Atlas");
+    expect(labels).not.toContain("opencode · Arbor");
+    expect(labels).not.toContain("claude · Arbor");
     expect(labels).not.toMatch(/contributor|free|llama\.cpp/i);
 
     // The tooltip repeats the row and adds the account's usage title for a
@@ -1120,7 +1124,7 @@ describe("showProjects primary rail identity", () => {
     const closeButton = byClass(container, "mc-project-subclose")[0];
     expect(closeButton.title).toMatch(/ends this terminal/i);
     expect(closeButton.title).not.toMatch(/keeps running/i);
-    expect(closeButton.getAttribute("aria-label")).toBe("Close Muse Spark 1.3 · Atlas — ends this terminal");
+    expect(closeButton.getAttribute("aria-label")).toBe("Close Muse Spark 1.3 · Arbor — ends this terminal");
 
     await act(async () => root.unmount());
   });
@@ -1389,11 +1393,13 @@ describe("what a failed project action puts in front of the user", () => {
     callMock.mockRejectedValueOnce(denied());
     await fire(byClass(rail.container, "mc-projects-confirm")[0], "click");
 
-    expect(callMock).toHaveBeenCalledWith("project_scaffold", {
+    // The new project's folder is built from the projects folder setting, not a fixed path.
+    await vi.waitFor(() => expect(callMock).toHaveBeenCalledWith("project_scaffold", {
       name: "Delta",
-      folder: "C:\\Projects\\Delta",
+      folder: "D:\\Work\\Projects\\Delta",
       createFolder: true,
-    });
+    }));
+    await vi.waitFor(() => expect(byClass(rail.container, "mc-projects-error")[0]).toBeTruthy());
     const shown = byClass(rail.container, "mc-projects-error")[0].textContent;
     expect(shown).toContain("is not writable");
     expect(shown).not.toContain("HttpTransportError");

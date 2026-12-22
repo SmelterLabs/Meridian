@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { isDarkTheme, type AtlasTheme } from "../theme/theme";
+import { isDarkTheme, type AppTheme } from "../theme/theme";
 import {
   ACCENTS, MONO_FONTS, accentChoices, densityChoices, getAppearance, setAppearance, subscribeAppearance, validFontName,
   type Appearance,
@@ -30,7 +30,7 @@ function CustomFont({ name }: { name: string }) {
   );
 }
 
-export function AppearanceControls({ theme }: { theme: AtlasTheme }) {
+export function AppearanceControls({ theme }: { theme: AppTheme }) {
   const { density, font, customFont, accent } = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance);
   const scheme = isDarkTheme(theme) ? "dark" : "light";
   return (

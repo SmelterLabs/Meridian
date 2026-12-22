@@ -1,73 +1,68 @@
 import { describe, it, expect } from "vitest";
 import {
+  EMPTY_WORKSPACES,
+  NO_WORKSPACE,
   openWorkspace,
   closeWorkspace,
+  hasWorkspace,
   isActive,
-  HOME_BASE,
   WorkspaceState,
 } from "./workspaces";
 
-
 describe("workspaces state transitions", () => {
-  const initialState: WorkspaceState = {
-    activeFolder: HOME_BASE,
-    openFolders: [HOME_BASE],
-  };
+  const a = "C:\\dev\\Project-A";
+  const b = "C:\\dev\\Project-B";
+
+  it("starts with no workspace: nothing is open until a project is", () => {
+    expect(EMPTY_WORKSPACES).toEqual({ activeFolder: NO_WORKSPACE, openFolders: [] });
+    expect(hasWorkspace(EMPTY_WORKSPACES)).toBe(false);
+    expect(isActive(EMPTY_WORKSPACES, "")).toBe(false);
+    expect(isActive(EMPTY_WORKSPACES, a)).toBe(false);
+  });
 
   it("open adds, activates, and dedupes workspace folders", () => {
-    const f1 = "C:\\dev\\Project-A";
-    const s1 = openWorkspace(initialState, f1);
-    expect(s1.activeFolder).toBe(f1);
-    expect(s1.openFolders).toEqual([HOME_BASE, f1]);
+    const s1 = openWorkspace(EMPTY_WORKSPACES, a);
+    expect(s1.activeFolder).toBe(a);
+    expect(s1.openFolders).toEqual([a]);
+    expect(hasWorkspace(s1)).toBe(true);
 
     // Open again with different casing/slashes to verify deduping
-    const f1Alt = "c:/dev/project-a/";
-    const s2 = openWorkspace(s1, f1Alt);
-    expect(s2.activeFolder).toBe(f1Alt);
-    expect(s2.openFolders).toEqual([HOME_BASE, f1]);
+    const alt = "c:/dev/project-a/";
+    const s2 = openWorkspace(s1, alt);
+    expect(s2.activeFolder).toBe(alt);
+    expect(s2.openFolders).toEqual([a]);
   });
 
-  it("close removes workspace and falls back to HOME_BASE", () => {
-    const f1 = "C:\\dev\\Project-A";
-    const f2 = "C:\\dev\\Project-B";
-    let state = openWorkspace(initialState, f1);
-    state = openWorkspace(state, f2);
+  it("closing the project on screen shows the one opened most recently before it", () => {
+    const state = openWorkspace(openWorkspace(EMPTY_WORKSPACES, a), b);
+    expect(state.openFolders).toEqual([a, b]);
+    expect(state.activeFolder).toBe(b);
 
-    expect(state.openFolders).toEqual([HOME_BASE, f1, f2]);
-    expect(state.activeFolder).toBe(f2);
-
-    // Close f2 (active) -> falls back to HOME_BASE
-    const s1 = closeWorkspace(state, f2);
-    expect(s1.openFolders).toEqual([HOME_BASE, f1]);
-    expect(s1.activeFolder).toBe(HOME_BASE);
-
-    // Close f1 (inactive) -> keeps activeFolder (HOME_BASE)
-    const s2 = closeWorkspace(s1, f1);
-    expect(s2.openFolders).toEqual([HOME_BASE]);
-    expect(s2.activeFolder).toBe(HOME_BASE);
+    const s1 = closeWorkspace(state, b);
+    expect(s1.openFolders).toEqual([a]);
+    expect(s1.activeFolder).toBe(a);
   });
 
-  it("closing the only open project leaves Home Base mounted and active", () => {
-    const only = closeWorkspace(
-      { activeFolder: "C:\\dev\\Project-A", openFolders: ["C:\\dev\\Project-A"] },
-      "C:\\dev\\Project-A",
-    );
-    expect(only.activeFolder).toBe(HOME_BASE);
-    expect(only.openFolders).toEqual([HOME_BASE]);
+  it("closing a project that is not on screen keeps the one that is", () => {
+    const state = openWorkspace(openWorkspace(EMPTY_WORKSPACES, a), b);
+    const s1 = closeWorkspace(state, a);
+    expect(s1.openFolders).toEqual([b]);
+    expect(s1.activeFolder).toBe(b);
   });
 
-  it("closing HOME_BASE is a no-op", () => {
-    const s1 = closeWorkspace(initialState, HOME_BASE);
-    expect(s1).toEqual(initialState);
+  it("closing the only open project leaves no workspace, not a built-in one", () => {
+    const only = closeWorkspace({ activeFolder: a, openFolders: [a] }, a);
+    expect(only).toEqual(EMPTY_WORKSPACES);
+    expect(hasWorkspace(only)).toBe(false);
+  });
+
+  it("closing with nothing open changes nothing", () => {
+    expect(closeWorkspace(EMPTY_WORKSPACES, a)).toEqual(EMPTY_WORKSPACES);
   });
 
   it("isActive performs case and slash normalized comparisons", () => {
-    const state: WorkspaceState = {
-      activeFolder: "C:\\dev\\Project-A",
-      openFolders: [HOME_BASE, "C:\\dev\\Project-A"],
-    };
-
-    expect(isActive(state, "C:\\dev\\Project-A")).toBe(true);
+    const state: WorkspaceState = { activeFolder: a, openFolders: [b, a] };
+    expect(isActive(state, a)).toBe(true);
     expect(isActive(state, "c:/dev/project-a/")).toBe(true);
     expect(isActive(state, "C:\\dev\\Other")).toBe(false);
   });

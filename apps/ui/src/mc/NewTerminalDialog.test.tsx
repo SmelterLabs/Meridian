@@ -17,8 +17,8 @@ import {
 import type { RailProfile } from "./railLabel";
 import { SHELL_LABELS, type Project } from "./projectModel";
 
-const PROJECT = { key: "atlas", name: "Atlas", folder: "C:\\Projects\\Atlas" };
-const TASK_FOLDER = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
+const PROJECT = { key: "arbor", name: "Arbor", folder: "C:\\Projects\\Arbor" };
+const TASK_FOLDER = "C:\\Tasks\\arbor\\fix-the-login-a1b2c3d4";
 
 function session(overrides: Partial<ChatSessionSummary>): ChatSessionSummary {
   return {
@@ -33,8 +33,8 @@ const SESSIONS: ChatSessionSummary[] = [
   session({}),
   session({ id: "t-open", kind: "task", title: "Fix the login", folder: TASK_FOLDER, branch: "task/fix-the-login" }),
   session({ id: "t-draft", kind: "task", title: "A draft", draft: true }),
-  session({ id: "t-landed", kind: "task", title: "Merged work", folder: "C:\\Tasks\\atlas\\merged", landed: true }),
-  session({ id: "t-done", kind: "task", title: "Checked off", folder: "C:\\Tasks\\atlas\\done", done: true }),
+  session({ id: "t-landed", kind: "task", title: "Merged work", folder: "C:\\Tasks\\arbor\\merged", landed: true }),
+  session({ id: "t-done", kind: "task", title: "Checked off", folder: "C:\\Tasks\\arbor\\done", done: true }),
 ];
 
 const PROFILES: RailProfile[] = [
@@ -62,7 +62,7 @@ describe("New terminal: what the dialog offers and launches", () => {
 
   it("lists the project folder, then only tasks that are open and have a copy", () => {
     expect(terminalPlaceChoices(PROJECT, SESSIONS)).toEqual([
-      { id: "", folder: PROJECT.folder, label: "Project folder · Atlas" },
+      { id: "", folder: PROJECT.folder, label: "Project folder · Arbor" },
       {
         id: "t-open",
         folder: TASK_FOLDER,
@@ -210,7 +210,7 @@ describe("NewTerminalDialog", () => {
 
   it("opens Claude Code in the project folder on the defaults with one click", async () => {
     await mount();
-    expect(optionLabels("terminal-place")).toEqual(["Project folder · Atlas", "Task · Fix the login"]);
+    expect(optionLabels("terminal-place")).toEqual(["Project folder · Arbor", "Task · Fix the login"]);
     expect(optionLabels("terminal-program")).toEqual(TERMINAL_PROGRAMS.map((program) => program.label));
     expect(field("terminal-model").value).toBe("claude-opus-5-6");
     expect(optionLabels("terminal-account")).toEqual(["Claude Personal", "Claude Work"]);
@@ -294,7 +294,7 @@ describe("NewTerminalDialog", () => {
 
   it("still offers the project folder when the tasks cannot be listed", async () => {
     await mount(async () => { throw new Error("offline"); });
-    expect(optionLabels("terminal-place")).toEqual(["Project folder · Atlas"]);
+    expect(optionLabels("terminal-place")).toEqual(["Project folder · Arbor"]);
     expect(container.textContent).toContain("tasks could not be listed");
     click(openButton());
     expect(opened[0].folder).toBe(PROJECT.folder);

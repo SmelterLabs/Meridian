@@ -16,7 +16,7 @@ pub(super) struct ExternalAppRequest {
 /// The daemon is launched through the hidden `Meridian Termhost OneShot` task, so it
 /// owns no console/foreground window. A `FolderBrowserDialog.ShowDialog()` with no
 /// owner then opens behind Chrome (or on a non-visible surface) and blocks forever
-/// on input the maintainer never sees. The fix: create an invisible top-most owner form and
+/// on input the user never sees. The fix: create an invisible top-most owner form and
 /// pass it to `ShowDialog($owner)` so the shell chooser is forced to the front of
 /// the logged-in desktop even from an ownerless daemon.
 pub(super) const PICK_FOLDER_PS: &str = "\
@@ -38,7 +38,7 @@ $owner.Close(); \
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }";
 
 /// Upper bound on the folder chooser. The top-most-owner fix means the dialog is
-/// visible immediately and the maintainer picks in seconds, so this only fires when Windows
+/// visible immediately and the user picks in seconds, so this only fires when Windows
 /// genuinely cannot show or complete the chooser — turning an indefinite hang into
 /// a visible, sanitized error. Generous enough never to bite a real folder hunt.
 pub(super) const PICK_FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
@@ -303,6 +303,15 @@ pub(crate) fn handle_opencode_models() -> (u16, String) {
 pub(super) fn opencode_models() -> (u16, String, Effect) {
     let (status, body) = handle_opencode_models();
     (status, body, Effect::None)
+}
+
+/// The desktop apps installed on this computer: the rail shows a button for each and no others.
+pub(super) fn external_apps_list() -> (u16, String, Effect) {
+    let apps: Vec<serde_json::Value> = crate::external_apps::installed_apps()
+        .into_iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    (200, json_response(json!({ "apps": apps })), Effect::None)
 }
 
 pub(super) fn external_apps_open(body: &str) -> (u16, String, Effect) {

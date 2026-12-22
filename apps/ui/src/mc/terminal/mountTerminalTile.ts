@@ -5,7 +5,6 @@ import { DENSITIES, getAppearance, monoFamily, subscribeAppearance } from "../..
 import { Terminal } from "@xterm/xterm";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { registerTerminal, unregisterTerminal } from "../terminalRegistry";
-import { terminalFontSize } from "../homeBase";
 import { lastKnownGrid, type Grid } from "../gridGeometry";
 import { createPtyWriteCoalescer } from "../ptyWriteCoalescer";
 import { tryLoadWebglAddon } from "../webglRenderer";
@@ -68,7 +67,7 @@ export function mountTerminalTile({
   // omitted from deps so updateParameters({ serialized: undefined }) cannot remount.
   const seed = attach ? undefined : serialized; // attached sessions replay from WebSocket
 
-  const baseSize = terminalFontSize(cwd, 13, terminalRole);
+  const baseSize = 13;
   const defaultFamily = "Consolas, 'Cascadia Mono', monospace";
   const term = new Terminal({
     fontFamily: defaultFamily,
@@ -226,7 +225,7 @@ export function mountTerminalTile({
       } catch (e) {
         // A refused spawn must not leave a blank tile: write the Bridge's or
         // runtime's own sentence into the terminal and leave the tile open so
-        // the maintainer can read it and use Restart.
+        // the user can read it and use Restart.
         console.error("Failed to start pty", e);
         const message = e instanceof Error && e.message ? e.message : String(e ?? "unknown error");
         term.write(`\r\n\x1b[31m[failed to start ${program}: ${message}]\x1b[0m\r\n`);

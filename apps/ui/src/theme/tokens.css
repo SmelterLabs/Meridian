@@ -1,5 +1,5 @@
 :root {
-  /* Atlas Celestial — the default whole-app light theme. Components consume
+  /* Celestial — the default whole-app light theme. Components consume
      these semantic roles; Night Circuit overrides them from its later-loaded
      root data-theme authority. */
   --bg: #f3eddf;            /* chart-vellum ivory */

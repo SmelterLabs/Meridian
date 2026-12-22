@@ -1,9 +1,7 @@
 /** Opening things outside Meridian — the ONE seam for it.
  *
  * Meridian is browser-served, so external URLs open in a new tab and local
- * paths have no opener by design (a tab cannot reach the filesystem). The old
- * Tauri `@tauri-apps/plugin-opener` branches lived in Atlas and were deleted
- * in the extraction.
+ * paths have no opener by design (a tab cannot reach the filesystem).
  *
  * Every caller outside `src/transport/` goes through this module (enforced by
  * the import guard in `parity.test.ts`).

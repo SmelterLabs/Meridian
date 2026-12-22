@@ -39,7 +39,7 @@ export function workspaceStageStyle(active: boolean): CSSProperties {
     height: "100%",
     // NEVER explicit "visible"/"auto" on the active stage: an explicitly-visible
     // child DEFEATS the Builder surface's own visibility-hidden — tiles floated
-    // over EVERY surface and swallowed clicks app-wide (2026-07-04 regression).
+    // over EVERY surface and swallowed clicks app-wide.
     // undefined = inherit the surface's visibility, which is the whole point.
     visibility: active ? undefined : "hidden",
     pointerEvents: active ? undefined : "none",

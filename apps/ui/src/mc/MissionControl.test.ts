@@ -172,7 +172,7 @@ vi.mock("react", async (importOriginal) => {
 
 import { HttpTransportError } from "../transport/types";
 import { MissionControl } from "./MissionControl";
-import { HOME_BASE_FOLDER } from "./homeBase";
+const NOTES_FOLDER = "C:\\Projects\\Notes";
 import { buildProjectRows } from "./projectRows";
 import { normPath } from "./projectModel";
 import { ProjectsSettings } from "../settings/ProjectsSettings";
@@ -335,7 +335,7 @@ describe("MissionControl workspace refresh seam", () => {
     const oldPanels = [{ params: { sessionId: "old-session" } }];
     const newPanels = [{ params: { sessionId: "new-session" } }];
     const handles = {
-      [HOME_BASE_FOLDER]: { getApi: () => ({ panels: [] }) },
+      [NOTES_FOLDER]: { getApi: () => ({ panels: [] }) },
       [MERIDIAN_FOLDER]: { getApi: () => ({ panels: oldPanels }) },
       [NEXT_FOLDER]: { getApi: () => ({ panels: newPanels }) },
     };
@@ -397,13 +397,13 @@ describe("MissionControl workspace refresh seam", () => {
       expect(addTerminal).not.toHaveBeenCalled();
     });
 
-    it("Home Base desk boots the same way", async () => {
+    it("Notes desk boots the same way", async () => {
       const { reattachOnMount } = await import("./reattach");
       const { resurrectWorkspace } = await import("./resurrect");
       const LEGACY_FOLDER = "C:\\dev\\Legacy";
       const project = {
         name: "Legacy",
-        key: "home-base",
+        key: "notes",
         folder: LEGACY_FOLDER,
         permanent: true,
       };
@@ -478,11 +478,11 @@ describe("MissionControl workspace refresh seam", () => {
   });
   describe("Conversation history resume", () => {
     it("queues a resume spawn until a freshly opened project stage is mounted", () => {
-      const mockHbAddTerminal = vi.fn();
+      const mockNotesAddTerminal = vi.fn();
       const mockMeridianAddTerminal = vi.fn();
       const mockNextAddTerminal = vi.fn();
       const handles = {
-        [HOME_BASE_FOLDER]: { getApi: () => ({ panels: [] }), addTerminal: mockHbAddTerminal },
+        [NOTES_FOLDER]: { getApi: () => ({ panels: [] }), addTerminal: mockNotesAddTerminal },
         [MERIDIAN_FOLDER]: { getApi: () => ({ panels: [] }), addTerminal: mockMeridianAddTerminal },
       };
 
@@ -492,7 +492,7 @@ describe("MissionControl workspace refresh seam", () => {
 
       props.onResumeConversation(NEXT_FOLDER, "claude-history-session");
 
-      expect(mockHbAddTerminal).not.toHaveBeenCalled();
+      expect(mockNotesAddTerminal).not.toHaveBeenCalled();
       expect(mockMeridianAddTerminal).not.toHaveBeenCalled();
       expect(mockNextAddTerminal).not.toHaveBeenCalled();
 
@@ -510,10 +510,93 @@ describe("MissionControl workspace refresh seam", () => {
     });
   });
 
+  describe("No project open", () => {
+    function emptyState(tree: any): string | null {
+      let text: string | null = null;
+      walk(tree, (node) => {
+        if (node.key === "mc-no-workspace") {
+          const parts: string[] = [];
+          walk(node, (inner) => { if (typeof inner.props?.children === "string") parts.push(inner.props.children); });
+          text = parts.join(" ");
+        }
+      });
+      return text;
+    }
+    function stageCount(tree: any): number {
+      return stageFlags(tree).length;
+    }
+    async function settled() {
+      renderWithStages({});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      renderWithStages({});
+      return renderWithStages({});
+    }
+
+    it("a new install with no projects shows an empty state and no workspace, built-in or otherwise", async () => {
+      updateProjects([]);
+      localStore.delete("meridian.activeWorkspace");
+      const tree = await settled();
+      const props = railProps(tree);
+      expect(props.workspaceState).toEqual({ activeFolder: "", openFolders: [] });
+      expect(props.activeProject).toBeUndefined();
+      expect(stageCount(tree)).toBe(0);
+      expect(emptyState(tree)).toContain("No project open");
+      expect(emptyState(tree)).toContain("Add a project");
+    });
+
+    it("says nothing before the project list has been read", () => {
+      updateProjects([]);
+      localStore.delete("meridian.activeWorkspace");
+      const tree = renderWithStages({});
+      expect(emptyState(tree)).toBeNull();
+    });
+
+    it("with nothing stored, the first listed project is opened, not a fallback workspace", async () => {
+      updateProjects([
+        { name: "Hidden", key: "hidden", folder: "C:\\dev\\Hidden", hidden: true },
+        { name: "Meridian", key: "meridian", folder: MERIDIAN_FOLDER },
+      ]);
+      localStore.delete("meridian.activeWorkspace");
+      const tree = await settled();
+      expect(railProps(tree).workspaceState).toEqual({ activeFolder: MERIDIAN_FOLDER, openFolders: [MERIDIAN_FOLDER] });
+      expect(emptyState(tree)).toBeNull();
+    });
+
+    it("closing the last open project leaves the empty state, and New terminal has no project to open in", async () => {
+      updateProjects([{ name: "Meridian", key: "meridian", folder: MERIDIAN_FOLDER }]);
+      localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
+      let tree = await settled();
+      expect(stageCount(tree)).toBe(1);
+
+      await railProps(tree).onCloseProject(MERIDIAN_FOLDER);
+      tree = renderWithStages({});
+      const props = railProps(tree);
+      expect(props.workspaceState).toEqual({ activeFolder: "", openFolders: [] });
+      expect(props.activeProject).toBeUndefined();
+      expect(stageCount(tree)).toBe(0);
+      expect(emptyState(tree)).toContain("Choose a project in the list");
+
+      // Opening it again from the list brings its screen back.
+      props.onSwitchWorkspace(MERIDIAN_FOLDER);
+      tree = renderWithStages({});
+      expect(railProps(tree).workspaceState.activeFolder).toBe(MERIDIAN_FOLDER);
+      expect(emptyState(tree)).toBeNull();
+    });
+
+    it("a failed read of the project list leaves the open workspace alone", async () => {
+      invokeMock.mockImplementation((cmd) =>
+        cmd === "projects_list" ? Promise.reject(new Error("registry unavailable")) : Promise.resolve([]));
+      localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
+      const tree = await settled();
+      expect(railProps(tree).workspaceState.activeFolder).toBe(MERIDIAN_FOLDER);
+      expect(emptyState(tree)).toBeNull();
+    });
+  });
+
   describe("Lazy-mount project workspaces", () => {
     const PROJ_BASE = "C:\\dev\\Project-";
     const ELEVEN_PROJECTS = [
-      { name: "Home Base", folder: HOME_BASE_FOLDER },
+      { name: "Notes", folder: NOTES_FOLDER },
       { name: "Meridian", folder: MERIDIAN_FOLDER },
       ...Array.from({ length: 9 }, (_, i) => ({
         name: `Project ${i + 3}`,
@@ -549,7 +632,7 @@ describe("MissionControl workspace refresh seam", () => {
       expect(props.projects).toHaveLength(11);
       expect(props.workspaceState.activeFolder).toBe(MERIDIAN_FOLDER);
 
-      // The projects page never opens the Home Base stage.
+      // The projects page never opens the Notes stage.
       const open = openFoldersFromTree(tree);
       expect(open).toEqual([MERIDIAN_FOLDER]);
       expect(open).toHaveLength(1);
@@ -599,7 +682,7 @@ describe("MissionControl workspace refresh seam", () => {
 
       const proj3 = `${PROJ_BASE}3`;
 
-      // 1. Open an unopened project (view-exclusive: Home Base is never mounted)
+      // 1. Open an unopened project (view-exclusive: Notes is never mounted)
       railProps(tree).onSwitchWorkspace(proj3);
       tree = renderWithStages({});
 
@@ -860,7 +943,7 @@ describe("MissionControl workspace refresh seam", () => {
       const props = railProps(renderWithStages({}));
 
       // The rail takes the diagnostic — the consulted path named — and NO
-      // list: not the single fabricated "Meridian" row, not the "Home Base" pad.
+      // list: not the single fabricated "Meridian" row, not the "Notes" pad.
       expect(props.projects).toEqual([]);
       expect(props.projectsLoadError).toEqual({
         message: MISSING_MESSAGE,
@@ -948,7 +1031,7 @@ describe("MissionControl workspace refresh seam", () => {
     it("drives idle → working → idle on the project row from real stage session status", async () => {
       updateProjects([
         { name: "Meridian", folder: MERIDIAN_FOLDER, lastActiveAt: "2026-07-01T00:00:00Z" },
-        { name: "Home Base", folder: HOME_BASE_FOLDER, permanent: true },
+        { name: "Notes", folder: NOTES_FOLDER, permanent: true },
       ]);
       localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
 

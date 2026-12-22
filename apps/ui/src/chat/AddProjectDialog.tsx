@@ -6,6 +6,8 @@ import { runBrowserBrowse, type FolderPick } from "../mc/folderBrowse";
 import { notifyProjectsChanged } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
 import { cloneGitHubRepo, getGitHubRepos, getGitHubStatus } from "../transport/github";
+import { childFolder, getProjectsFolder } from "../transport/projectsFolder";
+import { getStarterDocs, saveStarterDocs, starterFileList, type StarterDocsSetting } from "../transport/starterDocs";
 import { IconClose, IconFolder } from "./chatShared";
 
 type AddProjectTab = "new" | "clone" | "local";
@@ -14,7 +16,6 @@ const ADD_PROJECT_TABS: readonly { id: AddProjectTab; label: string }[] = [
   { id: "clone", label: "Clone from GitHub" },
   { id: "local", label: "Open Local Folder" },
 ];
-const DEFAULT_PROJECTS_PARENT = "C:\\Projects";
 
 function deriveRepoFolderName(repoRef: string): string {
   const trimmed = repoRef.trim().replace(/\/+$/, "");
@@ -49,7 +50,16 @@ export function AddProjectDialog({
   const [reposError, setReposError] = useState<string | null>(null);
   const [repoSearch, setRepoSearch] = useState("");
   const [cloneRepo, setCloneRepo] = useState("");
-  const [cloneParent, setCloneParent] = useState(DEFAULT_PROJECTS_PARENT);
+  // The folder new projects go in is the Bridge's setting, read each time the dialog opens.
+  const [projectsFolder, setProjectsFolder] = useState<string | null>(null);
+  const [projectsFolderError, setProjectsFolderError] = useState<string | null>(null);
+  // Starter documents are the person's choice on every add: ticked for a new project, and for an
+  // existing folder (opened or cloned) whatever they answered last time, which starts as "no".
+  const [starterDocs, setStarterDocs] = useState<StarterDocsSetting | null>(null);
+  const [docsForNew, setDocsForNew] = useState(true);
+  const [docsForExisting, setDocsForExisting] = useState(false);
+  const [cloneParent, setCloneParent] = useState("");
+  const [cloneParentEdited, setCloneParentEdited] = useState(false);
   const [cloneName, setCloneName] = useState("");
   const [cloneNameEdited, setCloneNameEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -107,6 +117,32 @@ export function AddProjectDialog({
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setProjectsFolderError(null);
+    setCloneParentEdited(false);
+    setDocsForNew(true);
+    setDocsForExisting(false);
+    getStarterDocs(controller.signal)
+      .then((setting) => {
+        setStarterDocs(setting);
+        setDocsForExisting(setting.existingFolders);
+      })
+      .catch(() => {
+        // Without the setting the choice is still offered; an existing folder simply starts unticked.
+        if (!controller.signal.aborted) setStarterDocs(null);
+      });
+    getProjectsFolder(controller.signal)
+      .then((setting) => setProjectsFolder(setting.folder))
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setProjectsFolder(null);
+        setProjectsFolderError(err instanceof Error && err.message ? err.message : "Could not read the projects folder.");
+      });
+    return () => controller.abort();
+  }, [open]);
+
   const handleClose = useCallback(() => {
     if (!busy) onClose();
   }, [busy, onClose]);
@@ -118,6 +154,8 @@ export function AddProjectDialog({
   });
 
   const trimmedName = name.trim();
+  // A new project's folder is built from the Bridge's setting, so Create waits until it is known.
+  const canCreate = !!trimmedName && !busy && !!projectsFolder;
   const ghDisconnected = ghStatusLoaded && ghStatus !== null && !ghStatus.authenticated;
   const matchingExistingRepo = useMemo(() => {
     if (!ghStatus?.authenticated || !createGithubRepo || !trimmedName) return undefined;
@@ -139,10 +177,11 @@ export function AddProjectDialog({
 
   const derivedCloneName = deriveRepoFolderName(cloneRepo);
   const effectiveCloneName = (cloneNameEdited ? cloneName : derivedCloneName).trim();
-  const effectiveCloneParent = cloneParent.trim() || DEFAULT_PROJECTS_PARENT;
-  const clonePreviewPath = effectiveCloneName
-    ? `${effectiveCloneParent.replace(/[\\/]+$/, "")}\\${effectiveCloneName}`
-    : `${effectiveCloneParent.replace(/[\\/]+$/, "")}\\<repo>`;
+  // Until the person types a parent, the clone goes in the projects folder.
+  const effectiveCloneParent = (cloneParentEdited ? cloneParent.trim() : "") || projectsFolder || "";
+  const clonePreviewPath = effectiveCloneParent
+    ? childFolder(effectiveCloneParent, effectiveCloneName || "<repo>")
+    : "";
 
   function switchTab(next: AddProjectTab) {
     if (busy) return;
@@ -180,15 +219,16 @@ export function AddProjectDialog({
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
-    if (!trimmedName || busy) return;
+    if (!canCreate) return;
     setBusy(true);
     setDialogError(null);
-    const folder = `${DEFAULT_PROJECTS_PARENT}\\${trimmedName}`;
+    const folder = childFolder(projectsFolder, trimmedName);
     try {
       const result = await getTransport().call<{ githubWarning?: string }>("project_scaffold", {
         name: trimmedName,
         folder,
         createFolder: true,
+        starterDocs: docsForNew,
         ...(createGithubRepo && !ghDisconnected ? {
           createGithubRepo: true,
           ...(githubVisibility === "public" ? { githubVisibility: "public" } : {}),
@@ -213,9 +253,12 @@ export function AddProjectDialog({
     try {
       const result = await cloneGitHubRepo({
         repo: repoRef,
-        parentFolder: effectiveCloneParent,
+        // With no parent typed, the Bridge uses (and creates) its projects folder.
+        ...(cloneParentEdited && cloneParent.trim() ? { parentFolder: cloneParent.trim() } : {}),
         ...(effectiveCloneName ? { name: effectiveCloneName } : {}),
+        starterDocs: docsForExisting,
       });
+      rememberExistingAnswer();
       notifyProjectsChanged({ selectFolder: result.folder });
       onCreated();
       onClose();
@@ -224,6 +267,41 @@ export function AddProjectDialog({
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The answer just used for an existing folder starts the next one. A failure to save it costs nothing. */
+  function rememberExistingAnswer() {
+    if (starterDocs?.existingFolders === docsForExisting) return;
+    void saveStarterDocs(docsForExisting).catch(() => undefined);
+  }
+
+  /** The one choice, worded for the kind of add: what would be written, and that nothing else is touched. */
+  function starterDocsChoice(existing: boolean) {
+    const checked = existing ? docsForExisting : docsForNew;
+    const files = starterFileList(starterDocs?.files ?? []);
+    return (
+      <div className="project-chat-project-starter">
+        <label className="project-chat-project-checkbox">
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={busy}
+            aria-label="Add starter documents"
+            onChange={(event) => (existing ? setDocsForExisting : setDocsForNew)(event.target.checked)}
+          />
+          <span>Add starter documents</span>
+        </label>
+        <p className="project-chat-project-starter-note">
+          {checked
+            ? existing
+              ? `Writes ${files} where the folder has none, in one commit of their own. Files it already has are not changed.`
+              : `Starts the project with ${files}.`
+            : existing
+              ? "Nothing is written into the folder: its files and its history stay exactly as they are."
+              : "Starts the project as an empty repository."}
+        </p>
+      </div>
+    );
   }
 
   async function handleOpenExisting() {
@@ -240,7 +318,9 @@ export function AddProjectDialog({
             name: projectName,
             folder,
             createFolder: false,
+            starterDocs: docsForExisting,
           });
+          rememberExistingAnswer();
           notifyProjectsChanged({ selectFolder: folder });
           onCreated();
           onClose();
@@ -326,8 +406,16 @@ export function AddProjectDialog({
               onChange={(event) => setName(event.target.value)}
             />
             <p className="project-chat-project-hint">
-              {trimmedName ? `${DEFAULT_PROJECTS_PARENT}\\${trimmedName}` : `Creates a new folder under ${DEFAULT_PROJECTS_PARENT}\\`}
+              {projectsFolderError
+                ? `Could not find out where new projects go: ${projectsFolderError}`
+                : !projectsFolder
+                  ? "Finding the projects folder…"
+                  : trimmedName
+                    ? childFolder(projectsFolder, trimmedName)
+                    : `Creates a new folder in ${projectsFolder}. Change that folder in Settings → Projects.`}
             </p>
+
+            {starterDocsChoice(false)}
 
             <div className="project-chat-project-gh-row">
               <label className="project-chat-project-checkbox">
@@ -335,6 +423,7 @@ export function AddProjectDialog({
                   type="checkbox"
                   checked={createGithubRepo && !ghDisconnected}
                   disabled={busy || ghDisconnected}
+                  aria-label="Create GitHub repo"
                   onChange={(event) => setCreateGithubRepo(event.target.checked)}
                 />
                 <span>Create GitHub repo</span>
@@ -391,7 +480,7 @@ export function AddProjectDialog({
               <button
                 type="submit"
                 className="project-chat-project-submit"
-                disabled={busy || !trimmedName}
+                disabled={!canCreate}
               >
                 {busy ? "Creating…" : "Create"}
               </button>
@@ -491,9 +580,9 @@ export function AddProjectDialog({
                   id={cloneParentId}
                   className="project-chat-project-input"
                   aria-label="Destination parent folder"
-                  value={cloneParent}
+                  value={cloneParentEdited ? cloneParent : projectsFolder ?? ""}
                   disabled={busy}
-                  onChange={(event) => setCloneParent(event.target.value)}
+                  onChange={(event) => { setCloneParent(event.target.value); setCloneParentEdited(true); }}
                 />
               </div>
               <div className="project-chat-project-field">
@@ -513,6 +602,8 @@ export function AddProjectDialog({
               </div>
             </div>
             <p className="project-chat-project-hint">{clonePreviewPath}</p>
+
+            {starterDocsChoice(true)}
 
             {dialogError && (
               <p className="project-chat-project-error" role="alert">{dialogError}</p>
@@ -546,8 +637,10 @@ export function AddProjectDialog({
             className="project-chat-project-form"
           >
             <p className="project-chat-project-note">
-              Register an existing folder on this computer. If it already has a Git <code>origin</code> remote, GitHub features work automatically; otherwise you can connect a remote later.
+              Register an existing folder on this computer. If it already has a Git <code>origin</code> remote, GitHub features work automatically; otherwise you can connect a remote later. A folder that is not a Git repository yet is made one; its own files are left for you to commit.
             </p>
+
+            {starterDocsChoice(true)}
 
             <button
               type="button"

@@ -19,7 +19,7 @@
  * days; Claude Code's own updater compares the version the tile is running with
  * the newest release, so an old tile reinstalls the global package on every
  * check even when the disk already holds that release, and `claude` vanishes
- * for a moment under scheduled jobs (2026-12-03, Slate X8o2YWlZ6jV3). Updates
+ * for a moment under scheduled jobs. Updates
  * come from the Fleet / CLI Updates panel instead.
  */
 import {
@@ -31,6 +31,7 @@ import { isAccountId } from "./account-types.js";
 import { isSccacheEnabled, resolveSccacheWrapper } from "./child-env.js";
 import { legacyModelUpgrade } from "./model-defaults-policy.js";
 import type { ProfilesDocument } from "./profiles.js";
+import type { ToolSettings } from "./tool-settings.js";
 
 export class PtyAccountResolutionError extends Error {
   readonly status: number;
@@ -50,6 +51,30 @@ export interface PtyStartInjectionDeps {
   readonly log?: (message: string) => void;
   /** Override host `sccache` availability check (tests). */
   readonly sccacheAvailable?: boolean;
+  /** Approval prompts, key passing and the cost question, as the person set them. Absent: the body is
+   *  forwarded without them and the Runtime uses its own defaults (ask, remove keys, answer nothing). */
+  readonly toolSettings?: () => ToolSettings;
+}
+
+/** The terminal tools the Runtime can start with approval prompts off. `permission_mode` tells it which. */
+const NO_PROMPT_TERMINAL_PROGRAMS: ReadonlySet<string> = new Set(["codex", "grok", "antigravity", "muse"]);
+
+/**
+ * The fields of a start request the person's settings decide. They are always written over whatever
+ * the page sent, so a page cannot switch a tool's prompts off or ask for keys by itself.
+ * A Claude Code terminal keeps the permission mode it was started with, and an OpenCode terminal
+ * asks by its own configuration: neither has a no-prompt start here.
+ */
+export function toolSettingsForPtyStart(program: string, settings: ToolSettings): Record<string, unknown> {
+  const fields: Record<string, unknown> = {
+    pass_api_keys: settings.passApiKeys,
+    answer_cost_prompt: settings.answerCostPrompt,
+  };
+  if (NO_PROMPT_TERMINAL_PROGRAMS.has(program)) {
+    const tool = program as keyof ToolSettings["approvals"];
+    fields.permission_mode = settings.approvals[tool] === "auto" ? "bypassPermissions" : "default";
+  }
+  return fields;
 }
 
 const ENV_BY_PROGRAM: Readonly<Record<string, string>> = {
@@ -98,6 +123,10 @@ export async function injectAccountIntoPtyStart(
       parsed = { ...requested, model };
       changed = parsed;
     }
+  }
+  if (deps.toolSettings) {
+    parsed = { ...parsed, ...toolSettingsForPtyStart(program, deps.toolSettings()) };
+    changed = parsed;
   }
   if (program === "claude") {
     const env = isPlainObject(parsed.env) ? parsed.env : {};

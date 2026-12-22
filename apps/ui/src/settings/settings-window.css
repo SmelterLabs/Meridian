@@ -472,6 +472,50 @@
 .settings-sound {
   margin-top: 22px;
 }
+.settings-clock {
+  display: grid;
+  gap: 8px;
+  margin-top: 22px;
+}
+.settings-clock .settings-sound-heading,
+.settings-clock .settings-note { margin: 0; }
+.settings-clock .settings-project-error { font-size: 13px; line-height: 1.5; }
+.settings-clock-zones {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-clock-zones li,
+.settings-clock-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.settings-clock-zone { flex: 0 1 220px; overflow-wrap: anywhere; }
+.settings-clock-time {
+  flex: 1 1 80px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.settings-clock-add label { flex: 0 0 auto; color: var(--text-dim); }
+.settings-clock-add input {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.settings-clock-add input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 .settings-sound-heading {
   margin: 0 0 10px;
   font-size: 13px;
@@ -907,3 +951,35 @@
     padding: 7px 14px;
   }
 }
+
+/* Settings → Projects: the folder new projects are created in, under the project list. */
+.settings-projects-folder {
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+/* The project column is narrow: the path takes the whole line and Save sits under it. */
+.settings-projects-folder .settings-project-preview-row { flex-wrap: wrap; }
+.settings-projects-folder .settings-project-preview-row input { flex: 1 1 100%; }
+.settings-projects-folder .settings-project-button { justify-self: start; overflow-wrap: anywhere; text-align: left; }
+.settings-projects-folder .settings-project-preview-row .settings-project-button { white-space: nowrap; }
+
+/* Settings → Permissions: approval prompts per tool, key passing and the cost question. */
+.settings-permissions { display: grid; gap: 22px; }
+.settings-permissions-heading { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+.settings-permissions-tools { margin: 0 0 10px; }
+.settings-permissions-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--panel-border);
+}
+.settings-permissions-tool-text { display: grid; gap: 2px; flex: 1 1 220px; min-width: 0; }
+.settings-permissions-reach { color: var(--text-dim); font-size: 12.5px; line-height: 1.4; }
+.settings-permissions-tool select { flex: 0 0 auto; min-width: 190px; }
+.settings-permissions .settings-switch-row + .settings-note { margin-top: 2px; }
+.settings-permissions code { font-family: var(--font-mono); font-size: 12px; }
+.settings-permissions-status { margin: 0; }

@@ -10,12 +10,12 @@ describe("harnessDisplayName", () => {
     expect(harnessDisplayName("grok")).toBe("Grok");
     expect(harnessDisplayName("antigravity")).toBe("Antigravity");
     expect(harnessDisplayName("opencode")).toBe("Opencode");
-    // 86akke6y6 rework: without this branch a Muse tile header reads "Claude".
+    // Without this branch a Muse tile header reads "Claude".
     expect(harnessDisplayName("muse")).toBe("Muse");
   });
 
   it("names every harness the canonical registry declares", () => {
-    // 86akkupvu: driven by the registry rather than a retyped list, so a new
+    // Driven by the registry rather than a retyped list, so a new
     // harness is covered here the moment it is declared — the Muse miss cannot
     // recur silently.
     for (const id of CHAT_HARNESS_IDS) {
@@ -24,7 +24,7 @@ describe("harnessDisplayName", () => {
   });
 
   it("never renders an unknown harness as a real one", () => {
-    // 86akkupvu requirement 4. The old default was "Claude", which is how a Muse
+    // The old default was "Claude", which is how a Muse
     // tile could carry a Claude header for a whole release: a wrong name is
     // worse than an ugly one, because it is believable.
     expect(harnessDisplayName("nope")).toBe("Nope");

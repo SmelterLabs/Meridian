@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { getTransport } from "../transport";
 import { getProfiles } from "../transport/profiles";
 import { loadAccountOptions } from "../transport/accounts";
 import { type AccountOption } from "./accountChoice";
@@ -19,6 +18,7 @@ import {
   publishFolderProfile,
   subscribeUsageRoster,
 } from "./UsageStrip";
+import { AppButtons } from "./AppButtons";
 import { ProjectsRail } from "./ProjectsRail";
 import { type ProjectSessionRow } from "./projectRows";
 import {
@@ -32,7 +32,6 @@ import { NewTerminalDialog, type NewTerminalLaunch } from "./NewTerminalDialog";
 // so it renders styled wherever it is mounted (tests, standalone).
 import "./missionControl.css";
 
-const transport = getTransport();
 
 /** The left control rail: the projects, the error line, the action row
  *  (+ New terminal, Arrange grid) and the Apps launchers as one row at the
@@ -199,12 +198,6 @@ export function McRail({
     }
   }, [rows, rosterProfiles, fetchedAccounts, fetchedAccountPolicy]);
 
-  const openExternalApp = (app: string) => {
-    transport.call("open_external_app", { app }).catch((e) =>
-      console.error("open_external_app failed", app, e),
-    );
-  };
-
   const showProjects =
     projects &&
     sessionsByWorkspace &&
@@ -237,28 +230,6 @@ export function McRail({
       >
         Arrange grid
       </button>
-    </div>
-  );
-
-  const appsGroup = (
-    <div className="mc-apps-group" role="group" aria-label="Apps">
-      <div className="mc-apps-buttons">
-        <button type="button" className="mc-app-button" title="Open Antigravity" onClick={() => openExternalApp("antigravity")}>
-          Antigravity
-        </button>
-        <button type="button" className="mc-app-button" title="Open Claude" onClick={() => openExternalApp("claude")}>
-          Claude
-        </button>
-        <button type="button" className="mc-app-button" title="Open Codex" onClick={() => openExternalApp("codex")}>
-          Codex
-        </button>
-        <button type="button" className="mc-app-button" title="Open Cursor" onClick={() => openExternalApp("cursor")}>
-          Cursor
-        </button>
-        <button type="button" className="mc-app-button" title="Open Grok" onClick={() => openExternalApp("grok")}>
-          Grok
-        </button>
-      </div>
     </div>
   );
 
@@ -316,7 +287,7 @@ export function McRail({
         </div>
       ) : null}
       {actionRow}
-      {appsGroup}
+      <AppButtons />
 
       {/* Glass themes make the rail a containing block. Center the dialog in the viewport. */}
       {newTerminalOpen && onNewTerminal && activeProject && typeof document !== "undefined" ? createPortal(

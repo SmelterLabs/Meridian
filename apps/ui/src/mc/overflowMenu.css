@@ -78,8 +78,8 @@
 
 /* The terminal tile's ✕ menu opens over the stage, where Dockview's floating
    tiles and their render overlays carry their own large z-index values. A
-   body-level 70 painted BEHIND them (the maintainer, 2026-09-23: "clicking the X does
-   nothing"), so this one menu takes a layer number above every tile. */
+   body-level 70 painted BEHIND them (clicking the ✕ seemed to do nothing), so
+   this one menu takes a layer number above every tile. */
 
 .mc-overflow-item {
   display: flex;

@@ -137,7 +137,7 @@ async function flush() {
 }
 
 const NOW = Date.parse("2026-09-09T19:00:00.000Z");
-/** NOW + 153h 54m — the real captured value from card 86akhahrr. */
+/** NOW + 153h 54m — a real captured value. */
 const LONG_RESET = "2026-09-16T04:54:00.000Z";
 
 function meter(
@@ -155,7 +155,7 @@ function meter(
   };
 }
 
-/** One account per distinguishable state, plus the 86akhbt2h shape. */
+/** One account per distinguishable state, plus the weekly-only shape. */
 function statesFixture(): UsageRoster {
   return {
     at: "2026-09-09T19:00:00.000Z",
@@ -196,7 +196,7 @@ function statesFixture(): UsageRoster {
         status: "unknown",
         source: "none",
       }),
-      // The 86akhbt2h shape: the roster says ok with a weekly number and no
+      // The weekly-only shape: the roster says ok with a weekly number and no
       // fiveHour at all. The missing window must not read as headroom.
       meter({
         accountId: "codex_weekly_only",
@@ -246,8 +246,8 @@ describe("UsageStrip", () => {
       notifications += 1;
     });
 
-    publishFolderProfile("C:\\dev\\Atlas-w6", "opencode");
-    publishFolderProfile("c:/dev/atlas-w6", "opencode");
+    publishFolderProfile("C:\\dev\\Arbor-w6", "opencode");
+    publishFolderProfile("c:/dev/arbor-w6", "opencode");
 
     unsubscribe();
     expect(notifications).toBe(1);
@@ -392,7 +392,7 @@ describe("UsageStrip", () => {
     expect(textContent(row)).toContain("5h · not reported");
   });
 
-  // TEST 5 — weekly data, no fiveHour: absent, not zero. (Card 86akhbt2h.)
+  // TEST 5 — weekly data, no fiveHour: absent, not zero.
   it("renders a missing five-hour window as absent, not as zero usage", async () => {
     const { tree } = await renderExpanded(statesFixture());
     const row = byTestId(tree, "mc-usage-detail-row").find(
@@ -571,7 +571,7 @@ describe("TileAccountChip", () => {
 });
 
 /**
- * Card 86akhahrr. Every account here is missing its five-hour window except
+ * Every account here is missing its five-hour window except
  * `claude_full`; only the otherwise-ok one may change state. Every stronger
  * state must still win.
  */
@@ -653,7 +653,7 @@ const MISSING_WINDOW_STATES: ReadonlyArray<readonly [string, string, string]> = 
   ["claude_full", "p-full", "ok"],
 ];
 
-describe("a window the roster never supplied (86akhahrr)", () => {
+describe("a window the roster never supplied", () => {
   beforeEach(() => {
     resetHooks();
     clearStoredOpen();

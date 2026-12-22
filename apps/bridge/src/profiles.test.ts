@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 async function makeDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-"));
+  const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-"));
   dirs.push(dir);
   return dir;
 }
@@ -85,6 +85,23 @@ describe("ProfilesStore seed from baseline", () => {
 
     expect(doc.profiles.some((p) => p.id === "codex-terra-medium")).toBe(false);
     expect(byId(doc, "codex").fallbackProfileId).toBeNull();
+  });
+
+  it("a new install's OpenCode profile is OpenCode's own default, and a saved choice is never replaced by it", async () => {
+    // New install: no provider's model is named for the person.
+    const fresh = await makeStore(await makeDir()).getDocument();
+    expect(byId(fresh, "opencode")).toMatchObject({ model: "default", effort: "n/a" });
+
+    // An install from before the default changed has its model saved in the profile, and keeps it.
+    const dir = await makeDir();
+    const saved = JSON.parse(JSON.stringify(fresh));
+    saved.profiles.find((profile: { id: string }) => profile.id === "opencode").model = "zai/glm-5.3";
+    await writeFile(join(dir, PROFILES_FILENAME), JSON.stringify(saved), "utf8");
+    const logs: string[] = [];
+    const kept = await makeStore(dir, { log: (message) => logs.push(message) }).getDocument();
+    expect(byId(kept, "opencode").model).toBe("zai/glm-5.3");
+    expect(logs).toEqual([]);
+    expect(JSON.parse(await readFile(join(dir, PROFILES_FILENAME), "utf8"))).toEqual(saved);
   });
 
   it("moves a saved profile off a provider Meridian no longer configures, onto the harness default, and logs it once", async () => {
@@ -209,7 +226,7 @@ describe("ProfilesStore seed from baseline", () => {
   });
 
   it("derives rev-5 quota groups from prefix + free suffix, with no id list", async () => {
-    // profiles.json rev 5 as the maintainer set it: these three Zen free ids share one
+    // profiles.json rev 5 as a real install had it: these three Zen free ids share one
     // quota group; everything else (local and paid, every harness) has none.
     expect(quotaGroupForModel("opencode/muse-spark-1.3-contributor-free")).toBe(
       "opencode-zen-free",
@@ -494,7 +511,7 @@ async function writePreMuseStore(dir: string): Promise<Profile[]> {
   return profiles;
 }
 
-describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () => {
+describe("ProfilesStore backfill of an already-populated store", () => {
   it("adds the muse primary profile that a revision-5 store predates", async () => {
     const dir = await makeDir();
     const before = await writePreMuseStore(dir);

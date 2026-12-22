@@ -618,7 +618,7 @@ describe("termhost-ws: passthrough", () => {
           "Origin: https://meridian.tailnet.ts.net",
           "Cookie: session=secret-cookie",
           "Tailscale-User-Login: dev@example.com",
-          "Tailscale-User-Name: the maintainer",
+          "Tailscale-User-Name: Dev Example",
           "Upgrade: websocket",
           "Connection: Upgrade",
           "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",

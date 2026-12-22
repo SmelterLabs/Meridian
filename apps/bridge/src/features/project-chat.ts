@@ -27,6 +27,7 @@ export function createProjectChatFeature(
   const registryPath = options.registryPath ?? defaultProjectRegistryPath();
   const chat = new ProjectChat(config.appDataDir, {
     projectSettings: key => readProjectSettings(registryPath, key),
+    toolSettings: options.toolSettings,
     onLanded,
     servedRepo,
     localTurnGate,

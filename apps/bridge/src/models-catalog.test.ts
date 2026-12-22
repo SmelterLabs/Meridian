@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 async function makeDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "atlas-models-catalog-"));
+  const dir = await mkdtemp(join(tmpdir(), "meridian-models-catalog-"));
   dirs.push(dir);
   return dir;
 }
@@ -77,8 +77,8 @@ function nousPayload(): unknown {
         description: "must be stripped",
       },
       {
-        id: "vendor/atlas-paid",
-        name: "Atlas Paid",
+        id: "vendor/arbor-paid",
+        name: "Arbor Paid",
         context_length: 128000,
         pricing: { prompt: "0.001", completion: "0.002" },
       },
@@ -243,7 +243,7 @@ describe("ModelsCatalog.getCatalog", () => {
     expect(
       quotaGroupForCatalogModel(nous.free[0]!.id, nous.free[0]!.pricing),
     ).toBe("nous-free");
-    expect(nous.paid.map((m) => m.id)).toEqual(["nous/vendor/atlas-paid"]);
+    expect(nous.paid.map((m) => m.id)).toEqual(["nous/vendor/arbor-paid"]);
 
     const zeroPrice = or.free.find(
       (m) => m.id === "openrouter/vendor/zero-price",

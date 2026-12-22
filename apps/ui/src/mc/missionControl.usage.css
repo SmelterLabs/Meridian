@@ -204,3 +204,20 @@
   background: var(--accent-soft);
   border-color: var(--accent);
 }
+
+/* Shown in place of the terminal stages when no project is open. */
+.mc-no-workspace {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.mc-no-workspace p { margin: 0; max-width: 46ch; }
+.mc-no-workspace-title { color: var(--text); font-size: 15px; font-weight: 600; }

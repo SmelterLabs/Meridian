@@ -46,8 +46,8 @@ describe("whole-app theme contract", () => {
   });
 
   it("paints the root crash alert with semantic error tokens", () => {
-    expect(stylesCss).toMatch(/\.atlas-crash-fallback\s*\{[\s\S]*?var\(--err-soft\)/u);
-    expect(stylesCss).toMatch(/\.atlas-crash-fallback\s*\{[\s\S]*?var\(--err\)/u);
+    expect(stylesCss).toMatch(/\.meridian-crash-fallback\s*\{[\s\S]*?var\(--err-soft\)/u);
+    expect(stylesCss).toMatch(/\.meridian-crash-fallback\s*\{[\s\S]*?var\(--err\)/u);
   });
 
   it("keeps stacking numbers out of the shared token authority", () => {

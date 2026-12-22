@@ -5,6 +5,8 @@ import {
   type ProjectCommand, deleteProject, scaffoldProject, setProjectOrder, setProjectPinned, setProjectPreviewCommand, touchProject,
 } from "./projects.js";
 import { PROJECT_MUTATION_PATHS } from "./routes-table.js";
+import type { ProjectsFolderStore } from "./projects-folder.js";
+import { builtInStarterDocuments, starterDocsChoice, type StarterDocsStore } from "./starter-docs.js";
 import type { RegistryWriter } from "./registry-writer.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
 
@@ -13,7 +15,30 @@ export interface RegistryRouteDeps {
   readonly git: ProjectCommand;
   readonly now: () => number;
   readonly gh?: ProjectCommand;
+  /** The saved projects folder setting: where a new project's folder is created. */
+  readonly projectsFolder?: ProjectsFolderStore;
+  /** A fixed projects folder that wins over the setting (tests). */
   readonly devRoot?: string;
+  /** The starter documents and the saved starting answer for existing folders. Absent: the built-in
+   *  documents, and an existing folder is left alone unless the request asks. */
+  readonly starterDocs?: StarterDocsStore;
+}
+
+/**
+ * The starter documents one add writes: none unless the person's choice (the request's own answer,
+ * else new projects yes and existing folders by the saved setting) says to.
+ */
+export function starterDocumentsFor(
+  deps: Pick<RegistryRouteDeps, "starterDocs">, requested: unknown, newProject: boolean,
+) {
+  if (!starterDocsChoice(requested, newProject, deps.starterDocs)) return [];
+  return deps.starterDocs?.documents() ?? builtInStarterDocuments();
+}
+
+/** The folder new projects are created in for these routes, or undefined when none can be found. */
+export function projectsFolderOf(deps: Pick<RegistryRouteDeps, "devRoot" | "projectsFolder">): string | undefined {
+  if (deps.devRoot) return deps.devRoot;
+  try { return deps.projectsFolder?.get().folder; } catch { return undefined; }
 }
 
 interface RouteMatch {
@@ -58,7 +83,7 @@ async function handleProjectMutation(
   }
   const {
     folder, name, order, pinned, create_folder, delete_files, preview_command,
-    create_github_repo, createGithubRepo, github_visibility, githubVisibility,
+    create_github_repo, createGithubRepo, github_visibility, githubVisibility, starter_docs, starterDocs,
   } = payload as Record<string, unknown>;
   const { writer, git, now } = deps;
   try {
@@ -75,10 +100,13 @@ async function handleProjectMutation(
         if (rawVisibility !== undefined && rawVisibility !== "private" && rawVisibility !== "public") {
           throw new Error("bad json");
         }
+        const wantStarterDocs = starter_docs ?? starterDocs;
+        if (wantStarterDocs !== undefined && typeof wantStarterDocs !== "boolean") throw new Error("bad json");
         const wantGithubRepo = create_github_repo === true || createGithubRepo === true;
         const project =
-          await scaffoldProject(writer, name, folder, create_folder, git, now, deps.devRoot, {
+          await scaffoldProject(writer, name, folder, create_folder, git, now, projectsFolderOf(deps), {
             createGithubRepo: wantGithubRepo,
+            starterDocuments: starterDocumentsFor(deps, wantStarterDocs, create_folder),
             ...(rawVisibility ? { githubVisibility: rawVisibility } : {}),
             ...(deps.gh ? { gh: deps.gh } : {}),
           });

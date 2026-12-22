@@ -99,7 +99,7 @@ describe("screenshot proof report", () => {
   it("writes attachment references as portable basenames", () => {
     expect(portableArtifactReference("C:\\Projects\\Meridian\\w4\\apps\\ui\\tools\\rendererCpu\\measurements\\10-screenshot-proof-as-served.png"))
       .toBe("10-screenshot-proof-as-served.png");
-    expect(portableArtifactReference("C:\\Users\\dev\\AppData\\Local\\Temp\\meridian-86akkw6jn-x\\changed.png"))
+    expect(portableArtifactReference("C:\\Users\\dev\\AppData\\Local\\Temp\\meridian-screenshot-x\\changed.png"))
       .toBe("changed.png");
     expect(portableArtifactReference("nested/proof.json")).toBe("proof.json");
   });

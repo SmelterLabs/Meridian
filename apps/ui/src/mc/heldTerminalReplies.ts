@@ -7,7 +7,7 @@
  * and a tile sends nothing until its claim on the session is confirmed. On a
  * fresh session that claim is only made after `pty_start` returns, so an answer
  * produced in that gap was dropped and the CLI sat on a blank tile until
- * Restart (the maintainer, 2026-11-20: Default fleet into a new project).
+ * Restart (seen when a default fleet was started in a new project).
  *
  * Only replies the terminal itself generates are held. Anything typed or
  * pasted is not, so a keystroke can never be replayed into a session later.

@@ -1,43 +1,43 @@
 import { APPEARANCE_STORAGE_KEY, applyAppearance, restoreAppearance } from "./appearance";
 
-export type AtlasTheme = "celestial" | "night-circuit" | "dusk";
+export type AppTheme = "celestial" | "night-circuit" | "dusk";
 
 /** Every theme, in the order the title-bar toggle steps through them. */
-export const THEMES: readonly AtlasTheme[] = ["celestial", "night-circuit", "dusk"];
+export const THEMES: readonly AppTheme[] = ["celestial", "night-circuit", "dusk"];
 
-export const THEME_LABELS: Record<AtlasTheme, string> = {
+export const THEME_LABELS: Record<AppTheme, string> = {
   celestial: "Celestial Light",
   "night-circuit": "Night Circuit",
   dusk: "Dusk to Morning Glass",
 };
 
 /** Dark themes report a dark colour scheme to the browser and to the CLIs. */
-export function isDarkTheme(theme: AtlasTheme): boolean {
+export function isDarkTheme(theme: AppTheme): boolean {
   return theme !== "celestial";
 }
 
-export function nextTheme(theme: AtlasTheme): AtlasTheme {
+export function nextTheme(theme: AppTheme): AppTheme {
   return THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
 }
 
 export const THEME_STORAGE_KEY = "meridian.theme";
-export const DEFAULT_THEME: AtlasTheme = "celestial";
+export const DEFAULT_THEME: AppTheme = "celestial";
 
 const subscribers = new Set<() => void>();
-let currentTheme: AtlasTheme = DEFAULT_THEME;
+let currentTheme: AppTheme = DEFAULT_THEME;
 const STORAGE_LISTENER_OWNER = Symbol.for("meridian.theme.storage-listener");
 
-export function parseTheme(value: string | null | undefined): AtlasTheme {
-  return THEMES.includes(value as AtlasTheme) ? (value as AtlasTheme) : DEFAULT_THEME;
+export function parseTheme(value: string | null | undefined): AppTheme {
+  return THEMES.includes(value as AppTheme) ? (value as AppTheme) : DEFAULT_THEME;
 }
 
-const THEME_CHROME_COLORS: Record<AtlasTheme, string> = {
+const THEME_CHROME_COLORS: Record<AppTheme, string> = {
   celestial: "#fbf8f0",
   "night-circuit": "#040b0f",
   dusk: "#1c1b27",
 };
 
-function applyTheme(theme: AtlasTheme) {
+function applyTheme(theme: AppTheme) {
   try {
     if (typeof document === "undefined" || !document.documentElement) return;
     document.documentElement.dataset.theme = theme;
@@ -50,7 +50,7 @@ function applyTheme(theme: AtlasTheme) {
   }
 }
 
-function publishTheme(theme: AtlasTheme) {
+function publishTheme(theme: AppTheme) {
   const changed = theme !== currentTheme;
   currentTheme = theme;
   applyTheme(theme);
@@ -85,7 +85,7 @@ function installStorageListener(browserWindow: Window | null) {
   }
 }
 
-export function initializeTheme(): AtlasTheme {
+export function initializeTheme(): AppTheme {
   const browserWindow = getBrowserWindow();
   try {
     currentTheme = parseTheme(browserWindow?.localStorage.getItem(THEME_STORAGE_KEY));
@@ -104,11 +104,11 @@ export function initializeTheme(): AtlasTheme {
   return currentTheme;
 }
 
-export function getTheme(): AtlasTheme {
+export function getTheme(): AppTheme {
   return currentTheme;
 }
 
-export function setTheme(theme: AtlasTheme) {
+export function setTheme(theme: AppTheme) {
   const chosen = parseTheme(theme);
   try {
     getBrowserWindow()?.localStorage.setItem(THEME_STORAGE_KEY, chosen);

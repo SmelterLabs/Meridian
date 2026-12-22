@@ -1,4 +1,3 @@
-import { HOME_BASE_FOLDER } from "./homeBase";
 import type { ProjectSettings } from "../../../../shared/contracts/project-settings";
 import shellLabels from "../../../../shared/terminal-shells.json";
 
@@ -6,7 +5,7 @@ export const SHELL_LABELS = shellLabels satisfies Record<NonNullable<ProjectSett
 
 export interface Project {
   project_settings?: ProjectSettings;
-  /** Stable Phone Bridge registry key. Missing on legacy rows. */
+  /** Stable registry key. Missing on legacy rows. */
   key?: string;
   name: string;
   folder: string;
@@ -68,10 +67,9 @@ export function isProtectedProject(project?: Project | null): boolean {
   return project?.permanent === true;
 }
 
-/** The old desk can move. Only legacy rows without a registry key need the folder fallback. */
+/** A row is left out of the terminal and settings lists only when the registry says so. */
 export function isListedProject(project: Project): boolean {
-  if (project.hidden === true || project.retired === true) return false;
-  return project.key ? project.key !== "home-base" : normPath(project.folder) !== normPath(HOME_BASE_FOLDER);
+  return project.hidden !== true && project.retired !== true;
 }
 
 const WORKTREE_SUFFIXES = ["codex", "grok", "antigravity", "claude"] as const;

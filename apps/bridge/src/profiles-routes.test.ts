@@ -110,7 +110,7 @@ afterEach(async () => {
 });
 
 async function makeStore(): Promise<ProfilesStore> {
-  const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
+  const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-routes-"));
   dirs.push(dir);
   return new ProfilesStore(dir, {
   });
@@ -338,7 +338,7 @@ async function put(store: ProfilesStore, body: unknown): Promise<FakeRes> {
 
 describe("invalid document preservation on /profiles routes", () => {
   it("GET /profiles returns 500 and leaves invalid JSON byte-identical", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
+    const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-routes-"));
     dirs.push(dir);
     const filePath = join(dir, PROFILES_FILENAME);
     const broken = "{\n  \"revision\": 5,\n  \"profiles\": [broken json\n";
@@ -360,7 +360,7 @@ describe("invalid document preservation on /profiles routes", () => {
   });
 
   it("GET /profiles returns 500 and leaves schema-invalid profile file byte-identical", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
+    const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-routes-"));
     dirs.push(dir);
     const filePath = join(dir, PROFILES_FILENAME);
     const malformed = JSON.stringify({
@@ -385,7 +385,7 @@ describe("invalid document preservation on /profiles routes", () => {
   });
 
   it("PUT /profiles returns 500 and leaves invalid JSON byte-identical", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
+    const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-routes-"));
     dirs.push(dir);
     const filePath = join(dir, PROFILES_FILENAME);
     const broken = "{\n  \"revision\": 5,\n  \"profiles\": [broken json\n";
@@ -411,7 +411,7 @@ describe("invalid document preservation on /profiles routes", () => {
   });
 
   it("PUT /profiles returns 500 and leaves schema-invalid profile file byte-identical", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-routes-"));
+    const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-routes-"));
     dirs.push(dir);
     const filePath = join(dir, PROFILES_FILENAME);
     const malformed = JSON.stringify({

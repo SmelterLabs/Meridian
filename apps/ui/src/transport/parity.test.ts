@@ -49,7 +49,7 @@ const BROWSER_NATIVE: ReadonlyMap<string, string> = new Map([
  * the ASSERTION works; nothing proved the SCANNER still saw the codebase, which
  * is exactly how the two blind spots above went unnoticed. 58 is the count
  * after the Meridian extraction (was 66 — the mail/tauri/dashboard/kanban/
- * relay/Home-Base call sites stayed in Atlas or were never extracted, and the
+ * relay/Home-Base call sites stayed in Arbor or were never extracted, and the
  * Relay/Home-Base seed commands left with their deleted modules).
  * Re-baselined to the new true count — only ever lower this for a deletion
  * you can name. */

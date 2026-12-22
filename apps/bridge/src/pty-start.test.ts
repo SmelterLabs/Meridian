@@ -25,7 +25,7 @@ function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "a
 const START_BODY = {
   id: "tile-1",
   program: "claude",
-  cwd: "C:\\Projects\\Atlas",
+  cwd: "C:\\Projects\\Arbor",
   model: "claude-opus-5-6",
   effort: "high",
   permission_mode: "default",
@@ -284,8 +284,8 @@ describe("injectAccountIntoPtyStart", () => {
    * The account goes on exactly as it does for any other start, and a CLI without accounts is forwarded
    * with its profile and nothing added. */
   describe.each([
-    ["a project folder", "C:\\Projects\\Atlas"],
-    ["a task's copy", "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4"],
+    ["a project folder", "C:\\Projects\\Arbor"],
+    ["a task's copy", "C:\\Tasks\\arbor\\fix-the-login-a1b2c3d4"],
   ])("a terminal_kind freeform start in %s", (_where, cwd) => {
     const start = (extra: Record<string, unknown>) =>
       injectAccountIntoPtyStart(body({ cwd, terminal_kind: "freeform", ...extra }), deps());

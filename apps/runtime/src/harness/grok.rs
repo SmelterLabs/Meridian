@@ -5,8 +5,9 @@ use portable_pty::CommandBuilder;
 pub struct GrokAdapter;
 
 /// Scrollback viewport. The fullscreen TUI pins the composer to the last rows.
-/// docs/reviews/2026-10-03-grok-viewport-diagnosis.md
 const GROK_VIEWPORT_FLAG: &str = "--minimal";
+/// Approves every tool execution. Emitted only for a no-prompt `permission_mode`.
+pub const NO_PROMPT_FLAG: &str = "--always-approve";
 
 impl super::HarnessAdapter for GrokAdapter {
     fn id(&self) -> &'static str {
@@ -19,14 +20,8 @@ impl super::HarnessAdapter for GrokAdapter {
                 "{}\\.grok\\bin\\grok.exe",
                 super::required_env_or_empty(self.id(), "USERPROFILE")
             ),
-            // Subscription slot runs under orchestration — auto-approve
-            // all tool executions so it never parks on a human prompt the orchestrator
-            // can't see over the bus. (Flag verified via `grok --help` 2026-06-29.)
             // GROK_VIEWPORT_FLAG keeps the transcript in scrollback. See the constant.
-            vec![
-                "--always-approve".to_string(),
-                GROK_VIEWPORT_FLAG.to_string(),
-            ],
+            vec![GROK_VIEWPORT_FLAG.to_string()],
         )
     }
 
@@ -47,24 +42,27 @@ impl super::HarnessAdapter for GrokAdapter {
     }
 
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
-        let _ = permission_mode;
-        // Hands-off mode is already a base arg from resolve_program; adding it
-        // here would double-add --always-approve.
-        vec![]
+        // Grok asks before it runs a tool unless the caller asks for the no-prompt
+        // start. (Flag verified via `grok --help` 2026-06-29.)
+        if super::is_no_prompt_mode(permission_mode) {
+            vec![NO_PROMPT_FLAG.to_string()]
+        } else {
+            vec![]
+        }
     }
 
     fn extra_spawn_args(&self, tile_id: &str) -> Vec<String> {
         vec!["--session-id".to_string(), tile_id.to_string()]
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
         for k in super::merged_env_names(cmd) {
             let ku = k.to_ascii_uppercase();
             if ku == "GROK_CODE_XAI_API_KEY" || ku.starts_with("XAI_") {
                 cmd.env_remove(&k);
             }
         }
-        // Also the generic Grok key name the phone bridge already strips.
+        // Also the generic Grok key name, which the Bridge strips for chats too.
         cmd.env_remove("GROK_API_KEY");
         super::strip_api_key_env(cmd, &[]);
     }
@@ -81,10 +79,9 @@ mod tests {
         let a = GrokAdapter;
         let (exe, args) = a.resolve_program();
         assert!(exe.ends_with(".grok\\bin\\grok.exe"));
-        assert_eq!(
-            args,
-            vec!["--always-approve".to_string(), "--minimal".to_string()]
-        );
+        assert_eq!(args, vec!["--minimal".to_string()], "the base args never approve for the person");
+        assert_eq!(a.permission_args("bypassPermissions"), [NO_PROMPT_FLAG]);
+        assert!(a.permission_args("").is_empty());
         assert_eq!(
             a.model_args("grok-composer-2.5-fast"),
             vec!["--model".to_string(), "grok-composer-2.5-fast".to_string()]

@@ -13,15 +13,15 @@ import {
   resurrectWorkspace,
   type ManifestEntry,
 } from "./resurrect";
-import { HOME_BASE_FOLDER } from "./homeBase";
+const NOTES_FOLDER = "C:\\Projects\\Notes";
 import type { Project } from "./projectModel";
 
 const projects: Project[] = [
-  { name: "Atlas", folder: "C:\\dev\\Atlas", createdAt: "", lastActiveAt: "" },
+  { name: "Arbor", folder: "C:\\dev\\Arbor", createdAt: "", lastActiveAt: "" },
   { name: "CS Console", folder: "C:\\dev\\CS Console", createdAt: "", lastActiveAt: "", layout: "nested" },
   {
-    name: "Home Base",
-    folder: HOME_BASE_FOLDER,
+    name: "Notes",
+    folder: NOTES_FOLDER,
     createdAt: "",
     lastActiveAt: "",
     permanent: true,
@@ -42,24 +42,24 @@ function stageWithPanels(panels: { params?: unknown }[] = []) {
   };
 }
 
-const atlasManifest: ManifestEntry[] = [
+const arborManifest: ManifestEntry[] = [
   {
     id: "g1",
     harness: "grok",
-    folder: "C:\\dev\\Atlas-grok",
+    folder: "C:\\dev\\Arbor-grok",
     model: "grok-4",
   },
   {
     id: "c1",
     harness: "claude",
-    folder: "C:\\dev\\Atlas-claude",
+    folder: "C:\\dev\\Arbor-claude",
     model: "sonnet",
     terminal_role: null,
   },
   {
     id: "hb1",
     harness: "claude",
-    folder: HOME_BASE_FOLDER,
+    folder: NOTES_FOLDER,
     model: "opus",
     terminal_role: "desk",
   },
@@ -75,7 +75,7 @@ describe("loadBootManifest memoization", () => {
   beforeEach(() => {
     resetBootManifestForTests();
     invokeMock.mockReset();
-    invokeMock.mockResolvedValue(atlasManifest);
+    invokeMock.mockResolvedValue(arborManifest);
   });
 
   it("invokes fleet_manifest once across two workspace loads", async () => {
@@ -84,7 +84,7 @@ describe("loadBootManifest memoization", () => {
     expect(invokeMock).toHaveBeenCalledTimes(1);
     expect(invokeMock).toHaveBeenCalledWith("fleet_manifest");
     expect(a).toBe(b);
-    expect(a).toEqual(atlasManifest);
+    expect(a).toEqual(arborManifest);
   });
 });
 
@@ -92,26 +92,26 @@ describe("resurrectWorkspace", () => {
   beforeEach(() => {
     resetBootManifestForTests();
     invokeMock.mockReset();
-    invokeMock.mockResolvedValue(atlasManifest);
+    invokeMock.mockResolvedValue(arborManifest);
   });
 
   it("consumes a live cached row when another project opens, and still recovers an unopened dead project", async () => {
     const deadFolder = "C:\\dev\\Other-codex";
     invokeMock.mockResolvedValue([
-      ...atlasManifest,
+      ...arborManifest,
       { id: "dead1", harness: "codex", folder: deadFolder, model: "" },
     ]);
     const withDead: Project[] = [
       ...projects,
       { name: "Other", folder: "C:\\dev\\Other", createdAt: "", lastActiveAt: "" },
     ];
-    const liveA = [{ id: "live-g", harness: "grok", folder: "C:\\dev\\Atlas-grok" }];
-    const atlas = stageWithPanels();
+    const liveA = [{ id: "live-g", harness: "grok", folder: "C:\\dev\\Arbor-grok" }];
+    const arbor = stageWithPanels();
     const otherWorkspace = stageWithPanels();
     const dead = stageWithPanels();
 
-    await resurrectWorkspace(atlas, "C:\\dev\\Atlas", withDead, liveA);
-    expect(atlas.addTerminal).not.toHaveBeenCalled();
+    await resurrectWorkspace(arbor, "C:\\dev\\Arbor", withDead, liveA);
+    expect(arbor.addTerminal).not.toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalled();
 
     await resurrectWorkspace(otherWorkspace, "C:\\dev\\CS Console", withDead, liveA);
@@ -119,11 +119,11 @@ describe("resurrectWorkspace", () => {
     expect(otherWorkspace.addTerminal).toHaveBeenCalledTimes(1);
     expect(otherWorkspace.addTerminal.mock.calls[0]?.[1]).toBe("C:\\dev\\CS Console\\codex");
 
-    atlas.addTerminal.mockClear();
-    await resurrectWorkspace(atlas, "C:\\dev\\Atlas", withDead, []);
-    const relaunched = atlas.addTerminal.mock.calls.map((call) => call[1]);
-    expect(relaunched).not.toContain("C:\\dev\\Atlas-grok");
-    expect(relaunched).toContain("C:\\dev\\Atlas-claude");
+    arbor.addTerminal.mockClear();
+    await resurrectWorkspace(arbor, "C:\\dev\\Arbor", withDead, []);
+    const relaunched = arbor.addTerminal.mock.calls.map((call) => call[1]);
+    expect(relaunched).not.toContain("C:\\dev\\Arbor-grok");
+    expect(relaunched).toContain("C:\\dev\\Arbor-claude");
 
     await resurrectWorkspace(dead, "C:\\dev\\Other", withDead, []);
     expect(dead.addTerminal).toHaveBeenCalledTimes(1);
@@ -132,10 +132,10 @@ describe("resurrectWorkspace", () => {
 
   it("does not relaunch a recovery entry after it was already restored", async () => {
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
     expect(stage.addTerminal).toHaveBeenCalledTimes(2);
     stage.addTerminal.mockClear();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
     expect(stage.addTerminal).not.toHaveBeenCalled();
   });
 
@@ -143,9 +143,9 @@ describe("resurrectWorkspace", () => {
     const stage = stageWithPanels();
     await resurrectWorkspace(
       stage,
-      "C:\\dev\\Atlas",
+      "C:\\dev\\Arbor",
       projects,
-      [{ id: "live-g", harness: "grok", folder: "C:\\dev\\Atlas-grok" }],
+      [{ id: "live-g", harness: "grok", folder: "C:\\dev\\Arbor-grok" }],
     );
     expect(stage.addTerminal).not.toHaveBeenCalled();
     // Must not even load the manifest when live sessions exist.
@@ -154,20 +154,20 @@ describe("resurrectWorkspace", () => {
 
   it("respawns non-HB entries with current coding policy (not stale manifest models)", async () => {
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
 
     expect(stage.addTerminal).toHaveBeenCalledTimes(2);
     // Manifest had grok-4; fresh process must use current policy.
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
-      "C:\\dev\\Atlas-grok",
+      "C:\\dev\\Arbor-grok",
       "grok-4.7",
       { effort: "high" },
     );
     // Claude tile: keep recorded harness; the fresh launch default is Opus 5.6.
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
-      "C:\\dev\\Atlas-claude",
+      "C:\\dev\\Arbor-claude",
       "claude-opus-5-6",
       { effort: "medium" },
     );
@@ -179,15 +179,15 @@ describe("resurrectWorkspace", () => {
       {
         id: "terra",
         harness: "codex",
-        folder: "C:\\dev\\Atlas-codex",
+        folder: "C:\\dev\\Arbor-codex",
         model: "gpt-5.6-terra",
       },
     ]);
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "codex",
-      "C:\\dev\\Atlas-codex",
+      "C:\\dev\\Arbor-codex",
       "gpt-6.2-sol",
       { effort: "medium" },
     );
@@ -197,16 +197,16 @@ describe("resurrectWorkspace", () => {
     resetBootManifestForTests();
     invokeMock.mockResolvedValue([
       {
-        ...atlasManifest[0],
+        ...arborManifest[0],
         profileId: "grok-account-a",
       },
     ]);
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
 
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
-      "C:\\dev\\Atlas-grok",
+      "C:\\dev\\Arbor-grok",
       "grok-4.7",
       { effort: "high", profileId: "grok-account-a" },
     );
@@ -215,29 +215,29 @@ describe("resurrectWorkspace", () => {
   it("brings a tile back on the account its manifest row names, and names none otherwise", async () => {
     resetBootManifestForTests();
     invokeMock.mockResolvedValue([
-      { id: "p1", harness: "claude", folder: "C:\\dev\\Atlas", model: "opus[1m]" },
-      { ...atlasManifest[0], account_id: "grok_x" },
+      { id: "p1", harness: "claude", folder: "C:\\dev\\Arbor", model: "opus[1m]" },
+      { ...arborManifest[0], account_id: "grok_x" },
     ]);
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
 
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
-      "C:\\dev\\Atlas",
+      "C:\\dev\\Arbor",
       "claude-opus-5-6",
       { effort: "medium" },
     );
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
-      "C:\\dev\\Atlas-grok",
+      "C:\\dev\\Arbor-grok",
       "grok-4.7",
       expect.objectContaining({ accountId: "grok_x" }),
     );
   });
 
-  it("excludes Home Base folders even when the snapshot lists them", async () => {
+  it("brings nothing back for a folder no project owns", async () => {
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, HOME_BASE_FOLDER, projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Unregistered", projects, []);
     expect(stage.addTerminal).not.toHaveBeenCalled();
   });
 
@@ -247,16 +247,16 @@ describe("resurrectWorkspace", () => {
         params: {
           sessionId: "existing",
           harness: "grok",
-          folder: "C:\\dev\\Atlas-grok",
+          folder: "C:\\dev\\Arbor-grok",
         },
       },
     ]);
-    await resurrectWorkspace(stage, "C:\\dev\\Atlas", projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Arbor", projects, []);
     // Claude tile only — grok already staged.
     expect(stage.addTerminal).toHaveBeenCalledTimes(1);
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
-      "C:\\dev\\Atlas-claude",
+      "C:\\dev\\Arbor-claude",
       "claude-opus-5-6",
       { effort: "medium" },
     );
@@ -272,7 +272,7 @@ describe("resurrectWorkspace", () => {
     };
     await resurrectWorkspace(
       stage,
-      "C:\\dev\\Atlas",
+      "C:\\dev\\Arbor",
       projects,
       [],
       () => current,

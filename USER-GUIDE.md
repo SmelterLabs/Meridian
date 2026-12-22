@@ -2,15 +2,22 @@
 
 Meridian runs coding tools on the computer hosting your projects. Open [the local workspace](http://127.0.0.1:8740/) on that computer, or use the private address your installation provides. If you have not installed it, start with the [setup instructions](README.md#start-from-source-on-windows).
 
-**Tasks** is the starting point. Pick a project to discuss the work, then create a task for the change. **Terminals** is for typing commands directly. Switching views does not stop the work. The title bar shows UTC and US Central time side by side.
+**Tasks** is the starting point. Pick a project to discuss the work, then create a task for the change. **Terminals** is for typing commands directly. Switching views does not stop the work. The title bar shows your computer's time; you can [add other time zones](#storage-and-troubleshooting) beside it.
 
 ## Add a project
 
 On an empty list choose **Project**. Otherwise choose **Add project** under **Projects**. The three tabs do different things:
 
-- **New Project**: enter a project name and check the proposed folder. The parent must exist and the new folder must not. Choose **Create** to make a local Git repository. To publish it as well, select **Create GitHub repo**, check **Private** or **Public** and confirm the account first. If GitHub creation fails, look for the local project before trying again.
-- **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
-- **Open Local Folder**: choose **Choose local folder…** and select a folder on the host computer. Use a clean checkout. **This can change files**: Meridian can initialize Git, add missing project guides and instructions, and commit them. This setup also runs on clones. Check the resulting changes if the repository has its own commit rules.
+- **New Project**: enter a project name and check the proposed folder. Projects are created in your projects folder, which is `Projects` in your home folder unless you [choose another](#choose-where-new-projects-go); it is made for you when it does not exist. The new folder itself must not exist yet. Choose **Create** to make a local Git repository. To publish it as well, select **Create GitHub repo**, check **Private** or **Public** and confirm the account first. If GitHub creation fails, look for the local project before trying again.
+- **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. **Parent folder** starts on your projects folder; type another folder that already exists to clone somewhere else. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
+- **Open Local Folder**: choose **Choose local folder…** and select a folder on the host computer. Meridian registers the folder and leaves its files and its history alone. The one exception is a folder that is not a Git repository yet: it is made one, because tasks are Git branches, and its own files are left for you to commit.
+
+**Add starter documents** is a tick box on all three tabs, and nothing is written into a project unless it is ticked:
+
+- It is ticked for **New Project**, which starts with a short `AGENTS.md` (headings for what the project is, its layout, its build and test commands and its conventions, which AI coding tools read) and a `.gitignore` of common build output. Untick it to start with an empty repository.
+- It is unticked for **Clone from GitHub** and **Open Local Folder**: that folder is already someone's repository. If you tick it, the same two files are written only where the folder has none, in one commit of their own; a file the folder already has is never changed. Your answer is remembered for the next existing folder.
+- If you updated from an earlier version, which always wrote its documents, the box starts ticked for existing folders until you untick it once.
+- To use your own files in place of the two built-in ones, put them in a `starter-documents` folder inside Meridian's data folder (`%APPDATA%\com.smelterlabs.meridian`). When that folder holds any file, those files are what is written, under their own names, with `{{PROJECT_NAME}}` replaced by the project's name.
 
 For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
 
@@ -22,6 +29,16 @@ To set what **Preview** runs for a project, open **Settings → Projects**, ente
 
 **Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
 
+### Choose where new projects go
+
+**New Project** creates each project as a folder inside your projects folder, and **Clone from GitHub** starts there. Unless you change it, that is `Projects` in your home folder.
+
+1. Open **Settings → Projects** and find **New projects folder** under the project list.
+2. Type the full path of the folder you want, starting from the drive, and choose **Save**. The folder does not have to exist yet: it is made when the first project is created in it. A path that is not a full path is refused with the reason, and nothing changes.
+3. To go back, choose **Use the default**.
+
+Changing the folder moves nothing: projects you already have stay where they are, and only projects created afterwards go to the new folder. If you used an earlier version of Meridian, your projects folder is still `C:\Projects`, where that version always created them.
+
 ### Set project defaults
 
 In **Settings → Projects**, select a project to see which values it inherits. Choose a task model and effort for new work and a separate pair for new Project Chat tabs. You can also set provider accounts, review lane and instructions, base branch, verification and preview commands, and terminal shell. Reset the project to inherit global settings again.
@@ -30,7 +47,7 @@ In **Settings → Appearance**, try **Compact** for more conversation on screen 
 
 ## Plan in Project Chat
 
-Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands, and many permission requests are allowed automatically.
+Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands. Whether a tool asks you first is [your setting](#permissions-api-keys-and-the-cost-question), per tool; when it asks, the question appears above the message box with the tool's own answers (such as **Allow once** and **Deny**), and the row in the sidebar reads **Needs approval**.
 
 Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New session** starts the current chat over when a long conversation has filled the CLI's memory: it asks first, then archives the conversation on screen and starts the CLI with an empty context that remembers nothing said before. The archived conversation is not deleted. It stays at the top of the chat as **Earlier session** with the time it ended; click it to read it, and click again to fold it away. The project's files and tasks are not touched. The button is unavailable while a reply is running, and the same action is in the chat's right-click menu. Tasks have no New session, because a task's reviews read its conversation: to give a task a fresh CLI session, change its model. Use another tab instead if you want two conversations side by side. Closing an extra tab removes that conversation after confirmation.
 
@@ -179,14 +196,14 @@ In **Pull Request**, review the branch and uncommitted files first. Check the st
 
 ## Work in a terminal
 
-Choose **Terminals** and select a project, or choose **Open Terminals** from the project's menu in Tasks. Pick **+ New terminal**.
+Choose **Terminals** and select a project, or choose **Open Terminals** from the project's menu in Tasks. Pick **+ New terminal**. A terminal always belongs to a project: with no project open the screen says **No project open**, and **+ New terminal** appears once you choose a project in the list or add your first one.
 
 1. In **Where**, select the project folder or an open task. To reproduce a task's result, choose its copy, not the project's main folder. Drafts and finished tasks aren't working folders in this picker.
 2. In **Run**, select **Shell** for a prompt or choose Claude Code, Codex, OpenCode, Grok, Antigravity or Muse. Pick a model when available. Only the newest version of each model is listed. A new Claude terminal starts on Opus at medium effort unless your saved default says otherwise. Muse uses its subscription selection.
 3. For Claude Code and Codex, check the account. **Fast** appears for Codex, is remembered, and can use more of your plan. Check the provider's terms before enabling it.
 4. Select **Open terminal**. Answer any folder trust prompt in the tile only if you trust the folder. The terminal does not create a branch. Multiple terminals in the same folder can edit the same files.
 
-Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. **Close project — keeps its files** closes the workspace and its terminals while keeping the project registered. **Delete repo from disk…** also erases the repository and linked Git worktrees after confirmation. Use **Apps** to open a supported installed desktop tool on the host. Choose **Arrange grid** to fit tiles side by side. They wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it. Check that no one else is typing first.
+Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. **Close project — keeps its files** closes the workspace and its terminals while keeping the project registered; the screen then shows the project you opened before it, or **No project open** when that was the last. **Delete repo from disk…** also erases the repository and linked Git worktrees after confirmation. The buttons at the foot of the rail open a desktop app on the host (Antigravity, Claude, Codex, Cursor or Grok). Only the apps installed on that computer get a button, and with none installed there is no row. If an app does not open, the reason appears under the buttons. Choose **Arrange grid** to fit tiles side by side. They wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it. Check that no one else is typing first.
 
 ### Find and copy terminal output
 
@@ -210,6 +227,23 @@ The small ring beside the model button shows how much of the model's context win
 - **Not known.** If a tool has reported nothing yet, the detail says the figure appears after its next reply. If a tool reports tokens and no window size, the detail gives the tokens and the ring stays empty. Meridian never fills in a number the tool did not report.
 - **Not your account's limit.** The ring is one conversation's context window. Your account's allowance is the **Quota** panel in Terminals (below).
 
+## Permissions, API keys and the cost question
+
+Open **Settings → Permissions**. Every change saves the moment you make it; the line at the bottom says **Saved**, or says what was refused and puts the control back.
+
+**Approval prompts.** Each tool has its own choice:
+
+- **Ask me** leaves it to the tool's own rules. When the tool wants to run a command or change a file it asks, and nothing happens until you answer. In a chat or task the question appears above the message box with the tool's own answers (such as **Allow once** and **Deny**), and the task's row reads **Needs approval**. In a terminal the tool asks in the terminal. This is how a new installation starts.
+- **Approve automatically** answers yes for you and, where the tool has one, starts it in its no-prompt mode. The tool then runs commands and edits files on this computer without asking. Choose it only for projects you trust.
+
+What a choice reaches is written under each tool. For Codex, Antigravity, Grok and Muse it covers chats, tasks and terminals. For Claude Code and OpenCode it covers chats and tasks: a Claude Code terminal uses the permission mode Claude Code starts in, and an OpenCode terminal follows OpenCode's own configuration. A change applies to the next request in a chat or task, and to terminals and chat sessions started afterwards; one that is already running keeps the mode it was started in until you restart it. A step of a Grouped Plan Run that runs in parallel with others has no conversation to ask in, so with **Ask me** its requests are declined and the step's log says so: switch that tool to automatic approval, or run the step on its own. A review is not affected by this setting: it reads without asking and is refused anything that would change files, unless you switched on its live UI check.
+
+**API keys and tokens.** With **Pass my API keys and tokens to the tools** off, Meridian removes environment variables that look like a key or token before it starts a tool, so each tool uses the sign-in you gave it. The [README](README.md#what-meridian-decides-when-it-starts-a-tool) lists what is removed. Two things follow: a tool you pay for by API key says it is not signed in, and a command that needs a token variable (`GITHUB_TOKEN`, for example) fails inside Meridian although it works in your own terminal. Switch it on to pass them through. A tool that finds a key may use it in place of its sign-in, and the provider then bills that key. It applies to tools started after the change. A plain shell terminal always has your full environment.
+
+**Cost question.** When you resume a long Claude Code conversation in a terminal, Claude Code can ask whether to continue at the cost it shows. With the switch off, the question stays on screen for you. With it on, Meridian chooses to continue.
+
+If you updated from an earlier version, your settings start as that version behaved: automatic approval for every tool and the cost question answered for you. A setting that concerns terminals takes full effect once the Runtime has been updated as well (see [Update Meridian itself](#update-meridian-itself)); until then terminals behave as the earlier version did.
+
 ## Accounts, models and usage
 
 Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
@@ -219,7 +253,7 @@ Open **Settings → Accounts** to manage sign-ins. Changes save immediately.
 - **Single-login providers.** Check whether OpenCode, Grok, Antigravity or Muse is installed and has saved credentials. Expand the sign-in steps, run the command on the host and choose **Check again**. A saved sign-in can still expire.
 - **Integrations.** Check the GitHub CLI connection and choose **Rescan** after signing in.
 
-OpenCode starts on GLM 5.3 unless you pick another model. Meridian comes with no model server of its own: a saved OpenCode choice that pointed at the built-in local `llama.cpp` entry of earlier versions now starts on the OpenCode default.
+OpenCode starts on **OpenCode default**, the model OpenCode itself is set up to use, unless you pick another model: Meridian does not choose a provider's model for you, because which providers you have is yours to say. If you updated from an earlier version, your saved OpenCode default (GLM 5.3) is kept; change it under **Settings → Updates → Defaults**. Meridian comes with no model server of its own: a saved OpenCode choice that pointed at the built-in local `llama.cpp` entry of earlier versions now starts on the OpenCode default.
 
 - Meridian will not swap a model out from under its own work. If another task or chat is in the middle of a reply on the model that would be unloaded, your message is not sent and the chat names the task to wait for or stop.
 - Meridian only knows about its own tasks and chats. A terminal, another app or another computer using the same server is not seen, and a swap can take its model away.
@@ -278,17 +312,30 @@ For a first installation, follow the [Windows checkout instructions](README.md#s
 1. Open **Settings → Updates → Meridian App Updates**. **Stable** follows published releases by default. **Main** follows the latest development commits. Select the channel, then **Check now**. Both rows show the relationship to that source when known.
 2. Open **Update available**. It appears in the title bar when the selected channel has something newer than the running app; Meridian looks every five minutes and whenever you come back to the page. A merged change to Meridian itself arrives this way too, on **Main**: nothing is pulled, rebuilt or restarted until you choose **Update now**. Compare the running version and target, notes or commits, possible restarts and work in progress. A suffix like `+3` means three commits past the underlying release. Do not confuse the workspace version with a coding tool's version.
 3. Use **Cancel** to leave the installation alone or **Update now** to proceed. If local edits or divergent history block an update, have the repository owner reconcile them first. An ordinary update does not send you back to a release you already passed. **Switch back to…** is a separate, confirmed move that can remove newer behavior from the running app.
-4. Watch the banner. **Reload** picks up newly built pages. A Bridge restart waits for Project Chat replies, reviews and pull request or merge steps to finish, and the banner says which, as in **Waiting for 1 Project Chat, 1 review**. It does not wait for running tasks or plan steps: those are interrupted by the restart and pick up on their own afterwards. A Runtime restart interrupts terminals across projects. Save work before authorizing it. If a build fails, inspect the error and actual version before retrying. Dismissing a message does not finish an update.
+4. Watch the banner. **Reload** picks up newly built pages. An update that restarts the Bridge always starts it again, however you started Meridian. If you started the programs by hand in terminal windows, the restarted one no longer belongs to its window: that window returns to its prompt and can be closed, and the program keeps running in the background, writing to a log file in `%LOCALAPPDATA%\com.smelterlabs.meridian`. A Bridge restart waits for Project Chat replies, reviews and pull request or merge steps to finish, and the banner says which, as in **Waiting for 1 Project Chat, 1 review**. It does not wait for running tasks or plan steps: those are interrupted by the restart and pick up on their own afterwards. A Runtime restart interrupts terminals across projects. Save work before authorizing it. If a build fails, inspect the error and actual version before retrying. Dismissing a message does not finish an update.
+
+### Start Meridian at sign-in
+
+Meridian is two programs, the Runtime and the Bridge. Out of the box you start them yourself. To have Windows start them when you sign in, hidden, and start them again if one stops:
+
+1. Open PowerShell with **Run as administrator** (Windows asks for it to create a sign-in task) and go to the Meridian folder.
+2. Run `powershell -ExecutionPolicy Bypass -File scripts\install-services.ps1`. It creates two scheduled tasks for your account, **Meridian Runtime** and **Meridian Bridge**, and says so. Tasks that already exist are left as they are unless you add `-Force`.
+3. Carry on. Nothing running is stopped or started. The tasks take over at your next sign-in, or the next time an update restarts a service.
+
+The Bridge task remembers the Node.js it found when you ran the command, and falls back to the `node` on your `PATH` if that one is removed. Pass `-Node` with a full path to choose another. Settings you gave the programs as environment variables in a terminal do not reach a background start: save them as user environment variables in Windows. To go back to starting Meridian by hand, run the same command with `-Remove`.
+
+To stop a program that is running in the background, end its scheduled task in Task Scheduler. Without the tasks, end the `wscript.exe` process that runs `run-service-hidden.vbs` before the program itself, or it is started again within seconds.
 
 ## Storage and troubleshooting
 
 - **Low disk space:** open **Settings → Diagnostics → Task disk usage**. The warning uses the smaller of 50 GiB or 10% of the drive as its free-space threshold. Folder totals can count shared files multiple times. **Sweep now** can remove finished copies and rebuildable caches; **Sweep project** in project settings limits the scope. Check the result for skipped or retained copies. The warning may omit the sweep button when little space could be reclaimed. Dismissal is local to the browser, not a repair.
 - **Missing build output:** idle tasks awaiting review can have ignored build caches removed automatically. Rebuild when needed. Don't store irreplaceable files in build directories or task copies.
-- **A project list won't load:** use **Retry**. If it persists, check the host and existing project list before registering the same folders again. See [first-run setup](README.md#start-from-source-on-windows) only for a new installation.
+- **A project list won't load:** a new installation starts with an empty list, so this message means a list that existed is missing or damaged. Use **Retry**. If it persists, check that you are signed in to Windows as the same user and look for `projects.json` and `projects.json.bak` in the `.meridian` folder of your home folder before registering the same folders again.
+- **Meridian did not come back after an update or restart:** read the end of `bridge.log` (or `runtime.log`) in `%LOCALAPPDATA%\com.smelterlabs.meridian`. A line saying Node.js was not found means `node` is not on the `PATH` of a background start: install Node.js for your account, or run `scripts\install-services.ps1 -Force -Node` with its full path.
 - **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
-- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
+- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. **Title bar clock** adds up to four other time zones beside your computer's time: type a name such as `UTC` or `Europe/Paris`, pick it from the suggestions and choose **Add**; **Remove** takes one away. Times are 24-hour and follow each zone's daylight saving. The zones are saved with this installation, so every browser that opens it shows the same clocks. An installation updated from an earlier version keeps the two zones that version showed, UTC and Chicago, until you remove them. Escape closes Settings.
 - **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Phone and tablet

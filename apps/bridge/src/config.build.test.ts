@@ -1,13 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
 it("stamps the compiled Bridge artifact at build time without runtime git", async () => {
-  const base = join(process.env.LOCALAPPDATA!, "hermes", "cache", "scratch");
-  await mkdir(base, { recursive: true });
-  const scratch = await mkdtemp(join(base, "meridian-rg1-build-"));
+  const scratch = await mkdtemp(join(tmpdir(), "meridian-rg1-build-"));
   try {
     execFileSync(process.execPath, [resolve("node_modules/typescript/lib/tsc.js"), "-p", "tsconfig.build.json", "--outDir", scratch], { windowsHide: true });
     const pkg = JSON.parse(await readFile("package.json", "utf8"));

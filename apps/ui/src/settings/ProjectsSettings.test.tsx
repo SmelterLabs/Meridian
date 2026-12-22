@@ -31,7 +31,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { ProjectDefaults } from "./ProjectDefaults";
 
-const atlas = { name: "Atlas", folder: "C:\\dev\\Atlas", order: 0, createdAt: "", lastActiveAt: "" } satisfies Project;
+const arbor = { name: "Arbor", folder: "C:\\dev\\Arbor", order: 0, createdAt: "", lastActiveAt: "" } satisfies Project;
 const bolt = { name: "Bolt", folder: "C:\\dev\\Bolt", order: 1, createdAt: "", lastActiveAt: "" } satisfies Project;
 
 function all(tree: ReactNode, predicate: (node: any) => boolean): any[] {
@@ -42,8 +42,8 @@ function all(tree: ReactNode, predicate: (node: any) => boolean): any[] {
 
 function fixture() {
   const props: ComponentProps<typeof ProjectsSettings> = {
-    projects: [bolt, atlas],
-    activeFolder: atlas.folder,
+    projects: [bolt, arbor],
+    activeFolder: arbor.folder,
     onRefreshProjects: vi.fn(),
     onCloseProject: vi.fn().mockResolvedValue(true),
     onDeleteProject: vi.fn(),
@@ -75,29 +75,29 @@ it("opens an isolated settings panel for the selected project on desktop and mob
   const { render, props } = fixture();
   props.projects = props.projects.map(row => ({ ...row, key: row.name.toLowerCase() }));
   const panel = () => all(render().tree, node => node.type === ProjectDefaults)[0];
-  expect(panel().props.projectKey).toBe("atlas");
+  expect(panel().props.projectKey).toBe("arbor");
   render().picks[1].props.onClick();
   expect(panel().key).toBe("bolt");
-  all(render().tree, node => node.props.id === "settings-project-picker")[0].props.onChange({ currentTarget: { value: atlas.folder } });
-  expect(panel().key).toBe("atlas");
+  all(render().tree, node => node.props.id === "settings-project-picker")[0].props.onChange({ currentTarget: { value: arbor.folder } });
+  expect(panel().key).toBe("arbor");
 });
 
 it("lists projects in rail order and shows the picked project's page", () => {
   const { render, props } = fixture();
   const first = render();
-  expect(first.picks.map((node) => node.props.children[0].props.children)).toEqual(["Atlas", "Bolt"]);
-  expect(first.heading.props.children).toBe("Atlas");
+  expect(first.picks.map((node) => node.props.children[0].props.children)).toEqual(["Arbor", "Bolt"]);
+  expect(first.heading.props.children).toBe("Arbor");
   first.picks[1].props.onClick();
 
   const picked = render();
   expect(picked.heading.props.children).toBe("Bolt");
   expect(picked.path.props.children).toBe(bolt.folder);
-  expect(props.activeFolder).toBe(atlas.folder);
+  expect(props.activeFolder).toBe(arbor.folder);
 });
 
 it("shows the project's preview command and saves an edited or cleared one through the registry command", async () => {
   const { render, props } = fixture();
-  props.projects = [{ ...atlas, preview_command: "pnpm dev --port {port}" }, bolt];
+  props.projects = [{ ...arbor, preview_command: "pnpm dev --port {port}" }, bolt];
   const field = (tree: ReactNode) => all(tree, (node) => node.props.id === "settings-project-preview-command")[0];
   const form = (tree: ReactNode) => all(tree, (node) => node.props["data-testid"] === "settings-project-preview")[0];
   const save = (tree: ReactNode) => all(form(tree), (node) => node.type === "button")[0];
@@ -112,7 +112,7 @@ it("shows the project's preview command and saves an edited or cleared one throu
   expect(save(edited.tree).props.disabled).toBe(false);
   form(edited.tree).props.onSubmit({ preventDefault: vi.fn() });
   await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith(
-    "projects_set_preview_command", { folder: atlas.folder, previewCommand: "npm start" }));
+    "projects_set_preview_command", { folder: arbor.folder, previewCommand: "npm start" }));
   await vi.waitFor(() => expect(props.onRefreshProjects).toHaveBeenCalled());
   const status = all(render().tree, (node) => node.props["data-testid"] === "settings-project-preview-status")[0];
   expect(status.props.children).toContain("Saved.");
@@ -136,7 +136,7 @@ it("explains registry read failures and hides the Add control", () => {
 
 it("reserves a pin slot for every project, including protected projects", () => {
   const { render, props } = fixture();
-  props.projects = [{ ...atlas, permanent: true }, bolt];
+  props.projects = [{ ...arbor, permanent: true }, bolt];
   const slots = render().rows.map((row) => all(row, (node) => node.props.className === "settings-project-pin-slot"));
   expect(slots.map((row) => row.length)).toEqual([1, 1]);
   expect(slots[0]![0].props.children).toBe(false);
@@ -149,38 +149,38 @@ it("uses the rail's registry commands for drag reorder and pin", async () => {
   const event = { dataTransfer: { setData: vi.fn() }, preventDefault: vi.fn() };
   second.props.onDragStart(event);
   first.props.onDrop(event);
-  await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith("projects_set_order", { order: [bolt.folder, atlas.folder] }));
-  all(render().tree, (node) => node.props.project?.folder === atlas.folder && node.props.onToggle)[0].props.onToggle();
-  await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith("projects_set_pinned", { folder: atlas.folder, pinned: true }));
+  await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith("projects_set_order", { order: [bolt.folder, arbor.folder] }));
+  all(render().tree, (node) => node.props.project?.folder === arbor.folder && node.props.onToggle)[0].props.onToggle();
+  await vi.waitFor(() => expect(hooks.call).toHaveBeenCalledWith("projects_set_pinned", { folder: arbor.folder, pinned: true }));
 });
 
 it("clears a failed pin's message once a later pin is saved", async () => {
   const { render } = fixture();
   const alert = () => all(render().tree, (node) => node.props.className === "settings-project-error")[0];
   const toggle = () =>
-    all(render().tree, (node) => node.props.project?.folder === atlas.folder && node.props.onToggle)[0].props.onToggle();
+    all(render().tree, (node) => node.props.project?.folder === arbor.folder && node.props.onToggle)[0].props.onToggle();
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   hooks.call.mockRejectedValueOnce(new Error("The project registry file is in use by another program."));
 
   toggle();
   await vi.waitFor(() => expect(alert()?.props.children).toBe(
-    "Failed to pin Atlas: The project registry file is in use by another program.",
+    "Failed to pin Arbor: The project registry file is in use by another program.",
   ));
 
   toggle();
   await vi.waitFor(() => expect(alert()).toBeUndefined());
-  expect(hooks.call).toHaveBeenLastCalledWith("projects_set_pinned", { folder: atlas.folder, pinned: true });
+  expect(hooks.call).toHaveBeenLastCalledWith("projects_set_pinned", { folder: arbor.folder, pinned: true });
   vi.restoreAllMocks();
 });
 
 it("falls back to a listed project in both pickers when the active project is retired", () => {
   const { render, props } = fixture();
-  props.projects = [{ ...atlas, key: "home-base" }, bolt];
+  props.projects = [{ ...arbor, hidden: true }, bolt];
   const view = render();
   expect(view.picks).toHaveLength(1);
   expect(view.path.props.children).toBe(bolt.folder);
   expect(all(view.tree, (node) => node.type === "option").map((node) => node.props.value)).toEqual([bolt.folder]);
-  props.projects = [{ ...atlas, key: "home-base" }];
+  props.projects = [{ ...arbor, hidden: true }];
   const empty = render();
   expect(empty.heading).toBeUndefined();
   expect(empty.button("Remove from Meridian")).toBeUndefined();
@@ -189,9 +189,9 @@ it("falls back to a listed project in both pickers when the active project is re
 
 it("offers neither removal nor disk deletion for permanent projects", () => {
   const { render, props } = fixture();
-  props.projects = [{ ...atlas, permanent: true }];
+  props.projects = [{ ...arbor, permanent: true }];
   const view = render();
-  expect(view.heading.props.children).toBe(atlas.name);
+  expect(view.heading.props.children).toBe(arbor.name);
   expect(view.button("Remove from Meridian")).toBeUndefined();
   expect(view.button("Delete repo from disk…")).toBeUndefined();
 });
@@ -200,8 +200,8 @@ it("cancels removal without closing terminals or changing the registry", () => {
   const { render, props } = fixture();
   render().button("Remove from Meridian").props.onClick();
   const dialog = render().confirmation;
-  expect(dialog.title).toContain(atlas.name);
-  expect(dialog.path).toBe(atlas.folder);
+  expect(dialog.title).toContain(arbor.name);
+  expect(dialog.path).toBe(arbor.folder);
   expect(dialog.detail).toContain("terminals");
   expect(dialog.tone).toBe("danger");
   dialog.onCancel();
@@ -215,7 +215,7 @@ it("keeps the project registered if a terminal refuses to close", async () => {
   vi.mocked(props.onCloseProject).mockResolvedValueOnce(false);
   render().button("Remove from Meridian").props.onClick();
   await render().confirmation.onConfirm();
-  expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(atlas.folder);
+  expect(props.onCloseProject).toHaveBeenCalledExactlyOnceWith(arbor.folder);
   expect(hooks.call).not.toHaveBeenCalled();
   expect(render().button("Remove from Meridian").props.disabled).toBe(false);
 });
@@ -251,7 +251,7 @@ it("reports a refused removal and leaves the project selected", async () => {
   render().button("Remove from Meridian").props.onClick();
   await render().confirmation.onConfirm();
   await vi.waitFor(() => expect(all(render().tree, (node) => node.props.role === "alert")[0]?.props.children).toBe("Registry busy"));
-  expect(render().path.props.children).toBe(atlas.folder);
+  expect(render().path.props.children).toBe(arbor.folder);
 });
 
 it("shows the full repo path and worktree warning before deleting the picked project", () => {

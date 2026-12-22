@@ -227,21 +227,19 @@ describe("Bridge-owned project mutations", () => {
     if (template) await removeTestDirectory(template);
   });
 
-  it("scaffolds a main checkout with the existing seed files and appends the registry row", async () => {
+  it("scaffolds a main checkout with the starter documents when asked and appends the registry row", async () => {
     const local = join(tmpDir, "New Project");
     await mkdir(local);
     const deps = makeDeps();
-    const res = await post("scaffold", { name: "New Project", folder: local, create_folder: false },
+    const res = await post("scaffold", { name: "New Project", folder: local, create_folder: false, starter_docs: true },
       { ...deps, git });
     expect(res.status).toBe(200);
     expect(res.jsonBody).toMatchObject({ key: "new-project", folder: local, layout: "nested", order: 1 });
     expect((await git(["branch", "--show-current"], local)).stdout.trim()).toBe("main");
     expect(await readFile(join(local, "AGENTS.md"), "utf8")).toContain("New Project");
-    // The work list is in the folder and not in the repository, and nothing is left uncommitted.
-    expect(await readFile(join(local, "current-work.md"), "utf8")).not.toBe("");
-    const tracked = (await git(["ls-files"], local)).stdout.split("\n");
-    expect(tracked).toContain("AGENTS.md");
-    expect(tracked).not.toContain("current-work.md");
+    // Nothing is left uncommitted, and no document system beyond the two starter files is written.
+    const tracked = (await git(["ls-files"], local)).stdout.split("\n").filter(Boolean).sort();
+    expect(tracked).toEqual([".gitignore", "AGENTS.md"]);
     expect((await git(["status", "--porcelain"], local)).stdout).toBe("");
     expect((await rows()).at(-1)).toMatchObject({ key: "new-project" });
   });
@@ -252,15 +250,14 @@ describe("Bridge-owned project mutations", () => {
     await writeFile(join(local, "staged.txt"), "preserve this");
     expect((await git(["add", "--", "staged.txt"], local)).exitCode).toBe(0);
     const deps = makeDeps();
-    expect((await post("scaffold", { name: "Existing", folder: local, create_folder: false },
+    expect((await post("scaffold", { name: "Existing", folder: local, create_folder: false, starter_docs: true },
       { ...deps, git })).status).toBe(200);
     expect((await git(["diff", "--cached", "--name-only"], local)).stdout.trim()).toBe("staged.txt");
     const committed = (await git(["show", "--format=", "--name-only", "HEAD"], local)).stdout;
     expect(committed).toContain("AGENTS.md");
-    expect(committed).not.toContain("current-work.md");
-    // Seeded, and ignored locally: only the work that was already staged shows.
-    expect(await readFile(join(local, "current-work.md"), "utf8")).not.toBe("");
+    // Only the work that was already staged shows; nothing was written into the repository's own ignore list.
     expect((await git(["status", "--porcelain"], local)).stdout.trim()).toBe("A  staged.txt");
+    expect(await readFile(join(local, ".git", "info", "exclude"), "utf8").catch(() => "")).not.toContain("current-work");
   });
 
   it("rolls back a newly created checkout when the registry replacement fails", async () => {
@@ -284,7 +281,7 @@ describe("Bridge-owned project mutations", () => {
       return result;
     };
     await expect(scaffoldProject(failingWriter, "Concurrent", local, true, registerAfterCommit, Date.now, tmpDir)).rejects.toThrow("replace denied");
-    await access(join(local, "AGENTS.md"));
+    await access(join(local, ".git"));
     expect((await rows()).at(-1)).toMatchObject({ key: "concurrent", folder: local });
   });
 

@@ -80,7 +80,7 @@ export function createTerminalLayout({
       if (isReadOnly()) return;
       // Stage-authority layout pushes (post-dock overlay settle) must reach
       // the daemon from every surface that runs Mission Control — including
-      // the browser SPA. Suppressing browser pty_resize left Home Base's
+      // the browser SPA. Suppressing browser pty_resize left a workspace's
       // docked router stuck at the dockview 100px-placeholder spawn grid
       // (~12×78) whenever desktop was closed. Attach still adopts pty_size
       // for the initial buffer paint (see reconcilePtySize below).

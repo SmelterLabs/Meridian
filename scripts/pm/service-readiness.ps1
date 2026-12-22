@@ -9,9 +9,97 @@
 
 $script:MeridianRepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
+$script:MeridianLauncher = Join-Path $script:MeridianRepoRoot 'scripts\run-service-hidden.vbs'
+
 $script:MeridianServices = @{
-  bridge  = @{ Ports = @(8740); ProcessName = 'node'; HealthUrl = 'http://127.0.0.1:8740/health' }
-  runtime = @{ Ports = @(8750, 8850); ProcessName = 'meridian-runtime'; HealthUrl = 'http://127.0.0.1:8750/health'; WsPort = 8850 }
+  bridge  = @{ Task = 'Meridian Bridge'; Ports = @(8740); ProcessName = 'node'; HealthUrl = 'http://127.0.0.1:8740/health' }
+  runtime = @{ Task = 'Meridian Runtime'; Ports = @(8750, 8850); ProcessName = 'meridian-runtime'; HealthUrl = 'http://127.0.0.1:8750/health'; WsPort = 8850 }
+}
+
+# How a service is started again after it is stopped. With its scheduled task (created by
+# scripts\install-services.ps1) the task is stopped and started. Without one, the same hidden
+# launcher the task would run is started directly. Either way the launcher keeps the service up.
+# A lookup that fails for any reason other than "no such task" throws: guessing "no task" on an
+# install that has one would start a second launcher beside the task's.
+function Test-MeridianServiceTask {
+  param([Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service)
+  $name = $script:MeridianServices[$Service].Task
+  try {
+    [bool](Get-ScheduledTask -TaskName $name -ErrorAction Stop)
+  } catch {
+    if ($_.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound) { return $false }
+    throw "This shell cannot read Windows scheduled tasks ($($_.Exception.Message)) Nothing was stopped. If this is a sandboxed CLI shell, run the same command again outside the sandbox."
+  }
+}
+
+# The node.exe that runs the Bridge: the one running it now, so a restart keeps the same Node
+# whichever folder it is installed in, otherwise the first node.exe on PATH. $null when neither.
+function Resolve-MeridianNode {
+  $owners = @(Get-NetTCPConnection -State Listen -LocalPort 8740 -ErrorAction SilentlyContinue |
+      Select-Object -ExpandProperty OwningProcess -Unique)
+  foreach ($procId in $owners) {
+    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($proc -and $proc.ProcessName -eq 'node' -and $proc.Path) { return $proc.Path }
+  }
+  $onPath = Get-Command -Name node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($onPath) { return $onPath.Path }
+  $null
+}
+
+# The executable a healthy listener of the service runs.
+function Get-MeridianServiceExe {
+  param([Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service)
+  if ($Service -eq 'bridge') { return Resolve-MeridianNode }
+  Join-Path $script:MeridianRepoRoot 'apps\runtime\target\release\meridian-runtime.exe'
+}
+
+# Throws, before anything is stopped, when the service could not be started again without its
+# scheduled task. With a task the task owns the start, as it always has.
+function Assert-MeridianServiceStartable {
+  param(
+    [Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service,
+    [bool]$HasTask,
+    [string]$Exe
+  )
+  if ($HasTask) { return }
+  $why = $null
+  if (-not (Test-Path $script:MeridianLauncher)) { $why = "the service launcher is missing at $script:MeridianLauncher" }
+  elseif ($Service -eq 'bridge' -and -not $Exe) { $why = 'Node.js (node.exe) was not found: no Bridge is running and none is on PATH' }
+  elseif ($Service -eq 'bridge' -and -not (Test-Path (Join-Path $script:MeridianRepoRoot 'apps\bridge\dist\index.js'))) { $why = 'the Bridge is not built (run pnpm build)' }
+  elseif ($Service -eq 'runtime' -and -not (Test-Path $Exe)) { $why = "the Runtime is not built at $Exe" }
+  if ($why) { throw "Cannot restart $($script:MeridianServices[$Service].Task): $why. Nothing was stopped." }
+}
+
+# Launchers of this checkout that were started directly, not by a scheduled task.
+function Get-MeridianDirectLauncherPids {
+  param([Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service)
+  @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'wscript.exe'" -ErrorAction SilentlyContinue | Where-Object {
+      $line = [string]$_.CommandLine
+      $line.IndexOf($script:MeridianLauncher, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $line -match "(?i)\s$Service(\s|$)"
+    } | ForEach-Object { [int]$_.ProcessId })
+}
+
+# Stop whatever would start the service again by itself: the scheduled task, and any launcher
+# started directly (one can be left from before the tasks were created). The service's own
+# processes are the caller's to stop.
+function Stop-MeridianServiceLauncher {
+  param([Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service, [bool]$HasTask)
+  if ($HasTask) { Stop-ScheduledTask -TaskName $script:MeridianServices[$Service].Task -ErrorAction SilentlyContinue }
+  foreach ($procId in @(Get-MeridianDirectLauncherPids -Service $Service)) {
+    Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Start-MeridianServiceLauncher {
+  param(
+    [Parameter(Mandatory = $true)][ValidateSet('bridge', 'runtime')][string]$Service,
+    [bool]$HasTask,
+    [string]$Node
+  )
+  if ($HasTask) { Start-ScheduledTask -TaskName $script:MeridianServices[$Service].Task; return }
+  $arguments = '//B //Nologo "{0}" {1}' -f $script:MeridianLauncher, $Service
+  if ($Service -eq 'bridge' -and $Node) { $arguments += ' "{0}"' -f $Node }
+  Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wscript.exe') -ArgumentList $arguments -WorkingDirectory $script:MeridianRepoRoot -WindowStyle Hidden
 }
 
 # The name and version a healthy service reports, read from the sources that

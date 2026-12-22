@@ -1,4 +1,4 @@
-.atlas-titlebar-chat {
+.meridian-titlebar-chat {
   flex: 0 0 auto;
   height: 20px;
   margin-right: 6px;
@@ -12,9 +12,9 @@
   cursor: pointer;
 }
 
-.atlas-titlebar-chat:hover,
-.atlas-titlebar-chat[aria-expanded="true"] { color: var(--chrome-text); }
-.atlas-titlebar-chat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.meridian-titlebar-chat:hover,
+.meridian-titlebar-chat[aria-expanded="true"] { color: var(--chrome-text); }
+.meridian-titlebar-chat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Docked beside the cockpit: the tiles give up the width and stay visible. */
 .project-chat {
@@ -1765,8 +1765,8 @@ a.project-chat-pill-btn { text-decoration: none; }
   box-shadow: var(--shadow);
 }
 
-/* Typing in the message box shows the blinking cursor and nothing else
-   (the maintainer, 2026-12-05): no ring on the box and no change to the card. The
+/* Typing in the message box shows the blinking cursor and nothing else:
+   no ring on the box and no change to the card. The
    selector is this specific because `.project-chat :focus-visible` above
    outranked the box's own `outline: none` and drew a square ring inside the
    rounded card. Buttons in the card keep their focus ring. */
@@ -2106,7 +2106,7 @@ a.project-chat-pill-btn { text-decoration: none; }
 }
 
 /* ------------------------------------------------------------------ */
-/*  Task sessions (2026-12-05): a task list beside the conversation.   */
+/*  Task sessions: a task list beside the conversation.              */
 /*  Uses only the panel's existing theme tokens, so every theme holds. */
 /* ------------------------------------------------------------------ */
 
@@ -5361,9 +5361,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .project-chat-project-checkbox {
@@ -5374,6 +5372,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-size: 12.5px;
   color: var(--text);
   cursor: pointer;
+}
+
+/* The starter documents choice: the tick box, and one sentence saying what it will and will not touch. */
+.project-chat-project-starter { display: grid; gap: 3px; }
+.project-chat-project-starter-note {
+  margin: 0 0 0 21px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
 }
 
 .project-chat-project-checkbox input {

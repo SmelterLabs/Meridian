@@ -105,7 +105,7 @@ export type ProjectChatEvent =
   | { type: "permission"; permission: ProjectChatPermission | null }
   | { type: "error"; message: string };
 /** POST /project-chat/send starts a turn. During a running turn it hands the text to that turn at once
- *  (Hermes steering): the agent sees it after its current step and keeps working. Text only then;
+ *  (steering): the agent sees it after its current step and keeps working. Text only then;
  *  attachments wait for the turn to end (409). All mutations respond JSON {ok:true} on acceptance. */
 export interface ProjectChatInterrupt { project: string; turnId: string }
 export interface ProjectChatPermissionChoice { project: string; id: string; optionId: string | null }

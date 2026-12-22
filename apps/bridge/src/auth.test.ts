@@ -14,7 +14,7 @@ import {
 
 describe("auth", () => {
   it("loads trimmed token from file", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "atlas-phone-auth-"));
+    const dir = await mkdtemp(join(tmpdir(), "meridian-phone-auth-"));
     const path = join(dir, "daemon-token");
     await writeFile(path, "  secret-token-value\n", "utf8");
     await expect(loadDaemonToken(path)).resolves.toBe("secret-token-value");
@@ -228,7 +228,7 @@ describe("auth", () => {
 
               // Loopback peer is still required — a remote tailnet address is denied.
               expect(
-                authorizeTokenBootstrap({ ...tailnet, peerAddress: "100.74.54.99" }),
+                authorizeTokenBootstrap({ ...tailnet, peerAddress: "100.64.0.10" }),
               ).toBe(false);
               // A different Host cannot present the served origin.
               expect(
@@ -257,7 +257,7 @@ describe("served-origin admission", () => {
   };
 
   it("never treats a non-loopback peer as the served proxy", () => {
-    for (const peerAddress of ["100.74.54.99", "192.168.1.20", "::ffff:100.74.54.99", undefined]) {
+    for (const peerAddress of ["100.64.0.10", "192.168.1.20", "::ffff:100.64.0.10", undefined]) {
       expect(authorizeApiOrigin({ ...served, peerAddress }), String(peerAddress)).toBe(false);
       expect(authorizeTokenBootstrap({ ...served, peerAddress }), String(peerAddress)).toBe(false);
     }

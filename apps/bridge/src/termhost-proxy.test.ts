@@ -295,7 +295,7 @@ describe("termhost-proxy: auth", () => {
       const timer = setTimeout(() => {
         if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ folder: "C:\\dev\\Atlas" }));
+        res.end(JSON.stringify({ folder: "C:\\dev\\Arbor" }));
       }, upstreamDelayMs);
       res.on("close", () => clearTimeout(timer));
     });
@@ -319,7 +319,7 @@ describe("termhost-proxy: auth", () => {
     const pickRes = new FakeRes() as any;
     await proxy(pickReq, pickRes, "/dialog/pick-folder");
     expect(pickRes.status).toBe(200);
-    expect(JSON.parse(pickRes.body)).toEqual({ folder: "C:\\dev\\Atlas" });
+    expect(JSON.parse(pickRes.body)).toEqual({ folder: "C:\\dev\\Arbor" });
   });
 
   it("returns 504 on upstream timeout", async () => {

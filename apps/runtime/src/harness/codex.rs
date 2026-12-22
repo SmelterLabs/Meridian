@@ -6,6 +6,8 @@ pub struct CodexAdapter;
 
 const DEFAULT_MODEL: &str = "gpt-6.2-sol";
 const DEFAULT_EFFORT: &str = "medium";
+/// Skips every approval prompt and the sandbox. Emitted only for a no-prompt `permission_mode`.
+pub const NO_PROMPT_FLAG: &str = "--dangerously-bypass-approvals-and-sandbox";
 
 /// The two flag pairs that put a Codex spawn on the paid fast lane. Mirrored in
 /// `shared/coding-model-policy.json` (asserted by `fast_lane_args_match_shared_policy`).
@@ -21,9 +23,6 @@ impl super::HarnessAdapter for CodexAdapter {
         // Verified 2026-06-27: npm-global codex.js, run via node (no native exe).
         let appdata = super::required_env_or_empty(self.id(), "APPDATA");
         let js = format!("{appdata}\\npm\\node_modules\\@openai\\codex\\bin\\codex.js");
-        // Subscription slot runs under orchestration — skip all
-        // confirmation prompts so it never parks on a human y/n the orchestrator
-        // can't see over the bus. (Flag verified via `codex --help` 2026-06-29.)
         // Disable the startup updater prompt per spawn: the setting and one-run
         // `-c` override are documented by the Codex manual and were verified
         // against local Codex 0.144.6 help on 2026-07-22.
@@ -35,7 +34,6 @@ impl super::HarnessAdapter for CodexAdapter {
             "node".to_string(),
             vec![
                 js,
-                "--dangerously-bypass-approvals-and-sandbox".to_string(),
                 "-c".to_string(),
                 "check_for_update_on_startup=false".to_string(),
             ],
@@ -79,13 +77,16 @@ impl super::HarnessAdapter for CodexAdapter {
     }
 
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
-        let _ = permission_mode;
-        // Hands-off mode is already a base arg from resolve_program; adding it
-        // here would double-add the bypass flag.
-        vec![]
+        // Codex asks by its own approval policy and sandbox unless the caller asks
+        // for the no-prompt start. (Flag verified via `codex --help` 2026-06-29.)
+        if super::is_no_prompt_mode(permission_mode) {
+            vec![NO_PROMPT_FLAG.to_string()]
+        } else {
+            vec![]
+        }
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
         // Force ChatGPT/subscription sign-in: strip OpenAI metered keys + any
         // other API-key-shaped vars the shared catch-all finds.
         cmd.env_remove("OPENAI_API_KEY");
@@ -112,10 +113,13 @@ mod tests {
     fn codex_resolve_runs_node_with_codex_js_and_no_fast_lane() {
         let (exe, args) = CodexAdapter.resolve_program();
         assert_eq!(exe, "node");
-        assert_eq!(args.len(), 4);
+        assert_eq!(args.len(), 3);
         assert!(args[0].ends_with("codex.js") && args[0].contains("@openai"));
-        assert_eq!(args[1], "--dangerously-bypass-approvals-and-sandbox");
-        assert_eq!(&args[2..], ["-c", "check_for_update_on_startup=false"]);
+        // Approval prompts are never switched off from the base args.
+        assert!(!args.iter().any(|arg| arg == NO_PROMPT_FLAG));
+        assert_eq!(&args[1..], ["-c", "check_for_update_on_startup=false"]);
+        assert_eq!(CodexAdapter.permission_args("bypassPermissions"), [NO_PROMPT_FLAG]);
+        assert!(CodexAdapter.permission_args("").is_empty());
         // The paid flags must NOT be reachable from the base args — that is the
         // whole point of the fix.
         assert!(

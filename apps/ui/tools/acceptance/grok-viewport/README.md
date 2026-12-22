@@ -9,11 +9,11 @@ Isolated ConPTY captures for the 2026-10-03 Grok viewport diagnosis. These scrip
 - `parse_bytes.py` prints cursor-address, scroll-region, and alternate-screen counts. It does not print screen text.
 - `redact_log.py` copies a capture with the home directory, email addresses, and token-like blobs replaced.
 
-`pywinpty` is not installed for the Hermes Python used here. The ctypes host is the plain-ConPTY side of the comparison.
+`pywinpty` is not needed. The ctypes host is the plain-ConPTY side of the comparison.
 
 ## Run
 
-Use the Hermes Python, not a bare `python`. Point `--cwd` at an empty scratch directory, never at a Meridian checkout. Give Grok a fresh `--session-id` and a private `--leader-socket` whose name contains `leader-viewport-`. Do not pass `--continue`. Kill only the pid the probe prints. Do not run `taskkill /IM grok.exe`.
+Use a Python 3 with only the standard library. Point `--cwd` at an empty scratch directory, never at a Meridian checkout. Give Grok a fresh `--session-id` and a private `--leader-socket` whose name contains `leader-viewport-`. Do not pass `--continue`. Kill only the pid the probe prints. Do not run `taskkill /IM grok.exe`.
 
 ```text
 probe_conpty.py --run --rows 50 --cols 200 --seconds 8 --cwd SCRATCH --out CAPTURE.bin --cmd "[\"GROK.EXE\",\"--always-approve\",\"--session-id\",\"UUID\",\"--leader-socket\",\"SCRATCH/leader-viewport-UUID.sock\"]"

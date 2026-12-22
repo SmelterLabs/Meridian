@@ -17,7 +17,8 @@ import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../..
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
-import { cliChildEnvironment, opencodeHome } from "./child-env.js";
+import { cliChildEnvironment, opencodeHome, passApiKeyEnvironment } from "./child-env.js";
+import type { ToolSettingsStore } from "./tool-settings.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
 import { formatProviderModelLabel } from "../../../shared/model-display.js";
@@ -225,12 +226,20 @@ export function isOpenTaskRow(
     row.kind !== "project-chat" && row.done !== true && !row.landed;
 }
 
+/** How a tool is named to a person, as Settings → Permissions names it. */
+const TOOL_NAMES: Record<ChatProvider, string> = {
+  claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", grok: "Grok", opencode: "OpenCode", muse: "Muse",
+};
+
 export interface ProjectChatDeps {
   /** Loads a local model before a turn on it. Absent: no model is treated as local. */
   readonly localTurnGate?: LocalTurnGate | undefined;
   /** The known local models and the OpenCode providers of the servers running now. */
   readonly localModelCatalog?: Pick<LocalModelCatalog, "list" | "opencodeProviders"> | undefined;
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
+  /** Approval prompts and key passing, as the person set them. Absent: every tool is approved for and
+   *  keys are removed, which is what a caller with no settings has always had. */
+  readonly toolSettings?: Pick<ToolSettingsStore, "get" | "autoApproves"> | undefined;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
   readonly modelFleet?: ModelFleet | null | undefined;
@@ -1807,11 +1816,24 @@ export class ProjectChat {
   private async resolveAccountEnv(
     provider: ChatProvider, cwd: string, settings: ProjectSettings,
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
+    const resolved = await this.resolveSignedInEnv(provider, cwd, settings);
+    // Keys and tokens are removed from every tool's environment unless the person chose to pass them.
+    return this.deps.toolSettings?.get().passApiKeys ? { ...resolved, env: passApiKeyEnvironment(resolved.env) } : resolved;
+  }
+
+  private async resolveSignedInEnv(
+    provider: ChatProvider, cwd: string, settings: ProjectSettings,
+  ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
     const bound = await this.resolveAccount(provider, settings);
     if (!bound) return { env: cliChildEnvironment(), accountId: undefined };
     const { home, accountId } = bound;
     return { env: probeChildEnvironment(bound.provider, home, process.env, accountId), accountId };
+  }
+
+  /** True when this tool's permission requests are answered for the person (Settings → Permissions). */
+  private autoApproves(provider: ChatProvider): boolean {
+    return this.deps.toolSettings ? this.deps.toolSettings.autoApproves(provider) : true;
   }
 
   private async resolveAccount(provider: ChatProvider, settings: ProjectSettings) {
@@ -2121,7 +2143,7 @@ export class ProjectChat {
         return child;
       };
       const driver = gateLocalTurns(await createChatDriver(
-        { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId },
+        { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId, autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
         {
           onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, conversation.model, counts, this.deps.log),
@@ -3497,13 +3519,17 @@ export class ProjectChat {
       req.respond(null);
       return;
     }
-    // The chat never stops to ask (the maintainer, 2026-12-05): take the CLI's own allow answer, the standing
-    // one when it offers it. Only a request that offers no way to allow is shown.
-    const allow = req.options.find(({ kind }) => kind === "allow_always") ??
-      req.options.find(({ kind }) => kind === "allow_once");
-    if (allow) {
-      req.respond(allow.id);
-      return;
+    // With automatic approval on for this tool, take the CLI's own allow answer, the standing one when it
+    // offers it; a request that offers no way to allow is still shown. With it off, every request is the
+    // person's to answer. The setting is read per request, so a change applies to the very next one.
+    const provider = parseProviderModel(conversation.model)?.provider;
+    if (!provider || this.autoApproves(provider)) {
+      const allow = req.options.find(({ kind }) => kind === "allow_always") ??
+        req.options.find(({ kind }) => kind === "allow_once");
+      if (allow) {
+        req.respond(allow.id);
+        return;
+      }
     }
     const visible: ProjectChatPermission = {
       id: randomUUID(),
@@ -5403,8 +5429,9 @@ export class ProjectChat {
         this.trackChild(key, child);
         return child;
       };
+      let declinedNotice = false;
       const driver = gateLocalTurns(await createChatDriver(
-        { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)) },
+        { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)), autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
         {
           onUsage: (counts) => recordTokenUsage(this.dataDir, project.key, chosenModel, counts, this.deps.log),
@@ -5420,8 +5447,23 @@ export class ProjectChat {
               : recorder.upsert(message, "replace"));
           },
           onPermission: (req) => {
-            const allow = req.options.find((o) => o.kind === "allow_once" || o.kind === "allow_always") ?? req.options[0];
-            req.respond(allow?.id ?? null);
+            if (this.autoApproves(parsed.provider)) {
+              const allow = req.options.find((o) => o.kind === "allow_once" || o.kind === "allow_always") ?? req.options[0];
+              req.respond(allow?.id ?? null);
+              return;
+            }
+            // A parallel step has no conversation a person could answer in, so with approval prompts on
+            // the request is declined, and the step's log says why once.
+            const deny = req.options.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
+            req.respond(deny?.id ?? null);
+            if (!declinedNotice) {
+              declinedNotice = true;
+              this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
+                id: randomUUID(), role: "notice", status: "failed",
+                text: `Declined: ${req.title.slice(0, 200)}. A step that runs in parallel cannot ask for approval. ` +
+                  `Turn on automatic approval for ${TOOL_NAMES[parsed.provider]} in Settings → Permissions, or run this step on its own.`,
+              }, "replace"));
+            }
           },
           onSessionId: () => {},
           onClose: () => {},

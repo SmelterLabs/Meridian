@@ -12,6 +12,7 @@ import { notifyProjectsChanged } from "../mc/workspaceStorage";
 import { getTransport } from "../transport";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ProjectDefaults } from "./ProjectDefaults";
+import { ProjectsFolderField } from "./ProjectsFolderField";
 import type { SettingsLeaveGuard } from "./settingsStore";
 
 /** Matches the Bridge's limit on a saved preview command. */
@@ -226,6 +227,7 @@ export function ProjectsSettings({
             {ordered.map((project) => <option key={project.folder} value={project.folder}>{project.name}</option>)}
           </select>
         )}
+        <ProjectsFolderField />
       </div>
       <div className="settings-project-page">
         {(actions.error || actionError) && <p role="alert" className="settings-project-error">{actions.error || actionError}</p>}

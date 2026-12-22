@@ -21,8 +21,8 @@ const projects: Project[] = [
     lastActiveAt: "2026-07-03T00:00:00Z",
   },
   {
-    name: "Home Base",
-    folder: "C:\\Users\\dev\\CloudDrive\\AI\\ClaudeCode\\Home Base",
+    name: "Notes",
+    folder: "C:\\Users\\dev\\CloudDrive\\AI\\ClaudeCode\\Notes",
     createdAt: "2026-07-01T00:00:00Z",
     lastActiveAt: "2026-06-01T00:00:00Z",
     permanent: true,
@@ -31,7 +31,7 @@ const projects: Project[] = [
 
 describe("orderProjects", () => {
   it("pins permanent projects first, then sorts the rest by lastActiveAt desc", () => {
-    expect(orderProjects(projects).map((p) => p.name)).toEqual(["Home Base", "Bar", "Foo"]);
+    expect(orderProjects(projects).map((p) => p.name)).toEqual(["Notes", "Bar", "Foo"]);
   });
 
   it("does not mutate the input list", () => {
@@ -39,7 +39,7 @@ describe("orderProjects", () => {
 
     orderProjects(copy);
 
-    expect(copy.map((p) => p.name)).toEqual(["Foo", "Bar", "Home Base"]);
+    expect(copy.map((p) => p.name)).toEqual(["Foo", "Bar", "Notes"]);
   });
 
   it("places pinned projects before unpinned (permanent still wins first), then by lastActiveAt desc within groups", () => {
@@ -151,7 +151,7 @@ describe("worktreePaths", () => {
 describe("isProtectedProject", () => {
   it("protects every explicitly permanent project without privileging a product name", () => {
     expect(isProtectedProject({ ...projects[0], key: "example", permanent: true })).toBe(true);
-    expect(isProtectedProject({ ...projects[0], key: "atlas", permanent: false })).toBe(false);
+    expect(isProtectedProject({ ...projects[0], key: "arbor", permanent: false })).toBe(false);
     expect(isProtectedProject({ ...projects[0], key: "meridian", permanent: false })).toBe(false);
     expect(isProtectedProject(undefined)).toBe(false);
     expect(isProtectedProject(null)).toBe(false);

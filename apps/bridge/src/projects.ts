@@ -2,35 +2,24 @@ import { execFile } from "node:child_process";
 import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { defaultServedRepo } from "./post-merge-deploy.js";
 import { PREVIEW_COMMAND_FIELD } from "./project-registry.js";
+import type { StarterDocument } from "./starter-docs.js";
 
 import {
   isValidProjectKey, normalizeFolder,
   type ProjectEntry, type RegistryWriter,
 } from "./registry-writer.js";
 
-const MERIDIAN_FOLDER = process.env.MERIDIAN_REPO_FOLDER?.trim() || "";
-const HOME_BASE_FOLDER = process.env.MERIDIAN_HOME_BASE_FOLDER?.trim() || "";
-export const PROJECTS_ROOT = String.raw`C:\Projects`;
 const TOUCH_INTERVAL_MS = 5_000;
 const DELETE_GRACE_MS = 5 * 60_000;
 const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
-const ROOT_SEEDS = [
-  ["AGENTS.md", "AGENTS-TEMPLATE.md"],
-  ["current-work.md", "CURRENT-WORK-TEMPLATE.md"],
-  ["TECHNICAL-GUIDE.md", "TECHNICAL-GUIDE-TEMPLATE.md"],
-  ["USER-GUIDE.md", "USER-GUIDE-TEMPLATE.md"],
-  [".gitignore", "GITIGNORE-TEMPLATE.md"],
-] as const;
-
-/** Seeded into the folder and never committed: what is owed is the maintainer's working record, which stays
- *  out of the repository (the seeded `.gitignore` lists it). */
-const WORK_LIST = "current-work.md";
-
 export type ProjectCommand = (args: string[], cwd: string) =>
   Promise<{ stdout: string; stderr: string; exitCode: number }>;
 
 export interface ScaffoldProjectOptions {
+  /** The starter documents to write where they are missing. Absent or empty: the folder's files are left alone. */
+  readonly starterDocuments?: readonly StarterDocument[];
   readonly createGithubRepo?: boolean;
   readonly githubVisibility?: "private" | "public";
   readonly gh?: ProjectCommand;
@@ -193,14 +182,23 @@ async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Proj
   return { root, worktrees: [...worktrees.values()].sort((a, b) => b.canonical.length - a.canonical.length) };
 }
 
-export function deleteProject(writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number) {
+/**
+ * `servedRepo` is the checkout the running Bridge was started from. It can be unregistered like any
+ * project, but its files are never deleted: that would delete the running app.
+ */
+export function deleteProject(
+  writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number,
+  servedRepo: string | null = defaultServedRepo(),
+) {
   return writer.rmw(async (list) => {
     const entry = findProject(list, folder);
     if (entry.permanent) throw new Error("cannot delete a permanent project");
-    const meridianPaths = [MERIDIAN_FOLDER, await realpath(MERIDIAN_FOLDER).catch(() => MERIDIAN_FOLDER)].map(pathKey);
-    if (meridianPaths.includes(pathKey(entry.folder)) ||
-        meridianPaths.includes(pathKey(await realpath(entry.folder).catch(() => entry.folder)))) {
-      throw new Error("cannot delete the Meridian project");
+    if (deleteFiles && servedRepo) {
+      const servedPaths = [servedRepo, await realpath(servedRepo).catch(() => servedRepo)].map(pathKey);
+      if (servedPaths.includes(pathKey(entry.folder)) ||
+          servedPaths.includes(pathKey(await realpath(entry.folder).catch(() => entry.folder)))) {
+        throw new Error("cannot delete the folder Meridian is running from");
+      }
     }
     const remaining = list.filter((row) => row !== entry);
     if (!deleteFiles) return { list: remaining, result: undefined };
@@ -238,108 +236,56 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
-}
-
-/** Remove the retired Relay inbox hook while preserving the rest of the settings. */
-function stripRelayWatcher(value: unknown): boolean {
-  const settings = object(value);
-  const hooks = object(settings?.hooks);
-  if (!settings || !hooks || !Array.isArray(hooks.SessionStart)) return false;
-  let changed = false;
-  const groups = hooks.SessionStart.filter((raw: unknown) => {
-    const group = object(raw);
-    if (!group || !Array.isArray(group.hooks)) return true;
-    const remaining = group.hooks.filter((hook: unknown) => {
-      const command = object(hook)?.command;
-      return typeof command !== "string" || !/watch-inbox\.sh|RELAY WATCHER/.test(command);
-    });
-    if (remaining.length !== group.hooks.length) {
-      changed = true;
-      group.hooks = remaining;
-    }
-    if (remaining.length > 0) return true;
-    changed = true;
-    return false;
-  });
-  if (!changed) return false;
-  if (groups.length) hooks.SessionStart = groups;
-  else delete hooks.SessionStart;
-  if (!Object.keys(hooks).length) delete settings.hooks;
-  return true;
-}
-
-export async function seedCheckout(name: string, folder: string, git: ProjectCommand): Promise<void> {
-  const directory = await verifiedDirectory(folder);
+/**
+ * Make a folder a project Meridian can work in: a Git repository with at least one commit, and the
+ * starter documents the person asked for.
+ *
+ * `documents` is what to write; an empty list writes nothing. A document is only ever written where
+ * the folder has no file of that name: nothing the folder already holds is opened, changed or
+ * replaced. In a folder that is already a repository with nothing to write, nothing at all is done.
+ * A folder that is not a repository yet is made one, because tasks are Git branches and working
+ * copies; its own files are left untracked for the person to commit.
+ */
+export async function seedCheckout(
+  name: string, folder: string, git: ProjectCommand, documents: readonly StarterDocument[] = [],
+): Promise<void> {
+  await verifiedDirectory(folder);
   const fresh = !await metadata(join(folder, ".git"));
-  const missing: (typeof ROOT_SEEDS)[number][] = [];
-  for (const seed of ROOT_SEEDS) {
-    if (!await metadata(join(folder, seed[0]))) missing.push(seed);
+  const missing: StarterDocument[] = [];
+  for (const document of documents) {
+    if (!await metadata(join(folder, document.file))) missing.push(document);
   }
-  const files: string[] = missing.map(([file]) => file).filter((file) => file !== WORK_LIST);
-  const settingsFile = ".claude/settings.json";
-  const fullSettingsPath = join(folder, settingsFile);
-  let changedSettings: string | undefined;
+  const files = missing.map((document) => document.file);
   if (fresh) {
     await gitOutput(git, folder, ["init", "-b", "main"]);
   } else {
-    if (files.length && (await gitOutput(git, folder, ["status", "--porcelain", "--", ...files])).trim()) {
-      throw new Error("refusing scaffold commit: missing seed path(s) already have staged or uncommitted git state");
-    }
-    const settings = await metadata(fullSettingsPath);
-    if (settings) {
-      if (!settings.isFile() || !containsFolder(directory.canonical, await realpath(fullSettingsPath))) {
-        throw new Error("project settings must be a file inside the checkout: " + fullSettingsPath);
-      }
-      if ((await gitOutput(git, folder, ["status", "--porcelain", "--", settingsFile])).trim()) {
-        throw new Error("refusing to migrate " + fullSettingsPath + ": it has uncommitted changes");
-      }
-      const value: unknown = JSON.parse(await readFile(fullSettingsPath, "utf8"));
-      if (stripRelayWatcher(value)) changedSettings = JSON.stringify(value, null, 2) + "\n";
+    if (!files.length) return;
+    if ((await gitOutput(git, folder, ["status", "--porcelain", "--", ...files])).trim()) {
+      throw new Error("refusing to add starter documents: a path they would be written to already has staged or uncommitted git state");
     }
   }
-  for (const [file, template] of missing) {
-    const text = await readFile(new URL("../../../docs/templates/" + template, import.meta.url), "utf8");
+  for (const { file, text } of missing) {
     await writeFile(join(folder, file), text.replaceAll("{{PROJECT_NAME}}", () => name)
       .replaceAll("{{PROJECT_FOLDER}}", () => folder), { encoding: "utf8", flag: "wx" });
   }
-  if (changedSettings !== undefined) {
-    await writeFile(fullSettingsPath, changedSettings, "utf8");
-    files.push(settingsFile);
-  }
-  if (!fresh && missing.some(([file]) => file === WORK_LIST)) {
-    // An existing checkout keeps its own .gitignore, which may not list the file: ignore it locally, so it
-    // is neither committed nor left showing as an uncommitted file.
-    const exclude = resolve(folder, (await gitOutput(git, folder, ["rev-parse", "--git-path", "info/exclude"])).trim());
-    await mkdir(dirname(exclude), { recursive: true });
-    await appendFile(exclude, "\n/" + WORK_LIST + "\n");
-  }
-  if (!files.length && !fresh) return;
-  await gitOutput(git, folder, ["add", "--", ...files]);
   if (fresh) {
-    await gitOutput(git, folder, ["commit", "-m", "chore: project created by Meridian"]);
-  } else {
-    try {
-      await gitOutput(git, folder, ["commit", "-m", "docs(scaffold): seed missing project infrastructure", "--", ...files]);
-    } catch (error) {
-      console.warn("[bridge] scaffold commit refused; seed files left uncommitted: " + errorMessage(error));
-      await gitOutput(git, folder, ["reset", "-q", "--", ...files]);
-    }
+    // A repository needs a first commit before a task can branch from it. It holds the starter
+    // documents when there are any and is empty otherwise; the folder's own files are not added.
+    if (files.length) await gitOutput(git, folder, ["add", "--", ...files]);
+    await gitOutput(git, folder, ["commit", "--allow-empty", "-m", "chore: project created by Meridian", ...(files.length ? ["--", ...files] : [])]);
+    return;
+  }
+  await gitOutput(git, folder, ["add", "--", ...files]);
+  try {
+    await gitOutput(git, folder, ["commit", "-m", "docs: add starter documents", "--", ...files]);
+  } catch (error) {
+    console.warn("[bridge] starter documents were written but the commit was refused; they are left uncommitted: " + errorMessage(error));
+    await gitOutput(git, folder, ["reset", "-q", "--", ...files]);
   }
 }
 
-function builtinProjects(at: string): ProjectEntry[] {
-  return [
-    { key: "home-base", name: "Home Base", folder: HOME_BASE_FOLDER, permanent: true },
-    { key: "meridian", name: "Meridian", folder: MERIDIAN_FOLDER, permanent: false },
-  ].map((row) => ({ ...row, created_at: at, last_active_at: at, layout: "sibling" }));
-}
-
-export function defaultBuiltinProjects(at: string): ProjectEntry[] {
-  return builtinProjects(at);
-}
+/** A project list that does not exist yet starts empty: Meridian adds no projects of its own. */
+export const emptyProjectList = (): ProjectEntry[] => [];
 
 export function checkScaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
   return scaffoldIdentity(list, name, folder);
@@ -374,10 +320,10 @@ function scaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
 
 export async function scaffoldProject(
   writer: RegistryWriter, name: string, folder: string, createFolder: boolean, git: ProjectCommand,
-  now: () => number, devRoot = PROJECTS_ROOT, options: ScaffoldProjectOptions = {},
+  now: () => number, devRoot: string | undefined, options: ScaffoldProjectOptions = {},
 ): Promise<ScaffoldProjectResult> {
   if (!isAbsolute(folder)) throw new Error("project folder must be absolute: " + folder);
-  const initialize = () => builtinProjects(new Date(now()).toISOString());
+  const initialize = emptyProjectList;
   let created: VerifiedDirectory | undefined;
   let entry: ProjectEntry;
   try {
@@ -387,6 +333,12 @@ export async function scaffoldProject(
       return { list, result: undefined, skipWrite: true };
     }, { operation: "scaffold", initialize });
     if (createFolder) {
+      if (!devRoot) throw new Error("no projects folder is set; choose one in Settings → Projects");
+      if (pathKey(dirname(folder)) !== pathKey(devRoot) || basename(folder) !== name) {
+        throw new Error("new project destination must be a direct child of " + devRoot + " with a folder name matching the project name");
+      }
+      // The projects folder is a setting, so it may not exist yet: the first project creates it.
+      await mkdir(devRoot, { recursive: true });
       if (pathKey(dirname(folder)) !== pathKey(devRoot) || basename(folder) !== name ||
           pathKey(await realpath(devRoot)) !== pathKey(devRoot)) {
         throw new Error("new project destination must be a direct child of " + devRoot + " with a folder name matching the project name");
@@ -395,7 +347,7 @@ export async function scaffoldProject(
       await mkdir(folder);
       created = await verifiedDirectory(folder);
     }
-    await seedCheckout(name, folder, git);
+    await seedCheckout(name, folder, git, options.starterDocuments ?? []);
     entry = await writer.rmw((list) => {
       const { entry: result, existing } = buildRegisteredProjectEntry(list, name, folder, new Date(now()).toISOString());
       if (existing) list[list.indexOf(existing)] = result;

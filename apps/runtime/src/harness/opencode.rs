@@ -89,6 +89,9 @@ impl OpencodeAdapter {
     }
 }
 
+/// The model id that means "whatever OpenCode itself starts on" (shared/coding-model-policy.json).
+pub(crate) const OPENCODE_OWN_DEFAULT: &str = "default";
+
 const V2_CLI_SEED: &str = "{\n  \"$schema\": \"https://opencode.ai/v2/cli.json\",\n  \"theme\": {\"name\": \"meridian\", \"mode\": \"system\"}\n}\n";
 /// What builds before 2026-11-22 seeded; replaced on sight because it draws a black tile.
 const V2_SYSTEM_SEED: &str = "{\n  \"$schema\": \"https://opencode.ai/v2/cli.json\",\n  \"theme\": {\"name\": \"system\", \"mode\": \"system\"}\n}\n";
@@ -180,6 +183,9 @@ impl super::HarnessAdapter for OpencodeAdapter {
     }
 
     fn model_args(&self, model: &str) -> Vec<String> {
+        // "default" is Meridian's name for "the model OpenCode itself starts on":
+        // nothing is passed, exactly as for an empty model.
+        let model = if model == OPENCODE_OWN_DEFAULT { "" } else { model };
         if matches!(self.install, OpenCodeInstall::V2(_)) {
             model.clone_into(&mut self.model.lock().unwrap_or_else(|error| error.into_inner()));
             vec![]
@@ -234,7 +240,7 @@ impl super::HarnessAdapter for OpencodeAdapter {
         }
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn prepare_env(&self, cmd: &mut CommandBuilder) {
         // Isolate config/auth to a per-folder home derived from the worktree (set
         // by the spawn boundary via cmd.cwd before this runs).
         let cwd = cmd
@@ -250,14 +256,16 @@ impl super::HarnessAdapter for OpencodeAdapter {
         cmd.env("XDG_CACHE_HOME", home.join("cache"));
         // OpenCode's own explicit config-dir override, pinned to the same home.
         cmd.env("OPENCODE_CONFIG_DIR", config.join("opencode"));
-
-        // Billing/routing discipline: strip API-key-shaped env so the terminal uses
-        // its own per-home auth.json, never an ambient metered key. Nothing here
-        // (or in model_args) ever places a secret on argv.
-        super::strip_api_key_env(cmd, &[]);
         if matches!(self.install, OpenCodeInstall::V2(_)) {
             self.apply_v2_config(cmd);
         }
+    }
+
+    // With keys removed the terminal uses its own per-home auth.json, never a key
+    // from the environment. Nothing here (or in model_args) ever places a secret
+    // on argv.
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
+        super::strip_api_key_env(cmd, &[]);
     }
 }
 
@@ -450,6 +458,8 @@ mod tests {
                 "opencode-go/example-model".to_string()
             ]
         );
+        // OpenCode's own default: nothing is passed, and no model is written into its configuration.
+        assert!(v1_adapter().model_args(OPENCODE_OWN_DEFAULT).is_empty());
         // No model -> no flag, never a fabricated default.
         assert!(v1_adapter().model_args("").is_empty());
     }

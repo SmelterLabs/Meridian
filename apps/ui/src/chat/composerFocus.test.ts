@@ -7,7 +7,7 @@ const themeCss = ["../theme/glass.css", "../theme/dusk.css", "../theme/nightCirc
   .map((file) => strip(readFileSync(new URL(file, import.meta.url), "utf8")))
   .join("\n");
 
-// the maintainer, 2026-12-05: typing in the chat message box shows the cursor and
+// Typing in the chat message box shows the cursor and
 // nothing else. The rule lives in the chat's own stylesheet so it holds in
 // every theme; a theme must not bring the highlight back.
 describe("chat message box focus", () => {

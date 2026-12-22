@@ -1,7 +1,6 @@
 import { getTransport } from "../transport";
 import type { TerminalStageHandle } from "./TerminalStage";
 import { normPath, projectForCwd, type Project } from "./projectModel";
-import { HOME_BASE_FOLDER } from "./homeBase";
 import { terminalPlaceFor } from "./terminalPlaces";
 import type { TerminalKind } from "./TerminalPanel";
 
@@ -41,9 +40,23 @@ export function resolveSessionProject(
   const owner = projectForCwd(folder, [...(projects ?? [])]);
   if (owner) return owner;
   const place = terminalPlaceFor(folder);
-  if (!place) return null;
-  const target = normPath(place.projectFolder);
-  return (projects ?? []).find((project) => project && normPath(project.folder) === target) ?? null;
+  if (place) {
+    const target = normPath(place.projectFolder);
+    const remembered = (projects ?? []).find((project) => project && normPath(project.folder) === target);
+    if (remembered) return remembered;
+  }
+  return projectForTaskCopy(folder, projects);
+}
+
+/**
+ * A task's copy lives at `<task home>/<project key>/<task>`. A browser that did not open the
+ * terminal has no remembered place for it, so the copy's parent folder name says whose it is.
+ */
+function projectForTaskCopy(folder: string, projects?: readonly Project[] | null): Project | null {
+  const parts = normPath(folder).split("\\").filter(Boolean);
+  const parent = parts.at(-2);
+  if (!parent || parts.length < 3) return null;
+  return (projects ?? []).find((project) => project?.key?.toLowerCase() === parent) ?? null;
 }
 
 export type StaggerHandle = { cancel: () => void };
@@ -142,14 +155,12 @@ export async function reattachOnMount(
   // cancels the not-yet-mounted remainder.
   const mounts: Array<() => void> = [];
   for (const session of reattachPlan(live, existingIds)) {
-    // Sessions route to their project's screen by folder, else to Home Base.
+    // A session is shown on its project's screen. One whose folder belongs to no registered
+    // project is on no screen; it stays listed under Settings → Diagnostics.
     const targetProject = resolveSessionProject(session, projects);
     const rawKind = session.terminalKind ?? session.terminal_kind;
     const terminalKind: TerminalKind | undefined = rawKind === "freeform" ? "freeform" : undefined;
-    const isHomeBaseWorkspace = normPath(workspaceFolder) === normPath(HOME_BASE_FOLDER);
-    const shouldReattach = targetProject
-      ? normPath(targetProject.folder) === normPath(workspaceFolder)
-      : isHomeBaseWorkspace;
+    const shouldReattach = !!targetProject && normPath(targetProject.folder) === normPath(workspaceFolder);
 
     if (!shouldReattach) continue;
 

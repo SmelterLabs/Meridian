@@ -12,11 +12,11 @@ class SpawnTaskTests(unittest.TestCase):
     def test_resolve_project_key_by_key_or_folder(self):
         projects = [
             {"key": "meridian", "folder": r"C:\Dev\Meridian"},
-            {"key": "atlas", "folder": r"C:\Dev\Atlas"},
+            {"key": "arbor", "folder": r"C:\Dev\Arbor"},
         ]
         call_fn = lambda method, path, body=None, timeout=15: projects
         self.assertEqual(spawn_task.resolve_project_key("meridian", call_fn=call_fn), "meridian")
-        self.assertEqual(spawn_task.resolve_project_key(r"c:\dev\atlas", call_fn=call_fn), "atlas")
+        self.assertEqual(spawn_task.resolve_project_key(r"c:\dev\arbor", call_fn=call_fn), "arbor")
         with self.assertRaises(SystemExit):
             spawn_task.resolve_project_key("unknown", call_fn=call_fn)
 

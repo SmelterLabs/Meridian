@@ -78,8 +78,8 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
   });
 
   it("answers driveOnly snapshots from statfs alone without walking task directories", async () => {
-    mkdirSync(join(taskHome, "atlas", "task-1"), { recursive: true });
-    writeFileSync(join(taskHome, "atlas", "task-1", "a.bin"), "a".repeat(3000));
+    mkdirSync(join(taskHome, "arbor", "task-1"), { recursive: true });
+    writeFileSync(join(taskHome, "arbor", "task-1", "a.bin"), "a".repeat(3000));
 
     let walkCalls = 0;
     const monitor = new TaskDiskMonitor({
@@ -100,11 +100,11 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
   });
 
   it("aggregates per-project copy counts and bytes, sorts largest first, and caches snapshots until TTL expires", async () => {
-    mkdirSync(join(taskHome, "atlas", "task-1"), { recursive: true });
-    mkdirSync(join(taskHome, "atlas", "task-2"), { recursive: true });
+    mkdirSync(join(taskHome, "arbor", "task-1"), { recursive: true });
+    mkdirSync(join(taskHome, "arbor", "task-2"), { recursive: true });
     mkdirSync(join(taskHome, "meridian", "task-a"), { recursive: true });
-    writeFileSync(join(taskHome, "atlas", "task-1", "a.bin"), "a".repeat(3000));
-    writeFileSync(join(taskHome, "atlas", "task-2", "b.bin"), "b".repeat(2000));
+    writeFileSync(join(taskHome, "arbor", "task-1", "a.bin"), "a".repeat(3000));
+    writeFileSync(join(taskHome, "arbor", "task-2", "b.bin"), "b".repeat(2000));
     writeFileSync(join(taskHome, "meridian", "task-a", "c.bin"), "c".repeat(1000));
 
     let clock = 1_000_000;
@@ -127,7 +127,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
     expect(first.totalTaskBytes).toBe(6000);
     expect(first.projectsMeasuredAt).not.toBeNull();
     expect(first.projects).toEqual([
-      { projectKey: "atlas", copyCount: 2, bytes: 5000 },
+      { projectKey: "arbor", copyCount: 2, bytes: 5000 },
       { projectKey: "meridian", copyCount: 1, bytes: 1000 },
     ]);
     expect(first.drive?.usedPercent).toBe(85);
@@ -142,7 +142,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
     expect(measureCalls).toBe(3);
 
     // After invalidate + awaitScan: rescans and sees removed files.
-    rmSync(join(taskHome, "atlas", "task-2"), { recursive: true, force: true });
+    rmSync(join(taskHome, "arbor", "task-2"), { recursive: true, force: true });
     monitor.invalidate();
     const refreshed = await monitor.getSnapshot({ force: true, awaitScan: true });
     expect(refreshed.totalCopies).toBe(2);
@@ -151,7 +151,7 @@ describe("TaskDiskMonitor & drive warning threshold", () => {
   });
 
   it("preserves staleness when invalidate() is called while a scan is already in flight", async () => {
-    mkdirSync(join(taskHome, "atlas", "task-1"), { recursive: true });
+    mkdirSync(join(taskHome, "arbor", "task-1"), { recursive: true });
     let calls = 0;
     let releaseFirst!: () => void;
     const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });

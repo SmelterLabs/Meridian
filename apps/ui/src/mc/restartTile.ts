@@ -1,6 +1,6 @@
 import type { TermParams, TerminalKind } from "./TerminalPanel";
 import { findPanelBySessionId } from "./panelLookup";
-import { HOME_BASE_FOLDER, type InvokeFn } from "./homeBase";
+export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 import { harnessLaunchSpec } from "./launchDefaults";
 
 type PanelLike = { params?: unknown };
@@ -29,14 +29,9 @@ function isRestartableParams(params: unknown, sessionId: string): params is Term
   );
 }
 
-function norm(p: string): string {
-  return p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
-}
-
-/** The Home Base desk and router keep their own model on restart. */
-function isHomeBaseTerminal(folder: string, terminalRole?: string): boolean {
-  if (terminalRole === "desk" || terminalRole === "router") return true;
-  return norm(folder) === norm(HOME_BASE_FOLDER);
+/** A terminal with a role of its own keeps its own model on restart. */
+function keepsRoleModel(terminalRole?: string): boolean {
+  return terminalRole === "desk" || terminalRole === "router";
 }
 
 /**
@@ -56,7 +51,7 @@ export function restartSpecForSession<P extends PanelLike>(
     ...(terminalKind ? { terminalKind } : {}),
   };
 
-  if (isHomeBaseTerminal(folder, terminalRole)) {
+  if (keepsRoleModel(terminalRole)) {
     return {
       panel,
       sessionId,

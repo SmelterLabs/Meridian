@@ -35,6 +35,7 @@ export function createTerminalLaunch(
           loadProfiles: () => options.profilesStore.tryLoad(),
           bindings: options.accountBindings,
           log,
+          ...(options.toolSettings ? { toolSettings: () => options.toolSettings!.get() } : {}),
         });
       } catch (error) {
         if (error instanceof PtyAccountResolutionError) {

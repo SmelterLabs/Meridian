@@ -37,7 +37,7 @@ body {
   background: var(--scrollbar-thumb-hover);
 }
 
-.atlas-crash-fallback {
+.meridian-crash-fallback {
   min-height: 100vh;
   box-sizing: border-box;
   display: flex;
@@ -51,13 +51,13 @@ body {
   font-family: var(--font);
 }
 
-.atlas-crash-fallback strong {
+.meridian-crash-fallback strong {
   color: var(--err-text);
   font-family: var(--font-display);
   font-size: 22px;
 }
 
-.atlas-brand-mark {
+.meridian-brand-mark {
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 21px;
@@ -66,7 +66,7 @@ body {
   color: var(--ink);
 }
 /* Titlebar */
-.atlas-titlebar {
+.meridian-titlebar {
   display: flex;
   align-items: center;
   height: 32px;
@@ -78,7 +78,7 @@ body {
   -webkit-user-select: none;
 }
 
-.atlas-titlebar-brand {
+.meridian-titlebar-brand {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -86,13 +86,13 @@ body {
   height: 100%;
 }
 
-.atlas-titlebar-brand .atlas-brand-mark {
+.meridian-titlebar-brand .meridian-brand-mark {
   font-size: 14px;
   color: var(--chrome-text);
   letter-spacing: 0.25em;
 }
 
-.atlas-titlebar-brand .atlas-brand-version {
+.meridian-titlebar-brand .meridian-brand-version {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--chrome-text);
@@ -101,14 +101,14 @@ body {
   white-space: nowrap;
 }
 
-.atlas-titlebar-brand .atlas-brand-updated {
+.meridian-titlebar-brand .meridian-brand-updated {
   font-family: var(--font-mono);
   font-size: 8px;
   color: var(--chrome-text-dim);
   white-space: nowrap;
 }
 
-.atlas-titlebar-brand .atlas-brand-sha {
+.meridian-titlebar-brand .meridian-brand-sha {
   font-family: var(--font-mono);
   font-size: 8px;
   color: var(--chrome-text-dim);
@@ -117,7 +117,7 @@ body {
 
 /* "Build mismatch" beside the build stamps. It had no rule of its own, so it
    inherited the page's 16.5px body text and stood taller than the brand mark. */
-.atlas-titlebar-brand .atlas-brand-mismatch {
+.meridian-titlebar-brand .meridian-brand-mismatch {
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--warn-soft);
@@ -127,10 +127,9 @@ body {
   white-space: nowrap;
 }
 
-/* UTC + CT clock (86akmca5j): far right of the titlebar, boxed, a hair larger
-   than the sha chips (the maintainer, 2026-09-19). Tabular numerals so the minute flip
-   does not shift the row. */
-.atlas-titlebar-clock {
+/* The clock: far right of the titlebar and boxed, so it reads as one small
+   instrument. Tabular numerals so the minute flip does not shift the row. */
+.meridian-titlebar-clock {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
@@ -143,7 +142,7 @@ body {
   background: var(--chrome-panel);
 }
 
-.atlas-titlebar-clock .atlas-brand-clock {
+.meridian-titlebar-clock .meridian-brand-clock {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--chrome-text-dim);
@@ -151,12 +150,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.atlas-titlebar-drag {
+/* The computer's own time leads and reads a step stronger than the extra zones. */
+.meridian-titlebar-clock .meridian-brand-clock-local { color: var(--chrome-text); }
+
+.meridian-titlebar-drag {
   flex: 1;
   height: 100%;
 }
 
-.atlas-theme-toggle {
+.meridian-theme-toggle {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
@@ -173,22 +175,22 @@ body {
   cursor: pointer;
 }
 
-.atlas-theme-toggle:hover {
+.meridian-theme-toggle:hover {
   border-color: var(--chrome-active-line);
   background: var(--chrome-control-hover);
 }
 
-.atlas-theme-toggle:focus-visible {
+.meridian-theme-toggle:focus-visible {
   outline: 2px solid var(--chrome-focus-ring);
   outline-offset: -2px;
 }
 
-.atlas-theme-toggle-name {
+.meridian-theme-toggle-name {
   color: var(--chrome-text);
   white-space: nowrap;
 }
 
-.atlas-theme-toggle-track {
+.meridian-theme-toggle-track {
   display: flex;
   align-items: center;
   width: 24px;
@@ -199,7 +201,7 @@ body {
   box-sizing: border-box;
 }
 
-.atlas-theme-toggle-node {
+.meridian-theme-toggle-node {
   width: 6px;
   height: 6px;
   background: var(--chrome-active-line);
@@ -208,16 +210,16 @@ body {
   transition: transform var(--dt-transition-fast), background var(--dt-transition-fast);
 }
 
-.atlas-theme-toggle[data-theme-choice="night-circuit"] .atlas-theme-toggle-node {
+.meridian-theme-toggle[data-theme-choice="night-circuit"] .meridian-theme-toggle-node {
   background: var(--ok);
   transform: translateX(7px);
 }
 
-.atlas-theme-toggle[data-theme-choice="dusk"] .atlas-theme-toggle-node {
+.meridian-theme-toggle[data-theme-choice="dusk"] .meridian-theme-toggle-node {
   transform: translateX(14px);
 }
 
-.atlas-theme-toggle-label {
+.meridian-theme-toggle-label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -330,7 +332,7 @@ Shell v2 B Left Rail Nav */
   background: var(--bg);
 }
 
-.atlas-rail {
+.meridian-rail {
   width: 140px;
   background: var(--chrome-bg);
   border-right: 1px solid var(--chrome-border);
@@ -341,21 +343,21 @@ Shell v2 B Left Rail Nav */
   box-sizing: border-box;
 }
 
-.atlas-rail-top {
+.meridian-rail-top {
   display: flex;
   flex-direction: column;
   gap: 4px;
   width: 100%;
 }
 
-.atlas-rail-bottom {
+.meridian-rail-bottom {
   display: flex;
   flex-direction: column;
   margin-top: auto;
   width: 100%;
 }
 
-.atlas-rail-btn {
+.meridian-rail-btn {
   background: transparent;
   border: none;
   color: var(--chrome-text-dim);
@@ -372,7 +374,7 @@ Shell v2 B Left Rail Nav */
   width: 100%;
 }
 
-.atlas-rail-btn .icon {
+.meridian-rail-btn .icon {
   opacity: 0.9;
   display: inline-flex;
   align-items: center;
@@ -381,20 +383,20 @@ Shell v2 B Left Rail Nav */
   height: 18px;
 }
 
-.atlas-rail-btn .label {
+.meridian-rail-btn .label {
   font-weight: 500;
 }
 
-.atlas-rail-btn:hover {
+.meridian-rail-btn:hover {
   background: var(--chrome-control-hover);
   color: var(--chrome-text);
 }
 
-.atlas-rail-btn:active {
+.meridian-rail-btn:active {
   background: var(--chrome-control-active);
 }
 
-.atlas-rail-btn.active {
+.meridian-rail-btn.active {
   color: var(--chrome-active-text);
   background: var(--chrome-active-bg);
   box-shadow: inset 3px 0 0 var(--chrome-active-line);

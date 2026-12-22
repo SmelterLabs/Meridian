@@ -5,7 +5,7 @@
     "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
     "grok": { "model": "grok-4.7", "effort": "high" },
     "antigravity": { "model": "gemini-4-hydrogen-high", "effort": "high" },
-    "opencode": { "model": "zai/glm-5.3", "effort": "n/a" }
+    "opencode": { "model": "default", "effort": "n/a" }
   },
   "fastLane": {
     "_comment": "Paid fast/priority lane per harness, gated by Meridian's Fast toggle. Grok and Antigravity have no fast lane.",

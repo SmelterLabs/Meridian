@@ -6,7 +6,7 @@ export const MIN_TILE_COLUMN_WIDTH = 320;
 
 /**
  * Lay out `count` terminals edge to edge in `container`, with a `gap` gutter between tiles and no
- * margin around them (the maintainer, 2026-09-23: the tiles line up with the edges of the stage).
+ * margin around them, so the tiles line up with the edges of the stage.
  *
  * When every tile fits at `minWidth` or wider, this is one row of equal, full-height columns,
  * left to right. When they do not, the tiles wrap into the fewest balanced rows that keep each

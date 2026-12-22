@@ -1,11 +1,10 @@
 // Deterministic-viewport screenshot capture for reviewer served-UI proof.
-// Card 86akkw6jn follow-up B2.
 //
 //   node apps/ui/tools/rendererCpu/screenshot.mjs
 //   node apps/ui/tools/rendererCpu/screenshot.mjs --url http://127.0.0.1:8740/chat/ --width 1280 --height 720
 //
 // Reuses cdp.mjs (no second CDP client). Launches its OWN Chrome against the
-// Bridge-served UI and never attaches to the maintainer's window. Sets a named viewport
+// Bridge-served UI and never attaches to a window someone is using. Sets a named viewport
 // via Emulation.setDeviceMetricsOverride, then Page.captureScreenshot twice:
 // once as-served, once after a deliberate in-page UI change, so a blank or
 // backgrounded frame cannot satisfy the bar.
@@ -108,7 +107,7 @@ async function main() {
   const pngAPath = `${stem}-as-served.png`;
   const pngBPath = `${stem}-changed.png`;
 
-  const profileDir = mkdtempSync(join(tmpdir(), `meridian-86akkw6jn-${opts.label}-`));
+  const profileDir = mkdtempSync(join(tmpdir(), `meridian-screenshot-${opts.label}-`));
   const notes = [];
   const chromeArgs = [
     `--remote-debugging-port=${opts.port}`,
@@ -242,7 +241,6 @@ async function main() {
 
   const report = {
     schema: "meridian-screenshot-proof/v1",
-    card: "86akkw6jn",
     label: opts.label,
     generated_at: new Date().toISOString(),
     method: {
@@ -265,7 +263,7 @@ async function main() {
         "wait for painted chrome (innerText>=80), not merely #root / readyState",
         "fail closed if document.hidden is true or the as-served frame is unpainted",
       ],
-      note: "a dedicated Chrome instance; the maintainer's own Meridian window was never attached to or altered",
+      note: "a dedicated Chrome instance; no Meridian window in use was attached to or altered",
     },
     setDeviceMetricsOverride: override ?? {},
     layout_metrics: layout.ok ? layout.value : { error: layout.error },

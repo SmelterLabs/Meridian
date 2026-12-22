@@ -6,8 +6,8 @@
     "module": "ESNext",
     "skipLibCheck": true,
 
-    /* Hermetic ambient types: pin the minimal @types Atlas uses so tsc does not
-       walk ancestor node_modules/@types on this machine (86ake4fh2). vite/client
+    /* Hermetic ambient types: pin the minimal @types the interface uses so tsc does not
+       walk ancestor node_modules/@types on the machine. vite/client
        ambient types still arrive via the triple-slash reference in src/vite-env.d.ts. */
     "types": ["react", "react-dom"],
 

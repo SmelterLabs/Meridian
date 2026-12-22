@@ -1,4 +1,4 @@
-# Security checks on every pull request (the maintainer, 2026-10-31). Both jobs look only at what the PR changes,
+# Security checks on every pull request. Both jobs look only at what the PR changes,
 # so older code does not block new work. Free tools, run on GitHub Actions minutes.
 name: security
 on:

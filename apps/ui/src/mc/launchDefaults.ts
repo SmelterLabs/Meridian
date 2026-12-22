@@ -25,7 +25,7 @@ const CODING_DEFAULTS: Record<string, LaunchSpec> = {
       { model, opts: { effort } },
     ]),
   ),
-  // Muse (86akke6y6): the browser-signed-in subscription pins the model
+  // Muse: the browser-signed-in subscription pins the model
   // server-side, so the default is empty and the bridge omits `--model`.
   // "n/a" effort: the CLI default reasoning effort stands, unselected.
   muse: { model: "", opts: { effort: "n/a" } },

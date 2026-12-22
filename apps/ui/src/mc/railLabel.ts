@@ -92,7 +92,7 @@ function placeName(folder: string): string {
 /** Display name for a session's folder: agent worktrees show the PROJECT name.
  *  Nested (`…\Proj\codex`, leaf === harness) → parent segment ("Proj").
  *  Sibling (`…\Proj-codex`, leaf ends with `-{harness}`) → leaf minus the suffix ("Proj").
- *  Anything else (Home Base, plain folders) → the leaf, unchanged. */
+ *  Anything else (plain folders) → the leaf, unchanged. */
 function displayFolder(harness: string, folder: string): string {
   const parts = folder.split(/[\\/]/).filter(Boolean);
   const leaf = folderName(folder);
@@ -126,8 +126,8 @@ export function terminalTabTitleParts(
  * The words a tile leads with: the harness and the model it is running, read
  * through `profileDisplayLabel`: "Claude · Opus",
  * "Codex GPT-6.2 Sol", "Grok 4.7", Muse's real model, and for OpenCode just
- * the model ("Qwen9.9 11B"), because the model IS the choice there (the maintainer,
- * 2026-12-02: the tile had lost the model name for every other harness).
+ * the model ("Qwen9.9 11B"), because the model IS the choice there (without
+ * this the tile lost the model name for every other harness).
  * Falls back to the bare harness word when the model is unknown.
  */
 export function runWord(harness: string, model?: string | null): string {

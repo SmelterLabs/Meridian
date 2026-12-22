@@ -10,7 +10,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Bootstrap a browser session and refresh an expired service credential on eligible requests.
 - Install the responsive web app; load fresh pages rather than an offline workspace.
 - Switch between Tasks and Terminals without ending host processes.
-- Delay loading terminal workspaces on small or touch screens.
+- Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
@@ -21,7 +21,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Pick one of six [accent colors](apps/ui/src/theme/contrast.test.ts) or return to the theme default. Choices follow theme switches and [survive reloads](apps/ui/src/theme/theme.test.ts).
 - With the system's reduced-motion setting on, decorative motion stops while [activity indicators keep a calm fade](TECHNICAL-GUIDE.md#browser-behavior). Verify with the [style test](apps/ui/src/styles.behavior.test.ts).
 - Navigate modal dialogs with focus containment, Escape and focus return.
-- Check build identity, stale page notices and the UTC and Central clocks.
+- Check build identity and stale page notices.
+- Read the computer's time in the title bar and [add other time zones](TECHNICAL-GUIDE.md#title-bar-clock) beside it in Settings → Appearance. Verify with the [title bar](apps/ui/src/Titlebar.test.tsx), [field](apps/ui/src/settings/ClockZonesField.test.tsx) and [setting](apps/bridge/src/clock-settings.test.ts) tests.
 
 ## Use right-click menus
 
@@ -43,17 +44,20 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Project lifecycle](apps/bridge/README.md#registry-and-project-lifecycle) · [Add project](apps/ui/src/chat/AddProjectDialog.tsx) · [GitHub](apps/bridge/src/github.ts)
 
-- Scaffold a named local repository and starter documents.
+- Create a named local repository inside the projects folder.
+- Choose on every add whether [starter documents](USER-GUIDE.md#add-a-project) are written: ticked for a new project, unticked for a cloned or opened folder, whose files are otherwise left alone ([rules](TECHNICAL-GUIDE.md#configuration-and-first-run), [Bridge tests](apps/bridge/src/starter-docs.test.ts), [scaffold tests](apps/bridge/src/projects.scaffold.test.ts)).
+- Choose the [folder new projects are created in](USER-GUIDE.md#choose-where-new-projects-go) in Settings → Projects; it defaults to `Projects` under the home folder and an install from before the setting keeps its earlier folder ([rules](TECHNICAL-GUIDE.md#configuration-and-first-run), [Bridge tests](apps/bridge/src/projects-folder.test.ts), [field tests](apps/ui/src/settings/ProjectsFolderField.test.tsx)).
 - Optionally create and push a private or public GitHub repository.
 - Search repositories or supply a clone target, parent and destination name.
-- Register a host folder and fill missing project files, including Git initialization when needed.
+- Register a host folder as it is; a folder that is not a Git repository yet is made one.
 - Inspect or link a remote, or create one for an existing folder (API).
 - Select, pin, reorder, fold and reopen projects.
 - Copy a project path or jump to its settings or terminals.
-- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)).
+- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)). Meridian adds no projects of its own to the list ([rule](TECHNICAL-GUIDE.md#architecture)).
 - Close a workspace and its terminals while keeping the project registered.
 - Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to confirm removal, close the project’s terminals and unregister it without deleting files.
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
+- Start a new installation on an empty workspace: the Bridge creates the empty project list on its first start, and only then ([rule](TECHNICAL-GUIDE.md#architecture), [tests](apps/bridge/src/project-registry.test.ts)).
 - Serialize project registry changes, back up the prior list and report invalid state.
 - Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
@@ -76,7 +80,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
 - Steer a running turn with text and surface refused delivery.
-- Respond to exceptional permission requests; ordinary tool access may be automatic.
+- Answer a tool's permission requests in the chat, or have them [approved automatically per tool](USER-GUIDE.md#permissions-api-keys-and-the-cost-question) in Settings → Permissions ([rules](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool), [Bridge tests](apps/bridge/src/tool-settings.test.ts), [section tests](apps/ui/src/settings/PermissionsSettings.test.tsx)).
+- Choose whether API keys and tokens in the environment reach the tools, and whether a resumed conversation's cost question is answered for you (same section).
 - Stop a turn with Stop or Escape and resume interrupted work explicitly.
 - Tasks and running Grouped Plan Runs cut off by a Bridge restart [resume once on their own](docs/chat.md#53-resume-after-a-bridge-restart); Project Chat, paused plans and pull request turns wait for the person ([tests](apps/bridge/src/project-chat-restart-resume.test.ts)).
 - Reconnect a failed session and recover from an unusable provider resume.
@@ -177,7 +182,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Select supported models, accounts and the remembered Codex Fast preference at launch. Pickers offer [only the newest model of each family](docs/providers.md#models), and saved choices follow their family.
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
-- Open supported host desktop tools from Apps.
+- Open a desktop app on the host from the foot of the rail: a button for each installed app and none for the rest, with the reason shown when one does not open ([rules](docs/terminals.md), [component tests](apps/ui/src/mc/AppButtons.test.tsx)).
 - Observe another terminal read-only, then explicitly take over input.
 - Copy selections, interrupt with no selection, paste text or supported images and use right-click.
 - Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.
@@ -227,4 +232,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.
 - Reload the UI, or separately confirm Runtime replacement. A Bridge restart [waits only for Project Chat, reviews and pull request steps](TECHNICAL-GUIDE.md#updates-and-service-boundaries), named in the banner; running tasks and plan steps are cut off and resume ([deploy](apps/bridge/src/post-merge-deploy.test.ts), [resume](apps/bridge/src/project-chat-restart-resume.test.ts) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
+- Have an update or restart bring a service back however it was started: through its scheduled task, or directly when there is none, on whichever Node.js is installed ([rules](TECHNICAL-GUIDE.md#updates-and-service-boundaries); run `python -m unittest discover -s scripts/pm -p "service_*_test.py"`).
+- Optionally [start Meridian at sign-in](USER-GUIDE.md#start-meridian-at-sign-in) with `scripts\install-services.ps1`, and remove the tasks again with `-Remove`.
 - Inspect, retry or dismiss build errors and recheck running versions.

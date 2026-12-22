@@ -18,7 +18,7 @@ This file is read by every harness (Claude Code reads `AGENTS.md` when there is 
 
 Product only. A file belongs here if someone who installs, uses or contributes to Meridian needs it. No names of people, hosts, machine paths or accounts; nothing a person said or decided; no journals, plans, work-in-progress lists or review receipts. That holds for files, fixtures, commit messages and pull request text. A decision is recorded in `TECHNICAL-GUIDE.md` as the rule and its reason.
 
-The maintainer's working record stays in the main checkout, where git ignores it: `current-work.md`, `docs/plans/`, `docs/reviews/`, `docs/changelog.md`, `docs/history/`, `journal/`. A task's copy of the project does not have these files: read them from the project's own folder. This repository's history predates the rule and is cleaned up before the repository is opened to others; add nothing new that breaks it.
+The maintainer's working record stays in the main checkout, where git ignores it: `current-work.md`, `docs/plans/`, `docs/reviews/`, `docs/changelog.md`, `docs/history/`, `journal/`. A task's copy of the project does not have these files: read them from the project's own folder.
 
 ## Code ownership
 
@@ -53,8 +53,8 @@ Nobody tells you; look at where you are running. There are two kinds of session.
 | `apps/ui` | React, Dockview, xterm: tasks and Project Chat, review, the terminal tiles, settings and the usage strip; built to `apps/ui/dist` |
 | `apps/bridge` | Node: serves the UI on 8740, runs chat, task and review sessions, owns the project registry, Git operations, profiles, accounts, usage and updates, and proxies Runtime routes |
 | `shared` | Contracts, the model catalogue and policy used by both the UI and the Bridge |
-| `docs` | `chat.md`, `terminals.md` and `providers.md` (how each area works), `specs/`, and `templates/` (the plan template and the five files a new project is scaffolded with) |
-| `scripts` | `pnpm gate` (`scripts/gate.mjs`), the service launcher and restart script, and `scripts/pm/` (the task helper, the service-readiness check and the Runtime swap) |
+| `docs` | `chat.md`, `terminals.md` and `providers.md` (how each area works), `specs/`, and `templates/` (the plan template and the two starter documents a new project can be given) |
+| `scripts` | `pnpm gate` (`scripts/gate.mjs`), the service launcher, restart script and optional sign-in setup (`install-services.ps1`), and `scripts/pm/` (the task helper, the service-readiness check and the Runtime swap) |
 
 State lives outside the repo: `~/.meridian/projects.json` (the project registry) and
 `%APPDATA%\com.smelterlabs.meridian` (chat and task data, profiles, accounts, daemon token).

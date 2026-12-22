@@ -96,6 +96,8 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_set_preview_command: { method: "POST", path: "/projects/preview-command", void: true },
   // Mission Control rail app-launcher buttons — the daemon launches the local app.
   open_external_app: { method: "POST", path: "/external-apps/open", void: true },
+  // Which of those apps are installed on the host: the rail draws a button for each and no others.
+  list_external_apps: { method: "GET", path: "/external-apps", unwrap: "apps" },
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },
@@ -308,12 +310,6 @@ export async function requestBridge(
   if (!response.ok) throw await errorFromResponse(response);
   return response;
 }
-
-// Dashboard snapshot poll interval (ms). The daemon never emits a
-// `dashboard:snapshot` event, so the browser transport polls the file snapshot.
-
-/** Topic served by the snapshot poller rather than the WS hub. */
-const SNAPSHOT_TOPIC = "dashboard:snapshot";
 
 /** camelCase → snake_case for a single arg key (maxBytes→max_bytes, terminalRole→terminal_role). */
 function toSnake(key: string): string {
@@ -1136,8 +1132,6 @@ export class HttpTransport implements Transport {
   }
 
   async subscribe(topic: string, cb: (payload: unknown) => void): Promise<() => void> {
-    // Atlas's dashboard is not a Meridian service.
-    if (topic === SNAPSHOT_TOPIC) throw new TransportUnavailableError("Atlas dashboard subscriptions are not served by Meridian");
     return this.hub.subscribe(topic, cb);
   }
 

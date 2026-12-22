@@ -591,7 +591,7 @@ Six installations, each with a fixed location and update method (`CLI_PROVIDERS`
 |---|---|---|
 | Claude | npm | `@anthropic-ai/claude-code` under the `%APPDATA%\npm` prefix |
 | Codex | npm | `@openai/codex` under the `%APPDATA%\npm` prefix |
-| OpenCode | npm | `@opencode/cli` (V2) or the older `opencode-ai`, under a fixed Node prefix in `%LOCALAPPDATA%`; a V1 install is migrated to V2 |
+| OpenCode | npm | `@opencode/cli` (V2) or the older `opencode-ai`, in the first npm prefix that holds one: npm's global folder (`%APPDATA%\npm`), then each folder on `PATH`, then a Node tree under `%LOCALAPPDATA%` that earlier setups used ([search order](../apps/bridge/src/opencode-install.ts)). The update runs in the prefix it was found in; a V1 install is migrated to V2 |
 | Grok | self-update | `~\.grok\bin\grok.exe` |
 | Antigravity | self-update | `%LOCALAPPDATA%\agy\bin\agy.exe` |
 | Muse | muse | `%LOCALAPPDATA%\Programs\muse`, with its own update lock |

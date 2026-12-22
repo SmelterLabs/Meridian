@@ -31,7 +31,10 @@ export interface ModelOption {
 /** Static OpenCode subscription choices that are not part of the live catalog. */
 export const ZAI_CODING_PLAN_GROUP = "zai-coding-plan" as const;
 export const ZAI_CODING_PLAN_LABEL = "Z.AI / GLM Coding Plan";
-export type ModelOptionGroup = typeof ZAI_CODING_PLAN_GROUP;
+/** The one choice that names no provider's model: whatever OpenCode itself is set up to start on. */
+export const OPENCODE_OWN_GROUP = "opencode-own" as const;
+export const OPENCODE_OWN_LABEL = "OpenCode";
+export type ModelOptionGroup = typeof ZAI_CODING_PLAN_GROUP | typeof OPENCODE_OWN_GROUP;
 
 const MODEL_HARNESSES: readonly ModelHarness[] = [
   "claude",
@@ -39,14 +42,14 @@ const MODEL_HARNESSES: readonly ModelHarness[] = [
   "grok",
   "antigravity",
   "opencode",
-  // Muse lists NO models (86akke6y6): the browser-signed-in subscription pins
+  // Muse lists NO models: the browser-signed-in subscription pins
   // the model server-side, so there is nothing to select and the bridge never
   // sends `--model` by default.
   "muse",
 ];
 
 function optionGroup(group: string | undefined): { group?: ModelOptionGroup } {
-  return group === ZAI_CODING_PLAN_GROUP ? { group } : {};
+  return group === ZAI_CODING_PLAN_GROUP || group === OPENCODE_OWN_GROUP ? { group } : {};
 }
 
 export const MODEL_REGISTRY: readonly ModelDefinition[] = MODEL_HARNESSES.flatMap((harness) =>

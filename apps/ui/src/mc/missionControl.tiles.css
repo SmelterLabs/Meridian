@@ -169,7 +169,7 @@
   overflow: visible !important;
 }
 
-/* M8 zone: retint the MC Dockview chrome. Mirrors .atlas-dock's --dv-* mapping,
+/* M8 zone: retint the MC Dockview chrome. Mirrors .meridian-dock's --dv-* mapping,
    scoped under .mc-root so these resolve to the --dt-* token values. Since the
    Celestial light retheme those --dt-* values are LIGHT, so the MC dock now reads
    as the same warm vellum surface as the rest of the app. (Formerly keyed on a

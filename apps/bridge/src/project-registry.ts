@@ -1,6 +1,7 @@
-import { join } from "node:path";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { withRegistryLock } from "./registry-lock.js";
-import { readRegistryFile, replaceRegistry, stripRetiredFields } from "./registry-writer.js";
+import { migrateRegistryRow, readRegistryFile, replaceRegistry } from "./registry-writer.js";
 
 /** `%USERPROFILE%\.meridian\projects.json`, shared with the runtime. */
 export function defaultProjectRegistryPath(
@@ -43,6 +44,82 @@ export class ProjectRegistryUnavailableError extends Error {
     this.name = "ProjectRegistryUnavailableError";
     this.failure = failure;
     this.registryPath = registryPath;
+  }
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Give a new install its empty project list, once, when the Bridge starts. Returns true when the
+ * file was created.
+ *
+ * A missing registry is only ever read as "no projects yet" here, and only when nothing shows the
+ * install has been used: no backup of an earlier registry beside it, and `hasProjectData` (the
+ * Bridge's saved chats and tasks) says there is none. Otherwise the file is left missing and every
+ * read keeps failing closed, because a registry that has gone from a used install was moved,
+ * deleted or belongs to another user, and showing that as an empty workspace would invite
+ * registering everything again over the top of it. The file is created exclusively, so a registry
+ * that appears in the meantime is never replaced. Anything that cannot be checked counts as used.
+ */
+export async function createRegistryOnFirstRun(
+  registryPath: string,
+  hasProjectData: () => boolean | Promise<boolean>,
+): Promise<boolean> {
+  if (await fileExists(registryPath) || await fileExists(`${registryPath}.bak`)) return false;
+  if (await hasProjectData()) return false;
+  await mkdir(dirname(registryPath), { recursive: true });
+  try {
+    await writeFile(registryPath, "[]\n", { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+  return true;
+}
+
+/**
+ * What the Bridge learns about the install from its project list when it starts. `existingInstall`
+ * decides whether settings that changed their default keep the earlier behaviour: it is true for a
+ * list with projects, and for a list that is there (or should be) but cannot be served, because
+ * only an install that was used can have one. A new install's empty list is false.
+ */
+export async function readInstallAtStart(
+  registryPath: string,
+  hasProjectData: () => boolean | Promise<boolean>,
+): Promise<{ created: boolean; existingInstall: boolean; error?: unknown }> {
+  let created = false;
+  try {
+    created = await createRegistryOnFirstRun(registryPath, hasProjectData);
+    return { created, existingInstall: (await readProjectRegistryRows(registryPath)).length > 0 };
+  } catch (error) {
+    return { created, existingInstall: error instanceof ProjectRegistryUnavailableError, error };
+  }
+}
+
+/**
+ * True when the Bridge's data folder holds any saved chat or task, which only a registered project
+ * can have. A chat index that is missing or an empty object is a new install; one that cannot be
+ * read or understood counts as data.
+ */
+export async function hasSavedProjectData(appDataDir: string): Promise<boolean> {
+  const indexPath = join(appDataDir, "project-chat.json");
+  try {
+    // An index too large to be empty is not worth parsing to find out.
+    if ((await stat(indexPath)).size > 64 * 1024) return true;
+    const parsed: unknown = JSON.parse(await readFile(indexPath, "utf8"));
+    const empty = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 0;
+    return !empty;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 
@@ -138,7 +215,7 @@ async function loadRows(registryPath: string) {
       );
     }
     const row = entry as Record<string, unknown>;
-    if (stripRetiredFields(row)) changed = true;
+    if (migrateRegistryRow(row)) changed = true;
     rows.push(row);
   }
   return { raw, rows, changed };

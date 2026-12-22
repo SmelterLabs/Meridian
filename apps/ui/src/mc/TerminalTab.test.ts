@@ -131,7 +131,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it.each(["claude", "codex", "grok", "antigravity", "opencode", "muse"])("uses a large colored %s mark", (harness) => {
-    const { tree } = mount({ sessionId: "mark-test", harness, folder: "C:/dev/Atlas" });
+    const { tree } = mount({ sessionId: "mark-test", harness, folder: "C:/dev/Arbor" });
     const mark = findNode(tree, (node) => node.props?.className === "mc-tab-mark");
     expect(mark.props.size).toBe(28);
     expect(mark.props.colored).toBe(true);
@@ -139,7 +139,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it("passes the live tile model to its mark, including after a model change", () => {
-    const params = { sessionId: "model-mark", harness: "opencode", model: "example-local/qwen9.9-11b", folder: "C:/dev/Atlas" };
+    const params = { sessionId: "model-mark", harness: "opencode", model: "example-local/qwen9.9-11b", folder: "C:/dev/Arbor" };
     const { tree, api } = mount(params);
     expect(findNode(tree, (node) => node.props?.className === "mc-tab-mark").props.model).toBe(params.model);
     const updated = rerender({ ...params, model: "openrouter/nvidia/nemotron-3.5-lightning:free" }, api);
@@ -148,7 +148,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it("is a plain ✕ button that ends the terminal and closes its panel", async () => {
-    const params = { sessionId: "pty-3", harness: "claude", folder: "C:\\dev\\Atlas" };
+    const params = { sessionId: "pty-3", harness: "claude", folder: "C:\\dev\\Arbor" };
     const { tree, api } = mount(params);
     expect(findNode(tree, (n) => n.props?.["aria-haspopup"] === "menu")).toBeFalsy();
     const close = findNode(tree, (n) => n.type === "button" && n.props?.title === "Close terminal");
@@ -163,7 +163,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it("on a persistent tile closes the panel without ending the pty", async () => {
-    const params = { sessionId: "pty-2", harness: "codex", folder: "C:\\dev\\Atlas", persistent: true };
+    const params = { sessionId: "pty-2", harness: "codex", folder: "C:\\dev\\Arbor", persistent: true };
     const { tree, api } = mount(params);
     findNode(tree, (n) => n.type === "button" && n.props?.title === "Close terminal").props.onClick(noopEvent);
     await vi.waitFor(() => expect(api.close).toHaveBeenCalledTimes(1));
@@ -171,7 +171,7 @@ describe("TerminalTab ✕", () => {
   });
 
   it("Restart asks the stage to restart this tile's session", () => {
-    const { tree } = mount({ sessionId: "pty-4", harness: "codex", folder: "C:/dev/Atlas" });
+    const { tree } = mount({ sessionId: "pty-4", harness: "codex", folder: "C:/dev/Arbor" });
     const restarts: unknown[] = [];
     window.addEventListener("meridian:restart-terminal", (event) => {
       restarts.push((event as CustomEvent).detail);

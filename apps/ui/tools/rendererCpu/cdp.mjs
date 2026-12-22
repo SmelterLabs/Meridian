@@ -1,6 +1,6 @@
-// Minimal Chrome DevTools Protocol client for card 86akke62k.
+// Minimal Chrome DevTools Protocol client for the renderer-CPU measurements.
 //
-// Every request carries a hard timeout on purpose. Acceptance for this card
+// Every request carries a hard timeout on purpose. One run
 // recorded "the renderer failed to answer Runtime/Page/Performance CDP
 // commands within 15 seconds" — an unresponsive renderer is EVIDENCE of the
 // defect, so this client must record the timeout and carry on rather than

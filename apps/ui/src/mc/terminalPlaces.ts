@@ -5,8 +5,7 @@ import { normPath } from "./projectModel";
  * a task's copy of a project. The Runtime records only the folder, so the
  * project the tile belongs to and the task's title are remembered here, per
  * browser, keyed by the folder. Two readers: a page reload puts the tile back
- * on its project's screen (not on Home Base, where a folder no project owns
- * would otherwise go), and the tile title says the task's title instead of
+ * on its project's screen, and the tile title says the task's title instead of
  * the copy's folder name.
  */
 export type TerminalPlace = {

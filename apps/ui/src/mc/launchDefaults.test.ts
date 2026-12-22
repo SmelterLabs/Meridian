@@ -17,8 +17,9 @@ describe("harnessLaunchSpec", () => {
       model: "gemini-4-hydrogen-high",
       opts: { effort: "high" },
     });
+    // "default" is OpenCode's own choice of model: the Runtime passes it no model at all.
     expect(harnessLaunchSpec("opencode")).toEqual({
-      model: "zai/glm-5.3",
+      model: "default",
       opts: { effort: "n/a" },
     });
     expect(harnessLaunchSpec("muse")).toEqual({

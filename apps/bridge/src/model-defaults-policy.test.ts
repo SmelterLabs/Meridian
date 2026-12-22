@@ -150,9 +150,10 @@ describe("model-defaults baseline and seed", () => {
     expect(normalizePersistedModel("antigravity", "gemini-3.8-flash-high")).toBe(ANTIGRAVITY_MODEL);
     expect(normalizePersistedModel("antigravity", "gemini-4-argon-high")).toBe("gemini-4-argon-high");
     expect(normalizePersistedModel("claude", "gemini-3.8-flash-high")).toBe("gemini-3.8-flash-high");
-    // The Z.AI coding-plan rows the cockpit already offered are now in the one table.
-    expect(SELECTABLE_MODELS.opencode).toEqual([OPENCODE_MODEL, "zai/glm-5.3-flash"]);
-    expect(OPENCODE_MODEL).toBe("zai/glm-5.3");
+    // OpenCode starts on its own default: Meridian names no provider's model, since which providers
+    // a person has is theirs to say. The rows the cockpit already offered stay selectable.
+    expect(OPENCODE_MODEL).toBe("default");
+    expect(SELECTABLE_MODELS.opencode).toEqual([OPENCODE_MODEL, "zai/glm-5.3", "zai/glm-5.3-flash"]);
   });
 
   it("offers effort tiers per harness with the astra override", () => {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, parse, resolve } from "node:path";
 import type {
   GitHubLinkRemoteResponse,
@@ -8,12 +8,12 @@ import type {
   GitHubStatus,
 } from "../../../shared/contracts/github.js";
 import type { ProjectCommand } from "./projects.js";
+import type { StarterDocument } from "./starter-docs.js";
 import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./registry-writer.js";
 import {
   buildRegisteredProjectEntry,
   checkScaffoldIdentity,
-  defaultBuiltinProjects,
-  PROJECTS_ROOT,
+  emptyProjectList,
   seedCheckout,
 } from "./projects.js";
 
@@ -432,16 +432,24 @@ export interface CloneGitHubRepoOptions {
   readonly repo: string;
   readonly parentFolder?: string | undefined;
   readonly name?: string | undefined;
+  /** The starter documents to write into the clone where they are missing. Absent or empty: the clone is left as cloned. */
+  readonly starterDocuments?: readonly StarterDocument[] | undefined;
 }
 
 export async function cloneGitHubRepo(options: CloneGitHubRepoOptions): Promise<ProjectEntry> {
   const runner = options.runner ?? defaultGitHubRunner;
   const parsed = parseGitHubRepoRef(options.repo);
-  const parentInput = options.parentFolder?.trim() || options.devRoot || PROJECTS_ROOT;
+  const chosenParent = options.parentFolder?.trim();
+  const parentInput = chosenParent || options.devRoot;
+  if (!parentInput) {
+    throw new GitHubError("No projects folder is set. Choose one in Settings → Projects, or give a parent folder.", 400, "invalid_parent");
+  }
+  // The projects folder is a setting, so it may not exist yet; a parent a person typed must.
+  if (!chosenParent && isAbsolute(parentInput)) await mkdir(parentInput, { recursive: true });
   await verifyParentDirectory(parentInput);
   const projectName = validateFolderName(options.name?.trim() || parsed.defaultName);
   const destination = join(parentInput, projectName);
-  const initialize = () => defaultBuiltinProjects(new Date(options.now()).toISOString());
+  const initialize = emptyProjectList;
 
   // Check registry identity conflicts before touching disk.
   await options.writer.rmw((list) => {
@@ -489,7 +497,7 @@ export async function cloneGitHubRepo(options: CloneGitHubRepoOptions): Promise<
       throw new GitHubError("Clone completed without creating the destination folder.", 500, "clone_missing_folder");
     }
 
-    await seedCheckout(projectName, destination, options.git);
+    await seedCheckout(projectName, destination, options.git, options.starterDocuments ?? []);
 
     const entry = await options.writer.rmw((list) => {
       const timestamp = new Date(options.now()).toISOString();

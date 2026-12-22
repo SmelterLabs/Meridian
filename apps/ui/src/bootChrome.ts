@@ -6,7 +6,7 @@ import { openExternalUrl } from "./transport/open";
 import type { detectEnvironment } from "./transport";
 
 /** External links open in the SYSTEM browser — the page must never navigate away
- *  (the external brief-link incident, 2026-06-11). Same-origin anchors stay in-app. */
+ *  and take the running work with it. Same-origin anchors stay in-app. */
 export function installExternalLinkGuard(opts: {
   document: Document;
   origin: string;
@@ -27,26 +27,23 @@ export function installExternalLinkGuard(opts: {
 
 const DEFAULT_ZOOM = 1.0;
 
-/** Cockpit zoom = WebView2 RasterizationScale (compositor render density), set
- *  from Rust via the set_cockpit_zoom command — NOT CSS `zoom`, NOT ZoomFactor.
- *  Higher rasterization density = bigger AND sharper while CSS coordinate
- *  space stays normal, so Gridstack drag/resize work natively (CSS `zoom` broke
- *  them — the M2.9.1 regression). Spec:
- *  docs/superpowers/specs/2026-06-13-cockpit-com-rasterization-zoom-design.md.
- *  Boot scale is applied Rust-side at window build (minimizes unzoomed flash);
- *  DEFAULT_ZOOM here stays in sync for the mail-pane math + runtime steps.
+/** Zoom for a native window: WebView2 RasterizationScale (compositor render
+ *  density) set through the set_cockpit_zoom command, not CSS `zoom`, so the
+ *  page gets bigger and sharper while CSS coordinates stay normal and drag and
+ *  resize keep working. In a browser tab the browser's own zoom applies and
+ *  these handlers stay out of its way (see zoomPolicy).
  */
 export function installZoomChrome(environment: ReturnType<typeof detectEnvironment>): void {
-  if (window.__atlasZoom == null) {
-    window.__atlasZoom = DEFAULT_ZOOM;
+  if (window.__meridianZoom == null) {
+    window.__meridianZoom = DEFAULT_ZOOM;
   }
   function stepZoom(dir: 1 | -1 | 0) {
-    const current = (window.__atlasZoom as number) ?? DEFAULT_ZOOM;
+    const current = (window.__meridianZoom as number) ?? DEFAULT_ZOOM;
     const next =
       dir === 0
         ? DEFAULT_ZOOM
         : Math.round(Math.min(2.6, Math.max(0.6, current + 0.2 * dir)) * 10) / 10;
-    window.__atlasZoom = next;
+    window.__meridianZoom = next;
     getTransport().call("set_cockpit_zoom", { zoom: next }).catch(console.error);
     window.dispatchEvent(new CustomEvent(MERIDIAN_ZOOM_EVENT, { detail: next }));
   }

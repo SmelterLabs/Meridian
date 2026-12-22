@@ -31,10 +31,11 @@ describe("sessionHistory", () => {
 
   it("turns harness wrappers and pasted paths into readable titles", () => {
     // Real previews from the Runtime: the first 80 characters of the first message.
-    expect(readableSessionPreview('<relay from="coordinator" session="session_01B9i2V1EzU7sf7NbKQx2HqL" current-tim'))
-      .toBe("Relayed from coordinator");
-    expect(readableSessionPreview('<relay from="coordinator" session="s1">Merge the slate PR</relay>'))
-      .toBe("Relayed from coordinator: Merge the slate PR");
+    // Any wrapper tag is named from the tag itself: no tool's markup is known by name.
+    expect(readableSessionPreview('<system-note source="scheduler" id="n1">Nightly build finished</system-note>'))
+      .toBe("System note: Nightly build finished");
+    expect(readableSessionPreview('<system-note source="scheduler" id="a-long-identifier-that-is-cut-off-mid-attr'))
+      .toBe("System note");
     expect(readableSessionPreview("<local-command-caveat>The command below was run directly in Claude Code, not sen"))
       .toBe("Local command");
     expect(readableSessionPreview("<command-name>/clear</command-name>")).toBe("Command name: /clear");
@@ -48,8 +49,8 @@ describe("sessionHistory", () => {
 
   it("shows the readable title in rail rows", () => {
     const rows = recentSessionRows([
-      { id: "a", mtime_ms: 1_000_000, preview: '<relay from="coordinator" session="x" current-tim' },
+      { id: "a", mtime_ms: 1_000_000, preview: "<command-name>/clear</command-name>" },
     ], [], 1_000_000);
-    expect(rows[0].preview).toBe("Relayed from coordinator");
+    expect(rows[0].preview).toBe("Command name: /clear");
   });
 });

@@ -34,7 +34,7 @@ describe("mcSessionFromPanel", () => {
       mcSessionFromPanel(
         {
           id: "term-panel-1",
-          params: { harness: "claude", folder: "C:\\dev\\Atlas", sessionId: "pty-1" },
+          params: { harness: "claude", folder: "C:\\dev\\Arbor", sessionId: "pty-1" },
         },
         dead,
         { outputActiveSessionIds: new Set(["pty-1"]) },
@@ -48,7 +48,7 @@ describe("mcSessionFromPanel", () => {
       mcSessionFromPanel(
         {
           id: "term-panel-1",
-          params: { harness: "claude", folder: "C:\\dev\\Atlas", sessionId: "pty-1" },
+          params: { harness: "claude", folder: "C:\\dev\\Arbor", sessionId: "pty-1" },
         },
         dead,
         { outputActiveSessionIds: new Set() },
@@ -62,7 +62,7 @@ describe("mcSessionFromPanel", () => {
       mcSessionFromPanel(
         {
           id: "term-1",
-          params: { harness: "claude", folder: "C:\\dev\\Atlas", sessionId: "pty-1" },
+          params: { harness: "claude", folder: "C:\\dev\\Arbor", sessionId: "pty-1" },
         },
         dead,
         { outputActiveSessionIds: new Set(["pty-1"]) },
@@ -76,7 +76,7 @@ describe("mcSessionFromPanel", () => {
         id: "term-2",
         params: {
           harness: "codex",
-          folder: "C:\\dev\\Atlas-w2",
+          folder: "C:\\dev\\Arbor-w2",
           sessionId: "pty-2",
           profileId: "codex",
           terminalRole: "router",
@@ -111,29 +111,29 @@ describe("railLabel", () => {
   });
 
   it("uses harness + last path segment when unique", () => {
-    const a = s("1", "C:\\dev\\Atlas");
-    expect(railLabel(a, [a])).toBe("claude · Atlas");
+    const a = s("1", "C:\\dev\\Arbor");
+    expect(railLabel(a, [a])).toBe("claude · Arbor");
   });
 
   it("handles forward slashes and trailing separators", () => {
-    const a = s("1", "C:/dev/Home Base/");
-    expect(railLabel(a, [a])).toBe("claude · Home Base");
+    const a = s("1", "C:/dev/Notes/");
+    expect(railLabel(a, [a])).toBe("claude · Notes");
   });
 
   it("appends #1/#2 when two sessions share harness + folder", () => {
-    const a = s("1", "C:\\dev\\Atlas");
-    const b = s("2", "C:\\dev\\Atlas");
+    const a = s("1", "C:\\dev\\Arbor");
+    const b = s("2", "C:\\dev\\Arbor");
     const all = [a, b];
-    expect(railLabel(a, all)).toBe("claude · Atlas #1");
-    expect(railLabel(b, all)).toBe("claude · Atlas #2");
+    expect(railLabel(a, all)).toBe("claude · Arbor #1");
+    expect(railLabel(b, all)).toBe("claude · Arbor #2");
   });
 
   it("does NOT collide across different harnesses in the same folder", () => {
-    const a = s("1", "C:\\dev\\Atlas", "claude");
-    const b = s("2", "C:\\dev\\Atlas", "codex");
+    const a = s("1", "C:\\dev\\Arbor", "claude");
+    const b = s("2", "C:\\dev\\Arbor", "codex");
     const all = [a, b];
-    expect(railLabel(a, all)).toBe("claude · Atlas");
-    expect(railLabel(b, all)).toBe("codex · Atlas");
+    expect(railLabel(a, all)).toBe("claude · Arbor");
+    expect(railLabel(b, all)).toBe("codex · Arbor");
   });
 
   it("names the worktree leaf, never a project-name transform", () => {
@@ -172,7 +172,7 @@ describe("runWord: the tile names the model for every harness", () => {
   });
 
   it("puts the model in the tile title and its parts", () => {
-    const w3 = { harness: "claude", folder: "C:\\dev\\Atlas\\w3", model: "opus[1m]" };
+    const w3 = { harness: "claude", folder: "C:\\dev\\Arbor\\w3", model: "opus[1m]" };
     expect(terminalTabTitle(w3)).toBe("Claude · Opus · w3");
     expect(terminalTabTitleParts(w3)).toEqual({ harness: "Claude · Opus", worktree: "w3", account: "" });
   });
@@ -180,16 +180,16 @@ describe("runWord: the tile names the model for every harness", () => {
 
 describe("terminalTabTitle", () => {
   it("is harness · worktree leaf, with a middle dot, on every surface", () => {
-    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base" })).toBe("claude · Home Base");
+    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Notes" })).toBe("claude · Notes");
     expect(terminalTabTitle({ harness: "codex", folder: "C:\\dev\\CS Dashboard\\codex" })).toBe("codex · codex");
-    expect(terminalTabTitle({ harness: "codex", folder: "C:\\dev\\Atlas-codex" })).toBe("codex · Atlas-codex");
+    expect(terminalTabTitle({ harness: "codex", folder: "C:\\dev\\Arbor-codex" })).toBe("codex · Arbor-codex");
     expect(terminalTabTitle({ harness: "claude", folder: "C:\\Projects\\Meridian\\w6" })).toBe("claude · w6");
     expect(terminalTabTitle({ harness: "codex", folder: "codex" })).toBe("codex · codex");
   });
 
-  it("uses a distinct title for the Home Base router tile", () => {
-    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base", terminalRole: "router" })).toBe(
-      "Router - Home Base",
+  it("uses a distinct title for the Notes router tile", () => {
+    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Notes", terminalRole: "router" })).toBe(
+      "Router - Notes",
     );
   });
 
@@ -222,12 +222,12 @@ describe("a New terminal tile's title", () => {
     });
     try {
       const { rememberTerminalPlace } = await import("./terminalPlaces");
-      const copy = "C:\\Tasks\\atlas\\fix-the-login-a1b2c3d4";
-      expect(terminalTabTitle({ harness: "codex", folder: "C:\\Projects\\Atlas", model: "gpt-6.2-sol" }))
-        .toBe("Codex GPT-6.2 Sol · Atlas");
+      const copy = "C:\\Tasks\\arbor\\fix-the-login-a1b2c3d4";
+      expect(terminalTabTitle({ harness: "codex", folder: "C:\\Projects\\Arbor", model: "gpt-6.2-sol" }))
+        .toBe("Codex GPT-6.2 Sol · Arbor");
       expect(terminalTabTitle({ harness: "codex", folder: copy, model: "gpt-6.2-sol" }))
         .toBe("Codex GPT-6.2 Sol · fix-the-login-a1b2c3d4");
-      rememberTerminalPlace(copy, { projectFolder: "C:\\Projects\\Atlas", label: "Fix the login" });
+      rememberTerminalPlace(copy, { projectFolder: "C:\\Projects\\Arbor", label: "Fix the login" });
       expect(terminalTabTitle({ harness: "codex", folder: copy, model: "gpt-6.2-sol" }))
         .toBe("Codex GPT-6.2 Sol · Fix the login");
       expect(terminalTabTitleParts({ harness: "cmd", folder: copy }))
@@ -238,6 +238,6 @@ describe("a New terminal tile's title", () => {
   });
 
   it("calls the plain shell Shell", () => {
-    expect(terminalTabTitle({ harness: "cmd", folder: "C:\\Projects\\Atlas" })).toBe("Shell · Atlas");
+    expect(terminalTabTitle({ harness: "cmd", folder: "C:\\Projects\\Arbor" })).toBe("Shell · Arbor");
   });
 });

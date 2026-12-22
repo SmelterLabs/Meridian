@@ -223,6 +223,8 @@ pub(crate) fn route(
         // `resolve_app`'s closed match is the allowlist, and no path, argument or
         // working directory is ever taken from the request body.
         (Method::Post, "/external-apps/open") => misc_routes::external_apps_open(body),
+        // Which of those apps are installed here. Reads folder names only.
+        (Method::Get, "/external-apps") => misc_routes::external_apps_list(),
         (Method::Get, "/projects/recent-sessions") => projects_routes::recent_sessions(query),
         (Method::Post, "/pty/start") => pty_routes::start(body, sup),
         (Method::Post, "/pty/write") => pty_routes::write(body, sup),

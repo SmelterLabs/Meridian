@@ -30,6 +30,14 @@ pub(super) struct PtyStartRequest {
     /// cannot opt into premium billing.
     #[serde(default)]
     fast: bool,
+    /// Leave API keys and tokens in the child's environment. Absent defaults
+    /// false: they are removed, as for every caller before this field.
+    #[serde(default)]
+    pass_api_keys: bool,
+    /// Answer a resumed conversation's cost question for the person. Absent
+    /// defaults false: the question is left to them.
+    #[serde(default)]
+    answer_cost_prompt: bool,
     /// Extra child environment (CLAUDE_CONFIG_DIR / CODEX_HOME select an account). Absent = none.
     #[serde(default)]
     env: std::collections::HashMap<String, String>,
@@ -122,6 +130,8 @@ pub(super) fn start(body: &str, sup: &PtySupervisor) -> (u16, String, Effect) {
         terminal_kind: req.terminal_kind,
         kickoff: req.kickoff,
         fast: req.fast,
+        pass_api_keys: req.pass_api_keys,
+        answer_cost_prompt: req.answer_cost_prompt,
         env: req.env,
     }) {
         Ok(id) => {

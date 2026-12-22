@@ -1128,7 +1128,7 @@ it("runs task sessions side by side, each in its own worktree, and closes them",
   await writeFile(join(session.folder, "scratch.txt"), "work in progress");
   expect((await post("session/close", { session: session.id })).status).toBe(409);
   await rm(join(session.folder, "scratch.txt"));
-  // Ignored files Meridian did not put there are listed and kept until the maintainer chooses to delete them.
+  // Ignored files Meridian did not put there are listed and kept until the user chooses to delete them.
   await writeFile(join(session.folder, ".gitignore"), "dist/\n");
   expect((await post("session/close", { session: session.id })).status).toBe(409);
   await rm(join(session.folder, ".gitignore"));

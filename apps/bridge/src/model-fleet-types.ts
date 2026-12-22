@@ -1,11 +1,10 @@
 import type { ModelDefaultsHarness } from "./model-defaults-policy.js";
 
 /**
- * Shared contract for the fleet model-defaults arc
- * (docs/plans/2026-11-18-fleet-model-defaults-plan.md, spec
- * docs/specs/2026-11-18-fleet-model-defaults.md). PM-authored and frozen:
- * the inventory slice produces these, the apply slice consumes them, the
- * wiring slice serves them. Change it only through the PM.
+ * Shared contract for fleet model defaults
+ * (docs/specs/2026-11-18-fleet-model-defaults.md): the inventory produces these
+ * shapes, applying defaults consumes them and the routes serve them, so a
+ * change here is a change to all three.
  */
 
 /** One model a harness CLI reports it can run. */

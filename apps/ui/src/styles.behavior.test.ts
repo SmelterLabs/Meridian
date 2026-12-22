@@ -60,11 +60,11 @@ const fixture = `
     </article></div>
     <div class="project-chat-composer-card"><textarea></textarea></div>
   </div></div>
-  <header class="atlas-titlebar">Meridian</header>
-  <div class="atlas-crash-fallback" role="alert">Meridian crashed</div>
-  <button class="atlas-theme-toggle"><span class="atlas-theme-toggle-name">Meridian theme</span>
-    <span class="atlas-theme-toggle-label">Switch themes</span></button>
-  <div class="atlas-rail" style="width:159px"><div class="mc-projects-section"><div class="mc-project-sublist">
+  <header class="meridian-titlebar">Meridian</header>
+  <div class="meridian-crash-fallback" role="alert">Meridian crashed</div>
+  <button class="meridian-theme-toggle"><span class="meridian-theme-toggle-name">Meridian theme</span>
+    <span class="meridian-theme-toggle-label">Switch themes</span></button>
+  <div class="meridian-rail" style="width:159px"><div class="mc-projects-section"><div class="mc-project-sublist">
     ${primaries.map((primary) => `
       <div class="mc-project-subrow"><span class="mc-project-subdot live"></span><span class="mc-project-subdot dead" id="subdot-dead"></span>
         <div class="mc-project-sublabel"><span class="mc-project-subprimary">${primary}</span></div></div>`).join("")}
@@ -111,7 +111,7 @@ const fixture = `
   <div class="mc-rail" id="behavior-rail" style="height:220px">
     <section class="mc-projects-section">
       <div class="mc-projects-header">Projects</div>
-      <div class="mc-projects-list"><div class="mc-project-row" id="project-row"><span class="mc-project-count">2</span>Atlas</div></div>
+      <div class="mc-projects-list"><div class="mc-project-row" id="project-row"><span class="mc-project-count">2</span>Arbor</div></div>
     </section>
     <div class="mc-apps-group"><div class="mc-apps-buttons">
       <button class="mc-app-button">Antigravity</button><button class="mc-app-button">Claude</button>
@@ -280,13 +280,13 @@ function measure(blue: typeof ACCENTS.Blue) {
     return { text: element.textContent, lines: range.getClientRects().length, fits: text.right <= row.right + 0.5 };
   });
   const night = {
-    railAnimation: style(".atlas-rail", "::after").animationDuration,
+    railAnimation: style(".meridian-rail", "::after").animationDuration,
     surfaceAnimation: style(".surface-container", "::after").animationDuration,
-    railAnimationName: style(".atlas-rail", "::after").animationName,
+    railAnimationName: style(".meridian-rail", "::after").animationName,
     surfaceAnimationName: style(".surface-container", "::after").animationName,
-    railPointer: style(".atlas-rail", "::after").pointerEvents,
+    railPointer: style(".meridian-rail", "::after").pointerEvents,
     surfacePointer: style(".surface-container", "::after").pointerEvents,
-    railSpine: style(".atlas-rail", "::before").backgroundImage,
+    railSpine: style(".meridian-rail", "::before").backgroundImage,
     scanLines: style(".surface-container", "::before").backgroundImage,
     stagePlayState: style(".mc-stage", "::before").animationPlayState,
     animatedProperties: [...new Set(
@@ -298,7 +298,7 @@ function measure(blue: typeof ACCENTS.Blue) {
     )].sort(),
   };
   const surfaceSnapshot = () => [
-    ".atlas-titlebar", ".atlas-rail", ".surface-container", ".mc-root", ".dv-shell",
+    ".meridian-titlebar", ".meridian-rail", ".surface-container", ".mc-root", ".dv-shell",
   ].map((selector) => {
     const { width, height } = box(selector);
     const { display, position, overflow, pointerEvents, zIndex, backgroundColor, backgroundImage, color } = style(selector);
@@ -319,11 +319,11 @@ function measure(blue: typeof ACCENTS.Blue) {
     probeWarnText: style("#probe-warn-text").color,
   });
   const dark = surfaceSnapshot();
-  const crashDark = style(".atlas-crash-fallback").backgroundColor;
+  const crashDark = style(".meridian-crash-fallback").backgroundColor;
   const paintDark = paintOf();
   document.documentElement.dataset.theme = "celestial";
   const light = surfaceSnapshot();
-  const crashLight = style(".atlas-crash-fallback").backgroundColor;
+  const crashLight = style(".meridian-crash-fallback").backgroundColor;
   const paintLight = paintOf();
   document.documentElement.dataset.theme = "dusk";
   const dusk = surfaceSnapshot();
@@ -332,7 +332,7 @@ function measure(blue: typeof ACCENTS.Blue) {
   const duskTheme = {
     rowLeftBorder: duskRow.borderLeftWidth,
     rowRadius: duskRow.borderTopLeftRadius,
-    toggleBorder: style(".atlas-theme-toggle").borderTopColor,
+    toggleBorder: style(".meridian-theme-toggle").borderTopColor,
   };
   document.documentElement.dataset.theme = "night-circuit";
   const chips = Array.from(document.querySelectorAll<HTMLElement>(".mc-usage-strip > .mc-usage-chip")).map((element) => {
@@ -383,7 +383,7 @@ function measure(blue: typeof ACCENTS.Blue) {
   ] as const).map(motion);
   const decorative = ([
     ["#model-popover"], ["#confirm-backdrop"], ["#confirm-dialog"],
-    [".atlas-rail", "::after"], [".surface-container", "::after"],
+    [".meridian-rail", "::after"], [".surface-container", "::after"],
   ] as const).map(motion);
   const atRest = ([
     ["#conn-connected"], ["#conn-disconnected"], ["#status-waiting"], ["#group-waiting"],
@@ -446,10 +446,10 @@ function measure(blue: typeof ACCENTS.Blue) {
     surfaces: { dark, light, dusk },
     duskTheme,
     theme: {
-      height: box(".atlas-theme-toggle").height,
-      nameVisible: box(".atlas-theme-toggle-name").width > 0,
-      focus: focus(".atlas-theme-toggle"),
-      accessibleDetailClipped: style(".atlas-theme-toggle-label").clip !== "auto",
+      height: box(".meridian-theme-toggle").height,
+      nameVisible: box(".meridian-theme-toggle-name").width > 0,
+      focus: focus(".meridian-theme-toggle"),
+      accessibleDetailClipped: style(".meridian-theme-toggle-label").clip !== "auto",
       crashDark,
       crashLight,
     },
@@ -933,7 +933,7 @@ const cascadeFixture = `
   <div class="mc-root" style="height:420px">
     <div class="mc-rail">
       <button class="mc-new" id="c-add">+ New terminal</button>
-      <div class="mc-projects-section"><div class="mc-project-row active" id="c-project">Atlas
+      <div class="mc-projects-section"><div class="mc-project-row active" id="c-project">Arbor
         <span class="mc-project-dot working" id="c-dot"></span></div></div>
     </div>
     <div class="mc-stage" id="c-stage">

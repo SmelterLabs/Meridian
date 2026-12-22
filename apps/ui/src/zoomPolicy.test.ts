@@ -29,7 +29,7 @@ function installFor(environment: "tauri" | "browser") {
 }
 
 describe("cockpit zoom ownership", () => {
-  it("lets Atlas own keyboard and Ctrl+wheel zoom only in Tauri", () => {
+  it("lets Arbor own keyboard and Ctrl+wheel zoom only in Tauri", () => {
     expect(cockpitZoomPolicy("tauri")).toEqual({
       ownsKeyShortcuts: true,
       ownsCtrlWheel: true,
@@ -120,6 +120,6 @@ describe("cockpit zoom ownership", () => {
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0].type).toBe(MERIDIAN_ZOOM_EVENT);
     expect(dispatched[0].detail).toBe(1.2);
-    expect(fakeWindow.__atlasZoom).toBe(1.2);
+    expect(fakeWindow.__meridianZoom).toBe(1.2);
   });
 });

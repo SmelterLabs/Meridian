@@ -111,7 +111,7 @@
 }
 
 /* Title-bar Diagnostics button: sized like the boxed clock beside it. */
-.atlas-titlebar-diagnostics {
+.meridian-titlebar-diagnostics {
   flex: 0 0 auto;
   align-self: center;
   height: 20px;
@@ -126,17 +126,17 @@
   cursor: pointer;
 }
 
-.atlas-titlebar-diagnostics:hover,
-.atlas-titlebar-diagnostics[aria-expanded="true"] {
+.meridian-titlebar-diagnostics:hover,
+.meridian-titlebar-diagnostics[aria-expanded="true"] {
   color: var(--chrome-text);
 }
 
-.atlas-titlebar-diagnostics:focus-visible {
+.meridian-titlebar-diagnostics:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.atlas-titlebar-settings {
+.meridian-titlebar-settings {
   display: inline-flex;
   align-items: center;
   justify-content: center;

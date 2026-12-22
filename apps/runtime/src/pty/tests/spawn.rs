@@ -186,10 +186,10 @@ fn resolve_codex_runs_node_with_codex_js() {
         args,
         vec![
             args[0].clone(),
-            "--dangerously-bypass-approvals-and-sandbox".to_string(),
             "-c".to_string(),
             "check_for_update_on_startup=false".to_string(),
-        ]
+        ],
+        "the base args never switch approval prompts off"
     );
 }
 
@@ -212,7 +212,6 @@ fn codex_spawn_argv_defaults_blank_model_and_effort_to_sol_high_fast() {
     assert_eq!(
         args[1..],
         [
-            "--dangerously-bypass-approvals-and-sandbox",
             "-c",
             "check_for_update_on_startup=false",
             "-c",
@@ -223,6 +222,7 @@ fn codex_spawn_argv_defaults_blank_model_and_effort_to_sol_high_fast() {
             "gpt-6.2-sol",
             "-c",
             "model_reasoning_effort=\"medium\"",
+            "--dangerously-bypass-approvals-and-sandbox",
         ]
     );
 }
@@ -246,13 +246,13 @@ fn codex_spawn_argv_fast_off_drops_fast_lane_but_keeps_sol_medium() {
     assert_eq!(
         args[1..],
         [
-            "--dangerously-bypass-approvals-and-sandbox",
             "-c",
             "check_for_update_on_startup=false",
             "--model",
             "gpt-6.2-sol",
             "-c",
             "model_reasoning_effort=\"medium\"",
+            "--dangerously-bypass-approvals-and-sandbox",
         ]
     );
     assert!(!args.iter().any(|a| a.contains("fast")), "{args:?}");
@@ -354,7 +354,6 @@ fn codex_spawn_argv_preserves_explicit_model_and_effort_without_duplicates() {
     assert_eq!(
         args[1..],
         [
-            "--dangerously-bypass-approvals-and-sandbox",
             "-c",
             "check_for_update_on_startup=false",
             "-c",
@@ -430,7 +429,7 @@ fn effort_args_only_for_claude_with_nonempty_effort() {
 }
 
 #[test]
-fn permission_args_only_for_claude_with_nonempty_mode() {
+fn permission_args_follow_the_requested_mode_and_nothing_else() {
     assert_eq!(
         crate::harness::adapter_for("claude").permission_args("bypassPermissions"),
         vec![
@@ -439,9 +438,27 @@ fn permission_args_only_for_claude_with_nonempty_mode() {
         ]
     );
     assert!(crate::harness::adapter_for("claude").permission_args("").is_empty()); // no mode -> no flag
-    assert!(crate::harness::adapter_for("codex").permission_args("bypassPermissions").is_empty()); // codex base args already bypass prompts
-    assert!(crate::harness::adapter_for("grok").permission_args("bypassPermissions").is_empty()); // grok base args already auto-approve
-    assert!(crate::harness::adapter_for("antigravity").permission_args("bypassPermissions").is_empty()); // agy base args already skip prompts
+    // Each tool's no-prompt flag is emitted for a no-prompt mode and for nothing else.
+    for (program, flag) in [
+        ("codex", "--dangerously-bypass-approvals-and-sandbox"),
+        ("grok", "--always-approve"),
+        ("antigravity", "--dangerously-skip-permissions"),
+        ("muse", "--yolo"),
+    ] {
+        let adapter = crate::harness::adapter_for(program);
+        assert_eq!(adapter.permission_args("bypassPermissions"), vec![flag.to_string()], "{program}");
+        for asks in ["", "default"] {
+            assert!(adapter.permission_args(asks).is_empty(), "{program} must ask for mode {asks:?}");
+        }
+        // Nothing in a start that names no mode switches prompts off, base args included.
+        let (_, args) = spawn_command(
+            adapter.as_ref(),
+            program,
+            "tile-id",
+            &LaunchArgs { model: "", effort: "", permission_mode: "", resume: "", fast: false },
+        );
+        assert!(!args.iter().any(|arg| arg == flag), "{program} started without prompts unasked: {args:?}");
+    }
     assert!(crate::harness::adapter_for("cmd").permission_args("bypassPermissions").is_empty()); // cmd has no permission mode
     assert!(crate::harness::adapter_for("unlisted").permission_args("bypassPermissions").is_empty()); // literal exe -> no flag
 }
@@ -451,7 +468,7 @@ fn antigravity_blank_model_uses_high_default_even_with_medium_effort() {
     let args = antigravity_launch_args("", "medium");
     assert_eq!(
         args,
-        ["--dangerously-skip-permissions", "--model", "gemini-4-hydrogen-high"]
+        ["--model", "gemini-4-hydrogen-high"]
     );
 }
 
@@ -459,7 +476,7 @@ fn antigravity_blank_model_uses_high_default_even_with_medium_effort() {
 fn antigravity_blank_model_uses_high_default_with_empty_effort() {
     assert_eq!(
         antigravity_launch_args("", ""),
-        ["--dangerously-skip-permissions", "--model", "gemini-4-hydrogen-high"]
+        ["--model", "gemini-4-hydrogen-high"]
     );
 }
 
@@ -467,7 +484,7 @@ fn antigravity_blank_model_uses_high_default_with_empty_effort() {
 fn antigravity_explicit_model_is_not_clobbered_by_effort() {
     assert_eq!(
         antigravity_launch_args("  custom-model  ", "medium"),
-        ["--dangerously-skip-permissions", "--model", "  custom-model  "]
+        ["--model", "  custom-model  "]
     );
 }
 
@@ -612,6 +629,8 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             terminal_kind: None,
             kickoff: String::new(),
             fast: false,
+            pass_api_keys: false,
+            answer_cost_prompt: false,
             env: std::collections::HashMap::new(),
         })
         .expect_err("duplicate id must be refused before a process is spawned");
@@ -638,6 +657,8 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             terminal_kind: None,
             kickoff: String::new(),
             fast: false,
+            pass_api_keys: false,
+            answer_cost_prompt: false,
             env: std::collections::HashMap::new(),
         })
         .expect_err("unknown harness fails after the id is reserved");
@@ -971,4 +992,88 @@ fn freeform_metadata_round_trips_and_multiple_terminals_share_a_folder() {
         sup.close_session(&second).expect("close second");
         let _ = std::fs::remove_dir_all(&root);
     });
+}
+
+/// The "pass API keys" setting: nothing key-shaped is refused or removed, for a
+/// key the Runtime inherited and for one the request supplied alike.
+fn spawn_env_passing_keys(program: &str, inherited: &[(&str, &str)], caller: &[(&str, &str)]) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(program);
+    for (key, value) in inherited {
+        cmd.env(key, value);
+    }
+    let adapter = crate::harness::adapter_for(program);
+    let env: std::collections::HashMap<String, String> = caller
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    apply_spawn_env(&mut cmd, adapter.as_ref(), program, &env, true);
+    cmd
+}
+
+#[test]
+fn passing_keys_leaves_inherited_and_requested_keys_for_every_tool() {
+    let value = |cmd: &CommandBuilder, name: &str| {
+        cmd.get_env(name).and_then(|v| v.to_str()).map(str::to_string)
+    };
+    for program in ["claude", "codex", "grok", "antigravity", "muse", "opencode", "copilot"] {
+        let cmd = spawn_env_passing_keys(
+            program,
+            &[
+                ("OPENAI_API_KEY", "inherited-openai"),
+                ("ANTHROPIC_API_KEY", "inherited-anthropic"),
+                ("XAI_API_KEY", "inherited-xai"),
+                ("GEMINI_API_KEY", "inherited-gemini"),
+                ("GITHUB_TOKEN", "inherited-github"),
+            ],
+            &[("MERIDIAN_REQUEST_API_KEY", "requested")],
+        );
+        for (name, expected) in [
+            ("OPENAI_API_KEY", "inherited-openai"),
+            ("ANTHROPIC_API_KEY", "inherited-anthropic"),
+            ("XAI_API_KEY", "inherited-xai"),
+            ("GEMINI_API_KEY", "inherited-gemini"),
+            ("GITHUB_TOKEN", "inherited-github"),
+            ("MERIDIAN_REQUEST_API_KEY", "requested"),
+        ] {
+            assert_eq!(value(&cmd, name).as_deref(), Some(expected), "{program}: {name} was removed");
+        }
+    }
+}
+
+#[test]
+fn passing_keys_still_prepares_the_environment() {
+    // Claude's parent-session markers are not keys: they go whatever the setting.
+    let claude = spawn_env_passing_keys(
+        "claude",
+        &[("CLAUDE_CODE_MERIDIAN_INHERITED", "1"), ("CLAUDECODE", "1"), ("CLAUDE_CODE_OAUTH_TOKEN", "sign-in")],
+        &[],
+    );
+    assert!(claude.get_env("CLAUDE_CODE_MERIDIAN_INHERITED").is_none());
+    assert!(claude.get_env("CLAUDECODE").is_none());
+    assert_eq!(claude.get_env("CLAUDE_CODE_OAUTH_TOKEN").and_then(|v| v.to_str()), Some("sign-in"));
+    // OpenCode still gets its own per-folder home.
+    let mut opencode = CommandBuilder::new("opencode");
+    opencode.cwd("C:\\work\\sample");
+    let adapter = crate::harness::adapter_for("opencode");
+    apply_spawn_env(&mut opencode, adapter.as_ref(), "opencode", &std::collections::HashMap::new(), true);
+    assert!(opencode.get_env("XDG_DATA_HOME").is_some());
+}
+
+#[test]
+fn the_cost_question_is_answered_only_when_the_setting_says_so() {
+    // Never unasked, whatever the program or resume.
+    assert!(!answers_cost_prompt(false, "claude", "1234-uuid"));
+    assert!(!answers_cost_prompt(false, "claude", "latest"));
+    // Asked for: only a resumed Claude conversation has the question.
+    assert!(answers_cost_prompt(true, "claude", "1234-uuid"));
+    assert!(!answers_cost_prompt(true, "claude", ""));
+    assert!(!answers_cost_prompt(true, "codex", "1234-uuid"));
+}
+
+#[test]
+fn keys_are_removed_unless_the_request_says_to_pass_them() {
+    let removed = spawn_env_with_inherited("codex", &[("OPENAI_API_KEY", "k")], &[]);
+    assert!(removed.get_env("OPENAI_API_KEY").is_none());
+    let passed = spawn_env_passing_keys("codex", &[("OPENAI_API_KEY", "k")], &[]);
+    assert_eq!(passed.get_env("OPENAI_API_KEY").and_then(|v| v.to_str()), Some("k"));
 }

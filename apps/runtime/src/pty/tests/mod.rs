@@ -503,7 +503,7 @@ fn spawn_env_from(mut cmd: CommandBuilder, program: &str, caller: &[(&str, &str)
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    apply_spawn_env(&mut cmd, adapter.as_ref(), program, &env);
+    apply_spawn_env(&mut cmd, adapter.as_ref(), program, &env, false);
     cmd
 }
 
@@ -601,6 +601,8 @@ fn spawn_freeform(
         terminal_kind: Some("freeform".to_string()),
         kickoff: String::new(),
         fast: false,
+        pass_api_keys: false,
+        answer_cost_prompt: false,
         env: std::collections::HashMap::new(),
     })
 }

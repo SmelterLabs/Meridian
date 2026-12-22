@@ -8,6 +8,8 @@ import {
 import type { Catalog, CatalogProvider, CatalogProviderId } from "./catalogClient";
 import {
   catalogModelLabel,
+  OPENCODE_OWN_GROUP,
+  OPENCODE_OWN_LABEL,
   ZAI_CODING_PLAN_GROUP,
   ZAI_CODING_PLAN_LABEL,
   type ModelOption,
@@ -28,8 +30,8 @@ import "./ProviderModelPicker.css";
  * Collapse state persists per harness in localStorage
  * (`meridian.model-picker.<harness>`); defaults apply only when nothing is
  * stored. The selected model is always visible: if `value` sits in a
- * collapsed provider or section, both render expanded until the maintainer toggles
- * them himself (the mount expansion never writes to storage).
+ * collapsed provider or section, both render expanded until the user toggles
+ * them (the mount expansion never writes to storage).
  *
  * Keyboard: headers are buttons with aria-expanded; options are a radio
  * group where Arrow/Enter/Space/Tab work. The component reads its document
@@ -54,6 +56,8 @@ const PROVIDER_ORDER: readonly { id: CatalogProviderId; fallback: string }[] = [
 
 const LOCAL_KEY = "local";
 const STATIC_GROUPS = [
+  // First, under the tool's own name: it is the starting choice and belongs to no provider or server.
+  { key: OPENCODE_OWN_GROUP, title: OPENCODE_OWN_LABEL },
   { key: LOCAL_KEY, title: "Local" },
   { key: ZAI_CODING_PLAN_GROUP, title: ZAI_CODING_PLAN_LABEL },
 ] as const;

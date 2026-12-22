@@ -127,12 +127,14 @@ describe("model registry", () => {
       id: "gpt-6.2-sol",
       label: "GPT-6.2 Sol",
     });
+    // OpenCode starts on its own default: no provider's model is chosen for the person.
     expect(defaultModelForHarness("opencode")).toEqual({
-      id: "zai/glm-5.3",
-      label: "GLM 5.3",
-      group: "zai-coding-plan",
+      id: "default",
+      label: "OpenCode default",
+      group: "opencode-own",
     });
     expect(modelsForHarness("opencode")).toEqual([
+      { id: "default", label: "OpenCode default", group: "opencode-own" },
       {
         id: "zai/glm-5.3",
         label: "GLM 5.3",
@@ -260,6 +262,7 @@ describe("modelsForHarnessWithCatalog", () => {
 
   it("merges static entries then catalog models, free before paid, in provider order", () => {
     expect(modelsForHarnessWithCatalog("opencode", CATALOG_FIXTURE)).toEqual([
+      { id: "default", label: "OpenCode default", group: "opencode-own" },
       {
         id: "zai/glm-5.3",
         label: "GLM 5.3",

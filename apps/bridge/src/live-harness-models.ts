@@ -8,8 +8,8 @@ import { join } from "node:path";
  * Muse is the one harness Meridian launches that way: its profile carries the
  * `subscription-default` sentinel and the CLI picks the model from its own
  * settings file. The rail used to print a fixed name for it ("Muse 1.3
- * Contributor") that went stale the day the CLI's model changed (the maintainer,
- * 2026-11-20: the tile ran muse-wonder-1.0). The name now comes from the
+ * Contributor") that went stale the day the CLI's model changed (the tile
+ * was running muse-wonder-1.0). The name now comes from the
  * same file the CLI reads, on every profile list. Unreadable or malformed:
  * no entry, and the rail shows the bare harness name rather than a guess.
  */

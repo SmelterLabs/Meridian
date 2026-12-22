@@ -1,5 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
-import type { AtlasTheme } from "../theme/theme";
+import type { AppTheme } from "../theme/theme";
 
 // ANSI foregrounds meet 4.5:1 against the parchment field for ordinary text.
 // TerminalTile also enables xterm's dynamic contrast correction because ANSI
@@ -95,12 +95,12 @@ export const duskTerminalTheme: ITheme = {
   brightWhite: "#F4F3FA",
 };
 
-const terminalThemes: Record<AtlasTheme, ITheme> = {
+const terminalThemes: Record<AppTheme, ITheme> = {
   celestial: celestialTerminalTheme,
   "night-circuit": nightCircuitTerminalTheme,
   dusk: duskTerminalTheme,
 };
 
-export function terminalThemeFor(theme: AtlasTheme): ITheme {
+export function terminalThemeFor(theme: AppTheme): ITheme {
   return terminalThemes[theme] ?? celestialTerminalTheme;
 }

@@ -7,7 +7,11 @@ import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat
 import { Shell } from "../Shell";
 import { Titlebar } from "../Titlebar";
 import { getTransport } from "../transport";
-import { HOME_BASE_FOLDER } from "../mc/homeBase";
+const NOTES_FOLDER = "C:\\Projects\\Notes";
+/** Every starting answer for existing folders the page asked the stand-in Bridge to remember. */
+const savedStarterAnswers: boolean[] = [];
+/** What the stand-in Bridge answers for the projects folder setting. */
+const PROJECTS_FOLDER = "D:\\Work\\Projects";
 import { setAppearance } from "../theme/appearance";
 import { ProjectChat } from "./ProjectChat";
 import type { ChatSession } from "./chatClient";
@@ -1064,6 +1068,9 @@ async function mountMainWorkspace(opts: {
   sessionsByProject?: Record<string, object[]>;
   initialStorage?: Record<string, string>;
   pickFolder?: string | null;
+  projectsFolderError?: string;
+  /** The Bridge's saved starting answer for existing folders (an install that kept its earlier behaviour). */
+  starterDocsForExisting?: boolean;
   scaffoldError?: string;
   githubStatus?: { installed: boolean; authenticated: boolean; username?: string; host?: string; error?: string };
   githubRepos?: Array<{ name: string; nameWithOwner: string; url: string; isPrivate: boolean; updatedAt: string; description?: string }>;
@@ -1162,12 +1169,25 @@ async function mountMainWorkspace(opts: {
       }
       const reqBody = body as { repo: string; parentFolder?: string; name?: string };
       const derived = reqBody.name || reqBody.repo.split(/[/:]/).filter(Boolean).at(-1)?.replace(/\.git$/, "") || "cloned";
-      const parent = reqBody.parentFolder || "C:\\Projects";
+      const parent = reqBody.parentFolder || PROJECTS_FOLDER;
       const folder = `${parent.replace(/[\\/]+$/, "")}\\${derived}`;
       const key = derived.toLowerCase().replace(/[^a-z0-9]+/g, "-");
       const created = { key, name: derived, folder };
       if (!projectsList.some((p) => p.key === key)) projectsList.push(created);
       return Response.json(created);
+    }
+    if (url.endsWith("/projects/starter-docs")) {
+      // Which files an add would write, and whether the choice starts ticked for an existing folder.
+      if (init?.method === "PUT") {
+        savedStarterAnswers.push((body as { existingFolders: boolean }).existingFolders);
+        return Response.json({ existingFolders: (body as { existingFolders: boolean }).existingFolders, files: ["AGENTS.md", ".gitignore"], custom: false });
+      }
+      return Response.json({ existingFolders: opts.starterDocsForExisting === true, files: ["AGENTS.md", ".gitignore"], custom: false });
+    }
+    if (url.endsWith("/projects/folder")) {
+      // The Bridge's projects folder setting: the dialog builds every new project's path from it.
+      if (opts.projectsFolderError) return new Response(JSON.stringify({ error: opts.projectsFolderError }), { status: 503 });
+      return Response.json({ folder: PROJECTS_FOLDER, defaultFolder: PROJECTS_FOLDER, saved: false });
     }
     if (url.endsWith("/projects")) {
       return Response.json(projectsList);
@@ -2056,7 +2076,7 @@ it("adds a new project from the + Project sidebar dialog, dispatches projects-ch
   const nameInput = dialog!.find(byLabel("Project name"))!;
   await chat.fire(nameInput, "onChange", { target: { value: "Nova" } });
 
-  const checkbox = dialog!.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const checkbox = dialog!.find(byLabel("Create GitHub repo"))!;
   await chat.fire(checkbox, "onChange", { target: { checked: true } });
 
   const form = dialog!.find(byClass("project-chat-project-form"))!;
@@ -2066,11 +2086,12 @@ it("adds a new project from the + Project sidebar dialog, dispatches projects-ch
   const scaffoldCall = chat.transportCalls.find((c) => c.command === "project_scaffold");
   expect(scaffoldCall?.args).toEqual({
     name: "Nova",
-    folder: "C:\\Projects\\Nova",
+    folder: "D:\\Work\\Projects\\Nova",
     createFolder: true,
+    starterDocs: true,
     createGithubRepo: true,
   });
-  expect(changedEvents).toEqual([{ selectFolder: "C:\\Projects\\Nova" }]);
+  expect(changedEvents).toEqual([{ selectFolder: "D:\\Work\\Projects\\Nova" }]);
   expect(chat.dialog()).toBeUndefined();
 
   // Sidebar reloaded /projects and selected Nova's Project chat.
@@ -2097,10 +2118,59 @@ it("opens an existing folder from the Open Local Folder tab and selects its Proj
     name: "Orbit",
     folder: "C:\\Dev\\Orbit",
     createFolder: false,
+    // An existing folder is left alone unless the person ticks the box.
+    starterDocs: false,
   });
+  expect(savedStarterAnswers).toEqual([]);
   expect(changedEvents).toEqual([{ selectFolder: "C:\\Dev\\Orbit" }]);
   expect(chat.dialog()).toBeUndefined();
   expect(chat.find((node) => node.nodeName === "H2" && node.textContent === "Orbit")).toBeDefined();
+});
+
+it("starter documents are a choice on every add: ticked for a new project, unticked for an existing folder", async () => {
+  savedStarterAnswers.length = 0;
+  const chat = await mountMainWorkspace({ pickFolder: "C:\\Dev\\Orbit" });
+  await chat.click(chat.find(byLabel("Add project"))!);
+  await act(async () => {});
+  const dialog = () => chat.dialog()!;
+  const box = () => dialog().find(byLabel("Add starter documents"))! as unknown as { checked?: boolean };
+  const note = () => dialog().find(byClass("project-chat-project-starter-note"))!.textContent;
+
+  // New Project: on, and says which files.
+  expect(box().checked).toBe(true);
+  expect(note()).toBe("Starts the project with AGENTS.md and .gitignore.");
+  await chat.fire(dialog().find(byLabel("Add starter documents"))!, "onChange", { target: { checked: false } });
+  expect(note()).toBe("Starts the project as an empty repository.");
+
+  // Open Local Folder: off, and says the folder is left exactly as it is.
+  await chat.click(dialog().find((node) => node.attributes.get("role") === "tab" && node.textContent === "Open Local Folder")!);
+  expect(box().checked).toBe(false);
+  expect(note()).toBe("Nothing is written into the folder: its files and its history stay exactly as they are.");
+
+  // Ticked: says what is written and that existing files are not changed, and the add carries the answer.
+  await chat.fire(dialog().find(byLabel("Add starter documents"))!, "onChange", { target: { checked: true } });
+  expect(note()).toBe("Writes AGENTS.md and .gitignore where the folder has none, in one commit of their own. Files it already has are not changed.");
+  await chat.click(dialog().find(byClass("project-chat-project-open-btn"))!);
+  await act(async () => {});
+  expect(chat.transportCalls.find((c) => c.command === "project_scaffold")?.args).toEqual({
+    name: "Orbit", folder: "C:\\Dev\\Orbit", createFolder: false, starterDocs: true,
+  });
+  // The answer is remembered as the starting one for the next existing folder.
+  expect(savedStarterAnswers).toEqual([true]);
+});
+
+it("an install that kept its earlier behaviour starts with the choice ticked for an existing folder", async () => {
+  savedStarterAnswers.length = 0;
+  const chat = await mountMainWorkspace({ pickFolder: "C:\\Dev\\Orbit", starterDocsForExisting: true });
+  await chat.click(chat.find(byLabel("Add project"))!);
+  await act(async () => {});
+  await chat.click(chat.dialog()!.find((node) => node.attributes.get("role") === "tab" && node.textContent === "Open Local Folder")!);
+  expect((chat.dialog()!.find(byLabel("Add starter documents"))! as unknown as { checked?: boolean }).checked).toBe(true);
+  await chat.click(chat.dialog()!.find(byClass("project-chat-project-open-btn"))!);
+  await act(async () => {});
+  expect(chat.transportCalls.find((c) => c.command === "project_scaffold")?.args).toMatchObject({ createFolder: false, starterDocs: true });
+  // Nothing changed, so nothing is saved again.
+  expect(savedStarterAnswers).toEqual([]);
 });
 
 it("warns when a GitHub repo with the same name exists, switches to Clone with it pre-selected, and clones via /github/clone", async () => {
@@ -2125,7 +2195,7 @@ it("warns when a GitHub repo with the same name exists, switches to Clone with i
   expect(tablist).toBeDefined();
   const nameInput = dialog.find(byLabel("Project name"))!;
   await chat.fire(nameInput, "onChange", { target: { value: "nova" } });
-  const checkbox = dialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const checkbox = dialog.find(byLabel("Create GitHub repo"))!;
   await chat.fire(checkbox, "onChange", { target: { checked: true } });
 
   // Case-insensitive match shows inline warning with one-click switch to Clone tab.
@@ -2146,12 +2216,14 @@ it("warns when a GitHub repo with the same name exists, switches to Clone with i
   await act(async () => {});
 
   const cloneCall = chat.requests.find((r) => r.url.endsWith("/github/clone"));
+  // No parent is sent unless one was typed: the Bridge puts the clone in its projects folder.
   expect(cloneCall?.body).toEqual({
     repo: "octocat/Nova",
-    parentFolder: "C:\\Projects",
     name: "Nova",
+    // A clone is an existing repository: nothing is written into it unless asked.
+    starterDocs: false,
   });
-  expect(changedEvents).toEqual([{ selectFolder: "C:\\Projects\\Nova" }]);
+  expect(changedEvents).toEqual([{ selectFolder: "D:\\Work\\Projects\\Nova" }]);
   expect(chat.dialog()).toBeUndefined();
   expect(chat.find((node) => node.nodeName === "H2" && node.textContent === "Nova")).toBeDefined();
 });
@@ -2163,7 +2235,7 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
   await disconnected.click(disconnected.find(byLabel("Add project"))!);
   await act(async () => {});
   const disDialog = disconnected.dialog()!;
-  const disCheckbox = disDialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const disCheckbox = disDialog.find(byLabel("Create GitHub repo"))!;
   expect(disCheckbox.attributes.has("disabled")).toBe(true);
   expect(disDialog.textContent).toContain("gh auth login");
   act(() => root?.unmount());
@@ -2176,7 +2248,7 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
   await act(async () => {});
   const conDialog = connected.dialog()!;
   await connected.fire(conDialog.find(byLabel("Project name"))!, "onChange", { target: { value: "OpenLib" } });
-  const conCheckbox = conDialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const conCheckbox = conDialog.find(byLabel("Create GitHub repo"))!;
   await connected.fire(conCheckbox, "onChange", { target: { checked: true } });
   const visSelect = conDialog.find(byLabel("Repository visibility"))!;
   await connected.fire(visSelect, "onChange", { target: { value: "public" } });
@@ -2185,8 +2257,9 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
 
   expect(connected.transportCalls.find((c) => c.command === "project_scaffold")?.args).toEqual({
     name: "OpenLib",
-    folder: "C:\\Projects\\OpenLib",
+    folder: "D:\\Work\\Projects\\OpenLib",
     createFolder: true,
+    starterDocs: true,
     createGithubRepo: true,
     githubVisibility: "public",
   });
@@ -4787,19 +4860,19 @@ it("reorders pinned projects in Project Chats under non-Project groupings, honor
   expect(reloadedFlatTasks).toEqual(["Gamma task", "Alpha task", "Beta task", "Delta task"]);
 });
 
-it("persists Home Base's position when dragging a pinned Home Base below another pinned project", async () => {
+it("persists Notes's position when dragging a pinned Notes below another pinned project", async () => {
   const mkMain = () => ({
     id: "main", title: "Project chat", model: "claude:claude-opus-5-5", provider: "claude", kind: "project-chat",
     branch: null, folder: null, running: false, commits: 0, pr: null, landed: false, createdAt: null, updatedAt: null,
   });
   const chat = await mountMainWorkspace({
     projects: [
-      { key: "home-base", name: "Home Base", folder: HOME_BASE_FOLDER, pinned: true, order: 0 },
+      { key: "notes", name: "Notes", folder: NOTES_FOLDER, pinned: true, order: 0 },
       { key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha", pinned: true, order: 1 },
       { key: "beta", name: "Beta", folder: "C:/Projects/Beta", pinned: true, order: 2 },
     ],
     sessionsByProject: {
-      "home-base": [mkMain()],
+      "notes": [mkMain()],
       alpha: [mkMain()],
       beta: [mkMain()],
     },
@@ -4812,21 +4885,21 @@ it("persists Home Base's position when dragging a pinned Home Base below another
     chat.findAll((node) => node.nodeName === "SECTION" && (node.attributes.get("class") ?? "").includes("project-chat-group"))
       .map((node) => node.attributes.get("aria-label"));
 
-  expect(projectOrder()).toEqual(["Home Base", "Alpha", "Beta"]);
+  expect(projectOrder()).toEqual(["Notes", "Alpha", "Beta"]);
 
   const dt = { effectAllowed: "", dropEffect: "", setData: vi.fn() };
   const betaSection = Object.assign(sectionOf("Beta"), {
     getBoundingClientRect: () => ({ top: 200, height: 100, bottom: 300, left: 0, right: 240, width: 240 }),
   });
-  await chat.fire(headerOf("Home Base"), "onDragStart", { dataTransfer: dt });
+  await chat.fire(headerOf("Notes"), "onDragStart", { dataTransfer: dt });
   await chat.fire(betaSection, "onDragOver", { dataTransfer: dt, clientY: 280 });
   await chat.fire(betaSection, "onDrop", { dataTransfer: dt, clientY: 280 });
 
   expect(chat.transportCalls.filter((c) => c.command === "projects_set_order").at(-1)?.args).toEqual({
-    order: ["C:/Projects/Alpha", "C:/Projects/Beta", HOME_BASE_FOLDER],
+    order: ["C:/Projects/Alpha", "C:/Projects/Beta", NOTES_FOLDER],
   });
-  // After notifyProjectsChanged refetches /projects, Home Base stays below Beta (no order tie at 0).
-  expect(projectOrder()).toEqual(["Alpha", "Beta", "Home Base"]);
+  // After notifyProjectsChanged refetches /projects, Notes stays below Beta (no order tie at 0).
+  expect(projectOrder()).toEqual(["Alpha", "Beta", "Notes"]);
 });
 
 it("renders a one-click check-mark button on the Merged section header that marks all merged tasks done without collapsing the section", async () => {
