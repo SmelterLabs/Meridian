@@ -206,7 +206,7 @@ describe("TerminalStage mounted restart identity", () => {
       params: {
         sessionId: "grok-session-b",
         harness: "grok",
-        folder: "C:\\dev\\Atlas-grok",
+        folder: "C:\\dev\\Arbor-grok",
         model: "grok-old",
         profileId: "grok-account-b",
         effort: "low",

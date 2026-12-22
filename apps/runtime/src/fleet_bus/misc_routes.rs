@@ -16,7 +16,7 @@ pub(super) struct ExternalAppRequest {
 /// The daemon is launched through the hidden `Meridian Termhost OneShot` task, so it
 /// owns no console/foreground window. A `FolderBrowserDialog.ShowDialog()` with no
 /// owner then opens behind Chrome (or on a non-visible surface) and blocks forever
-/// on input the maintainer never sees. The fix: create an invisible top-most owner form and
+/// on input the user never sees. The fix: create an invisible top-most owner form and
 /// pass it to `ShowDialog($owner)` so the shell chooser is forced to the front of
 /// the logged-in desktop even from an ownerless daemon.
 pub(super) const PICK_FOLDER_PS: &str = "\
@@ -38,7 +38,7 @@ $owner.Close(); \
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dlg.SelectedPath) }";
 
 /// Upper bound on the folder chooser. The top-most-owner fix means the dialog is
-/// visible immediately and the maintainer picks in seconds, so this only fires when Windows
+/// visible immediately and the user picks in seconds, so this only fires when Windows
 /// genuinely cannot show or complete the chooser — turning an indefinite hang into
 /// a visible, sanitized error. Generous enough never to bite a real folder hunt.
 pub(super) const PICK_FOLDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);

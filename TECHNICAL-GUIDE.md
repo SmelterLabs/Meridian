@@ -257,6 +257,16 @@ Verify with the [Bridge tests](apps/bridge/src/tool-settings.test.ts) (store, mi
 
 For a private remote browser, proxy HTTPS to the loopback Bridge and allow only trusted users at the proxy or private network boundary. Preserve the expected host, streaming responses and WebSocket upgrades. Use `/` or `/chat/` consistently; the served origin is not a URL prefix. A permitted browser can operate local tools with the host's authority. This is **not** a public, multi-user service. Do not expose the native listeners.
 
+### Title bar clock
+
+The title bar shows the time on the computer the browser runs on, then any extra zones the person has saved ([Titlebar.tsx](apps/ui/src/Titlebar.tsx), [clockZones.ts](apps/ui/src/clockZones.ts)). The rules:
+
+- **Local time needs no setting.** It comes from the browser, so a phone and a desktop each show their own. A product that shows one fixed zone shows most people someone else's time.
+- **Extra zones are a setting kept by the Bridge** ([clock-settings.ts](apps/bridge/src/clock-settings.ts), [contract](shared/contracts/clock-settings.d.ts), `GET` and `PUT /clock/settings`, `clock-settings.json` in the data folder, Settings → Appearance). They are kept there, not in the browser, so every browser that opens the install shows the same clocks. The Bridge accepts only names Intl knows, stores each under its canonical name once, and refuses more than four because more does not fit in the bar.
+- **An install from before the setting keeps its two zones.** Earlier versions always showed UTC and America/Chicago. At startup, when there is no `clock-settings.json` and the install was already in use (`readInstallAtStart`), the Bridge saves those two (`keepEarlierZones`). It runs once; an empty list saved afterwards stays empty.
+- **A zone is never shown twice or guessed.** A saved zone equal to the browser's own is left out, since local time already shows it, and a zone the browser cannot format is left out and never given a fixed offset. Times come from the IANA zone through Intl, so daylight saving turns itself.
+- **One timer per minute.** The clock re-renders on a single timeout chained from one minute boundary to the next; the zones are read from the Bridge once per page and replaced by the Bridge's answer after a save.
+
 ## State and recovery
 
 | Scope | Durable state | Recovery boundary |

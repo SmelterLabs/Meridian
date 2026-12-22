@@ -35,7 +35,7 @@ import {
 } from "./modelDisplayName";
 
 /**
- * Every id here is a REAL value out of the served roster (86akh8bq4), not a
+ * Every id here is a REAL value out of the served roster, not a
  * friendly fixture. The previous pass on this card was validated against
  * labels like "Muse Spark" that already read well, which is exactly why a
  * 352px label in a 159px rail survived review.
@@ -83,7 +83,7 @@ describe("modelDisplayName", () => {
   it("strips tier words only from the tail", () => {
     // "free" leading is part of the name, not a price.
     expect(modelDisplayName("vendor/free-willy-3")).toBe("Free Willy 3");
-    expect(modelDisplayName("vendor/atlas-preview-beta")).toBe("Atlas");
+    expect(modelDisplayName("vendor/arbor-preview-beta")).toBe("Arbor");
   });
 
   it("derives, rather than looking up: an id nobody has seen still reads", () => {
@@ -258,7 +258,7 @@ describe("profileDisplayLabel", () => {
   });
 
   it("renders the six real models as distinct primary segments", () => {
-    // Character-for-character the served roster (86akh6k6z). No friendly fixtures.
+    // Character-for-character the served roster. No friendly fixtures.
     expect(profileDisplayLabel("Claude", "claude", "opus[1m]")).toBe("Claude · Opus");
     expect(profileDisplayLabel("Grok", "grok", "grok-4.7")).toBe("Grok 4.7");
     expect(profileDisplayLabel("Codex", "codex", "gpt-5.3-codex-spark")).toBe(

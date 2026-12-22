@@ -1,5 +1,5 @@
 /**
- * The left rail's width (the maintainer, 2026-09-23): dragged on its right edge,
+ * The left rail's width: dragged on its right edge,
  * remembered in localStorage, clamped between the stock width and 40% of the
  * window. The stage takes the rest; tiles re-tidy when the drag ends.
  */

@@ -862,7 +862,7 @@ export function ChatComposer({
               onCancelTurn(turnId);
               return;
             }
-            // Enter sends, Shift+Enter is a new line (the maintainer). An IME's confirming Enter is left alone.
+            // Enter sends, Shift+Enter is a new line. An IME's confirming Enter is left alone.
             if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
             event.preventDefault();
             onSend();

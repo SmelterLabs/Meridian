@@ -18,7 +18,7 @@ This file is read by every harness (Claude Code reads `AGENTS.md` when there is 
 
 Product only. A file belongs here if someone who installs, uses or contributes to Meridian needs it. No names of people, hosts, machine paths or accounts; nothing a person said or decided; no journals, plans, work-in-progress lists or review receipts. That holds for files, fixtures, commit messages and pull request text. A decision is recorded in `TECHNICAL-GUIDE.md` as the rule and its reason.
 
-The maintainer's working record stays in the main checkout, where git ignores it: `current-work.md`, `docs/plans/`, `docs/reviews/`, `docs/changelog.md`, `docs/history/`, `journal/`. A task's copy of the project does not have these files: read them from the project's own folder. This repository's history predates the rule and is cleaned up before the repository is opened to others; add nothing new that breaks it.
+The maintainer's working record stays in the main checkout, where git ignores it: `current-work.md`, `docs/plans/`, `docs/reviews/`, `docs/changelog.md`, `docs/history/`, `journal/`. A task's copy of the project does not have these files: read them from the project's own folder.
 
 ## Code ownership
 

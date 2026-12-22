@@ -106,7 +106,7 @@ pub fn is_no_prompt_mode(permission_mode: &str) -> bool {
 }
 
 /// Patterns in an uppercased env-var name that mark it as an API-key / secret.
-/// Substring match — same idea as the phone bridge `cliChildEnvironment` catch-all.
+/// Substring match — same idea as the Bridge's `cliChildEnvironment` catch-all.
 const API_KEY_ENV_PATTERNS: &[&str] = &[
     "API_KEY",
     "APIKEY",

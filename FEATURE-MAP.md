@@ -21,7 +21,8 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Pick one of six [accent colors](apps/ui/src/theme/contrast.test.ts) or return to the theme default. Choices follow theme switches and [survive reloads](apps/ui/src/theme/theme.test.ts).
 - With the system's reduced-motion setting on, decorative motion stops while [activity indicators keep a calm fade](TECHNICAL-GUIDE.md#browser-behavior). Verify with the [style test](apps/ui/src/styles.behavior.test.ts).
 - Navigate modal dialogs with focus containment, Escape and focus return.
-- Check build identity, stale page notices and the UTC and Central clocks.
+- Check build identity and stale page notices.
+- Read the computer's time in the title bar and [add other time zones](TECHNICAL-GUIDE.md#title-bar-clock) beside it in Settings → Appearance. Verify with the [title bar](apps/ui/src/Titlebar.test.tsx), [field](apps/ui/src/settings/ClockZonesField.test.tsx) and [setting](apps/bridge/src/clock-settings.test.ts) tests.
 
 ## Use right-click menus
 

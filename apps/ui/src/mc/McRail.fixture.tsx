@@ -161,8 +161,8 @@ export function railChildren(tree: ReactNode): any[] {
 
 /** The project whose screen is showing in these tests. */
 export const activeProject = {
-  name: "Atlas",
-  folder: "C:\\dev\\Atlas",
+  name: "Arbor",
+  folder: "C:\\dev\\Arbor",
   createdAt: "",
   lastActiveAt: "",
 };

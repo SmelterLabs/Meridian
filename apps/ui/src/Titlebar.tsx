@@ -4,12 +4,14 @@ import { resolveBridgeUrl } from "./settings/bridgeClient";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
 import type { ContextMenuAction } from "./components/ContextMenu";
+import { clockTime, localTimeZone, zoneLabel } from "./clockZones";
+import { getClockZones, subscribeClockZones } from "./transport/clockSettings";
 import "./components/dismissiblePanel.css";
 
 // ---------------------------------------------------------------------------
-// Bridge sha store (86akk10pm).
+// Bridge sha store.
 //
-// The symptom this card exists to kill is a merged Bridge change sitting inert
+// The symptom this exists to kill is a merged Bridge change sitting inert
 // behind a `dist` nobody rebuilt. The UI's own sha cannot show that — it is
 // stamped by a different build, by a different tool, at a different time. So the
 // header carries BOTH, labelled, and the two disagreeing is the diagnosis.
@@ -66,13 +68,12 @@ export function resetBridgeShaForTests(next: string | null = null, source?: Sour
 }
 
 // ---------------------------------------------------------------------------
-// Minute clock (86akmca5j).
+// Minute clock.
 //
-// UTC and US Central wall time, side by side, minute resolution. Central comes
-// from the IANA zone America/Chicago via Intl — never a fixed offset, so DST
-// turns itself. Updates ride a single timeout chained from one minute boundary
-// to the next; a 1 s titlebar re-render loop would fight the open renderer-CPU
-// card (86akke62k).
+// The computer's own wall time, then any extra zones saved in Settings, side by
+// side at minute resolution. Updates ride a single timeout chained from one
+// minute boundary to the next: a 1 s titlebar re-render loop would cost renderer
+// CPU on every open page for a clock that shows no seconds.
 // ---------------------------------------------------------------------------
 const minuteListeners = new Set<() => void>();
 let minuteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -108,26 +109,13 @@ function subscribeMinuteClock(listener: () => void): () => void {
 /** Test seam: the store driving the clock, so tick behaviour is assertable. */
 export const minuteClockForTests = { subscribeMinuteClock, minuteNow };
 
-const utcClockFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-  timeZone: "UTC",
-});
-const centralClockFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-  timeZone: "America/Chicago",
-});
-
 /** The Settings gear: opens the one settings window on its last section. */
 export function SettingsEntry() {
   const state = useSyncExternalStore(subscribeSettings, getSettingsState, getSettingsState);
   return (
     <button
       type="button"
-      className="atlas-titlebar-diagnostics atlas-titlebar-settings"
+      className="meridian-titlebar-diagnostics meridian-titlebar-settings"
       aria-haspopup="dialog"
       aria-expanded={state.open}
       title="Settings: projects, accounts, appearance, updates and diagnostics"
@@ -143,7 +131,7 @@ export function SettingsEntry() {
 }
 
 /** The class of the bar's element: a right-click inside it gets `titlebarMenuActions`. */
-export const TITLEBAR_CLASS = "atlas-titlebar";
+export const TITLEBAR_CLASS = "meridian-titlebar";
 
 /** The bar's right-click items: the two controls it already has. The app-wide menu (Shell) opens them, so
  *  the bar itself stays free of state. */
@@ -180,30 +168,36 @@ export function Titlebar({
   const daemonSha = useSyncExternalStore(subscribeBridgeSha, getBridgeSha, getBridgeSha);
   const minute = useSyncExternalStore(subscribeMinuteClock, minuteNow, minuteNow);
   const minuteDate = new Date(minute * 60_000);
+  const local = localTimeZone();
+  // A saved zone that is the computer's own is already on the bar, and one this browser cannot tell the time in is left out.
+  const extraClocks = useSyncExternalStore(subscribeClockZones, getClockZones, getClockZones)
+    .filter((zone) => zone !== local)
+    .flatMap((zone) => {
+      const time = clockTime(minuteDate, zone);
+      return time === null ? [] : [{ zone, time }];
+    });
 
   return (
     <div className={TITLEBAR_CLASS}>
-      <div className="atlas-titlebar-brand">
-        <span className="atlas-brand-mark">MERIDIAN</span>
+      <div className="meridian-titlebar-brand">
+        <span className="meridian-brand-mark">MERIDIAN</span>
         {daemonSha && buildIdentityMismatch(sourceShas, bridgeIdentity) &&
-          <span className="atlas-brand-mismatch" role="status" title="The running Bridge is not the Bridge code this UI was built with. Rebuild and restart the Bridge.">Build mismatch</span>}
+          <span className="meridian-brand-mismatch" role="status" title="The running Bridge is not the Bridge code this UI was built with. Rebuild and restart the Bridge.">Build mismatch</span>}
       </div>
-      <div className="atlas-titlebar-drag" />
-      {/* the maintainer, 2026-09-19: far right, a hair bigger, boxed. Small is fine. */}
-      <div className="atlas-titlebar-clock" title="UTC and US Central time">
-        <span className="atlas-brand-clock atlas-brand-clock-utc" title="Coordinated Universal Time">
-          UTC {utcClockFormat.format(minuteDate)}
+      <div className="meridian-titlebar-drag" />
+      <div className="meridian-titlebar-clock">
+        <span className="meridian-brand-clock meridian-brand-clock-local" title={`This computer's time (${local})`}>
+          {clockTime(minuteDate, local)}
         </span>
-        <span
-          className="atlas-brand-clock atlas-brand-clock-ct"
-          title="US Central time (America/Chicago)"
-        >
-          CT {centralClockFormat.format(minuteDate)}
-        </span>
+        {extraClocks.map(({ zone, time }) => (
+          <span key={zone} className="meridian-brand-clock" title={`${zone}. Change the zones in Settings → Appearance.`}>
+            {`${zoneLabel(zone)} ${time}`}
+          </span>
+        ))}
       </div>
       <button
         type="button"
-        className="atlas-titlebar-chat"
+        className="meridian-titlebar-chat"
         aria-expanded={terminalsOpen}
         title={terminalsOpen ? "Return to Tasks & Chat" : "Open terminals for the current project"}
         onClick={onToggleTerminals}

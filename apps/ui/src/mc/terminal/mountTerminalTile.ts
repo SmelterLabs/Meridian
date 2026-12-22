@@ -225,7 +225,7 @@ export function mountTerminalTile({
       } catch (e) {
         // A refused spawn must not leave a blank tile: write the Bridge's or
         // runtime's own sentence into the terminal and leave the tile open so
-        // the maintainer can read it and use Restart.
+        // the user can read it and use Restart.
         console.error("Failed to start pty", e);
         const message = e instanceof Error && e.message ? e.message : String(e ?? "unknown error");
         term.write(`\r\n\x1b[31m[failed to start ${program}: ${message}]\x1b[0m\r\n`);

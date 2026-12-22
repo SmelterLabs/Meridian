@@ -14,7 +14,7 @@ import {
   sanitizeCliDiagnostic, spawnAcp, spawnClaude, spawnCodex, terminateChildProcess, type Fields,
 } from "./acp.js";
 
-/** Every Meridian CLI can chat (the maintainer, 2026-12-05): Claude over stream-json, Codex over app-server,
+/** Every Meridian CLI can chat: Claude over stream-json, Codex over app-server,
  *  and the other four over the Agent Client Protocol (`agy acp`, `grok agent stdio`, `opencode acp`, `muse acp`). */
 export type ChatProvider = import("../../../../shared/contracts/project-settings.js").ProjectCli;
 export const CHAT_PROVIDERS: readonly ChatProvider[] = ["claude", "codex", "antigravity", "grok", "opencode", "muse"];

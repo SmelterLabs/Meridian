@@ -37,7 +37,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     const path = join(dir, "projects.json");
     const rows = [
       { key: "notes", name: "Notes", folder: "D:\\work\\notes", permanent: true },
-      { key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", order: 0 },
+      { key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor", order: 0 },
     ];
     const raw = JSON.stringify(rows, null, 2);
     await writeFile(path, raw, "utf8");
@@ -48,7 +48,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
 
   describe("a list from a version that seeded a built-in desk row", () => {
     const desk = { key: "home-base", name: "Home Base", folder: "D:\\notes\\desk", permanent: true, order: 3, layout: "sibling" };
-    const other = { key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", pinned: true, project_settings: { reviewLane: "deep" } };
+    const other = { key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor", pinned: true, project_settings: { reviewLane: "deep" } };
 
     it("keeps that row out of the terminal and settings lists by saving `hidden` on it, once", async () => {
       const path = join(await registryDir(), "projects.json");
@@ -85,7 +85,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("throws `missing` rather than inventing projects when the registry is gone", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas", folder: "C:\\dev\\Atlas" }]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor", folder: "C:\\dev\\Arbor" }]), "utf8");
     await rename(path, join(dir, "projects.json.bak"));
 
     const error = await readProjectRegistryRows(path).then(
@@ -132,7 +132,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("throws `row-not-an-object` and names the index of the bad row", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas" }, "nope"]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor" }, "nope"]), "utf8");
     await expect(readProjectRegistryRows(path)).rejects.toMatchObject({
       failure: "row-not-an-object",
     });
@@ -182,7 +182,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("leaves clean registry bytes alone", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    const legacy = [{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas" }];
+    const legacy = [{ key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor" }];
     await writeFile(path, JSON.stringify(legacy), "utf8");
     const rows = await readProjectRegistryRows(path);
     expect(rows).toEqual(legacy);
@@ -205,7 +205,7 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
   it("re-reads the file on every call so a moved registry is noticed at once", async () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
-    await writeFile(path, JSON.stringify([{ key: "atlas", folder: "C:\\dev\\Atlas" }]), "utf8");
+    await writeFile(path, JSON.stringify([{ key: "arbor", folder: "C:\\dev\\Arbor" }]), "utf8");
     expect(await readProjectRegistryRows(path)).toHaveLength(1);
     await rename(path, join(dir, "projects.json.bak"));
     await expect(readProjectRegistryRows(path)).rejects.toMatchObject({ failure: "missing" });
@@ -309,8 +309,8 @@ describe("readInstallAtStart: is this an install that was already in use?", () =
 
 describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
   it("applies the runtime's permanent/pinned defaults without overriding the file", () => {
-    expect(toDaemonProjectRow({ key: "atlas", pinned: true })).toEqual({
-      key: "atlas",
+    expect(toDaemonProjectRow({ key: "arbor", pinned: true })).toEqual({
+      key: "arbor",
       permanent: false,
       pinned: true,
     });
@@ -323,9 +323,9 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
 
   it("orders keys the way the runtime's BTreeMap serialiser does, recursively", () => {
     const shaped = toDaemonProjectRow({
-      name: "Atlas",
-      key: "atlas",
-      folder: "C:\\dev\\Atlas",
+      name: "Arbor",
+      key: "arbor",
+      folder: "C:\\dev\\Arbor",
       items: [{ label: "Example", id: "example", folder: "C:\\dev\\Example" }],
     });
     expect(Object.keys(shaped)).toEqual([
@@ -357,9 +357,9 @@ describe("toDaemonProjectRow: the shape the runtime's /projects serves", () => {
   });
 
   it("leaves the source row untouched", () => {
-    const row = { key: "atlas" };
+    const row = { key: "arbor" };
     toDaemonProjectRow(row);
-    expect(row).toEqual({ key: "atlas" });
+    expect(row).toEqual({ key: "arbor" });
   });
 });
 

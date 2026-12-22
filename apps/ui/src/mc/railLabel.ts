@@ -126,8 +126,8 @@ export function terminalTabTitleParts(
  * The words a tile leads with: the harness and the model it is running, read
  * through `profileDisplayLabel`: "Claude · Opus",
  * "Codex GPT-6.2 Sol", "Grok 4.7", Muse's real model, and for OpenCode just
- * the model ("Qwen9.9 11B"), because the model IS the choice there (the maintainer,
- * 2026-12-02: the tile had lost the model name for every other harness).
+ * the model ("Qwen9.9 11B"), because the model IS the choice there (without
+ * this the tile lost the model name for every other harness).
  * Falls back to the bare harness word when the model is unknown.
  */
 export function runWord(harness: string, model?: string | null): string {

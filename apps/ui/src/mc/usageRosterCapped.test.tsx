@@ -56,11 +56,11 @@ function renderDetailRow(account: AccountMeter): string {
   );
 }
 
-describe("account chip cap provenance (86akhd82x)", () => {
+describe("account chip cap provenance", () => {
   it("never presents the roster's invented horizon as the provider's cap expiry", () => {
     // The defect: `until` here is `now + 60m`, manufactured by the roster
     // because the refusal text named no instant. Saying "capped until <that>"
-    // tells the maintainer the provider promised a reset it never mentioned.
+    // tells the user the provider promised a reset it never mentioned.
     const account = meter({
       until: INVENTED,
       reason: GROK_402,

@@ -42,7 +42,7 @@ const MODEL_HARNESSES: readonly ModelHarness[] = [
   "grok",
   "antigravity",
   "opencode",
-  // Muse lists NO models (86akke6y6): the browser-signed-in subscription pins
+  // Muse lists NO models: the browser-signed-in subscription pins
   // the model server-side, so there is nothing to select and the bridge never
   // sends `--model` by default.
   "muse",

@@ -17,47 +17,47 @@ const stageWith = (addTerminal: Stage["addTerminal"]): Stage =>
 describe("MissionControl pending-seed flush", () => {
   const seed = (folderNorm: string): PendingSeedEntry => ({
     folderNorm,
-    launch: { harness: "claude", folder: "C:\\dev\\Atlas", model: "sonnet" },
+    launch: { harness: "claude", folder: "C:\\dev\\Arbor", model: "sonnet" },
   });
 
   it("delivers each seed for the folder once and drops it; other folders wait", () => {
     const pending = new Map<string, PendingSeedEntry>([
-      ["s1", seed("c:\\dev\\atlas")],
+      ["s1", seed("c:\\dev\\arbor")],
       ["s2", seed("c:\\dev\\other")],
     ]);
     const addTerminal = vi.fn();
     const stage = stageWith(addTerminal);
 
-    flushPendingSeeds(pending, "c:\\dev\\atlas", stage);
+    flushPendingSeeds(pending, "c:\\dev\\arbor", stage);
     expect(addTerminal).toHaveBeenCalledTimes(1);
-    expect(addTerminal).toHaveBeenCalledWith("claude", "C:\\dev\\Atlas", "sonnet", undefined);
+    expect(addTerminal).toHaveBeenCalledWith("claude", "C:\\dev\\Arbor", "sonnet", undefined);
     expect([...pending.keys()]).toEqual(["s2"]);
 
     // A remount flush finds nothing left to deliver.
-    flushPendingSeeds(pending, "c:\\dev\\atlas", stage);
+    flushPendingSeeds(pending, "c:\\dev\\arbor", stage);
     expect(addTerminal).toHaveBeenCalledTimes(1);
   });
 
   it("drops the entry even when addTerminal throws, and propagates the failure once", () => {
-    const pending = new Map<string, PendingSeedEntry>([["s1", seed("c:\\dev\\atlas")]]);
+    const pending = new Map<string, PendingSeedEntry>([["s1", seed("c:\\dev\\arbor")]]);
     const stage = stageWith(
       vi.fn(() => {
         throw new Error("stage gone");
       }),
     );
 
-    expect(() => flushPendingSeeds(pending, "c:\\dev\\atlas", stage)).toThrow("stage gone");
+    expect(() => flushPendingSeeds(pending, "c:\\dev\\arbor", stage)).toThrow("stage gone");
     expect(pending.size).toBe(0);
 
     // No retry storm on the next remount.
-    expect(() => flushPendingSeeds(pending, "c:\\dev\\atlas", stage)).not.toThrow();
+    expect(() => flushPendingSeeds(pending, "c:\\dev\\arbor", stage)).not.toThrow();
     expect(stage.addTerminal).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing while the stage has no api yet, keeping the seeds pending", () => {
-    const pending = new Map<string, PendingSeedEntry>([["s1", seed("c:\\dev\\atlas")]]);
+    const pending = new Map<string, PendingSeedEntry>([["s1", seed("c:\\dev\\arbor")]]);
     const addTerminal = vi.fn();
-    flushPendingSeeds(pending, "c:\\dev\\atlas", {
+    flushPendingSeeds(pending, "c:\\dev\\arbor", {
       getApi: () => null,
       addTerminal,
     } as unknown as Stage);

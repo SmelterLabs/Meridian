@@ -13,6 +13,7 @@ import {
 } from "./settingsStore";
 import { getTheme, setTheme, subscribeTheme, THEMES, THEME_LABELS } from "../theme/theme";
 import { AppearanceControls } from "./AppearanceControls";
+import { ClockZonesField } from "./ClockZonesField";
 import { getDingEnabled, playDing, setDingEnabled, subscribeDingEnabled } from "../sound/ding";
 import { overflowMenuLayer } from "../mc/overflowMenu";
 import { FleetSection } from "../fleet/FleetPanel";
@@ -44,6 +45,7 @@ export function AppearanceSection() {
         ))}
       </div>
       <AppearanceControls theme={theme} />
+      <ClockZonesField />
       <NeedsYouSoundSetting />
     </>
   );

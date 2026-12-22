@@ -311,12 +311,6 @@ export async function requestBridge(
   return response;
 }
 
-// Dashboard snapshot poll interval (ms). The daemon never emits a
-// `dashboard:snapshot` event, so the browser transport polls the file snapshot.
-
-/** Topic served by the snapshot poller rather than the WS hub. */
-const SNAPSHOT_TOPIC = "dashboard:snapshot";
-
 /** camelCase → snake_case for a single arg key (maxBytes→max_bytes, terminalRole→terminal_role). */
 function toSnake(key: string): string {
   return key.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`);
@@ -1138,8 +1132,6 @@ export class HttpTransport implements Transport {
   }
 
   async subscribe(topic: string, cb: (payload: unknown) => void): Promise<() => void> {
-    // Atlas's dashboard is not a Meridian service.
-    if (topic === SNAPSHOT_TOPIC) throw new TransportUnavailableError("Atlas dashboard subscriptions are not served by Meridian");
     return this.hub.subscribe(topic, cb);
   }
 

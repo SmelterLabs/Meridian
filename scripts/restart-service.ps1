@@ -29,7 +29,7 @@ if ($Service -eq 'bridge') {
   if (-not $DeferredBridgeRestart) {
     # A sandboxed CLI shell is denied CIM, which every step below needs. Without this check the
     # lookup below finds no listener, the hand-off is skipped, and the script spends a minute on
-    # CIM timeouts before failing with an error that names none of this (Antigravity, 2026-12-05).
+    # CIM timeouts before failing with an error that names none of this.
     try { Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $PID" -ErrorAction Stop | Out-Null }
     catch {
       throw "This shell cannot query Windows processes ($($_.Exception.Message)) Nothing was stopped. If this is a sandboxed CLI shell, run the same command again outside the sandbox."

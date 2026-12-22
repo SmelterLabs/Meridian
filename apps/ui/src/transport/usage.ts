@@ -21,7 +21,7 @@ export interface UsageWindow {
 /**
  * Mirrors the Bridge's `AccountCapped`. The provenance fields are what let the
  * chip say whether the provider named a reset — the UI derives none of this
- * itself (card 86akhd82x). They are optional only so a roster served by an
+ * itself. They are optional only so a roster served by an
  * older Bridge still parses; an ABSENT field reads as "the provider gave
  * nothing", never as the provider's word.
  */

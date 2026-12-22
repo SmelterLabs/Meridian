@@ -8,6 +8,7 @@ const claims = {
   localModels: LOCAL_MODELS_PATHS,
   projects: ["/projects", "/projects/reload", "/projects/settings", "/projects/folder", "/projects/starter-docs", ...PROJECT_MUTATION_PATHS],
   toolSettings: ["/tools/settings"],
+  clockSettings: ["/clock/settings"],
   diagnostics: ["/diagnostics", "/diagnostics/token-usage", "/diagnostics/task-disk", "/diagnostics/sweep-tasks"],
   cliUpdates: ["/cli-updates", "/cli-updates/refresh", "/cli-updates/run"],
   projectChat: PROJECT_CHAT_PATHS,

@@ -26,16 +26,16 @@ describe("MissionControl projects-only workspace boot", () => {
   describe("once the project list has loaded", () => {
     const project = (name: string, extra: Partial<Project> = {}): Project =>
       ({ name, key: name.toLowerCase(), folder: `C:\\dev\\${name}`, createdAt: "", lastActiveAt: "", ...extra });
-    const atlas = project("Atlas");
+    const arbor = project("Arbor");
     const bolt = project("Bolt");
 
     it("keeps a stored workspace that is a registered project, untouched", () => {
       const state = initialWorkspaceState("projects", bolt.folder);
-      expect(reconcileWorkspaces(state, [atlas, bolt])).toBe(state);
+      expect(reconcileWorkspaces(state, [arbor, bolt])).toBe(state);
     });
 
     it("opens the first listed project when nothing is stored", () => {
-      expect(reconcileWorkspaces(EMPTY_WORKSPACES, [atlas, bolt])).toEqual({ activeFolder: atlas.folder, openFolders: [atlas.folder] });
+      expect(reconcileWorkspaces(EMPTY_WORKSPACES, [arbor, bolt])).toEqual({ activeFolder: arbor.folder, openFolders: [arbor.folder] });
     });
 
     it("replaces a leftover folder that is no project with the first listed project", () => {
@@ -46,7 +46,7 @@ describe("MissionControl projects-only workspace boot", () => {
 
     it("shows another open project before opening a new one", () => {
       const state = { activeFolder: "C:\\gone\\Removed", openFolders: [bolt.folder, "C:\\gone\\Removed"] };
-      expect(reconcileWorkspaces(state, [atlas, bolt])).toEqual({ activeFolder: bolt.folder, openFolders: [bolt.folder] });
+      expect(reconcileWorkspaces(state, [arbor, bolt])).toEqual({ activeFolder: bolt.folder, openFolders: [bolt.folder] });
     });
 
     it("with no project to show, nothing is open", () => {
@@ -59,7 +59,7 @@ describe("MissionControl projects-only workspace boot", () => {
   it("the projects view always writes the shared active-workspace key", () => {
     const writes: string[] = [];
     const storage = { getItem: () => null, setItem: (k: string) => writes.push(k) } as unknown as Storage;
-    persistActiveWorkspace("projects", "C:\\dev\\Atlas", storage);
+    persistActiveWorkspace("projects", "C:\\dev\\Arbor", storage);
     expect(writes).toEqual(["meridian.activeWorkspace"]);
   });
 
@@ -72,7 +72,7 @@ describe("MissionControl projects-only workspace boot", () => {
         throw new Error("storage blocked");
       },
     } as unknown as Storage;
-    expect(() => persistActiveWorkspace("projects", "C:\\dev\\Atlas", blocked)).not.toThrow();
+    expect(() => persistActiveWorkspace("projects", "C:\\dev\\Arbor", blocked)).not.toThrow();
     expect(readStoredActiveWorkspace(blocked)).toBeNull();
     expect(initialWorkspaceState("projects", readStoredActiveWorkspace(blocked))).toEqual(EMPTY_WORKSPACES);
   });
@@ -80,7 +80,7 @@ describe("MissionControl projects-only workspace boot", () => {
   it("the rail always shows the registry project list", () => {
     const projects: Project[] = [
       { name: "Notes", folder: NOTES_FOLDER, createdAt: "", lastActiveAt: "", permanent: true },
-      { name: "Atlas", folder: "C:\\dev\\Atlas", createdAt: "", lastActiveAt: "" },
+      { name: "Arbor", folder: "C:\\dev\\Arbor", createdAt: "", lastActiveAt: "" },
     ];
     expect(railProjectsFor("projects", projects)).toBe(projects);
   });

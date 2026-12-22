@@ -45,43 +45,43 @@
 
 /* ---------- Title bar ---------- */
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar {
   background: var(--glass-panel);
   border-bottom-color: var(--glass-hairline);
   box-shadow: inset 0 1px 0 var(--glass-sheen);
   backdrop-filter: var(--g-blur-pane);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-brand-mark {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-brand-mark {
   font-weight: 600;
   letter-spacing: 0.01em;
   text-transform: none;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-brand .atlas-brand-mark {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-brand .meridian-brand-mark {
   font-size: 13px;
   letter-spacing: 0.01em;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-brand .atlas-brand-version {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-brand .meridian-brand-version {
   border-left: 0;
   padding-left: 0;
   color: var(--chrome-text-dim);
 }
 
 /* Title-bar controls become quiet text buttons: no box until hover. */
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-clock {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-chat,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-diagnostics,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-clock {
   border-color: transparent;
   border-radius: 7px;
   background: transparent;
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-chat,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-diagnostics,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle {
   height: 22px;
   font-family: var(--font);
   font-size: 11.5px;
@@ -89,21 +89,21 @@
   transition: background var(--dt-transition-fast), color var(--dt-transition-fast);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle:hover,
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-chat[aria-expanded="true"],
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-titlebar-diagnostics[aria-expanded="true"] {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-chat:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-diagnostics:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle:hover,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-chat[aria-expanded="true"],
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-titlebar-diagnostics[aria-expanded="true"] {
   border-color: transparent;
   background: var(--glass-hover);
   color: var(--chrome-text);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-name {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle-name {
   color: var(--chrome-text-dim);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-track {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle-track {
   height: 8px;
   padding: 0 1px;
   border: 0;
@@ -111,7 +111,7 @@
   background: var(--glass-active);
 }
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-theme-toggle-node {
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-theme-toggle-node {
   border-radius: 50%;
   background: var(--accent-2);
   box-shadow: none;
@@ -119,7 +119,7 @@
 
 /* ---------- Left rail ---------- */
 
-:root:is([data-theme="dusk"], [data-theme="celestial"]) .atlas-rail,
+:root:is([data-theme="dusk"], [data-theme="celestial"]) .meridian-rail,
 :root:is([data-theme="dusk"], [data-theme="celestial"]) .mc-rail {
   background: var(--glass-panel);
   border-right-color: var(--glass-hairline);

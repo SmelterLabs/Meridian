@@ -20,7 +20,7 @@ describe("AccountStore", () => {
   let fakeNowMs: number;
 
   beforeEach(async () => {
-    testDir = await mkdtemp(join(tmpdir(), "atlas-account-store-test-"));
+    testDir = await mkdtemp(join(tmpdir(), "meridian-account-store-test-"));
     fakeNowMs = 1_700_000_000_000;
   });
 

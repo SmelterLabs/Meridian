@@ -72,3 +72,7 @@ An installation updated from an earlier version keeps what that version did, as 
 - [Changelog](CHANGELOG.md) — release history.
 
 For Meridian itself, **Settings → Updates** offers **Stable** (tagged releases, the default) and **Main** (the development branch). Choose **Check now**, then follow the [update instructions](USER-GUIDE.md#update-meridian-itself) to review and apply an available update. CLI versions and model lists are managed separately.
+
+## Licence
+
+Meridian is released under the [MIT licence](LICENSE).

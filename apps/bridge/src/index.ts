@@ -14,6 +14,7 @@ import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectsFolderStore } from "./projects-folder.js";
+import { ClockSettingsStore } from "./clock-settings.js";
 import { StarterDocsStore } from "./starter-docs.js";
 import { ToolSettingsStore } from "./tool-settings.js";
 import {
@@ -98,6 +99,7 @@ async function main(): Promise<void> {
   const projectsFolder = new ProjectsFolderStore(config.appDataDir);
   const toolSettings = new ToolSettingsStore(config.appDataDir);
   const starterDocs = new StarterDocsStore(config.appDataDir);
+  const clockSettings = new ClockSettingsStore(config.appDataDir);
   const registryRouteDeps: RegistryRouteDeps | undefined = registryPath
     ? { writer: new RegistryWriter(registryPath), git: runGit, now: Date.now, projectsFolder, starterDocs }
     : undefined;
@@ -117,6 +119,9 @@ async function main(): Promise<void> {
       }
       if (toolSettings.keepEarlierBehaviour(install.existingInstall)) {
         console.log("[bridge] kept automatic approval and the cost answer as this install's settings");
+      }
+      if (clockSettings.keepEarlierZones(install.existingInstall)) {
+        console.log("[bridge] kept the two earlier title bar clocks as this install's setting");
       }
     } catch (error) {
       console.warn("[bridge] could not save this install's earlier settings:", error);
@@ -156,6 +161,7 @@ async function main(): Promise<void> {
     ...(modelFleet ? { modelFleet } : {}),
     ...(registryRouteDeps ? { registryRouteDeps } : {}),
     toolSettings,
+    clockSettings,
     ...(registryPath ? { registryPath } : {}),
     termhostOrigin,
   });

@@ -3,13 +3,12 @@ import type { TransportEnvironment } from "./transport";
 declare global {
   interface Window {
     /** Cockpit user-zoom factor (owned by main.tsx stepZoom). */
-    __atlasZoom?: number;
+    __meridianZoom?: number;
   }
 }
 
 /** Window event name for zoom steps — single-sourced so a typo can't desync
- * the dispatcher (bootChrome) from the listeners. Moved here from Atlas's
- * mail/mailPanes during the Meridian extraction; the mail panes stayed behind. */
+ * the dispatcher (bootChrome) from the listeners. */
 export const MERIDIAN_ZOOM_EVENT = "meridian:zoom";
 
 export type CockpitZoomPolicy = {
@@ -27,10 +26,10 @@ export type CockpitZoomHandlerOptions = {
 };
 
 export function cockpitZoomPolicy(environment: TransportEnvironment): CockpitZoomPolicy {
-  const atlasOwnsZoom = environment === "tauri";
+  const nativeOwnsZoom = environment === "tauri";
   return {
-    ownsKeyShortcuts: atlasOwnsZoom,
-    ownsCtrlWheel: atlasOwnsZoom,
+    ownsKeyShortcuts: nativeOwnsZoom,
+    ownsCtrlWheel: nativeOwnsZoom,
   };
 }
 

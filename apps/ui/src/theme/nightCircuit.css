@@ -198,13 +198,13 @@
 }
 
 /* Global instrument glass: the gradients are static paint, not new layers. */
-:root[data-theme="night-circuit"] .atlas-titlebar {
+:root[data-theme="night-circuit"] .meridian-titlebar {
   background: linear-gradient(90deg, var(--chrome-bg), var(--chrome-panel));
   border-color: var(--chrome-border);
   box-shadow: 0 8px 24px -20px var(--accent);
 }
 
-:root[data-theme="night-circuit"] .atlas-rail {
+:root[data-theme="night-circuit"] .meridian-rail {
   background: linear-gradient(180deg, var(--chrome-bg), var(--bg));
   border-color: var(--chrome-border);
   box-shadow: inset -1px 0 var(--line);
@@ -213,7 +213,7 @@
 /* The approved preview's signature current: a two-color circuit spine with a
    bright charge that physically travels down the shell boundary. Fixed paint
    keeps it aligned to the rail without changing the rail's layout box. */
-:root[data-theme="night-circuit"] .atlas-rail::before {
+:root[data-theme="night-circuit"] .meridian-rail::before {
   content: "";
   position: fixed;
   top: 32px;
@@ -227,7 +227,7 @@
   box-shadow: 0 0 7px color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
-:root[data-theme="night-circuit"] .atlas-rail::after {
+:root[data-theme="night-circuit"] .meridian-rail::after {
   content: "";
   position: fixed;
   top: 42px;
@@ -285,7 +285,7 @@
   animation: night-circuit-surface-current 9s linear infinite;
 }
 
-:root[data-theme="night-circuit"] .atlas-rail-btn.active {
+:root[data-theme="night-circuit"] .meridian-rail-btn.active {
   background-color: var(--chrome-active-bg);
   color: var(--chrome-active-text);
   box-shadow: inset 2px 0 var(--chrome-active-line), inset 0 0 0 1px rgba(182, 255, 74, 0.12);
@@ -340,7 +340,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-theme="night-circuit"] .atlas-rail::after,
+  :root[data-theme="night-circuit"] .meridian-rail::after,
   :root[data-theme="night-circuit"] .surface-container::after,
   :root[data-theme="night-circuit"] .mc-stage::before {
     animation: none;

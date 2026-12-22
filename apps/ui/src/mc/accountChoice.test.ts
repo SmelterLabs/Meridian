@@ -91,7 +91,7 @@ describe("account choice", () => {
     expect(accountShortLabel("codex_personal", "codex")).toBe("Personal");
     expect(accountShortLabel("claude_personal_2", "claude")).toBe("Personal 2");
     expect(accountShortLabel("codex_work_1", "codex")).toBe("Work 1");
-    expect(tileTitleWithAccount("claude", "atlas", "Work")).toBe("claude · atlas · Work");
-    expect(tileTitleWithAccount("grok", "atlas", "")).toBe("grok · atlas");
+    expect(tileTitleWithAccount("claude", "arbor", "Work")).toBe("claude · arbor · Work");
+    expect(tileTitleWithAccount("grok", "arbor", "")).toBe("grok · arbor");
   });
 });

@@ -36,8 +36,8 @@ export type ChipTone = AccountState;
 
 /**
  * Every state carries a mark AND a word. The strip renders the WORD only
- * (the maintainer, 2026-09-23: the ✓ and ? glyphs in front of account names meant
- * nothing to him); the mark stays on the model for tooltips and tests.
+ * (a ✓ or ? glyph in front of an account name means nothing by itself);
+ * the mark stays on the model for tooltips and tests.
  * Colour is decoration only: a chip read in greyscale, or by a screen reader,
  * still says which state it is in.
  */
@@ -165,8 +165,8 @@ function profileNearCap(
 }
 
 /**
- * The windows the roster never supplied for this account. Card 86akhbt2h is
- * the live reason this matters: `GET /usage` reported `status: ok, weekly 30,
+ * The windows the roster never supplied for this account. The reason this
+ * matters, seen live: `GET /usage` reported `status: ok, weekly 30,
  * fiveHour null` while the provider refused every turn with
  * `usage_limit_exceeded`. A window nobody reported is not evidence of
  * headroom, so it cannot be summarised away as healthy.
@@ -221,8 +221,8 @@ const WINDOW_LABEL: Record<UsageWindowKey, string> = {
 
 /**
  * Absent is absent. A window the roster did not supply reads "not reported" —
- * never 0%, and never a number this UI invented. Card 86akhbt2h is the live
- * reason: `GET /usage` has reported `status: ok` with an empty `fiveHour`
+ * never 0%, and never a number this UI invented. The reason, seen live:
+ * `GET /usage` has reported `status: ok` with an empty `fiveHour`
  * while the provider was refusing every turn, so a missing short window is
  * not evidence of headroom.
  */
@@ -283,7 +283,7 @@ function summaryText(
 }
 
 /**
- * The cap line. Card 86akhd82x: `capped.until` is the ROSTER's horizon and is
+ * The cap line. `capped.until` is the ROSTER's horizon and is
  * only sometimes the provider's word, so this reads the provenance the Bridge
  * carried onto the meter and renders one of three shapes. It derives NOTHING
  * itself — no text parsing, no comparing timestamps against the clock to guess

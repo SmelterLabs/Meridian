@@ -73,12 +73,12 @@ describe("harness catalog", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 86akkupvu — ONE compiler-enforced chat-harness registry.
+// ONE compiler-enforced chat-harness registry.
 //
 // "Which harnesses are chat harnesses" used to be hand-maintained in ten
 // independent `Set<string>`s and string-literal chains. Every one of them
 // accepted any string, so a miss was invisible to the compiler AND to the
-// gates: Muse (86akke6y6) shipped missing from five of them, which made its
+// gates: Muse shipped missing from five of them, which made its
 // primary chat button spawn a terminal, dropped its tiles on reload, and titled
 // its tiles "Claude".
 //
@@ -114,7 +114,7 @@ const TODAYS_CHAT_HARNESSES = [
   "muse",
 ] as const;
 
-describe("canonical chat-harness registry (86akkupvu)", () => {
+describe("canonical chat-harness registry", () => {
   it("declares exactly today's six harnesses, in the order the UI renders", () => {
     expect([...CHAT_HARNESS_IDS]).toEqual([...TODAYS_CHAT_HARNESSES]);
     expect(Object.keys(CHAT_HARNESSES)).toEqual([...TODAYS_CHAT_HARNESSES]);

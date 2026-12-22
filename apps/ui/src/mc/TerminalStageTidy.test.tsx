@@ -73,7 +73,7 @@ function fakeApi() {
   };
 }
 
-function floatingTermPanel(id: string, folder = "C:\\dev\\Atlas") {
+function floatingTermPanel(id: string, folder = "C:\\dev\\Arbor") {
   return {
     id,
     params: { folder, sessionId: id, harness: "claude" },
@@ -120,9 +120,9 @@ describe("TerminalStage tidy() arranges floating terminal tiles into columns", (
   it("floats N tiles as equal full-height columns across the stage", () => {
     const { api, stage } = boot();
     const tiles = [
-      floatingTermPanel("term-1", "C:\\dev\\Atlas-w1"),
-      floatingTermPanel("term-2", "C:\\dev\\Atlas-w2"),
-      floatingTermPanel("term-3", "C:\\dev\\Atlas-w3"),
+      floatingTermPanel("term-1", "C:\\dev\\Arbor-w1"),
+      floatingTermPanel("term-2", "C:\\dev\\Arbor-w2"),
+      floatingTermPanel("term-3", "C:\\dev\\Arbor-w3"),
     ];
     api.panels.push(...tiles);
 
@@ -245,7 +245,7 @@ describe("TerminalStage tidy() arranges floating terminal tiles into columns", (
     api.panels.pop();
     api.onDidRemovePanel.mock.calls.forEach(([listener]) => listener(tile));
     vi.advanceTimersByTime(25);
-    stage.addTerminal("claude", "C:\\dev\\Atlas", undefined, { sessionId: "replacement", fast: false });
+    stage.addTerminal("claude", "C:\\dev\\Arbor", undefined, { sessionId: "replacement", fast: false });
     const replacement = floatingTermPanel("replacement");
     api.panels.push(replacement);
 

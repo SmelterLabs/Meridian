@@ -172,7 +172,7 @@ describe("Bridge server", () => {
     const registryPath = join(root, "projects.json");
     await writeFile(
       registryPath,
-      JSON.stringify([{ key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas" }]),
+      JSON.stringify([{ key: "arbor", name: "Arbor", folder: "C:\\dev\\Arbor" }]),
       "utf8",
     );
 
@@ -273,7 +273,7 @@ describe("Bridge server", () => {
   });
 
   it("injects the account home into POST /pty/start when a profile_id is given", async () => {
-    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Atlas", model: "claude-opus-5-6", profile_id: "claude" };
+    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Arbor", model: "claude-opus-5-6", profile_id: "claude" };
     const res = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -289,36 +289,36 @@ describe("Bridge server", () => {
   });
 
   it("forwards POST /pty/start without an account (Claude gets only its updater switched off) or for non-account profiles (OpenCode, Grok, Muse)", async () => {
-    const plain = { id: "t2", program: "claude", cwd: "C:\\dev\\Atlas" };
+    const plain = { id: "t2", program: "claude", cwd: "C:\\dev\\Arbor" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(plain) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual({ ...plain, env: { DISABLE_AUTOUPDATER: "1" } });
 
-    const deliberateNull = { id: "t2-null", program: "claude", cwd: "C:\\dev\\Atlas", account_id: null };
+    const deliberateNull = { id: "t2-null", program: "claude", cwd: "C:\\dev\\Arbor", account_id: null };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(deliberateNull) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual({ ...deliberateNull, env: { DISABLE_AUTOUPDATER: "1" } });
 
-    const grok = { id: "t3", program: "grok", cwd: "C:\\dev\\Atlas", profile_id: "grok" };
+    const grok = { id: "t3", program: "grok", cwd: "C:\\dev\\Arbor", profile_id: "grok" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(grok) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(grok);
 
-    const opencode = { id: "t4", program: "opencode", cwd: "C:\\dev\\Atlas", profile_id: "opencode" };
+    const opencode = { id: "t4", program: "opencode", cwd: "C:\\dev\\Arbor", profile_id: "opencode" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(opencode) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(opencode);
 
-    const muse = { id: "t5", program: "muse", cwd: "C:\\dev\\Atlas", profile_id: "muse" };
+    const muse = { id: "t5", program: "muse", cwd: "C:\\dev\\Arbor", profile_id: "muse" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(muse) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(muse);
   });
 
   it("forwards freeform terminal intent unchanged", async () => {
-    const freeform = { id: "free-1", program: "cmd", cwd: "C:\\dev\\Atlas", terminal_kind: "freeform" };
+    const freeform = { id: "free-1", program: "cmd", cwd: "C:\\dev\\Arbor", terminal_kind: "freeform" };
     await fetch(`${base}/pty/start`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(freeform) });
     expect(JSON.parse(runtime.captured.at(-1)!.body)).toEqual(freeform);
   });
 
   it("rejects POST /pty/start with 400 and does not call runtime when account binding cannot be resolved", async () => {
     const capturedBefore = runtime.captured.length;
-    const body = { id: "t-fail", program: "claude", cwd: "C:\\dev\\Atlas", account_id: "claude_personal_2" };
+    const body = { id: "t-fail", program: "claude", cwd: "C:\\dev\\Arbor", account_id: "claude_personal_2" };
     const res = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -333,7 +333,7 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
 
     // Test non-string account_id type error prevents upstream spawn
-    const badType = { id: "t-badtype", program: "claude", cwd: "C:\\dev\\Atlas", account_id: 12345 };
+    const badType = { id: "t-badtype", program: "claude", cwd: "C:\\dev\\Arbor", account_id: 12345 };
     const badTypeRes = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -347,7 +347,7 @@ describe("Bridge server", () => {
     expect(runtime.captured.length).toBe(capturedBefore);
 
     // Also test provider/harness mismatch prevents upstream spawn
-    const mismatch = { id: "t-mismatch", program: "grok", cwd: "C:\\dev\\Atlas", profile_id: "claude" };
+    const mismatch = { id: "t-mismatch", program: "grok", cwd: "C:\\dev\\Arbor", profile_id: "claude" };
     const mismatchRes = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -379,14 +379,14 @@ describe("Bridge server", () => {
     const projects = await fetch(`${base}/projects`, { headers: auth });
     expect(projects.status).toBe(200);
     expect(await projects.json()).toEqual([
-      { folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false },
+      { folder: "C:\\dev\\Arbor", key: "arbor", name: "Arbor", permanent: false, pinned: false },
     ]);
     expect(runtime.captured.some((row) => row.path === "/projects")).toBe(false);
     const reload = await fetch(`${base}/projects/reload`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" });
     expect(reload.status).toBe(200);
     expect(await reload.json()).toEqual({
       ok: true,
-      projects: [{ folder: "C:\\dev\\Atlas", key: "atlas", name: "Atlas", permanent: false, pinned: false }],
+      projects: [{ folder: "C:\\dev\\Arbor", key: "arbor", name: "Arbor", permanent: false, pinned: false }],
     });
     expect(runtime.captured.some((row) => row.path.startsWith("/projects"))).toBe(false);
   });

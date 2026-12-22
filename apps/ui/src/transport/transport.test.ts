@@ -6,7 +6,7 @@ beforeEach(() => {
 });
 
 describe("environment selection", () => {
-  it("is always the browser environment — Meridian is browser-served, the Tauri transport stayed in Atlas", async () => {
+  it("is always the browser environment — Meridian is browser-served, the Tauri transport stayed in Arbor", async () => {
     const { detectEnvironment } = await import("./index");
 
     expect(detectEnvironment()).toBe("browser");

@@ -9,7 +9,7 @@ describe("restartSpecForSession", () => {
     const target = panel({
       sessionId: "s2",
       harness: "claude",
-      folder: "C:\\dev\\Atlas-claude",
+      folder: "C:\\dev\\Arbor-claude",
       model: "opus",
       effort: "medium",
       permissionMode: "bypassPermissions",
@@ -22,7 +22,7 @@ describe("restartSpecForSession", () => {
       panel: target,
       sessionId: "s2",
       harness: "claude",
-      folder: "C:\\dev\\Atlas-claude",
+      folder: "C:\\dev\\Arbor-claude",
       model: "claude-opus-5-6",
       effort: "medium",
       permissionMode: "bypassPermissions",
@@ -34,7 +34,7 @@ describe("restartSpecForSession", () => {
     const target = panel({
       sessionId: "g-dead",
       harness: "grok",
-      folder: "C:\\dev\\Atlas-grok",
+      folder: "C:\\dev\\Arbor-grok",
       model: "grok-old",
       effort: "low",
     });
@@ -100,7 +100,7 @@ describe("restartSpecForSession", () => {
     const target = panel({
       sessionId: "g-dead-b",
       harness: "grok",
-      folder: "C:\\dev\\Atlas-grok",
+      folder: "C:\\dev\\Arbor-grok",
       model: "grok-old",
       profileId: "grok-account-b",
     });
@@ -131,7 +131,7 @@ describe("restartSpecForSession", () => {
   it("returns null for another stage's panel", () => {
     expect(
       restartSpecForSession(
-        [panel({ sessionId: "mine", harness: "codex", folder: "C:\\dev\\Atlas-codex" })],
+        [panel({ sessionId: "mine", harness: "codex", folder: "C:\\dev\\Arbor-codex" })],
         "theirs",
       ),
     ).toBeNull();
@@ -165,7 +165,7 @@ describe("resolveRestartResume", () => {
       panel: panel(),
       sessionId: "other",
       harness: "claude",
-      folder: "C:\\dev\\Atlas-codex",
+      folder: "C:\\dev\\Arbor-codex",
       resume: "latest",
     }, invokeFn)).resolves.toBe("latest");
   });

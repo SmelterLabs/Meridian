@@ -78,7 +78,7 @@ function sameCommit(a: string, b: string): boolean {
  *
  * The two are released separately (a UI-only fix rebuilds only the UI), so
  * their build commits differ most of the time and that alone means nothing
- * (the maintainer, 2026-11-20: the notice was on "most of the time"). Agreement on
+ * (comparing them kept the notice on most of the time). Agreement on
  * either package's source proves the older build is still current. A missing
  * stamp on either side proves nothing, so it never raises the notice.
  */

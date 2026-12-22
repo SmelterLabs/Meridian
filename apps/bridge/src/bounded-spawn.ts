@@ -70,7 +70,7 @@ export function scrubChildEnv(
 /**
  * The absolute taskkill.exe path for Windows process-tree kills. The bare
  * name `taskkill.exe` relied on PATH and, when missing, crashed the Bridge
- * with an unhandled `spawn taskkill.exe ENOENT` (2026-09-24). Callers must
+ * with an unhandled `spawn taskkill.exe ENOENT`. Callers must
  * still attach an `error` listener to the returned child.
  */
 export function killTreeCommand(systemRoot?: string): string {

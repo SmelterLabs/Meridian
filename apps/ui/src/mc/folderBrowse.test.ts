@@ -6,12 +6,12 @@ describe("runBrowserBrowse (production browser folder pick)", () => {
     const onFolder = vi.fn();
     const onError = vi.fn();
     await runBrowserBrowse({
-      pick: () => Promise.resolve({ folder: "C:\\dev\\Atlas" }),
+      pick: () => Promise.resolve({ folder: "C:\\dev\\Arbor" }),
       onFolder,
       onError,
     });
     expect(onFolder).toHaveBeenCalledTimes(1);
-    expect(onFolder).toHaveBeenCalledWith("C:\\dev\\Atlas");
+    expect(onFolder).toHaveBeenCalledWith("C:\\dev\\Arbor");
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -79,7 +79,7 @@ describe("runBrowserBrowse (production browser folder pick)", () => {
     expect(pick).toHaveBeenCalledTimes(1);
 
     // After the first resolves, the guard clears so a later Browse works again.
-    resolvePick({ folder: "C:\\dev\\Atlas" });
+    resolvePick({ folder: "C:\\dev\\Arbor" });
     await first;
     expect(onFolder).toHaveBeenCalledTimes(1);
     expect(inFlight.current).toBe(false);

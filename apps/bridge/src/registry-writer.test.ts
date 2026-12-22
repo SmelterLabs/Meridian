@@ -31,7 +31,7 @@ function baseEntry(overrides?: Partial<ProjectEntry>): ProjectEntry {
 }
 
 async function makeDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "atlas-registry-writer-"));
+  return mkdtemp(join(tmpdir(), "meridian-registry-writer-"));
 }
 
 /* ------------------------------------------------------------------ */

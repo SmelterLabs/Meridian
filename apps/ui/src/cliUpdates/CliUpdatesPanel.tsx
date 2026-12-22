@@ -79,7 +79,7 @@ export function CliUpdatesBody({ controller = cliUpdatesController }: { controll
 export function CliUpdatesEntry({ controller = cliUpdatesController }: { controller?: CliUpdatesController } = {}) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   return <>
-    <button type="button" className="atlas-titlebar-diagnostics" aria-haspopup="dialog" aria-expanded={state.open} onClick={controller.open}>
+    <button type="button" className="meridian-titlebar-diagnostics" aria-haspopup="dialog" aria-expanded={state.open} onClick={controller.open}>
       Update CLIs
     </button>
     {state.open ? <DismissiblePanel title="Update CLIs" onClose={controller.close}>

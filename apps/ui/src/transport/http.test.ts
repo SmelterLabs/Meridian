@@ -262,11 +262,11 @@ describe("HttpTransport.call — route mapping", () => {
     const t = makeTransport(fetchMock);
 
     await expect(
-      t.call("projects_set_pinned", { folder: "C:/dev/Atlas", pinned: true }),
+      t.call("projects_set_pinned", { folder: "C:/dev/Arbor", pinned: true }),
     ).resolves.toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/projects/pinned");
-    expect(JSON.parse(init.body as string)).toEqual({ folder: "C:/dev/Atlas", pinned: true });
+    expect(JSON.parse(init.body as string)).toEqual({ folder: "C:/dev/Arbor", pinned: true });
   });
 
   it("POSTs projects_delete to /projects/delete with a snake_case deleteFiles", async () => {
@@ -288,10 +288,10 @@ describe("HttpTransport.call — route mapping", () => {
     const fetchMock = makeFetch(() => jsonResponse({ ok: true }));
     const t = makeTransport(fetchMock);
 
-    await expect(t.call("projects_touch", { folder: "C:/dev/Atlas" })).resolves.toBeUndefined();
+    await expect(t.call("projects_touch", { folder: "C:/dev/Arbor" })).resolves.toBeUndefined();
     expect(fetchMock.mock.calls[0][0]).toBe("/projects/touch");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
-      folder: "C:/dev/Atlas",
+      folder: "C:/dev/Arbor",
     });
   });
 
@@ -301,18 +301,18 @@ describe("HttpTransport.call — route mapping", () => {
     const t = makeTransport(fetchMock);
 
     await expect(
-      t.call("claude_recent_sessions", { folder: "C:\\dev\\Atlas", limit: 5 }),
+      t.call("claude_recent_sessions", { folder: "C:\\dev\\Arbor", limit: 5 }),
     ).resolves.toEqual(sessions);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/projects/recent-sessions?folder=C%3A%5Cdev%5CAtlas&limit=5");
+    expect(url).toBe("/projects/recent-sessions?folder=C%3A%5Cdev%5CArbor&limit=5");
     expect(init.method).toBe("GET");
   });
 
   it("POSTs pick_folder to /dialog/pick-folder and returns the bare { folder } shape", async () => {
-    const fetchMock = makeFetch(() => jsonResponse({ folder: "C:\\dev\\Atlas" }));
+    const fetchMock = makeFetch(() => jsonResponse({ folder: "C:\\dev\\Arbor" }));
     const t = makeTransport(fetchMock);
 
-    await expect(t.call("pick_folder")).resolves.toEqual({ folder: "C:\\dev\\Atlas" });
+    await expect(t.call("pick_folder")).resolves.toEqual({ folder: "C:\\dev\\Arbor" });
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/dialog/pick-folder");
     expect(init.method).toBe("POST");
@@ -1369,7 +1369,7 @@ describe("resolveDaemonToken credential isolation", () => {
     expect(mockStore["meridian.daemon.token"]).toBeUndefined();
   });
 
-  it("prefers atlas.daemon.token over homebase.phone.token", () => {
+  it("prefers arbor.daemon.token over homebase.phone.token", () => {
     mockStore["meridian.daemon.token"] = "cockpit-token";
     mockStore["homebase.phone.token"] = "phone-token";
     expect(resolveDaemonToken()).toBe("cockpit-token");
@@ -1831,7 +1831,7 @@ describe("HttpTransport — lazy Bridge token (M1e)", () => {
 });
 
 
-describe("retired Atlas routes", () => {
+describe("retired Arbor routes", () => {
   it("rejects retired commands and subscriptions without requests", async () => {
     const fetchMock = makeFetch(() => jsonResponse({}));
     const t = makeTransport(fetchMock);
@@ -1847,7 +1847,6 @@ describe("retired Atlas routes", () => {
     ]) {
       await expect(t.call(command)).rejects.toThrow();
     }
-    await expect(t.subscribe("dashboard:snapshot", () => {})).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
     t.dispose();
   });

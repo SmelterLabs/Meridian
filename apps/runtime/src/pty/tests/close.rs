@@ -6,7 +6,7 @@ fn closing_only_live_session_preserves_other_manifest_entries() {
         let sup = PtySupervisor::default();
         sup.insert_test_session("a", &[]);
         write_sessions_manifest(vec![
-            manifest_entry("a", "grok", "C:\\Projects\\Atlas-grok", "grok-4", None),
+            manifest_entry("a", "grok", "C:\\Projects\\Arbor-grok", "grok-4", None),
             manifest_entry("b", "codex", "C:\\Projects\\Meridian-w1", "", None),
             manifest_entry("c", "claude", "C:\\Projects\\Meridian-w2", "opus", None),
         ]);

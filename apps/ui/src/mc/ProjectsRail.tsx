@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-// Browser-served: no native dialog plugin (it stayed in Atlas). Folder picks
+// Browser-served: no native dialog plugin. Folder picks
 // go through the daemon's native picker via runBrowserBrowse, and the delete
 // confirm is in-app.
 import { getTransport } from "../transport";

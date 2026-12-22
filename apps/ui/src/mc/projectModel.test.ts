@@ -151,7 +151,7 @@ describe("worktreePaths", () => {
 describe("isProtectedProject", () => {
   it("protects every explicitly permanent project without privileging a product name", () => {
     expect(isProtectedProject({ ...projects[0], key: "example", permanent: true })).toBe(true);
-    expect(isProtectedProject({ ...projects[0], key: "atlas", permanent: false })).toBe(false);
+    expect(isProtectedProject({ ...projects[0], key: "arbor", permanent: false })).toBe(false);
     expect(isProtectedProject({ ...projects[0], key: "meridian", permanent: false })).toBe(false);
     expect(isProtectedProject(undefined)).toBe(false);
     expect(isProtectedProject(null)).toBe(false);

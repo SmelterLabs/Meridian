@@ -30,6 +30,8 @@ import { createProfiles } from "./features/profiles.js";
 import { createLocalModelsFeature } from "./features/local-models.js";
 import { createProjects } from "./features/projects.js";
 import { createToolSettingsFeature } from "./features/tool-settings.js";
+import { createClockSettingsFeature } from "./features/clock-settings.js";
+import type { ClockSettingsStore } from "./clock-settings.js";
 import type { ToolSettingsStore } from "./tool-settings.js";
 import { createProjectChatFeature } from "./features/project-chat.js";
 import { createReviewFeature } from "./features/review.js";
@@ -58,6 +60,8 @@ export interface BridgeServerOptions {
   /** Approval prompts, key passing and the cost question (Settings → Permissions). Absent: no
    *  `/tools/settings` to change, and tools are started as before these were settings. */
   readonly toolSettings?: ToolSettingsStore;
+  /** The extra time zones in the title bar. Absent: no `/clock/settings`, and the interface shows local time only. */
+  readonly clockSettings?: ClockSettingsStore;
   readonly registryPath?: string;
   readonly uiDir?: string;
   readonly termhostOrigin?: string;
@@ -159,6 +163,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const localModels = createLocalModelsFeature(context, cliUpdatesManager);
   const projects = createProjects(context);
   const toolSettings = createToolSettingsFeature(context);
+  const clockSettings = createClockSettingsFeature(context);
   const activeWork = () => projectChat.activeTurns + review.activeRuns;
   /** What a Bridge restart waits for: only the work that would not resume by itself afterwards. */
   const restartBlockers = (): RestartBlockers => ({ ...projectChat.restartBlockers, reviews: review.activeRuns });
@@ -249,6 +254,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     ["accounts", accounts.handleUsage],
     ["projects", projects.handle],
     ["toolSettings", toolSettings.handle],
+    ["clockSettings", clockSettings.handle],
     ["projectChat", projectChat.handle],
     ["review", review.handle],
     ["preview", preview.handle],

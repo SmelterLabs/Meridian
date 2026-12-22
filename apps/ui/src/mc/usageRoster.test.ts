@@ -121,7 +121,7 @@ describe("accountState", () => {
   });
 
   it("a window the roster never supplied makes the account unknown, not ok", () => {
-    // Card 86akhahrr / 86akhbt2h: status ok, weekly 30, fiveHour null while the
+    // Seen live: status ok, weekly 30, fiveHour null while the
     // provider refused every turn. A window nobody reported is not headroom.
     expect(
       accountState(
@@ -308,7 +308,7 @@ describe("accountChipModel", () => {
   });
 
   it("a weekly-only account shows the five-hour window absent, not at zero", () => {
-    // Card 86akhbt2h: GET /usage reported status ok, weekly 30%, fiveHour empty
+    // Seen live: GET /usage reported status ok, weekly 30%, fiveHour empty
     // while the provider was refusing every turn. Absent must read absent.
     const chip = accountChipModel(
       meter({

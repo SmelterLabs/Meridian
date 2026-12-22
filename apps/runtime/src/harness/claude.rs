@@ -61,9 +61,9 @@ impl super::HarnessAdapter for ClaudeAdapter {
         if resume.is_empty() {
             vec![]
         } else if resume == "latest" {
-            // "latest" continues the most recent conversation in the tile's cwd — for the HB desk that is the
-            // desk's own previous conversation in normal use (other HB-rooted tiles would compete on recency;
-            // accepted product tradeoff for a persistent terminal).
+            // "latest" continues the most recent conversation in the tile's cwd: for a persistent terminal
+            // that is its own previous conversation in normal use (other tiles in the same folder would
+            // compete on recency; accepted product tradeoff).
             vec!["--continue".to_string(), "--fork-session".to_string()]
         } else {
             vec![

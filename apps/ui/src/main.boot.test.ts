@@ -61,7 +61,6 @@ vi.mock("./bootChrome", () => ({
 }));
 vi.mock("./buildTag", () => ({ initTabTitle: vi.fn() }));
 vi.mock("./theme/theme", () => ({ initializeTheme: vi.fn() }));
-vi.mock("./storageMigration", () => ({ migrateMeridianStorage: vi.fn() }));
 vi.mock("./models/codexModelsClient", () => ({ primeCodexModels: vi.fn() }));
 vi.mock("./models/fleetInventoryClient", () => ({ primeFleetInventory: vi.fn() }));
 
@@ -109,7 +108,7 @@ describe("main.tsx boot order", () => {
     const alert = boundary.render();
     expect(isValidElement(alert)).toBe(true);
     expect((alert as ReactElement).props).toMatchObject({
-      role: "alert", className: "atlas-crash-fallback",
+      role: "alert", className: "meridian-crash-fallback",
     });
     expect((alert as ReactElement<{ children: ReactElement<{children: string}>[] }>).props.children
       .map((child) => child.props.children).join("")).toContain("reload this window");

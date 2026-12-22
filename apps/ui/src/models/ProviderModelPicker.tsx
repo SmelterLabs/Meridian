@@ -30,8 +30,8 @@ import "./ProviderModelPicker.css";
  * Collapse state persists per harness in localStorage
  * (`meridian.model-picker.<harness>`); defaults apply only when nothing is
  * stored. The selected model is always visible: if `value` sits in a
- * collapsed provider or section, both render expanded until the maintainer toggles
- * them himself (the mount expansion never writes to storage).
+ * collapsed provider or section, both render expanded until the user toggles
+ * them (the mount expansion never writes to storage).
  *
  * Keyboard: headers are buttons with aria-expanded; options are a radio
  * group where Arrow/Enter/Space/Tab work. The component reads its document

@@ -2,7 +2,7 @@
  * Display-only derivation of a human-readable model name from a raw model id.
  *
  * Profile labels in the real store fail the rail's readability contract in
- * two directions (86akh8bq4, 86akh6k6z):
+ * two directions:
  *
  *   - `opencode/muse-spark-1.3-contributor-free` — the label IS the raw id;
  *     352px of text in a 159px rail.

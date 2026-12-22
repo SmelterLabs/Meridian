@@ -32,16 +32,16 @@ describe("McRail workflow-first order", () => {
   const projectProps = {
     projects: [
       {
-        name: "Atlas",
-        folder: "C:\\dev\\Atlas",
+        name: "Arbor",
+        folder: "C:\\dev\\Arbor",
         createdAt: "",
         lastActiveAt: "",
       },
     ],
     sessionsByWorkspace: new Map(),
     workspaceState: {
-      activeFolder: "C:\\dev\\Atlas",
-      openFolders: ["C:\\dev\\Atlas"],
+      activeFolder: "C:\\dev\\Arbor",
+      openFolders: ["C:\\dev\\Arbor"],
     },
     onSwitchWorkspace: vi.fn(),
     onCloseProject: vi.fn(),
@@ -112,7 +112,7 @@ describe("McRail workflow-first order", () => {
         {
           id: "s1",
           harness: "claude",
-          folder: "C:\\dev\\Atlas",
+          folder: "C:\\dev\\Arbor",
           status: "idle",
         },
       ] as any,

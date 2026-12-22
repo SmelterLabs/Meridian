@@ -371,7 +371,7 @@ export function bindTerminalInput({
   const pasteFromClipboard = (opts?: { nativeTextPaste?: boolean }) => {
     const nativeTextPaste = opts?.nativeTextPaste === true;
     // Browser-only: the async clipboard API is the single source. There is
-    // no plugin fallback — the Tauri clipboard manager stayed in Atlas.
+    // no plugin fallback.
     const noFallback = () => Promise.reject(new Error("no clipboard fallback in the browser"));
     Promise.all([
       // Image-only clipboard makes the text probes REJECT (no text in that
@@ -442,7 +442,7 @@ export function bindTerminalInput({
       // The browser turns this Ctrl+V into a native `paste` event on
       // xterm's textarea, and xterm writes that text to the pty itself
       // (no clipboard permission needed). Pasting the text here as well was
-      // the double paste (the maintainer, 2026-09-24), so this path only handles an
+      // the double paste, so this path only handles an
       // image on the clipboard (Alt+V to the CLI). Returning false keeps
       // xterm's keydown handling out of it without preventing the paste.
       pasteFromClipboard({ nativeTextPaste: true });

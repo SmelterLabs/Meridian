@@ -128,13 +128,13 @@ describe("TaskDiskPanel", () => {
           reclaimedBytes: 512 * 1024 * 1024,
           skippedInUse: 1,
           skippedActive: 2,
-          errors: ["atlas/t1: could not fully remove target"],
+          errors: ["arbor/t1: could not fully remove target"],
         });
       }
       return jsonResponse({
         taskHome: "C:\\Dev\\.meridian-tasks",
         projects: [
-          { projectKey: "atlas", copyCount: 2, bytes: 4 * 1024 * 1024 * 1024 },
+          { projectKey: "arbor", copyCount: 2, bytes: 4 * 1024 * 1024 * 1024 },
           { projectKey: "meridian", copyCount: 1, bytes: 512 * 1024 * 1024 },
         ],
         totalTaskBytes: 4.5 * 1024 * 1024 * 1024,
@@ -166,7 +166,7 @@ describe("TaskDiskPanel", () => {
     expect(container.find(byTestId("task-disk-warning-pill"))?.textContent).toBe("Low: under 50.0 GB free");
     expect(container.find(byTestId("task-disk-drive"))?.textContent).toContain("Drive (C:)");
     const projects = container.find(byTestId("task-disk-projects"));
-    expect(projects?.textContent).toContain("atlas");
+    expect(projects?.textContent).toContain("arbor");
     expect(projects?.textContent).toContain("4.0 GB");
     expect(projects?.textContent).toContain("meridian");
     expect(projects?.textContent).toContain("512 MB");
@@ -178,14 +178,14 @@ describe("TaskDiskPanel", () => {
     expect(status?.textContent).toContain("Pruned 3 build caches across 2 tasks (freed 512 MB).");
     expect(status?.textContent).toContain("2 active skipped.");
     expect(status?.textContent).toContain("1 in use skipped.");
-    expect(status?.textContent).toContain("atlas/t1: could not fully remove target");
+    expect(status?.textContent).toContain("arbor/t1: could not fully remove target");
   });
 
   it("scopes remaining active bytes to the target project for project-scoped sweeps and preserves active-skipped counts", () => {
     const disk = {
       taskHome: "C:\\Dev\\.meridian-tasks",
       projects: [
-        { projectKey: "atlas", copyCount: 3, bytes: 6 * 1024 * 1024 * 1024 },
+        { projectKey: "arbor", copyCount: 3, bytes: 6 * 1024 * 1024 * 1024 },
         { projectKey: "small", copyCount: 1, bytes: 200 * 1024 * 1024 },
       ],
       totalTaskBytes: 6.2 * 1024 * 1024 * 1024,

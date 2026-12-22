@@ -6,9 +6,9 @@ export { bootstrapDaemonToken, requestBridge } from "./http";
 export { type Transport, TransportUnavailableError } from "./types";
 
 /** Meridian is browser-served (the Bridge owns the origin), so the transport
- * environment is always "browser". The Tauri IPC transport lived in Atlas and
- * was deleted in the extraction — the "tauri" arm of this union is kept only
- * so environment-parameterized helpers (zoomPolicy) keep compiling. */
+ * environment is always "browser". There is no Tauri IPC transport: the
+ * "tauri" arm of this union is kept only so environment-parameterized helpers
+ * (zoomPolicy) keep compiling. */
 export type TransportEnvironment = "tauri" | "browser";
 
 export class NullTransport implements Transport {

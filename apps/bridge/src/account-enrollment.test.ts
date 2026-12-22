@@ -19,7 +19,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 async function tempDirectory(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "atlas-account-enrollment-"));
+  const directory = await mkdtemp(join(tmpdir(), "meridian-account-enrollment-"));
   temporaryDirectories.push(directory);
   return directory;
 }

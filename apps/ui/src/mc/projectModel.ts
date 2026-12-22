@@ -5,7 +5,7 @@ export const SHELL_LABELS = shellLabels satisfies Record<NonNullable<ProjectSett
 
 export interface Project {
   project_settings?: ProjectSettings;
-  /** Stable Phone Bridge registry key. Missing on legacy rows. */
+  /** Stable registry key. Missing on legacy rows. */
   key?: string;
   name: string;
   folder: string;

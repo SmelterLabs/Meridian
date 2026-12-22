@@ -5,7 +5,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
     let info = SessionInfo {
         id: "pty-1".to_string(),
         harness: "cmd".to_string(),
-        folder: "C:\\Projects\\Atlas".to_string(),
+        folder: "C:\\Projects\\Arbor".to_string(),
         model: String::new(),
         terminal_role: None,
         profile_id: None,
@@ -14,7 +14,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
         generation: Some("g7".to_string()),
         launch: Some(SafeWinningLaunch {
             harness: "cmd".to_string(),
-            folder: "C:\\Projects\\Atlas".to_string(),
+            folder: "C:\\Projects\\Arbor".to_string(),
             model: String::new(),
             effort: String::new(),
             permission_mode: String::new(),
@@ -31,14 +31,14 @@ fn session_and_manifest_wire_shapes_match_contract() {
         serde_json::json!({
             "id": "pty-1",
             "harness": "cmd",
-            "folder": "C:\\Projects\\Atlas",
+            "folder": "C:\\Projects\\Arbor",
             "model": "",
             "terminalRole": null,
             "terminalKind": "freeform",
             "generation": "g7",
             "launch": {
                 "harness": "cmd",
-                "folder": "C:\\Projects\\Atlas",
+                "folder": "C:\\Projects\\Arbor",
                 "model": "",
                 "effort": "",
                 "permissionMode": "",
@@ -55,7 +55,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
     let entry = ManifestEntry {
         id: "pty-1".to_string(),
         harness: "cmd".to_string(),
-        folder: "C:\\Projects\\Atlas".to_string(),
+        folder: "C:\\Projects\\Arbor".to_string(),
         model: String::new(),
         terminal_role: None,
         profile_id: None,
@@ -69,7 +69,7 @@ fn session_and_manifest_wire_shapes_match_contract() {
         serde_json::json!({
             "id": "pty-1",
             "harness": "cmd",
-            "folder": "C:\\Projects\\Atlas",
+            "folder": "C:\\Projects\\Arbor",
             "model": "",
             "terminal_kind": "freeform",
             "generation": "g7"

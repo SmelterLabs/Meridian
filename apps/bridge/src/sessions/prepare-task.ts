@@ -20,7 +20,7 @@ export function meridianOpencodeSeedPath(
 
 /**
  * The seed content an opencode task gets, or null when none exists. Fallback
- * order (2026-09-24): the project's own shared/opencode.seed.json, then
+ * order: the project's own shared/opencode.seed.json, then
  * Meridian's own — the seed is Meridian-wide provider config, not project
  * content. A missing seed means "skip", never "fail the task".
  */

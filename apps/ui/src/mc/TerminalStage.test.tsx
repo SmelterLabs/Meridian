@@ -166,7 +166,7 @@ describe("TerminalStage live activity → sessions", () => {
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    stage.addTerminal("claude", "C:\\dev\\Atlas");
+    stage.addTerminal("claude", "C:\\dev\\Arbor");
     const panel = api.panels[0];
     expect(panel.api.onDidParametersChange).toHaveBeenCalled();
   });
@@ -176,7 +176,7 @@ describe("TerminalStage live activity → sessions", () => {
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    stage.addTerminal("codex", "C:\\dev\\Atlas-two", "gpt-5.3-codex-spark", {
+    stage.addTerminal("codex", "C:\\dev\\Arbor-two", "gpt-5.3-codex-spark", {
       profileId: "codex",
       effort: "high",
       fast: false,
@@ -187,7 +187,7 @@ describe("TerminalStage live activity → sessions", () => {
     expect(api.panels[0].params).toEqual(
       expect.objectContaining({
         harness: "codex",
-        folder: "C:\\dev\\Atlas-two",
+        folder: "C:\\dev\\Arbor-two",
         model: "gpt-5.3-codex-spark",
         profileId: "codex",
         effort: "high",
@@ -202,8 +202,8 @@ describe("TerminalStage live activity → sessions", () => {
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    stage.addTerminal("claude", "C:\\dev\\Atlas", "opus[1m]", { sessionId: "pty-shared", attach: true });
-    stage.addTerminal("claude", "C:\\dev\\Atlas", "opus[1m]", { sessionId: "pty-shared", attach: true });
+    stage.addTerminal("claude", "C:\\dev\\Arbor", "opus[1m]", { sessionId: "pty-shared", attach: true });
+    stage.addTerminal("claude", "C:\\dev\\Arbor", "opus[1m]", { sessionId: "pty-shared", attach: true });
 
     expect(api.panels).toHaveLength(1);
     expect(api.panels[0].api.setActive).toHaveBeenCalled();
@@ -222,7 +222,7 @@ describe("TerminalStage live activity → sessions", () => {
       id: "term-panel-1",
       params: {
         harness: "claude",
-        folder: "C:\\dev\\Atlas",
+        folder: "C:\\dev\\Arbor",
         sessionId: ptyId,
       },
     });
@@ -256,7 +256,7 @@ describe("TerminalStage live activity → sessions", () => {
     const ptyId = "pty-removed";
     const panel = api.addPanel({
       id: "term-gone",
-      params: { harness: "claude", folder: "C:\\dev\\Atlas", sessionId: ptyId },
+      params: { harness: "claude", folder: "C:\\dev\\Arbor", sessionId: ptyId },
     });
     recordOutputBytes(ptyId, 5);
     let last: McSession[] =
@@ -286,25 +286,25 @@ describe("TerminalStage live activity → sessions", () => {
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
 
-    const atlasProject = { name: "Atlas", folder: "C:\\dev\\Atlas", createdAt: "", lastActiveAt: "" };
-    const workspaceState = { activeFolder: "C:\\dev\\Atlas", openFolders: ["C:\\dev\\Atlas"] };
+    const arborProject = { name: "Arbor", folder: "C:\\dev\\Arbor", createdAt: "", lastActiveAt: "" };
+    const workspaceState = { activeFolder: "C:\\dev\\Arbor", openFolders: ["C:\\dev\\Arbor"] };
 
     // Build project rows without manually injecting status or sessionsByWorkspace
     const getRow = () => {
       const map = new Map<string, any[]>();
-      map.set("c:\\dev\\atlas", currentSessions.map((s) => ({
+      map.set("c:\\dev\\arbor", currentSessions.map((s) => ({
         id: s.id,
         label: railLabel(s, currentSessions),
         status: s.status || "live",
         folder: s.folder,
       })));
-      return buildProjectRows([atlasProject], map, workspaceState)[0];
+      return buildProjectRows([arborProject], map, workspaceState)[0];
     };
 
     const ptyId = "pty-term-123";
     api.addPanel({
       id: "term-1",
-      params: { harness: "claude", folder: "C:\\dev\\Atlas-claude", sessionId: ptyId },
+      params: { harness: "claude", folder: "C:\\dev\\Arbor-claude", sessionId: ptyId },
     });
     expect(getRow()?.dot).toBe("idle");
 
@@ -317,7 +317,7 @@ describe("TerminalStage live activity → sessions", () => {
   });
 });
 
-describe("isChatHarness (86akke6y6 rework)", () => {
+describe("isChatHarness", () => {
   it("recognizes every native harness including muse", () => {
     expect([...CHAT_HARNESS_IDS]).toEqual([
       "claude",
@@ -368,10 +368,10 @@ describe("TerminalStage tiles", () => {
       if (idx >= 0) api.panels.splice(idx, 1);
     });
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("claude", "C:\\dev\\Atlas-one", "opus[1m]", {
+    stage.addTerminal("claude", "C:\\dev\\Arbor-one", "opus[1m]", {
       profileId: "claude",
       effort: "high",
-      title: "claude · Atlas-one",
+      title: "claude · Arbor-one",
     });
     const first = api.panels[0];
 
@@ -381,20 +381,20 @@ describe("TerminalStage tiles", () => {
       model: "gpt-6-sol-900k",
       effort: "medium",
       profileId: "codex",
-      title: "codex · Atlas-one",
+      title: "codex · Arbor-one",
     });
 
     expect((api as any).removePanel).toHaveBeenCalledWith(first);
     expect(api.panels).toHaveLength(1);
     const respawned = api.addPanel.mock.calls[1][0];
-    expect(respawned.title).toBe("codex · Atlas-one");
+    expect(respawned.title).toBe("codex · Arbor-one");
     expect(respawned.params).toEqual(
       expect.objectContaining({
         harness: "codex",
         model: "gpt-6-sol-900k",
         effort: "medium",
         profileId: "codex",
-        folder: "C:\\dev\\Atlas-one",
+        folder: "C:\\dev\\Arbor-one",
       }),
     );
     // A plain restart (no override) keeps the tile's harness, profile and
@@ -403,7 +403,7 @@ describe("TerminalStage tiles", () => {
     await stage.restartTerminal(respawned.params.sessionId);
     const again = api.addPanel.mock.calls[2][0];
     expect(again.params).toEqual(
-      expect.objectContaining({ harness: "codex", profileId: "codex", folder: "C:\\dev\\Atlas-one" }),
+      expect.objectContaining({ harness: "codex", profileId: "codex", folder: "C:\\dev\\Arbor-one" }),
     );
   });
 
@@ -411,7 +411,7 @@ describe("TerminalStage tiles", () => {
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "old" });
+    stage.addTerminal("codex", "C:\\dev\\Arbor-one", "gpt-6-sol", { sessionId: "old" });
 
     const first = stage.restartTerminal("old");
     const second = stage.restartTerminal("old");
@@ -426,7 +426,7 @@ describe("TerminalStage tiles", () => {
     const refused = renderStage(undefined, (message) => errors.push(message));
     const refusedApi = fakeApi();
     (refused.dockviewProps.onReady as (event: { api: unknown }) => void)({ api: refusedApi });
-    refused.stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "kept" });
+    refused.stage.addTerminal("codex", "C:\\dev\\Arbor-one", "gpt-6-sol", { sessionId: "kept" });
     // Refuse the close itself.
     stageHooks.transportCall.mockImplementation((cmd: string) =>
       cmd === "pty_close" ? Promise.reject(new Error("runtime refused close")) : Promise.resolve({}),
@@ -441,7 +441,7 @@ describe("TerminalStage tiles", () => {
     const { dockviewProps, stage } = renderStage();
     const api = fakeApi();
     (dockviewProps.onReady as (event: { api: unknown }) => void)({ api });
-    stage.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "gone" });
+    stage.addTerminal("codex", "C:\\dev\\Arbor-one", "gpt-6-sol", { sessionId: "gone" });
     stageHooks.transportCall.mockRejectedValueOnce(new Error("pty not found"));
     await stage.restartTerminal("gone");
     expect(api.panels).toHaveLength(1);
@@ -463,7 +463,7 @@ describe("TerminalStage tiles", () => {
     visit(firstTree);
     const api = fakeApi();
     onReady?.({ api });
-    stageRef.current?.addTerminal("codex", "C:\\dev\\Atlas-one", "gpt-6-sol", { sessionId: "pty-cb" });
+    stageRef.current?.addTerminal("codex", "C:\\dev\\Arbor-one", "gpt-6-sol", { sessionId: "pty-cb" });
     first.mockClear();
     stageHooks.cursor = 0;
     TerminalStage({ stageRef, active: false, onSessionsChange: second });

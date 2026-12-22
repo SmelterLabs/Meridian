@@ -1,7 +1,7 @@
 //! GitHub Copilot harness (the standalone agentic `copilot` CLI, GA Feb 2026),
 //! subscription-billed via the user's GitHub Copilot seat (device-login OAuth).
 //!
-//! STUB — filled in by the Wave-2 slot agent. See AGENT-TASK.md.
+//! Minimal: it finds the WinGet install, passes the model and removes tokens.
 
 use portable_pty::CommandBuilder;
 

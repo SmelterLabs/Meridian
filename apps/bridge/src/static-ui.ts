@@ -168,7 +168,7 @@ export function createStaticUiHandler(uiDir: string): StaticUiHandler {
             buffer,
             mime,
             // The manifest names the icons; a day-long cache on it kept an
-            // installed app on the old icon (2026-09-24). The service worker
+            // installed app on the old icon. The service worker
             // is revalidated every time so a new one is never held back.
             ext === ".html" || ext === ".json" || basename(candidate).toLowerCase() === SERVICE_WORKER_FILE
               ? "no-cache"

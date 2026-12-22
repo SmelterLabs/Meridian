@@ -36,13 +36,13 @@ done
 # Run the gate script with node directly. Going through cmd.exe and pnpm failed silently
 # when the hook was started by the background auto-push (MSYS argument conversion is off
 # there, so cmd never received /c, opened an empty prompt and exited 0: the push went out
-# ungated, 2026-11-21).
+# ungated).
 run_gate() {
   root=$(git rev-parse --show-toplevel) || exit 1
   # git exports GIT_DIR (and friends) to hooks. The gate's tests create scratch
   # repositories with `git init`; with a linked worktree's GIT_DIR inherited, that re-initialised
   # the real repository as bare and every later git command in the main checkout
-  # failed with "must be run in a work tree" (2026-11-21). The gate runs with a clean
+  # failed with "must be run in a work tree". The gate runs with a clean
   # git environment.
   unset $(git rev-parse --local-env-vars)
   if [ -f "$root/pnpm-lock.yaml" ] && { [ ! -d "$root/node_modules" ] || [ ! -d "$root/apps/ui/node_modules" ] || [ ! -d "$root/apps/bridge/node_modules" ]; }; then

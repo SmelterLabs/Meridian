@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 async function makeDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "atlas-profiles-"));
+  const dir = await mkdtemp(join(tmpdir(), "meridian-profiles-"));
   dirs.push(dir);
   return dir;
 }
@@ -226,7 +226,7 @@ describe("ProfilesStore seed from baseline", () => {
   });
 
   it("derives rev-5 quota groups from prefix + free suffix, with no id list", async () => {
-    // profiles.json rev 5 as the maintainer set it: these three Zen free ids share one
+    // profiles.json rev 5 as a real install had it: these three Zen free ids share one
     // quota group; everything else (local and paid, every harness) has none.
     expect(quotaGroupForModel("opencode/muse-spark-1.3-contributor-free")).toBe(
       "opencode-zen-free",
@@ -511,7 +511,7 @@ async function writePreMuseStore(dir: string): Promise<Profile[]> {
   return profiles;
 }
 
-describe("ProfilesStore backfill of an already-populated store (86akke6y6)", () => {
+describe("ProfilesStore backfill of an already-populated store", () => {
   it("adds the muse primary profile that a revision-5 store predates", async () => {
     const dir = await makeDir();
     const before = await writePreMuseStore(dir);

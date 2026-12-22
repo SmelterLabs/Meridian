@@ -2,7 +2,7 @@
 
 Meridian runs coding tools on the computer hosting your projects. Open [the local workspace](http://127.0.0.1:8740/) on that computer, or use the private address your installation provides. If you have not installed it, start with the [setup instructions](README.md#start-from-source-on-windows).
 
-**Tasks** is the starting point. Pick a project to discuss the work, then create a task for the change. **Terminals** is for typing commands directly. Switching views does not stop the work. The title bar shows UTC and US Central time side by side.
+**Tasks** is the starting point. Pick a project to discuss the work, then create a task for the change. **Terminals** is for typing commands directly. Switching views does not stop the work. The title bar shows your computer's time; you can [add other time zones](#storage-and-troubleshooting) beside it.
 
 ## Add a project
 
@@ -335,7 +335,7 @@ To stop a program that is running in the background, end its scheduled task in T
 - **A page looks stale or terminals won't connect.** Open **Settings → Diagnostics** and select **Refresh**. **System Health** flags service failures and version differences. **Active Processes & Ports** lists open terminals and running previews. Match the task and port to the preview you expect. **Recent Errors** shows up to ten failures since the Bridge started, newest first.
 - **Token usage.** In **Settings → Diagnostics**, choose **Today**, **7d**, **30d** or **All time** to compare reported token counts by model and project. The Bridge uses its local calendar and includes today. Select **Refresh** for newly finished turns. Recording starts with this version and covers chat, task and review turns that report usage. Older transcripts and terminal tiles are excluded. A dash means the provider supplied no count for that field.
 - **Sharing diagnostics.** Expand **Support Details** to inspect technical checks and select **Copy support bundle**. Review the sanitized metadata before sharing. Terminal IDs, preview details, token usage and recent error history stay out of the bundle.
-- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. Escape closes Settings.
+- **Appearance:** choose **Celestial Light**, **Night Circuit** or **Dusk to Morning Glass** under **Settings → Appearance**. The choice is remembered in this browser. **Sound** in the same section switches the Needs you ding on or off and plays it. **Title bar clock** adds up to four other time zones beside your computer's time: type a name such as `UTC` or `Europe/Paris`, pick it from the suggestions and choose **Add**; **Remove** takes one away. Times are 24-hour and follow each zone's daylight saving. The zones are saved with this installation, so every browser that opens it shows the same clocks. An installation updated from an earlier version keeps the two zones that version showed, UTC and Chicago, until you remove them. Escape closes Settings.
 - **Animations switched off:** when your system asks for reduced motion (on Windows, **Settings → Accessibility → Visual effects → Animation effects** off), Meridian drops its decorative motion, but anything that shows work in progress keeps going: spinners and status dots stop moving and fade gently in and out. A ring or dot that is fading means something is running.
 
 ## Phone and tablet

@@ -24,7 +24,7 @@ export type Harness = {
  * has shipped "OpenCode" with its inner capital since the harness landed, while
  * the tab label is "Opencode". Keeping the two apart is intentional —
  * keeping them EXHAUSTIVE is the point: `satisfies Record<ChatHarness, string>`
- * means a harness added to the canonical registry (86akkupvu) has no picker
+ * means a harness added to the canonical registry has no picker
  * entry until someone writes one, and that is a compile error, not a silently
  * missing button.
  */
@@ -34,7 +34,7 @@ const HARNESS_PICKER_LABELS = {
   grok: "Grok",
   antigravity: "Antigravity",
   opencode: "OpenCode",
-  // Muse (86akke6y6): subscription-pinned model, so no options and an empty
+  // Muse: subscription-pinned model, so no options and an empty
   // default — the picker renders no model control and the bridge omits --model.
   muse: "Muse",
 } as const satisfies Record<ChatHarness, string>;

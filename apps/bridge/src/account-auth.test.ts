@@ -50,7 +50,7 @@ describe("account-auth binding + child environment", () => {
   let claudeWorkHome: string;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "atlas-account-auth-"));
+    root = await mkdtemp(join(tmpdir(), "meridian-account-auth-"));
     personalHome = join(root, "codex-personal");
     workHome = join(root, "codex-work1");
     claudeHome = join(root, "claude-personal");
@@ -238,7 +238,7 @@ describe("account-auth binding + child environment", () => {
   });
 
   it("rejects a newly discovered symlinked home and leaves it unbound", async () => {
-    const outside = await mkdtemp(join(tmpdir(), "atlas-account-auth-outside-"));
+    const outside = await mkdtemp(join(tmpdir(), "meridian-account-auth-outside-"));
     const lateHome = join(root, "late-codex-work1");
     try {
       const registry = createDiscoveringAccountBindingRegistry({
@@ -260,7 +260,7 @@ describe("hostile physical account isolation and lease verification", () => {
   let claudeHome: string;
 
   beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "atlas-hostile-auth-"));
+    root = await mkdtemp(join(tmpdir(), "meridian-hostile-auth-"));
     personalHome = join(root, "codex-personal");
     claudeHome = join(root, "claude-personal");
     await mkdir(personalHome);

@@ -385,20 +385,20 @@ describe("a task copy opened from another browser", () => {
       setItem: (key: string, value: string) => { values.set(key, value); },
     });
     try {
-      const atlas = { name: "Atlas", key: "atlas", folder: "C:\\Projects\\Atlas", createdAt: "", lastActiveAt: "" };
+      const arbor = { name: "Arbor", key: "arbor", folder: "C:\\Projects\\Arbor", createdAt: "", lastActiveAt: "" };
       const bolt = { name: "Bolt", key: "bolt", folder: "C:\\Projects\\Bolt", createdAt: "", lastActiveAt: "" };
       // <task home>/<project key>/<task>
-      const copy = "D:\\data\\tasks\\Atlas\\fix-the-login-a1b2c3d4";
-      expect(resolveSessionProject({ folder: copy }, [bolt, atlas])).toBe(atlas);
-      expect(resolveSessionProject({ folder: copy + "\\" }, [bolt, atlas])).toBe(atlas);
+      const copy = "D:\\data\\tasks\\Arbor\\fix-the-login-a1b2c3d4";
+      expect(resolveSessionProject({ folder: copy }, [bolt, arbor])).toBe(arbor);
+      expect(resolveSessionProject({ folder: copy + "\\" }, [bolt, arbor])).toBe(arbor);
       // Only the folder directly above the copy names the project.
-      expect(resolveSessionProject({ folder: copy + "\\src" }, [bolt, atlas])).toBeNull();
-      expect(resolveSessionProject({ folder: "D:\\data\\tasks\\other\\fix" }, [bolt, atlas])).toBeNull();
-      expect(resolveSessionProject({ folder: "atlas\\fix" }, [bolt, atlas])).toBeNull();
+      expect(resolveSessionProject({ folder: copy + "\\src" }, [bolt, arbor])).toBeNull();
+      expect(resolveSessionProject({ folder: "D:\\data\\tasks\\other\\fix" }, [bolt, arbor])).toBeNull();
+      expect(resolveSessionProject({ folder: "arbor\\fix" }, [bolt, arbor])).toBeNull();
 
       invokeMock.mockResolvedValue([{ id: "t1", harness: "claude", folder: copy, model: "", bufferB64: "", terminalKind: "freeform" }]);
       const stage = { addTerminal: vi.fn() };
-      await reattachOnMount(stage, new Set(), () => true, [bolt, atlas], atlas.folder);
+      await reattachOnMount(stage, new Set(), () => true, [bolt, arbor], arbor.folder);
       expect(stage.addTerminal.mock.calls.map((call) => call[3].sessionId)).toEqual(["t1"]);
     } finally {
       vi.unstubAllGlobals();
@@ -412,35 +412,35 @@ describe("reattachOnMount routing", () => {
   });
 
   it("keeps the exact-folder policy for freeform sessions", async () => {
-    const atlas = {
-      name: "Atlas", key: "atlas", folder: "C:/Projects/Atlas", createdAt: "", lastActiveAt: "",
+    const arbor = {
+      name: "Arbor", key: "arbor", folder: "C:/Projects/Arbor", createdAt: "", lastActiveAt: "",
     };
     invokeMock.mockResolvedValue([
-      { id: "free-1", harness: "cmd", folder: "C:/Projects/Atlas", model: "", bufferB64: "", terminalKind: "freeform" },
+      { id: "free-1", harness: "cmd", folder: "C:/Projects/Arbor", model: "", bufferB64: "", terminalKind: "freeform" },
       { id: "free-2", harness: "cmd", folder: "D:/Unrelated", model: "", bufferB64: "", terminalKind: "freeform" },
     ]);
 
-    const atlasStage = { addTerminal: vi.fn() };
-    await reattachOnMount(atlasStage, new Set(), () => true, [atlas], "C:/Projects/Atlas");
-    expect(atlasStage.addTerminal).toHaveBeenCalledTimes(1);
-    expect(atlasStage.addTerminal.mock.calls[0][3]).toMatchObject({ sessionId: "free-1", terminalKind: "freeform" });
+    const arborStage = { addTerminal: vi.fn() };
+    await reattachOnMount(arborStage, new Set(), () => true, [arbor], "C:/Projects/Arbor");
+    expect(arborStage.addTerminal).toHaveBeenCalledTimes(1);
+    expect(arborStage.addTerminal.mock.calls[0][3]).toMatchObject({ sessionId: "free-1", terminalKind: "freeform" });
 
     // The unrelated folder belongs to no project, so no stage takes it.
     const otherStage = { addTerminal: vi.fn() };
-    await reattachOnMount(otherStage, new Set(), () => true, [atlas], NOTES_FOLDER);
+    await reattachOnMount(otherStage, new Set(), () => true, [arbor], NOTES_FOLDER);
     expect(otherStage.addTerminal).not.toHaveBeenCalled();
   });
 
   it("reattaches a session this cockpit opened with normal control, never as an observer", async () => {
-    const atlas = {
-      name: "Atlas", key: "atlas", folder: "C:/Projects/Atlas", createdAt: "", lastActiveAt: "",
+    const arbor = {
+      name: "Arbor", key: "arbor", folder: "C:/Projects/Arbor", createdAt: "", lastActiveAt: "",
     };
     invokeMock.mockResolvedValue([
-      { id: "free-1", harness: "cmd", folder: "C:/Projects/Atlas", model: "", bufferB64: "", terminalKind: "freeform" },
-      { id: "plain-1", harness: "cmd", folder: "C:/Projects/Atlas", model: "", bufferB64: "" },
+      { id: "free-1", harness: "cmd", folder: "C:/Projects/Arbor", model: "", bufferB64: "", terminalKind: "freeform" },
+      { id: "plain-1", harness: "cmd", folder: "C:/Projects/Arbor", model: "", bufferB64: "" },
     ]);
     const stage = { addTerminal: vi.fn() };
-    await reattachOnMount(stage, new Set(), () => true, [atlas], "C:/Projects/Atlas");
+    await reattachOnMount(stage, new Set(), () => true, [arbor], "C:/Projects/Arbor");
     for (const call of stage.addTerminal.mock.calls) {
       expect(call[3]).not.toHaveProperty("attachmentIntent");
     }
@@ -454,8 +454,8 @@ describe("reattachOnMount routing", () => {
       setItem: (key: string, value: string) => { values.set(key, value); },
     });
     try {
-      const atlas = {
-        name: "Atlas", key: "atlas", folder: "C:\\Projects\\Atlas", createdAt: "", lastActiveAt: "",
+      const arbor = {
+        name: "Arbor", key: "arbor", folder: "C:\\Projects\\Arbor", createdAt: "", lastActiveAt: "",
       };
       const bolt = {
         name: "Bolt", key: "bolt", folder: "C:\\Projects\\Bolt", createdAt: "", lastActiveAt: "",
@@ -464,19 +464,19 @@ describe("reattachOnMount routing", () => {
       invokeMock.mockResolvedValue([
         { id: "t1", harness: "claude", folder: copy, model: "", bufferB64: "", terminalKind: "freeform" },
       ]);
-      const mountedOn = async (projects: typeof atlas[], workspace: string) => {
+      const mountedOn = async (projects: typeof arbor[], workspace: string) => {
         const stage = { addTerminal: vi.fn() };
         await reattachOnMount(stage, new Set(), () => true, projects, workspace);
         return stage.addTerminal.mock.calls.map((call) => call[3].sessionId);
       };
 
       // Before the place is remembered no project owns the folder: it is on no screen.
-      expect(await mountedOn([bolt, atlas], atlas.folder)).toEqual([]);
-      expect(await mountedOn([bolt, atlas], bolt.folder)).toEqual([]);
+      expect(await mountedOn([bolt, arbor], arbor.folder)).toEqual([]);
+      expect(await mountedOn([bolt, arbor], bolt.folder)).toEqual([]);
 
-      rememberTerminalPlace(copy, { projectFolder: atlas.folder, label: "Fix the login" });
-      expect(await mountedOn([bolt, atlas], atlas.folder)).toEqual(["t1"]);
-      expect(await mountedOn([bolt, atlas], bolt.folder)).toEqual([]);
+      rememberTerminalPlace(copy, { projectFolder: arbor.folder, label: "Fix the login" });
+      expect(await mountedOn([bolt, arbor], arbor.folder)).toEqual(["t1"]);
+      expect(await mountedOn([bolt, arbor], bolt.folder)).toEqual([]);
 
       // The remembered project is gone from the registry: no project owns it again.
       expect(await mountedOn([bolt], bolt.folder)).toEqual([]);

@@ -19,7 +19,7 @@
  * days; Claude Code's own updater compares the version the tile is running with
  * the newest release, so an old tile reinstalls the global package on every
  * check even when the disk already holds that release, and `claude` vanishes
- * for a moment under scheduled jobs (2026-12-03, Slate X8o2YWlZ6jV3). Updates
+ * for a moment under scheduled jobs. Updates
  * come from the Fleet / CLI Updates panel instead.
  */
 import {

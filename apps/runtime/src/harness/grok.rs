@@ -5,7 +5,6 @@ use portable_pty::CommandBuilder;
 pub struct GrokAdapter;
 
 /// Scrollback viewport. The fullscreen TUI pins the composer to the last rows.
-/// docs/reviews/2026-10-03-grok-viewport-diagnosis.md
 const GROK_VIEWPORT_FLAG: &str = "--minimal";
 /// Approves every tool execution. Emitted only for a no-prompt `permission_mode`.
 pub const NO_PROMPT_FLAG: &str = "--always-approve";
@@ -63,7 +62,7 @@ impl super::HarnessAdapter for GrokAdapter {
                 cmd.env_remove(&k);
             }
         }
-        // Also the generic Grok key name the phone bridge already strips.
+        // Also the generic Grok key name, which the Bridge strips for chats too.
         cmd.env_remove("GROK_API_KEY");
         super::strip_api_key_env(cmd, &[]);
     }

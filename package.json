@@ -1,6 +1,7 @@
 {
   "name": "meridian",
   "private": true,
+  "license": "MIT",
   "version": "0.3.3",
   "scripts": {
     "typecheck": "pnpm -r typecheck",

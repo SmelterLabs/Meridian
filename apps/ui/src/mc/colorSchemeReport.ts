@@ -1,5 +1,5 @@
 import type { IDisposable, Terminal } from "@xterm/xterm";
-import { isDarkTheme, type AtlasTheme } from "../theme/theme";
+import { isDarkTheme, type AppTheme } from "../theme/theme";
 
 /**
  * Colour-scheme updates (DEC private mode 2031), which xterm.js does not
@@ -11,13 +11,13 @@ import { isDarkTheme, type AtlasTheme } from "../theme/theme";
  * startup and gives up after 250 ms, assuming dark. A fresh or restarted tile
  * holds terminal replies until its ownership claim confirms (see
  * heldTerminalReplies.ts), which is later than that, so OpenCode always came
- * up black under the light theme (the maintainer, 2026-11-20). Telling it the scheme
+ * up black under the light theme. Telling it the scheme
  * once the tile owns the session, and again whenever the Meridian theme
  * changes, makes it re-ask while the tile can answer.
  */
 export const COLOR_SCHEME_MODE = 2031;
 
-export function colorSchemeReport(theme: AtlasTheme): string {
+export function colorSchemeReport(theme: AppTheme): string {
   return isDarkTheme(theme) ?"\x1b[?997;1n" : "\x1b[?997;2n";
 }
 

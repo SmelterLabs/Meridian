@@ -422,7 +422,7 @@ describe("TerminalTile layoutTile integration", () => {
     TerminalTile({
       id: "project-session",
       program: "codex",
-      cwd: "C:\\dev\\Atlas-codex",
+      cwd: "C:\\dev\\Arbor-codex",
     });
 
     const cleanup = effectCallback!();
