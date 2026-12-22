@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ProjectChatMessage, ProjectChatModel } from "../../../../shared/contracts/project-chat";
+import type { ProjectChatMessage, ProjectChatModel, TaskOffBranch } from "../../../../shared/contracts/project-chat";
 import type {
   TaskReviewBrowserMode,
   TaskReviewEffort,
@@ -54,6 +54,7 @@ import {
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
 import { NOTHING_COMMITTED } from "./commitBlocked";
+import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import { ModelOptions } from "../models/ModelOptions";
 import "./taskReviewPanel.css";
@@ -1139,6 +1140,9 @@ export interface TaskReviewPanelProps {
   /** Whether the task's commits are refused, as the drawer resolved it from the newest status read, so this
    *  card and the Pull Request card agree. Left out, the task's own list entry decides. */
   readonly commitBlocked?: boolean;
+  /** Where the task's copy is when not on its branch, as the drawer resolved it. Left out, the task's own
+   *  list entry decides; `null` says the drawer looked and the copy is on its branch. */
+  readonly offBranch?: TaskOffBranch | null | undefined;
   /** The task's one recommended next action, computed by the drawer from the whole task state.
    *  Shown above this panel's buttons when `showRecommendation` is true; the button it names gets a quiet emphasis. */
   readonly recommendation?: ShownRecommendation | null | undefined;
@@ -1159,6 +1163,7 @@ export function TaskReviewPanel({
   merged,
   hasUncommitted = false,
   commitBlocked,
+  offBranch: offBranchProp,
   advisoryShip,
   recommendation,
   showRecommendation = true,
@@ -1404,12 +1409,17 @@ export function TaskReviewPanel({
   const planIncomplete = useMemo(() => (isMerged ? null : planGap(task.plan, task.draft)), [isMerged, task.plan, task.draft]);
   const planStalled = stalledPlanGap(planIncomplete);
 
+  const offBranch = isMerged ? null : offBranchProp !== undefined ? offBranchProp : task.offBranch ?? null;
+  const offBranchText = offBranch && task.branch ? offBranchSentence(task.branch, offBranch.on) : null;
+
   const disabledReason = task.landed
     ? (task.cleanupError ? "Merged task — leftover files remain in the task folder." : "Merged task — worktree removed.")
     : isMerged
       ? "Pull request merged — review is read-only."
       : task.running
         ? "Wait for the active task turn to finish."
+        : offBranchText
+          ? `${offBranchText} ${OFF_BRANCH_FIX}`
         : task.commits === 0
           ? ((commitBlocked ?? Boolean(task.commitFailure)) ? NOTHING_COMMITTED : "No commits to review yet.")
           : !effectiveModel
@@ -1420,7 +1430,7 @@ export function TaskReviewPanel({
 
   const handleStart = useCallback(async (overrideModel?: string) => {
     const targetModel = overrideModel ?? effectiveModel;
-    if (isRunning || starting || isMerged || task.running || task.merging || task.commits === 0 || !targetModel) return;
+    if (isRunning || starting || isMerged || task.running || task.merging || task.commits === 0 || offBranchText || !targetModel) return;
     if (planIncomplete && !(await confirmStart(planGapConfirm(planIncomplete, "review")))) return;
     setStarting(true);
     setActionError(null);
@@ -1441,7 +1451,7 @@ export function TaskReviewPanel({
     } finally {
       setStarting(false);
     }
-  }, [isRunning, starting, isMerged, task.running, task.merging, task.commits, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane, planIncomplete, confirmStart]);
+  }, [isRunning, starting, isMerged, task.running, task.merging, task.commits, offBranchText, project, session, effectiveModel, effectiveVerifyUi, effectiveUiVerifyMode, effectiveEffort, effectiveLane, planIncomplete, confirmStart]);
 
   const handleLaneChange = useCallback(async (nextLane: TaskReviewLane | null) => {
     if (isRunning || starting || savingLane || isMerged) return;
@@ -1582,6 +1592,7 @@ export function TaskReviewPanel({
       commits: task.commits, lane: effectiveLane, merged: isMerged, taskRunning: task.running, merging: task.merging,
       pr: task.pr, reviewerAvailable: Boolean(effectiveModel), sendAvailable: Boolean(onSendFindings),
       hasUncommitted, repliedAfterSendBack, review: latestSummary, evidence, workUnknown: uncertain,
+      offBranch: Boolean(offBranchText),
     });
   }
 
@@ -1728,6 +1739,11 @@ export function TaskReviewPanel({
   // Keep Stop above live activity and put the finished result before the next run's settings.
   const controls = (!isMerged || isRunning) && (
       <section className="task-review-controls" aria-label="Review controls">
+        {offBranchText && !isRunning && (
+          <div className="task-review-banner task-review-banner-warn" data-testid="review-off-branch" role="alert">
+            <span className="task-review-banner-text">{offBranchText} {OFF_BRANCH_FIX}</span>
+          </div>
+        )}
         {planStalled && !isRunning && (
           <div className="task-review-banner task-review-banner-warn" data-testid="review-plan-incomplete" role="status">
             <span className="task-review-banner-text">{planGapSentence(planStalled, "review")}</span>
@@ -1932,7 +1948,7 @@ export function TaskReviewPanel({
             </button>
           )}
         </div>
-        {!isRunning && disabledReason && (
+        {!isRunning && disabledReason && !offBranchText && (
           <p className="task-review-guard" data-testid="review-disabled-reason" role="status">
             {disabledReason}
           </p>

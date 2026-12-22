@@ -14,6 +14,11 @@ export const STEP_STATUS_LABELS: Record<TaskPlanStep["status"], string> = {
   skipped: "Skipped",
 };
 
+/** A step's status in words. A failed step its own session declared blocked reads Blocked, not Failed. */
+export function stepStatusLabel(step: Pick<TaskPlanStep, "status" | "blocked">): string {
+  return step.status === "failed" && step.blocked ? "Blocked" : STEP_STATUS_LABELS[step.status];
+}
+
 export function stepStatusGlyph(status: TaskPlanStep["status"]): string {
   switch (status) {
     case "done": return "✓";
@@ -182,7 +187,7 @@ export function PlanStepInspector({
               disabled={actionLocked}
               title={status === "done"
                 ? "Run this finished step again on the plan’s branch"
-                : "Run this failed step again on the plan’s branch"}
+                : `Run this ${step.blocked ? "blocked" : "failed"} step again on the plan’s branch`}
               onClick={() => void rerun()}
             >
               {status === "failed" ? (busy ? "Retrying…" : "Retry step") : (busy ? "Starting…" : "Re-run step")}
@@ -194,7 +199,7 @@ export function PlanStepInspector({
           <span className="plan-step-inspector-num">Step {stepIndex + 1}/{total}</span>
           <h3 className="plan-step-inspector-title">{step.title}</h3>
           <span className="plan-step-badge" data-status={status}>
-            <span aria-hidden="true">{stepStatusGlyph(status)}</span> {STEP_STATUS_LABELS[status]}
+            <span aria-hidden="true">{stepStatusGlyph(status)}</span> {stepStatusLabel({ status, blocked: step.blocked })}
           </span>
           {isLive && <span className="plan-step-live" role="status">Live</span>}
         </header>
@@ -233,8 +238,14 @@ export function PlanStepInspector({
         </dl>
 
         {error && (
-          <div className="plan-step-error-box" role="alert">
-            <strong>This step failed</strong>
+          <div className="plan-step-error-box" role="alert" data-blocked={step.blocked ? "true" : undefined}>
+            <strong>{step.blocked ? "This step is blocked" : "This step failed"}</strong>
+            {step.blocked && (
+              <p className="plan-step-blocked-note">
+                Its session said it could not complete the step. Anything it committed is on the branch.
+                Retry it, mark it done, or skip it.
+              </p>
+            )}
             <pre>{error}</pre>
           </div>
         )}

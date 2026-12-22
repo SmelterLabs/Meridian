@@ -133,6 +133,20 @@ export interface ProjectChatPullRequest {
   /** URL of the merged revert pull request, once Undo ship completes. */
   revertPrUrl?: string;
 }
+/** The task's copy has something other than the task's own branch checked out. */
+export interface TaskOffBranch {
+  /** The branch the copy is on; null on a detached HEAD. */
+  on: string | null;
+}
+/** A pull request for the task's branch that merged outside Meridian without every commit on the branch.
+ *  The task stays open and nothing is cleaned up. */
+export interface TaskOutsideMerge {
+  number: number;
+  url: string;
+  /** Commits on the task's branch that the merged pull request does not hold, newest first (at most 20). */
+  missing: Array<{ sha: string; subject: string }>;
+  missingCount: number;
+}
 export type ProjectChatSessionKind = "task" | "project-chat";
 export type TaskPlanStepStatus = "pending" | "running" | "done" | "failed" | "skipped";
 export type TaskPlanState = "idle" | "running" | "paused" | "completed" | "failed";
@@ -156,6 +170,9 @@ export interface TaskPlanStep {
   commitSha?: string;
   /** Failure reason when status is "failed". */
   error?: string;
+  /** With status "failed": the step's own session said it could not complete the step, and `error` is the
+   *  one-line reason it gave. Nothing went wrong with the turn itself. Absent on plans saved before the field. */
+  blocked?: boolean;
 }
 /** Ordered multi-step plan (with optional parallel waves via `dependsOn`) executed on one task's shared branch. */
 export interface TaskPlanRun {
@@ -279,6 +296,10 @@ export interface ProjectChatSessionSummary {
   /** The last commit of the task's changes was refused and the changes are still loose in its copy. Sent
    *  without `output`, which only GET /project-chat/status carries. */
   commitFailure?: TaskCommitFailure;
+  /** The copy is not on the task's branch (seen at the last list read of a task with work to act on). */
+  offBranch?: TaskOffBranch;
+  /** A pull request merged outside Meridian that left commits of this branch out. */
+  outsideMerge?: TaskOutsideMerge;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
   plan?: TaskPlanRun;
   createdAt: string | null;
@@ -343,6 +364,9 @@ export interface ProjectChatContextBrief {
  *  merges, or merges an already-open PR directly without a chat turn; `{ resolveConflicts: true }` starts a
  *  turn in which the task's CLI merges its base and resolves the conflicts. */
 export interface ProjectChatPrAction { project: string; session: string; merge?: boolean; resolveConflicts?: boolean }
+/** POST /project-chat/branch/return: checks the task's own branch out again in its copy. Refused (409) while
+ *  the copy has uncommitted changes, or a detached HEAD holds commits no branch has. Never done unasked. */
+export interface ProjectChatBranchReturn { project: string; session: string }
 /** POST /project-chat/pr/revert: reverts a merged task's pull request via a revert PR on a new revert/* branch. */
 export interface ProjectChatPrRevertRequest { project: string; session: string }
 export interface ProjectChatPrRevertResponse {
@@ -398,6 +422,10 @@ export interface ProjectChatStatus {
     cleanupError?: string | null;
     /** The refused commit the task's changes are waiting behind, with what the commit wrote. */
     commitFailure?: TaskCommitFailure | null;
+    /** The copy is not on the task's branch: where it is instead. */
+    offBranch?: TaskOffBranch | null;
+    /** A pull request merged outside Meridian that left commits of this branch out. */
+    outsideMerge?: TaskOutsideMerge | null;
   } | null;
 }
 /** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the

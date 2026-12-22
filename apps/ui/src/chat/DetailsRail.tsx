@@ -4,6 +4,7 @@ import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
 import { CommitBlockedCallout, NOTHING_COMMITTED, isCommitFailure } from "./commitBlocked";
+import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
 import {
@@ -13,7 +14,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -45,13 +46,14 @@ import {
   type RegisteredProject,
 } from "./chatShared";
 
-type PrAction = "ship" | "open" | "merge" | "resolve";
+type PrAction = "ship" | "open" | "merge" | "resolve" | "return";
 
 const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string) => Promise<void>; busy: string; failed: string }> = {
   ship: { run: (project, session) => shipChatPullRequest(project, session), busy: "Shipping…", failed: "Couldn’t ship and merge the task." },
   open: { run: (project, session) => openChatPullRequest(project, session), busy: "Opening…", failed: "Couldn’t open the pull request." },
   merge: { run: (project, session) => shipChatPullRequest(project, session), busy: "Merging…", failed: "Couldn’t merge the pull request." },
   resolve: { run: (project, session) => resolveChatPullRequestConflicts(project, session), busy: "Starting…", failed: "Couldn’t start resolving the conflicts." },
+  return: { run: (project, session) => returnChatTaskBranch(project, session), busy: "Returning…", failed: "Couldn’t return the copy to the task branch." },
 };
 
 type ActivePrAction = { action: PrAction; queued: boolean; seq: number };
@@ -144,7 +146,7 @@ function persistDetailsWidth(width: number): void {
   }
 }
 
-export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts">;
+export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
 export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onClose }: {
   project: RegisteredProject;
@@ -275,7 +277,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const currentLive = live?.sessionKey === sessionKey ? live : null;
   const round = currentLive?.summary;
   const statusKey = JSON.stringify([
-    sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, task?.commitFailure?.at, tick,
+    sessionKey, signalKey, task?.commits, task?.pr, task?.lastTurnAt, task?.commitFailure?.at, task?.offBranch?.on, task?.outsideMerge?.number, tick,
     round?.id, round?.status, round?.revision, round?.finishedAt, task?.latestReview?.headSha,
   ]);
   const status = statusRead?.data.project.key === project.key && statusRead.data.task?.id === (task ? sessionId : undefined)
@@ -294,6 +296,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
     if (before?.sessionKey === sessionKey && !before.merged && isMerged) void appUpdateController.check(true);
   }, [sessionKey, isMerged]);
   const hasUncommitted = Boolean(taskStatusData && taskStatusData.uncommitted.length > 0);
+  // Where the copy is, when not on the task's branch. The status read looked just now; the list's copy
+  // stands in until that read is back, as with a refused commit.
+  const readOffBranch = isOffBranch(taskStatusData?.offBranch) ? taskStatusData.offBranch : null;
+  const offBranch = isMerged ? null : statusCurrent ? readOffBranch : readOffBranch ?? task?.offBranch ?? null;
+  const readOutsideMerge = isOutsideMerge(taskStatusData?.outsideMerge) ? taskStatusData.outsideMerge : null;
+  const outsideMerge = isMerged || pr?.state === "open" ? null
+    : statusCurrent ? readOutsideMerge : readOutsideMerge ?? task?.outsideMerge ?? null;
   const effectiveReviewSummary = task?.latestReview && (!round || olderReview(round, task.latestReview)
     || (currentLive?.evidence.needsVerification && task.latestReview.headSha && task.latestReview.headSha !== round.headSha))
     ? task.latestReview : round ?? null;
@@ -320,9 +329,10 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       reviewLaneOverride: currentLive.laneOverride,
       hasUncommitted,
       hasLocalConflicts: Boolean(taskStatusData.conflictingFiles?.length),
+      offBranch: offBranch ?? undefined,
     } : undefined;
     onReviewSummaryChange?.(project.key, sessionId, currentLive.summary, checks);
-  }, [currentLive, onReviewSummaryChange, project.key, sessionId, statusCurrent, statusRead, taskStatusData, hasUncommitted]);
+  }, [currentLive, onReviewSummaryChange, project.key, sessionId, statusCurrent, statusRead, taskStatusData, hasUncommitted, offBranch]);
 
   const focusReviewSection = useCallback(() => {
     setFocusRequest((prev) => ({ id: "review", nonce: (prev?.nonce ?? 0) + 1 }));
@@ -386,6 +396,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       sendAvailable: Boolean(onInsertComposerText),
       queued: anotherMerging,
       workUnknown: taskStatusData.headSha === null || Boolean(task.latestReview && !currentLive.summary),
+      offBranch: Boolean(offBranch),
       evidence: currentLive.evidence,
       resolvingConflicts: Boolean(resolving),
       baseBranch: prBase,
@@ -453,13 +464,17 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const advisory = reviewStatus?.kind === "advisory" && recommendation?.action === "ship_merge";
   const rowTone = task ? taskStatusTone(taskStatus({
     ...task, pr, latestReview: effectiveReviewSummary, hasUncommitted, hasLocalConflicts: conflictingFiles.length > 0,
+    offBranch: offBranch ?? undefined,
   })) : "rest";
+  // The pull request buttons act on the branch through the copy, so they wait until the copy is back on it.
+  const canShip = canAct && !offBranch;
+  const shipTitle = offBranch ? OFF_BRANCH_DISABLED : undefined;
   const recommendsMerge = !advisory && recommendation?.action === "ship_merge" && !recommendation.blocked;
   // With a recommendation pointing elsewhere, the merge button steps back to a plain button.
   const mergeBtnClass = !recommendation || recommendsMerge
     ? "project-chat-pill-btn project-chat-pr-primary"
     : "project-chat-pill-btn";
-  const recSection = recommendation ? recommendationSection(recommendation.action) : null;
+  const recSection = recommendation ? recommendationSection(recommendation.action, Boolean(offBranch)) : null;
   const prCollapsed = Boolean(sectionCollapsed.pr);
   const reviewCollapsed = Boolean(sectionCollapsed.review);
   const prActionsVisible = Boolean(status?.task && progress?.action && progress.action !== "view");
@@ -469,7 +484,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
 
   async function act(action: PrAction) {
     // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
-    if (planIncomplete && action !== "resolve" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
+    if (planIncomplete && action !== "resolve" && action !== "return" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
       ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
@@ -825,6 +840,16 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
                 />
               )}
+              {offBranch && task?.branch && (
+                <OffBranchCallout
+                  branch={task.branch}
+                  offBranch={offBranch}
+                  busy={currentActing?.action === "return"}
+                  disabled={!canAct}
+                  onReturn={() => void act("return")}
+                />
+              )}
+              {outsideMerge && <OutsideMergeCallout gap={outsideMerge} />}
               {planStalled && <PlanGapCallout gap={planStalled} />}
               {!planInProgress && !advisory && !hasUncommitted && progress?.action && !(pr?.state === "open" && pr.conflicted) && !resolving && (
                 <p className="project-chat-details-muted">{progress.sentence}</p>
@@ -841,12 +866,13 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                         className={mergeBtnClass}
                         data-testid="pr-ship-btn"
                         data-recommended={recommendsMerge ? "true" : undefined}
-                        disabled={!canAct}
+                        disabled={!canShip}
+                        title={shipTitle}
                         onClick={() => void act("ship")}
                       >
                         {label("ship", "Ship & Merge")}
                       </button>
-                      <button type="button" className="project-chat-pill-btn" disabled={!canAct} onClick={() => void act("open")}>
+                      <button type="button" className="project-chat-pill-btn" data-testid="pr-open-btn" disabled={!canShip} title={shipTitle} onClick={() => void act("open")}>
                         {label("open", "Open PR")}
                       </button>
                     </>
@@ -857,7 +883,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                       className={mergeBtnClass}
                       data-testid="pr-merge-btn"
                       data-recommended={recommendsMerge ? "true" : undefined}
-                      disabled={!canAct}
+                      disabled={!canShip}
+                      title={shipTitle}
                       onClick={() => void act("merge")}
                     >
                       {label("merge", "Merge PR")}
@@ -1060,6 +1087,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           merged={isMerged}
           hasUncommitted={hasUncommitted}
           commitBlocked={Boolean(commitFailure)}
+          offBranch={offBranch}
           recommendation={recommendation}
           advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {
             label: recommendation.label,

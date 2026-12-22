@@ -15,7 +15,7 @@ import {
 import { ChatModelPicker, ProviderIcon } from "./ChatModelPicker";
 import { useComposerModel } from "./modelPicker";
 import { isSidebarRowUnread, sidebarState, type SidebarState } from "./needsYou";
-import { PlanProgressLabel, STEP_STATUS_LABELS, StepStatusGlyph, planProgressPillProps } from "./PlanStepInspector";
+import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 import { clearPlanStepSelection, selectPlanStep, usePlanStepSelection } from "./planStepSelection";
 import {
   summarizeProjectChatAttention,
@@ -919,7 +919,7 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" title={standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{standText}</span>
+                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{standText}</span>
                           </>
                         )}
                       </span>
@@ -1042,8 +1042,8 @@ export function ProjectSidebar({
                               className={`project-chat-plan-drawer-step${stepOpen ? " is-selected" : ""}`}
                               data-tone={planStepTone(step.status)} data-status={step.status}
                               aria-current={stepOpen ? "true" : undefined}
-                              aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${STEP_STATUS_LABELS[step.status]})`}
-                              title={`Open step ${idx + 1}: ${step.title}`}
+                              aria-label={`Step ${idx + 1} of ${plan.steps.length}: ${step.title} (${stepStatusLabel(step)})`}
+                              title={`Open step ${idx + 1}: ${step.title}${step.blocked && step.status === "failed" && step.error ? ` — blocked: ${step.error}` : ""}`}
                               onClick={() => {
                                 if (isClickSuppressed()) return;
                                 selectPlanStep(proj.key, row.id, idx);

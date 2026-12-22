@@ -7,6 +7,8 @@ export interface PlanGap {
   /** Steps that are done or skipped. */
   finished: number;
   failed: number;
+  /** How many of the failed steps their own session declared blocked. */
+  blocked: number;
   running: number;
   pending: number;
   /** One line per unfinished step, in plan order: `Step 2/4: Wire UI — failed`. */
@@ -37,19 +39,25 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
   const total = plan.steps.length;
   const missing: string[] = [];
   let failed = 0;
+  let blocked = 0;
   let running = 0;
   let pending = 0;
   plan.steps.forEach((step, index) => {
     if (step.status === "done" || step.status === "skipped") return;
+    const isBlocked = step.status === "failed" && Boolean(step.blocked);
     if (step.status === "failed") failed += 1;
     else if (step.status === "running") running += 1;
     else pending += 1;
-    const state = step.status === "failed" ? "failed" : step.status === "running" ? "still running" : "not run yet";
+    if (isBlocked) blocked += 1;
+    const state = isBlocked ? `blocked${step.error ? `: ${step.error}` : ""}`
+      : step.status === "failed" ? "failed" : step.status === "running" ? "still running" : "not run yet";
     missing.push(`Step ${index + 1}/${total}: ${step.title} — ${state}`);
   });
   if (missing.length === 0) return null;
   const parts: string[] = [];
-  if (failed > 0) parts.push(`${count(failed)} failed and ${failed === 1 ? "is" : "are"} not finished on this branch`);
+  const broke = failed - blocked;
+  if (blocked > 0) parts.push(`${count(blocked)} ${blocked === 1 ? "is" : "are"} blocked and ${blocked === 1 ? "is" : "are"} not finished on this branch`);
+  if (broke > 0) parts.push(`${count(broke)} failed and ${broke === 1 ? "is" : "are"} not finished on this branch`);
   if (running > 0) parts.push(`${count(running)} ${running === 1 ? "is" : "are"} still running`);
   if (pending > 0) parts.push(`${count(pending)} ${pending === 1 ? "has" : "have"} not run yet`);
   const them = missing.length === 1 ? "it" : "them";
@@ -58,7 +66,7 @@ export function planGap(plan: TaskPlanRun | undefined | null, draft?: boolean): 
     : pending > 0 ? `run or skip ${them}` : `wait for ${them} to finish`;
   const finished = total - missing.length;
   return {
-    total, finished, failed, running, pending, missing, fix,
+    total, finished, failed, blocked, running, pending, missing, fix,
     progressing: plan.state === "running" && failed === 0,
     summary: `Plan incomplete (${finished}/${total}): ${parts.join(", ")}`,
   };

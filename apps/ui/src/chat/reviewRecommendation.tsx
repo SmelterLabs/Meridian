@@ -7,6 +7,7 @@ import {
   type ReviewNextAction,
   type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
+import { RETURN_TO_BRANCH_LABEL } from "../../../../shared/task-branch.js";
 import { reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 
 /** A recommendation with the wording of the real button it points at. */
@@ -65,6 +66,8 @@ export interface TaskRecommendationInput {
   readonly maxRounds?: number | undefined;
   readonly sendAvailable?: boolean;
   readonly workUnknown?: boolean;
+  /** The task's copy is not on the task's branch. */
+  readonly offBranch?: boolean | undefined;
   readonly queued?: boolean;
   readonly commits: number;
   readonly taskRunning?: boolean | undefined;
@@ -82,7 +85,9 @@ export interface TaskRecommendationInput {
 }
 
 /** Which right-rail section owns the button an action points at. */
-export function recommendationSection(action: ReviewNextAction): "pr" | "review" {
+export function recommendationSection(action: ReviewNextAction, offBranch = false): "pr" | "review" {
+  // The Return to task branch button is in the Pull Request section.
+  if (offBranch && action === "check_work") return "pr";
   return action === "ship_merge" || action === "resolve_conflicts" ? "pr" : "review";
 }
 
@@ -100,7 +105,7 @@ export function recommendedButtonLabel(
     case "decide":
       return "Decide in chat";
     case "check_work":
-      return "Check task changes";
+      return input.offBranch ? RETURN_TO_BRANCH_LABEL : "Check task changes";
     case "run_review":
       return "Run Review";
     case "re_review": {
@@ -133,6 +138,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
     ...(input.visualProof ? { visualProof: true } : {}),
     ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
     workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
+    offBranch: Boolean(input.offBranch),
     sendAvailable: input.sendAvailable !== false,
     merged: Boolean(input.merged),
     taskRunning: Boolean(input.taskRunning),

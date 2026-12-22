@@ -71,6 +71,8 @@ export interface RecommendationState {
   maxRounds?: number;
   sendAvailable?: boolean;
   workUnknown?: boolean;
+  /** The task's copy has something other than the task's branch checked out. */
+  offBranch?: boolean;
   /** The pull request merged, or the task's copy was landed. */
   merged?: boolean;
   /** A task turn is running. */

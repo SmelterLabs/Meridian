@@ -353,6 +353,9 @@ export function createProjectChatFeature(
         case "/project-chat/pr":
           await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
           break;
+        case "/project-chat/branch/return":
+          await chat.returnToTaskBranch(project);
+          break;
         case "/project-chat/pr/revert": {
           const result = await chat.revertPr(project);
           sendJson(res, 200, { ...result });

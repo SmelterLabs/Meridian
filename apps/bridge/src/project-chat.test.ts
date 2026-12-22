@@ -1907,9 +1907,15 @@ describe("Project Chat's standing instructions", () => {
     expect(briefing).toContain("Never split into separate --draft tasks just for parallelism");
   });
 
+  it("keeps a step that needs the plan's own merge out of the plan", () => {
+    // A plan's one pull request merges after its last step, so a release or deploy step could never run.
+    expect(briefing).toContain("A step that needs the plan's own branch merged first (a release, a deploy) cannot be a step of that plan");
+    expect(briefing).toContain("make it a separate --draft task with --after <plan session id>");
+  });
+
   it("stays short, because it is paid for in every Project Chat session", () => {
     // The helper's own path is part of the text, so the count varies a little with where the checkout is.
-    expect(briefing.length).toBeLessThan(2700);
+    expect(briefing.length).toBeLessThan(2920);
   });
 });
 
@@ -2706,6 +2712,8 @@ it("opens a task's pull request with what its model wrote, and keeps the pull re
   const gh: GitRunner = async (args) => {
     // The list asks about open pull requests in the background: here GitHub has nothing to say of them.
     if (args.includes("state,headRefOid,baseRefName")) return { code: 1, stdout: "", stderr: "" };
+    // Before a pull request is opened GitHub is asked whether the branch already has one: it has none here.
+    if (args[1] === "list") return { code: 0, stdout: "[]", stderr: "" };
     asked.push(args);
     if (args[1] === "create") pushedWhenAsked.push(await there(args[3]!) === await tip(args[3]!));
     if (ghHeld) { ghAsked(); await ghHeld; }

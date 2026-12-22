@@ -467,6 +467,62 @@ export async function pullRequestState(
   }
 }
 
+/** One pull request GitHub lists for a head branch name. */
+export interface BranchPullRequest {
+  number: number; url: string; state: "open" | "merged" | "closed"; base: string;
+  /** The pull request's head commit as GitHub has it. */
+  headSha: string;
+  mergedAt?: string; mergeCommitSha?: string;
+}
+
+/** Every pull request of the project's own repository whose head is `branch`, in any state: how a pull
+ *  request opened or merged outside the cockpit is found for a task that has none on its row. A pull request
+ *  from a fork is left out (a fork can use any branch name), and so is one GitHub lists under another head.
+ *  Null when `gh` could not answer (not installed, signed out, offline): unknown is not "none". GitHub is
+ *  asked about the repository `origin` pushes to, as `openPullRequest` does. */
+export async function findBranchPullRequests(
+  root: string, branch: string, git: GitRunner = runGit, gh: GitRunner = runGh, timeoutMs = 30_000,
+): Promise<BranchPullRequest[] | null> {
+  const named = originRepo(await pushAddress(root, git));
+  const seen = await gh(
+    ["pr", "list", ...(named ? ["--repo", named] : []), "--head", branch, "--state", "all", "--limit", "20",
+      "--json", "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository,mergedAt,mergeCommit"],
+    root, timeoutMs,
+  );
+  if (seen.code !== 0) return null;
+  let rows: unknown;
+  try { rows = JSON.parse(seen.stdout); } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const found: BranchPullRequest[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== "object") continue;
+    const data = item as Record<string, unknown>;
+    const state = typeof data.state === "string" ? data.state.toLowerCase() : "";
+    if (state !== "open" && state !== "merged" && state !== "closed") continue;
+    // Only `false` says the head is in this repository; a missing answer is not taken as one.
+    if (data.isCrossRepository !== false || data.headRefName !== branch) continue;
+    if (typeof data.number !== "number" || typeof data.url !== "string" || typeof data.baseRefName !== "string") continue;
+    if (typeof data.headRefOid !== "string" || !/^[0-9a-f]{40,64}$/i.test(data.headRefOid.trim())) continue;
+    const mergeCommit = data.mergeCommit && typeof data.mergeCommit === "object" ? (data.mergeCommit as { oid?: unknown }).oid : undefined;
+    found.push({
+      number: data.number, url: data.url, state, base: data.baseRefName, headSha: data.headRefOid.trim().toLowerCase(),
+      ...(state === "merged" && typeof data.mergedAt === "string" && Number.isFinite(Date.parse(data.mergedAt))
+        ? { mergedAt: new Date(data.mergedAt).toISOString() } : {}),
+      ...(state === "merged" && typeof mergeCommit === "string" && mergeCommit.trim() ? { mergeCommitSha: mergeCommit.trim() } : {}),
+    });
+  }
+  return found;
+}
+
+/** The branch a copy has checked out, by short name; null on a detached HEAD, undefined when git cannot say. */
+export async function copyBranch(folder: string, git: GitRunner = runGit): Promise<string | null | undefined> {
+  const read = await git(["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"], folder);
+  if (read.code !== 0) return undefined;
+  const ref = read.stdout.split(/\r?\n/).map((line) => line.trim())[1] ?? "";
+  // Git names a detached HEAD "HEAD". Anything else it did not say is unknown, never "detached".
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref === "HEAD" ? null : undefined;
+}
+
 /** Whether `gh pr merge`'s refusal means the branch conflicts with its base. */
 export function isMergeConflict(reason: string): boolean {
   return /merge conflict|conflicting|not mergeable|cannot be cleanly created/i.test(reason);

@@ -15,7 +15,10 @@ import {
   createPlanRun,
   formatPlanStepPrompt,
   nextPendingStepIndex,
+  onlyBlockedPlanSteps,
+  parsePlanStepBlocked,
   parsePlanStepsInput,
+  PLAN_STEP_BLOCKED_MARKER,
   planStepCommitMessage,
   readPersistedPlanRun,
   readyPlanStepIndices,
@@ -70,6 +73,50 @@ describe("plan-run helpers", () => {
     expect(nextPendingStepIndex(plan, 0)).toBe(0);
     plan.steps[0]!.status = "done";
     expect(nextPendingStepIndex(plan, 0)).toBe(1);
+  });
+
+  it("tells every step's session the one line that says a step was not completed", () => {
+    const plan = createPlanRun([
+      { id: "a", title: "Schema", prompt: "Add types", dependsOn: [] },
+      { id: "b", title: "Runner", prompt: "Wire state machine", dependsOn: [] },
+    ]);
+    for (const prompt of [formatPlanStepPrompt(plan, 0), formatPlanStepPrompt(plan, 1, { parallel: true })]) {
+      expect(prompt).toContain(`\`${PLAN_STEP_BLOCKED_MARKER} <one-line reason>\``);
+      expect(prompt).toContain("Never write that line for a step you completed, including one that needed no changes.");
+    }
+  });
+
+  it("reads the blocked line only as the last line of the reply, exactly as told", () => {
+    expect(parsePlanStepBlocked("Nothing I can do here.\n\nMERIDIAN-STEP-BLOCKED: The release needs the merged branch.\n\n"))
+      .toEqual({ reason: "The release needs the merged branch.", text: "Nothing I can do here." });
+    expect(parsePlanStepBlocked("MERIDIAN-STEP-BLOCKED: no access\r\n")).toEqual({ reason: "no access", text: "" });
+    // Prose is never read: a quote mid-reply, an indented or decorated copy, a sentence around it, no reason.
+    expect(parsePlanStepBlocked("MERIDIAN-STEP-BLOCKED: quoted\nBut the step is done.")).toBeNull();
+    expect(parsePlanStepBlocked("Done.\n  MERIDIAN-STEP-BLOCKED: indented")).toBeNull();
+    expect(parsePlanStepBlocked("Done.\n`MERIDIAN-STEP-BLOCKED: in code`")).toBeNull();
+    expect(parsePlanStepBlocked("Done.\nI would write MERIDIAN-STEP-BLOCKED: x if it were.")).toBeNull();
+    expect(parsePlanStepBlocked("Done.\nMERIDIAN-STEP-BLOCKED:   ")).toBeNull();
+    expect(parsePlanStepBlocked("Changed nothing; it was already right.")).toBeNull();
+    expect(parsePlanStepBlocked("")).toBeNull();
+    expect(parsePlanStepBlocked(`x\nMERIDIAN-STEP-BLOCKED: ${"r".repeat(900)}`)!.reason).toHaveLength(300);
+  });
+
+  it("keeps a blocked step across a save, and loads a plan saved before the field as it was", () => {
+    const saved = {
+      state: "failed", currentStepIndex: 1,
+      steps: [
+        { id: "step-1", title: "Build", prompt: "Build it", status: "done", blocked: true },
+        { id: "step-2", title: "Release", prompt: "Release it", status: "failed", error: "Needs the merge.", blocked: true },
+        { id: "step-3", title: "Old failure", prompt: "From an older version", status: "failed", error: "The step turn failed." },
+      ],
+    };
+    const plan = readPersistedPlanRun(saved)!;
+    expect(plan.steps.map((step) => step.blocked)).toEqual([undefined, true, undefined]);
+    expect(plan.steps[2]).toMatchObject({ status: "failed", error: "The step turn failed." });
+    expect(clonePlanRun(plan).steps[1]).toMatchObject({ blocked: true, error: "Needs the merge." });
+    expect(onlyBlockedPlanSteps(plan)).toBe(false);
+    plan.steps[2]!.status = "skipped";
+    expect(onlyBlockedPlanSteps(plan)).toBe(true);
   });
 });
 

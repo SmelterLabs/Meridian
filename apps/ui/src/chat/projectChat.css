@@ -6379,6 +6379,14 @@ button.plan-track-step-open:hover {
   color: var(--text);
 }
 
+/* A step its own session declared blocked: what that means, above the reason it gave. */
+.plan-step-blocked-note {
+  margin: 4px 0 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .plan-step-brief {
   max-height: 320px;
   overflow-y: auto;
