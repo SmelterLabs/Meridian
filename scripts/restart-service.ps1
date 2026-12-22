@@ -1,7 +1,10 @@
 # Restart a Meridian service after a rebuild.
 #   pwsh -File scripts\restart-service.ps1 bridge
 #   pwsh -File scripts\restart-service.ps1 runtime
-# Kill any listener left after stopping the hidden launcher before starting the task again.
+# With the service's scheduled task (scripts\install-services.ps1) the task is stopped and started.
+# Without one the hidden launcher is started directly, so the service always comes back.
+# Everything a start needs is checked before anything is stopped.
+# Kill any listener left after stopping the hidden launcher before starting it again.
 # Success requires the full readiness contract (scripts\pm\service-readiness.ps1): every port,
 # owned by the freshly started service process, with matching /health. Partial recovery throws.
 param(
@@ -11,11 +14,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'pm\service-readiness.ps1')
-$task = if ($Service -eq 'bridge') { 'Meridian Bridge' } else { 'Meridian Runtime' }
-$ports = if ($Service -eq 'bridge') { @(8740) } else { @(8750, 8850) }
-# The launcher (run-service-hidden.vbs) runs exactly these executables.
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$exe = if ($Service -eq 'bridge') { 'C:\Program Files\nodejs\node.exe' } else { Join-Path $repo 'apps\runtime\target\release\meridian-runtime.exe' }
+$task = $script:MeridianServices[$Service].Task
+$ports = $script:MeridianServices[$Service].Ports
+# Read before anything is stopped: whether a scheduled task starts the service, and the executable
+# the restarted listener must run (for the Bridge, the Node that runs it now, else the one on PATH).
+$hasTask = Test-MeridianServiceTask -Service $Service
+$exe = Get-MeridianServiceExe -Service $Service
+Assert-MeridianServiceStartable -Service $Service -HasTask $hasTask -Exe $exe
 
 $logPath = $null
 if ($Service -eq 'bridge') {
@@ -111,13 +116,17 @@ try {
     Write-RestartLog "Restarting Bridge because $reason."
   }
 
-  Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+  Stop-MeridianServiceLauncher -Service $Service -HasTask $hasTask
   $owners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
     Where-Object { $_.LocalPort -in $ports } | Select-Object -ExpandProperty OwningProcess -Unique
   foreach ($procId in $owners) { Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue; Write-Host "stopped pid $procId" }
   Start-Sleep -Seconds 2
   $startedAfter = Get-Date
-  Start-ScheduledTask -TaskName $task
+  Start-MeridianServiceLauncher -Service $Service -HasTask $hasTask -Node $exe
+  if (-not $hasTask) {
+    Write-Host "No '$task' scheduled task: the service was started directly. To start Meridian at sign-in, run scripts\install-services.ps1."
+    Write-RestartLog "No '$task' scheduled task: started the launcher directly."
+  }
   # The hidden launcher can take 30+ seconds to start the child: poll readiness every 2 seconds
   # until an absolute 90-second deadline, then judge the final state.
   $deadline = (Get-Date).AddSeconds(90)

@@ -13,7 +13,12 @@ import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { defaultProjectRegistryPath, readProjectRegistryRows } from "./project-registry.js";
+import {
+  createRegistryOnFirstRun,
+  defaultProjectRegistryPath,
+  hasSavedProjectData,
+  readProjectRegistryRows,
+} from "./project-registry.js";
 import type { RegistryRouteDeps } from "./registry-routes.js";
 import { RegistryWriter } from "./registry-writer.js";
 import { createBridgeServer } from "./server.js";
@@ -93,6 +98,10 @@ async function main(): Promise<void> {
     : undefined;
   if (registryPath) {
     try {
+      // A new install starts with an empty project list; a used one whose list is gone still reports it.
+      if (await createRegistryOnFirstRun(registryPath, () => hasSavedProjectData(config.appDataDir))) {
+        console.log(`[bridge] first run: created an empty project list at ${registryPath}`);
+      }
       await readProjectRegistryRows(registryPath);
     } catch (error) {
       console.warn("[bridge] initial project registry load failed:", error);

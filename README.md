@@ -21,15 +21,7 @@ pnpm build
 cargo build --locked --release --manifest-path apps/runtime/Cargo.toml
 ```
 
-On a **new account only**, initialize an empty project list before first launch. A missing list can produce “Couldn’t load projects” instead of the empty workspace. If you expect existing projects, check the OS user and restore the original registry instead. This PowerShell snippet never replaces an existing list:
-
-```powershell
-$registry = Join-Path $HOME '.meridian/projects.json'
-if (-not (Test-Path -LiteralPath $registry)) {
-    New-Item -ItemType Directory -Force -Path (Split-Path $registry) | Out-Null
-    New-Item -ItemType File -Path $registry -Value '[]' -ErrorAction Stop | Out-Null
-}
-```
+Node.js can be installed anywhere, including through a version manager: Meridian finds `node` on your `PATH`.
 
 Start the Runtime first. It creates the local credential the Bridge needs.
 
@@ -43,7 +35,17 @@ Leave it running. In a second terminal in the same checkout, under the same OS u
 pnpm --filter @meridian/bridge start
 ```
 
-Open [Meridian on this computer](http://127.0.0.1:8740/). If this is an existing installation, use its running services rather than starting a second pair. See [configuration and first run](TECHNICAL-GUIDE.md#configuration-and-first-run) for directories, service checks and private remote access.
+Open [Meridian on this computer](http://127.0.0.1:8740/). A new installation opens on an empty workspace, ready for your first project. If this is an existing installation, use its running services rather than starting a second pair. See [configuration and first run](TECHNICAL-GUIDE.md#configuration-and-first-run) for directories, service checks and private remote access.
+
+### Start Meridian when you sign in (optional)
+
+Starting the two programs by hand is enough to use Meridian, and an update restarts them for you either way. To have Windows start them at sign-in and keep them running in the background, open PowerShell with **Run as administrator** in the checkout and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-services.ps1
+```
+
+This creates two scheduled tasks for your account, **Meridian Runtime** and **Meridian Bridge**. Nothing that is running is stopped; the tasks take over the next time you sign in. Add `-Remove` to the same command to delete them. See [starting at sign-in](USER-GUIDE.md#start-meridian-at-sign-in).
 
 ## Try a first task
 

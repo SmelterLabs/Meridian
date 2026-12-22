@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "runtime",
-      "runtimeExecutable": "C:\\Projects\\Meridian\\apps\\runtime\\target\\release\\meridian-runtime.exe",
+      "runtimeExecutable": "apps\\runtime\\target\\release\\meridian-runtime.exe",
       "runtimeArgs": [],
       "port": 8750
     },

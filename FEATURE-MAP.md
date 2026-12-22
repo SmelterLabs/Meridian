@@ -10,7 +10,7 @@ Each entry describes one capability. Follow the links under a heading to trace t
 - Bootstrap a browser session and refresh an expired service credential on eligible requests.
 - Install the responsive web app; load fresh pages rather than an offline workspace.
 - Switch between Tasks and Terminals without ending host processes.
-- Delay loading terminal workspaces on small or touch screens.
+- Delay loading terminal workspaces on small or touch screens.
 - On a phone, show the task list, the conversation or Details one at a time, moved between with a bar along the bottom; Quick Task opens from the bar as a sheet ([rule](TECHNICAL-GUIDE.md#browser-behavior), [bar](apps/ui/src/chat/PhonePaneBar.test.tsx), checked by `MERIDIAN_REVIEW_DEVICE=phone pnpm review:ui`).
 - Show on a touch screen, at rest, the controls a desktop reveals under the pointer ([rule](TECHNICAL-GUIDE.md#browser-behavior), checked by `MERIDIAN_REVIEW_DEVICE=tablet pnpm review:ui`).
 - Recover visible conversations after backgrounding, sleep or a network interruption.
@@ -54,6 +54,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Close a workspace and its terminals while keeping the project registered.
 - Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to confirm removal, close the project’s terminals and unregister it without deleting files.
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).
+- Start a new installation on an empty workspace: the Bridge creates the empty project list on its first start, and only then ([rule](TECHNICAL-GUIDE.md#architecture), [tests](apps/bridge/src/project-registry.test.ts)).
 - Serialize project registry changes, back up the prior list and report invalid state.
 - Select a row in Settings → Projects to compare inherited and overridden [project defaults](TECHNICAL-GUIDE.md#project-defaults). Choose review instructions and lane, separate task and Project Chat models, CLIs and effort, provider accounts, base branch, verification and preview commands, and terminal shell. Save individual edits or reset the whole project to global defaults in one click ([panel tests](apps/ui/src/settings/ProjectDefaults.test.tsx), [Bridge API](shared/contracts/project-settings.d.ts)).
 - Set, change or clear a project's [preview command](TECHNICAL-GUIDE.md#architecture) in Settings → Projects ([field test](apps/ui/src/settings/ProjectsSettings.test.tsx), [route test](apps/bridge/src/registry-routes.test.ts)).
@@ -227,4 +228,6 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Apply a rechecked update or explicitly switch back to a release when eligible.
 - Identify changed layers after a landing and coordinate builds and pending actions.
 - Reload the UI, or separately confirm Runtime replacement. A Bridge restart [waits only for Project Chat, reviews and pull request steps](TECHNICAL-GUIDE.md#updates-and-service-boundaries), named in the banner; running tasks and plan steps are cut off and resume ([deploy](apps/bridge/src/post-merge-deploy.test.ts), [resume](apps/bridge/src/project-chat-restart-resume.test.ts) and [banner](apps/ui/src/DeployBanner.test.tsx) tests).
+- Have an update or restart bring a service back however it was started: through its scheduled task, or directly when there is none, on whichever Node.js is installed ([rules](TECHNICAL-GUIDE.md#updates-and-service-boundaries); run `python -m unittest discover -s scripts/pm -p "service_*_test.py"`).
+- Optionally [start Meridian at sign-in](USER-GUIDE.md#start-meridian-at-sign-in) with `scripts\install-services.ps1`, and remove the tasks again with `-Remove`.
 - Inspect, retry or dismiss build errors and recheck running versions.

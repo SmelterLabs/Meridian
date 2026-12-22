@@ -6,7 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ProjectRegistryUnavailableError,
+  createRegistryOnFirstRun,
   defaultProjectRegistryPath,
+  hasSavedProjectData,
   readProjectRegistryRows,
   toDaemonProjectRow,
 } from "./project-registry.js";
@@ -167,6 +169,65 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     expect(await readProjectRegistryRows(path)).toHaveLength(1);
     await rename(path, join(dir, "projects.json.bak"));
     await expect(readProjectRegistryRows(path)).rejects.toMatchObject({ failure: "missing" });
+  });
+});
+
+describe("createRegistryOnFirstRun: a new install starts empty", () => {
+  async function home(): Promise<{ registry: string; appData: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "meridian-registry-firstrun-"));
+    const appData = join(dir, "appdata");
+    await mkdir(appData);
+    // The `.meridian` folder itself does not exist yet on a new install.
+    return { registry: join(dir, ".meridian", "projects.json"), appData };
+  }
+
+  it("creates an empty list when nothing shows the install was used, and the list then loads", async () => {
+    const { registry, appData } = await home();
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(true);
+    expect(await readProjectRegistryRows(registry)).toEqual([]);
+    // The second start finds the list and changes nothing.
+    await writeFile(registry, JSON.stringify([{ key: "alpha", name: "Alpha", folder: "D:\\work\\alpha" }]), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    expect(await readProjectRegistryRows(registry)).toHaveLength(1);
+  });
+
+  it("an install with saved chats keeps failing closed when its list is gone", async () => {
+    const { registry, appData } = await home();
+    await writeFile(join(appData, "project-chat.json"), JSON.stringify({ "alpha::main": { title: "Chat" } }), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "missing" });
+  });
+
+  it("a backup of an earlier list means the install was used", async () => {
+    const { registry, appData } = await home();
+    await mkdir(join(registry, ".."), { recursive: true });
+    await writeFile(registry + ".bak", JSON.stringify([{ key: "alpha" }]), "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "missing" });
+    expect(await readFile(registry + ".bak", "utf8")).toContain("alpha");
+  });
+
+  it("never replaces a list that exists, whatever it holds", async () => {
+    const { registry, appData } = await home();
+    await mkdir(join(registry, ".."), { recursive: true });
+    await writeFile(registry, "[{ not json", "utf8");
+    expect(await createRegistryOnFirstRun(registry, () => hasSavedProjectData(appData))).toBe(false);
+    expect(await readFile(registry, "utf8")).toBe("[{ not json");
+    await expect(readProjectRegistryRows(registry)).rejects.toMatchObject({ failure: "unparseable" });
+  });
+
+  it("reads saved chats: none or an empty index is a new install, anything unreadable is not", async () => {
+    const { appData } = await home();
+    const index = join(appData, "project-chat.json");
+    expect(await hasSavedProjectData(appData)).toBe(false);
+    await writeFile(index, "{}", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(false);
+    await writeFile(index, "{ not json", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
+    await writeFile(index, "[]", "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
+    await writeFile(index, JSON.stringify({ pad: "x".repeat(70 * 1024) }), "utf8");
+    expect(await hasSavedProjectData(appData)).toBe(true);
   });
 });
 
