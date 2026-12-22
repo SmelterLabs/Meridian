@@ -23,6 +23,8 @@ export interface GitHubCloneRequest {
   readonly repo: string;
   readonly parentFolder?: string;
   readonly name?: string;
+  /** Write the starter documents into the clone where they are missing. Absent: the Bridge's saved answer for existing folders. */
+  readonly starterDocs?: boolean;
 }
 
 export interface GitHubRemoteInfo {

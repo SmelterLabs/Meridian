@@ -19,19 +19,13 @@ export function formatSessionAge(mtimeMs: number, nowMs: number = Date.now()): s
 
 /**
  * The Runtime sends the first 80 characters of a conversation's first message. Messages that start
- * with a harness wrapper (`<relay from="coordinator" session=... >`, `<local-command-caveat>`,
- * `<command-name>`) or a pasted file path showed as raw markup in the rail. Turn those into a short
+ * with a harness wrapper (`<local-command-caveat>`, `<command-name>`) or a pasted file path showed
+ * as raw markup in the rail. Turn those into a short
  * readable label; ordinary text passes through unchanged.
  */
 export function readableSessionPreview(preview: string): string {
   const text = preview.trim();
   if (text === "") return "";
-  const relay = /^<relay\b[^>]*?\bfrom="([^"]*)"/i.exec(text);
-  if (relay) {
-    const inner = text.includes(">") ? text.slice(text.indexOf(">") + 1).replace(/<\/relay>.*$/is, "").trim() : "";
-    const source = relay[1] || "another session";
-    return inner ? `Relayed from ${source}: ${inner}` : `Relayed from ${source}`;
-  }
   const tag = /^<([a-z][\w-]*)\b[^>]*>?/i.exec(text);
   if (tag) {
     const rest = text.slice(tag[0].length).replace(/<\/?[a-z][\w-]*\b[^>]*>?/gi, " ").replace(/\s+/g, " ").trim();

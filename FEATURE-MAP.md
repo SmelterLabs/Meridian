@@ -43,11 +43,12 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Project lifecycle](apps/bridge/README.md#registry-and-project-lifecycle) · [Add project](apps/ui/src/chat/AddProjectDialog.tsx) · [GitHub](apps/bridge/src/github.ts)
 
-- Scaffold a named local repository and starter documents, inside the projects folder.
+- Create a named local repository inside the projects folder.
+- Choose on every add whether [starter documents](USER-GUIDE.md#add-a-project) are written: ticked for a new project, unticked for a cloned or opened folder, whose files are otherwise left alone ([rules](TECHNICAL-GUIDE.md#configuration-and-first-run), [Bridge tests](apps/bridge/src/starter-docs.test.ts), [scaffold tests](apps/bridge/src/projects.scaffold.test.ts)).
 - Choose the [folder new projects are created in](USER-GUIDE.md#choose-where-new-projects-go) in Settings → Projects; it defaults to `Projects` under the home folder and an install from before the setting keeps its earlier folder ([rules](TECHNICAL-GUIDE.md#configuration-and-first-run), [Bridge tests](apps/bridge/src/projects-folder.test.ts), [field tests](apps/ui/src/settings/ProjectsFolderField.test.tsx)).
 - Optionally create and push a private or public GitHub repository.
 - Search repositories or supply a clone target, parent and destination name.
-- Register a host folder and fill missing project files, including Git initialization when needed.
+- Register a host folder as it is; a folder that is not a Git repository yet is made one.
 - Inspect or link a remote, or create one for an existing folder (API).
 - Select, pin, reorder, fold and reopen projects.
 - Copy a project path or jump to its settings or terminals.

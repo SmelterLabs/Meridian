@@ -59,7 +59,7 @@ An installation updated from an earlier version keeps what that version did, as 
 
 ## Try a first task
 
-1. In **Tasks**, select **Project** on the empty screen or **Add project** below the project list. Use a new project or a disposable checkout first: registering a folder can add project files and create a commit.
+1. In **Tasks**, select **Project** on the empty screen or **Add project** below the project list. Adding an existing folder leaves its files alone unless you tick **Add starter documents**.
 2. Choose **New task**, check the project and model, and describe one change. **Start task** creates the working copy; **Save as draft** saves text for later without starting a process.
 3. Read the reply and inspect **Details → Pull Request**. Once there is a commit, choose **Run Review** in **Review**. You don't need to open a pull request to request a review.
 4. Review the evidence and run the project's checks. **Open PR** publishes the branch for discussion. **Ship & Merge** also attempts to merge it. Neither a successful reply nor a review is proof that the changes are live.

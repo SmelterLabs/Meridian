@@ -8,6 +8,7 @@ import type {
   GitHubStatus,
 } from "../../../shared/contracts/github.js";
 import type { ProjectCommand } from "./projects.js";
+import type { StarterDocument } from "./starter-docs.js";
 import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./registry-writer.js";
 import {
   buildRegisteredProjectEntry,
@@ -431,6 +432,8 @@ export interface CloneGitHubRepoOptions {
   readonly repo: string;
   readonly parentFolder?: string | undefined;
   readonly name?: string | undefined;
+  /** The starter documents to write into the clone where they are missing. Absent or empty: the clone is left as cloned. */
+  readonly starterDocuments?: readonly StarterDocument[] | undefined;
 }
 
 export async function cloneGitHubRepo(options: CloneGitHubRepoOptions): Promise<ProjectEntry> {
@@ -494,7 +497,7 @@ export async function cloneGitHubRepo(options: CloneGitHubRepoOptions): Promise<
       throw new GitHubError("Clone completed without creating the destination folder.", 500, "clone_missing_folder");
     }
 
-    await seedCheckout(projectName, destination, options.git);
+    await seedCheckout(projectName, destination, options.git, options.starterDocuments ?? []);
 
     const entry = await options.writer.rmw((list) => {
       const timestamp = new Date(options.now()).toISOString();

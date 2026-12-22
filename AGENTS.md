@@ -53,7 +53,7 @@ Nobody tells you; look at where you are running. There are two kinds of session.
 | `apps/ui` | React, Dockview, xterm: tasks and Project Chat, review, the terminal tiles, settings and the usage strip; built to `apps/ui/dist` |
 | `apps/bridge` | Node: serves the UI on 8740, runs chat, task and review sessions, owns the project registry, Git operations, profiles, accounts, usage and updates, and proxies Runtime routes |
 | `shared` | Contracts, the model catalogue and policy used by both the UI and the Bridge |
-| `docs` | `chat.md`, `terminals.md` and `providers.md` (how each area works), `specs/`, and `templates/` (the plan template and the five files a new project is scaffolded with) |
+| `docs` | `chat.md`, `terminals.md` and `providers.md` (how each area works), `specs/`, and `templates/` (the plan template and the two starter documents a new project can be given) |
 | `scripts` | `pnpm gate` (`scripts/gate.mjs`), the service launcher, restart script and optional sign-in setup (`install-services.ps1`), and `scripts/pm/` (the task helper, the service-readiness check and the Runtime swap) |
 
 State lives outside the repo: `~/.meridian/projects.json` (the project registry) and

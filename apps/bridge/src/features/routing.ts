@@ -6,7 +6,7 @@ const claims = {
   profiles: ["/profiles", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory",
     "/models/inventory/refresh", "/models/defaults"],
   localModels: LOCAL_MODELS_PATHS,
-  projects: ["/projects", "/projects/reload", "/projects/settings", "/projects/folder", ...PROJECT_MUTATION_PATHS],
+  projects: ["/projects", "/projects/reload", "/projects/settings", "/projects/folder", "/projects/starter-docs", ...PROJECT_MUTATION_PATHS],
   toolSettings: ["/tools/settings"],
   diagnostics: ["/diagnostics", "/diagnostics/token-usage", "/diagnostics/task-disk", "/diagnostics/sweep-tasks"],
   cliUpdates: ["/cli-updates", "/cli-updates/refresh", "/cli-updates/run"],

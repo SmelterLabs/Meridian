@@ -16,6 +16,7 @@ import {
   parseGitHubRepoRef,
   type GitHubCommandRunner,
 } from "./github.js";
+import { builtInStarterDocuments } from "./starter-docs.js";
 import { scaffoldProject } from "./projects.js";
 import { RegistryWriter } from "./registry-writer.js";
 import { fixtureGitEnv, removeTestDirectory } from "./tests/workspace-fixtures.js";
@@ -264,7 +265,7 @@ describe("parseGitHubRepoRef", () => {
 });
 
 describe("cloneGitHubRepo and GitHub feature routes", () => {
-  it("clones into parent/name, preserves .gitignore, excludes current-work.md, and registers project", async () => {
+  it("clones into parent/name, leaves the clone exactly as cloned, and registers the project", async () => {
     const root = await makeTempDir("meridian-gh-clone-");
     const parent = join(root, "Projects");
     await mkdir(parent);
@@ -296,11 +297,38 @@ describe("cloneGitHubRepo and GitHub feature routes", () => {
     expect(entry.name).toBe("orbit");
     expect(entry.folder).toBe(dest);
     expect(entry.key).toBe("orbit");
+    // A clone is someone's repository: nothing is written into it, committed to it or added to its ignore list.
     expect(await readFile(join(dest, ".gitignore"), "utf8")).toBe("node_modules/\n");
-    const exclude = await readFile(join(dest, ".git", "info", "exclude"), "utf8");
-    expect(exclude).toContain("/current-work.md");
+    const { readdir } = await import("node:fs/promises");
+    expect((await readdir(dest)).sort()).toEqual([".git", ".gitignore", "README.md"]);
+    expect((await realGit(["log", "-1", "--pretty=%s"], dest)).stdout.trim()).toBe("add gitignore");
+    expect((await realGit(["status", "--porcelain"], dest)).stdout.trim()).toBe("");
+    expect(await readFile(join(dest, ".git", "info", "exclude"), "utf8").catch(() => "")).not.toContain("current-work");
     const saved = JSON.parse(await readFile(registryPath, "utf8")) as Array<{ key: string; folder: string }>;
     expect(saved.some((p) => p.key === "orbit" && p.folder === dest)).toBe(true);
+  });
+
+  it("writes the starter documents into a clone only when asked, where a file is missing", async () => {
+    const root = await makeTempDir("meridian-gh-clone-docs-");
+    const parent = join(root, "Projects");
+    await mkdir(parent);
+    const writer = new RegistryWriter(join(root, "projects.json"));
+    const runner: GitHubCommandRunner = vi.fn(async (_file, args) => {
+      const dest = args[3] ?? "";
+      await initGitDir(dest);
+      await writeFile(join(dest, ".gitignore"), "node_modules/\n", "utf8");
+      await realGit(["add", ".gitignore"], dest);
+      await realGit(["commit", "-m", "add gitignore"], dest);
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+    const entry = await cloneGitHubRepo({
+      writer, git: realGit, runner, now: Date.now, devRoot: parent, repo: "example/orbit",
+      starterDocuments: builtInStarterDocuments(),
+    });
+    expect(await readFile(join(entry.folder, ".gitignore"), "utf8")).toBe("node_modules/\n");
+    expect(await readFile(join(entry.folder, "AGENTS.md"), "utf8")).toContain("# orbit");
+    expect((await realGit(["show", "--pretty=%s", "--name-only", "HEAD"], entry.folder)).stdout.trim().split(/\r?\n/).filter(Boolean))
+      .toEqual(["docs: add starter documents", "AGENTS.md"]);
   });
 
   it("refuses when destination already exists and cleans up partial folder on clone failure", async () => {

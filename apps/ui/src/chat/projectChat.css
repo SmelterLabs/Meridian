@@ -5376,6 +5376,15 @@ a.project-chat-pill-btn { text-decoration: none; }
   cursor: pointer;
 }
 
+/* The starter documents choice: the tick box, and one sentence saying what it will and will not touch. */
+.project-chat-project-starter { display: grid; gap: 3px; }
+.project-chat-project-starter-note {
+  margin: 0 0 0 21px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+
 .project-chat-project-checkbox input {
   margin: 0;
   accent-color: var(--accent);

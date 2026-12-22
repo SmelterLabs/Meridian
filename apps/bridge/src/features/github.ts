@@ -9,7 +9,8 @@ import {
   listGitHubRepos,
 } from "../github.js";
 import { ProjectsFolderStore } from "../projects-folder.js";
-import { projectsFolderOf } from "../registry-routes.js";
+import { projectsFolderOf, starterDocumentsFor } from "../registry-routes.js";
+import { StarterDocsStore } from "../starter-docs.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const GET_PATHS = new Set(["/github/status", "/github/repos", "/github/remote"]);
@@ -77,6 +78,10 @@ export function createGitHubFeature({ options, config, requireAuth }: FeatureCon
             sendJson(res, 400, { error: "name must be a string.", code: "invalid_request" });
             return true;
           }
+          if (body.starterDocs !== undefined && typeof body.starterDocs !== "boolean") {
+            sendJson(res, 400, { error: "starterDocs must be true or false.", code: "invalid_request" });
+            return true;
+          }
           const { writer, git, now } = options.registryRouteDeps;
           const devRoot = projectsFolderOf({ projectsFolder: new ProjectsFolderStore(config.appDataDir), ...options.registryRouteDeps });
           const project = await cloneGitHubRepo({
@@ -88,6 +93,10 @@ export function createGitHubFeature({ options, config, requireAuth }: FeatureCon
             repo: body.repo,
             parentFolder: typeof body.parentFolder === "string" ? body.parentFolder : undefined,
             name: typeof body.name === "string" ? body.name : undefined,
+            // A clone is an existing repository: nothing is written into it unless the person asked.
+            starterDocuments: starterDocumentsFor(
+              { starterDocs: new StarterDocsStore(config.appDataDir), ...options.registryRouteDeps }, body.starterDocs, false,
+            ),
           });
           sendJson(res, 200, {
             ...project,

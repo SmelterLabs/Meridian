@@ -8,6 +8,8 @@ import { Shell } from "../Shell";
 import { Titlebar } from "../Titlebar";
 import { getTransport } from "../transport";
 const NOTES_FOLDER = "C:\\Projects\\Notes";
+/** Every starting answer for existing folders the page asked the stand-in Bridge to remember. */
+const savedStarterAnswers: boolean[] = [];
 /** What the stand-in Bridge answers for the projects folder setting. */
 const PROJECTS_FOLDER = "D:\\Work\\Projects";
 import { setAppearance } from "../theme/appearance";
@@ -1067,6 +1069,8 @@ async function mountMainWorkspace(opts: {
   initialStorage?: Record<string, string>;
   pickFolder?: string | null;
   projectsFolderError?: string;
+  /** The Bridge's saved starting answer for existing folders (an install that kept its earlier behaviour). */
+  starterDocsForExisting?: boolean;
   scaffoldError?: string;
   githubStatus?: { installed: boolean; authenticated: boolean; username?: string; host?: string; error?: string };
   githubRepos?: Array<{ name: string; nameWithOwner: string; url: string; isPrivate: boolean; updatedAt: string; description?: string }>;
@@ -1171,6 +1175,14 @@ async function mountMainWorkspace(opts: {
       const created = { key, name: derived, folder };
       if (!projectsList.some((p) => p.key === key)) projectsList.push(created);
       return Response.json(created);
+    }
+    if (url.endsWith("/projects/starter-docs")) {
+      // Which files an add would write, and whether the choice starts ticked for an existing folder.
+      if (init?.method === "PUT") {
+        savedStarterAnswers.push((body as { existingFolders: boolean }).existingFolders);
+        return Response.json({ existingFolders: (body as { existingFolders: boolean }).existingFolders, files: ["AGENTS.md", ".gitignore"], custom: false });
+      }
+      return Response.json({ existingFolders: opts.starterDocsForExisting === true, files: ["AGENTS.md", ".gitignore"], custom: false });
     }
     if (url.endsWith("/projects/folder")) {
       // The Bridge's projects folder setting: the dialog builds every new project's path from it.
@@ -2064,7 +2076,7 @@ it("adds a new project from the + Project sidebar dialog, dispatches projects-ch
   const nameInput = dialog!.find(byLabel("Project name"))!;
   await chat.fire(nameInput, "onChange", { target: { value: "Nova" } });
 
-  const checkbox = dialog!.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const checkbox = dialog!.find(byLabel("Create GitHub repo"))!;
   await chat.fire(checkbox, "onChange", { target: { checked: true } });
 
   const form = dialog!.find(byClass("project-chat-project-form"))!;
@@ -2076,6 +2088,7 @@ it("adds a new project from the + Project sidebar dialog, dispatches projects-ch
     name: "Nova",
     folder: "D:\\Work\\Projects\\Nova",
     createFolder: true,
+    starterDocs: true,
     createGithubRepo: true,
   });
   expect(changedEvents).toEqual([{ selectFolder: "D:\\Work\\Projects\\Nova" }]);
@@ -2105,10 +2118,59 @@ it("opens an existing folder from the Open Local Folder tab and selects its Proj
     name: "Orbit",
     folder: "C:\\Dev\\Orbit",
     createFolder: false,
+    // An existing folder is left alone unless the person ticks the box.
+    starterDocs: false,
   });
+  expect(savedStarterAnswers).toEqual([]);
   expect(changedEvents).toEqual([{ selectFolder: "C:\\Dev\\Orbit" }]);
   expect(chat.dialog()).toBeUndefined();
   expect(chat.find((node) => node.nodeName === "H2" && node.textContent === "Orbit")).toBeDefined();
+});
+
+it("starter documents are a choice on every add: ticked for a new project, unticked for an existing folder", async () => {
+  savedStarterAnswers.length = 0;
+  const chat = await mountMainWorkspace({ pickFolder: "C:\\Dev\\Orbit" });
+  await chat.click(chat.find(byLabel("Add project"))!);
+  await act(async () => {});
+  const dialog = () => chat.dialog()!;
+  const box = () => dialog().find(byLabel("Add starter documents"))! as unknown as { checked?: boolean };
+  const note = () => dialog().find(byClass("project-chat-project-starter-note"))!.textContent;
+
+  // New Project: on, and says which files.
+  expect(box().checked).toBe(true);
+  expect(note()).toBe("Starts the project with AGENTS.md and .gitignore.");
+  await chat.fire(dialog().find(byLabel("Add starter documents"))!, "onChange", { target: { checked: false } });
+  expect(note()).toBe("Starts the project as an empty repository.");
+
+  // Open Local Folder: off, and says the folder is left exactly as it is.
+  await chat.click(dialog().find((node) => node.attributes.get("role") === "tab" && node.textContent === "Open Local Folder")!);
+  expect(box().checked).toBe(false);
+  expect(note()).toBe("Nothing is written into the folder: its files and its history stay exactly as they are.");
+
+  // Ticked: says what is written and that existing files are not changed, and the add carries the answer.
+  await chat.fire(dialog().find(byLabel("Add starter documents"))!, "onChange", { target: { checked: true } });
+  expect(note()).toBe("Writes AGENTS.md and .gitignore where the folder has none, in one commit of their own. Files it already has are not changed.");
+  await chat.click(dialog().find(byClass("project-chat-project-open-btn"))!);
+  await act(async () => {});
+  expect(chat.transportCalls.find((c) => c.command === "project_scaffold")?.args).toEqual({
+    name: "Orbit", folder: "C:\\Dev\\Orbit", createFolder: false, starterDocs: true,
+  });
+  // The answer is remembered as the starting one for the next existing folder.
+  expect(savedStarterAnswers).toEqual([true]);
+});
+
+it("an install that kept its earlier behaviour starts with the choice ticked for an existing folder", async () => {
+  savedStarterAnswers.length = 0;
+  const chat = await mountMainWorkspace({ pickFolder: "C:\\Dev\\Orbit", starterDocsForExisting: true });
+  await chat.click(chat.find(byLabel("Add project"))!);
+  await act(async () => {});
+  await chat.click(chat.dialog()!.find((node) => node.attributes.get("role") === "tab" && node.textContent === "Open Local Folder")!);
+  expect((chat.dialog()!.find(byLabel("Add starter documents"))! as unknown as { checked?: boolean }).checked).toBe(true);
+  await chat.click(chat.dialog()!.find(byClass("project-chat-project-open-btn"))!);
+  await act(async () => {});
+  expect(chat.transportCalls.find((c) => c.command === "project_scaffold")?.args).toMatchObject({ createFolder: false, starterDocs: true });
+  // Nothing changed, so nothing is saved again.
+  expect(savedStarterAnswers).toEqual([]);
 });
 
 it("warns when a GitHub repo with the same name exists, switches to Clone with it pre-selected, and clones via /github/clone", async () => {
@@ -2133,7 +2195,7 @@ it("warns when a GitHub repo with the same name exists, switches to Clone with i
   expect(tablist).toBeDefined();
   const nameInput = dialog.find(byLabel("Project name"))!;
   await chat.fire(nameInput, "onChange", { target: { value: "nova" } });
-  const checkbox = dialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const checkbox = dialog.find(byLabel("Create GitHub repo"))!;
   await chat.fire(checkbox, "onChange", { target: { checked: true } });
 
   // Case-insensitive match shows inline warning with one-click switch to Clone tab.
@@ -2158,6 +2220,8 @@ it("warns when a GitHub repo with the same name exists, switches to Clone with i
   expect(cloneCall?.body).toEqual({
     repo: "octocat/Nova",
     name: "Nova",
+    // A clone is an existing repository: nothing is written into it unless asked.
+    starterDocs: false,
   });
   expect(changedEvents).toEqual([{ selectFolder: "D:\\Work\\Projects\\Nova" }]);
   expect(chat.dialog()).toBeUndefined();
@@ -2171,7 +2235,7 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
   await disconnected.click(disconnected.find(byLabel("Add project"))!);
   await act(async () => {});
   const disDialog = disconnected.dialog()!;
-  const disCheckbox = disDialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const disCheckbox = disDialog.find(byLabel("Create GitHub repo"))!;
   expect(disCheckbox.attributes.has("disabled")).toBe(true);
   expect(disDialog.textContent).toContain("gh auth login");
   act(() => root?.unmount());
@@ -2184,7 +2248,7 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
   await act(async () => {});
   const conDialog = connected.dialog()!;
   await connected.fire(conDialog.find(byLabel("Project name"))!, "onChange", { target: { value: "OpenLib" } });
-  const conCheckbox = conDialog.find((node) => node.nodeName === "INPUT" && (node as unknown as { type?: string }).type === "checkbox")!;
+  const conCheckbox = conDialog.find(byLabel("Create GitHub repo"))!;
   await connected.fire(conCheckbox, "onChange", { target: { checked: true } });
   const visSelect = conDialog.find(byLabel("Repository visibility"))!;
   await connected.fire(visSelect, "onChange", { target: { value: "public" } });
@@ -2195,6 +2259,7 @@ it("disables Create GitHub repo when gh CLI is not connected and allows selectin
     name: "OpenLib",
     folder: "D:\\Work\\Projects\\OpenLib",
     createFolder: true,
+    starterDocs: true,
     createGithubRepo: true,
     githubVisibility: "public",
   });
