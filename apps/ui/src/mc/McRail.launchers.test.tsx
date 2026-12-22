@@ -10,22 +10,21 @@ import {
   activeProject,
 } from "./McRail.fixture";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { AppButtons } from "./AppButtons";
 
 describe("McRail app launchers", () => {
   beforeEach(() => {
     invokeMock.mockClear();
   });
 
-  it("renders the Apps buttons", () => {
+  it("hands the app buttons to their own component and draws none itself", () => {
+    const tree = renderRail();
+    expect(findNodes(tree, (node) => node.type === AppButtons)).toHaveLength(1);
     const labels: string[] = [];
-    walk(renderRail(), (node) => {
+    walk(tree, (node) => {
       if (node.type === "button") labels.push(textOf(node));
     });
-
-    expect(labels).toContain("Antigravity");
-    expect(labels).toContain("Claude");
-    expect(labels).toContain("Codex");
-    expect(labels).toContain("Cursor");
+    for (const app of ["Antigravity", "Claude", "Codex", "Cursor", "Grok"]) expect(labels).not.toContain(app);
   });
 
   it("lays out + New terminal and Arrange grid in one action row", () => {
@@ -44,30 +43,6 @@ describe("McRail app launchers", () => {
     expect((bare.props.children ?? []).filter(Boolean).map((child: any) => child.props?.className)).toEqual([
       "mc-tidy",
     ]);
-  });
-
-  it("launches each external app by id", () => {
-    const buttons: Record<string, any> = {};
-    walk(renderRail(), (node) => {
-      if (node.type === "button") {
-        const label = textOf(node);
-        if (["Antigravity", "Claude", "Codex", "Cursor", "Grok"].includes(label)) {
-          buttons[label] = node;
-        }
-      }
-    });
-
-    buttons.Antigravity.props.onClick();
-    buttons.Claude.props.onClick();
-    buttons.Codex.props.onClick();
-    buttons.Cursor.props.onClick();
-    buttons.Grok.props.onClick();
-
-    expect(invokeMock).toHaveBeenNthCalledWith(1, "open_external_app", { app: "antigravity" });
-    expect(invokeMock).toHaveBeenNthCalledWith(2, "open_external_app", { app: "claude" });
-    expect(invokeMock).toHaveBeenNthCalledWith(3, "open_external_app", { app: "codex" });
-    expect(invokeMock).toHaveBeenNthCalledWith(4, "open_external_app", { app: "cursor" });
-    expect(invokeMock).toHaveBeenNthCalledWith(5, "open_external_app", { app: "grok" });
   });
 
   it("does not render Kill All, a destroyed banner, or a mass-stop control on the rail", () => {

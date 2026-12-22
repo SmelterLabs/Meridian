@@ -1,14 +1,13 @@
 // Reproducible, loopback-only acceptance. No app entrypoint or production proxy.
 import { createServer } from "vite";
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { Cdp } from "../../rendererCpu/cdp.mjs";
 
-const scratchBase = resolve(process.env.LOCALAPPDATA || "C:\Users\dev/AppData/Local", "hermes/cache/scratch");
-mkdirSync(scratchBase, { recursive: true });
-const scratch = mkdtempSync(join(scratchBase, "meridian-rh1-"));
+const scratch = mkdtempSync(join(tmpdir(), "meridian-rh1-"));
 const profile = join(scratch, "profile"); mkdirSync(profile);
 const chromePath = process.env.RH1_CHROME || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

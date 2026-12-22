@@ -15,6 +15,7 @@ import {
 } from "./cli-update-providers.js";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import { CliUpdatesManager } from "./cli-updates.js";
+import { findOpenCodeProgram, openCodePrefixes } from "./opencode-install.js";
 
 function createMockFs(files: Record<string, string>, directories: string[] = []): FileSystemDeps {
   const norm: Record<string, string> = {};
@@ -229,19 +230,19 @@ describe("cli-update-providers", () => {
   });
 
   describe("OpenCode provider", () => {
-    const localappdata = "C:\\Users\\test\\AppData\\Local";
-    const hermesNode = `${localappdata}\\hermes\\node`;
-    const opencodeAiDir = `${hermesNode}\\node_modules\\opencode-ai`;
-    const opencodeWinDir = `${hermesNode}\\node_modules\\opencode-windows-x64`;
-    const hermesNpmCli = `${hermesNode}\\node_modules\\npm\\bin\\npm-cli.js`;
-    const hermesNodeExe = `${hermesNode}\\node.exe`;
-    const v2Dir = `${hermesNode}\\node_modules\\@opencode\\cli`;
+    const appdata = "C:\\Users\\test\\AppData\\Roaming";
+    const npmPrefix = `${appdata}\\npm`;
+    const opencodeAiDir = `${npmPrefix}\\node_modules\\opencode-ai`;
+    const opencodeWinDir = `${npmPrefix}\\node_modules\\opencode-windows-x64`;
+    const npmCli = `${npmPrefix}\\node_modules\\npm\\bin\\npm-cli.js`;
+    const prefixNodeExe = `${npmPrefix}\\node.exe`;
+    const v2Dir = `${npmPrefix}\\node_modules\\@opencode\\cli`;
     const v2Bin = `${v2Dir}\\bin\\opencode.exe`;
     const v1Files = {
       [`${opencodeAiDir}\\bin\\opencode.exe`]: "exe",
       [`${opencodeAiDir}\\package.json`]: '{"name":"opencode-ai","version":"1.19.6"}',
-      [hermesNpmCli]: "cli",
-      [hermesNodeExe]: "exe",
+      [npmCli]: "cli",
+      [prefixNodeExe]: "exe",
     };
 
     it.each([
@@ -263,10 +264,10 @@ describe("cli-update-providers", () => {
         const step = exe === v2Bin ? "verify" : args.includes("postinstall") ? "postinstall" : args[1]!;
         commands.push(step);
         if (step === "install") {
-          expect(exe).toBe(hermesNodeExe);
+          expect(exe).toBe(prefixNodeExe);
           expect(args).toContain("@opencode/cli@latest");
           expect(args).toContain("--ignore-scripts");
-          expect(options?.cwd).toBe(hermesNode);
+          expect(options?.cwd).toBe(npmPrefix);
         } else if (step === "postinstall") {
           expect(args).toContain(v2Dir);
           expect(args).toContain("--ignore-scripts");
@@ -274,15 +275,15 @@ describe("cli-update-providers", () => {
           expect(args).toEqual(["--version"]);
           return { ...ok, stdout: failure === step ? "1.19.6\n" : "opencode v2.3.2\n" };
         } else if (step === "rebuild") {
-          expect(args).toEqual([hermesNpmCli, "rebuild", "--global", "--prefix", hermesNode, "@opencode/cli", "--ignore-scripts"]);
+          expect(args).toEqual([npmCli, "rebuild", "--global", "--prefix", npmPrefix, "@opencode/cli", "--ignore-scripts"]);
         } else {
-          expect(args).toEqual([hermesNpmCli, "uninstall", "--global", "--prefix", hermesNode, "opencode-ai", "--ignore-scripts"]);
+          expect(args).toEqual([npmCli, "uninstall", "--global", "--prefix", npmPrefix, "opencode-ai", "--ignore-scripts"]);
         }
         return failure === step ? { ...ok, exitCode: 1, stderr: "fixture-secret-value" } : ok;
       };
       const manager = new CliUpdatesManager({
         platform: "win32",
-        env: { LOCALAPPDATA: localappdata },
+        env: { APPDATA: appdata },
         fs: createMockFs(v1Files),
         runner,
         fetchLatestVersion: async (pkg) => pkg === "@opencode/cli" ? "2.3.2" : null,
@@ -315,10 +316,10 @@ describe("cli-update-providers", () => {
     it("tracks the scoped npm package once on V2", async () => {
       const result = await detectCli("opencode", {
         platform: "win32",
-        env: { LOCALAPPDATA: localappdata },
+        env: { APPDATA: appdata },
         fs: createMockFs({
-          [hermesNpmCli]: "cli",
-          [hermesNodeExe]: "exe",
+          [npmCli]: "cli",
+          [prefixNodeExe]: "exe",
           [v2Bin]: "exe",
           [`${v2Dir}\\package.json`]: '{"name":"@opencode/cli","version":"2.3.2"}',
         }),
@@ -334,7 +335,7 @@ describe("cli-update-providers", () => {
       })).toBe("2.3.3");
     });
 
-    it("prefers opencode-ai over opencode-windows-x64 and uses hermes node/npm", async () => {
+    it("prefers opencode-ai over opencode-windows-x64 and uses the node and npm of its own prefix", async () => {
       const fs = createMockFs({
         [`${opencodeAiDir}\\bin\\opencode.exe`]: "exe",
         [`${opencodeAiDir}\\package.json`]: JSON.stringify({
@@ -346,20 +347,20 @@ describe("cli-update-providers", () => {
           name: "opencode-windows-x64",
           version: "1.18.26",
         }),
-        [hermesNpmCli]: "cli",
-        [hermesNodeExe]: "node-exe",
+        [npmCli]: "cli",
+        [prefixNodeExe]: "node-exe",
       });
       const deps: CliDetectorDeps = {
         platform: "win32",
-        env: { LOCALAPPDATA: localappdata },
+        env: { APPDATA: appdata },
         fs,
         runner: fakeRunner,
       };
       const res = await detectCli("opencode", deps);
       expect(res.state).toBe("ready");
       expect(res.version).toBe("1.19.0");
-      expect(res.updateCommand?.executable).toBe(hermesNodeExe);
-      expect(res.updateCommand?.args[0]).toBe(hermesNpmCli);
+      expect(res.updateCommand?.executable).toBe(prefixNodeExe);
+      expect(res.updateCommand?.args[0]).toBe(npmCli);
       expect(res.updateCommand?.args[5]).toBe("opencode-ai@latest");
     });
 
@@ -370,12 +371,12 @@ describe("cli-update-providers", () => {
           name: "opencode-windows-x64",
           version: "1.18.26",
         }),
-        [hermesNpmCli]: "cli",
-        [hermesNodeExe]: "node-exe",
+        [npmCli]: "cli",
+        [prefixNodeExe]: "node-exe",
       });
       const deps: CliDetectorDeps = {
         platform: "win32",
-        env: { LOCALAPPDATA: localappdata },
+        env: { APPDATA: appdata },
         fs,
         runner: fakeRunner,
       };
@@ -385,10 +386,88 @@ describe("cli-update-providers", () => {
       expect(res.updateCommand?.args[5]).toBe("opencode-windows-x64@latest");
     });
 
+    describe("where OpenCode is looked for", () => {
+      const local = "C:\\Users\\test\\AppData\\Local";
+      const earlierPrefix = `${local}\\hermes\\node`;
+      const onPath = "D:\\tools\\node";
+      const installIn = (prefix: string, version: string) => ({
+        [`${prefix}\\node_modules\\opencode-ai\\bin\\opencode.exe`]: "exe",
+        [`${prefix}\\node_modules\\opencode-ai\\package.json`]: JSON.stringify({ name: "opencode-ai", version }),
+        [`${prefix}\\node_modules\\npm\\bin\\npm-cli.js`]: "cli",
+        [`${prefix}\\node.exe`]: "node-exe",
+      });
+      const detect = (files: Record<string, string>, env: Record<string, string> = {}) => detectCli("opencode", {
+        platform: "win32",
+        env: { APPDATA: appdata, LOCALAPPDATA: local, PATH: `C:\\Windows\\System32;${onPath}`, ...env },
+        fs: createMockFs(files),
+        runner: fakeRunner,
+      });
+
+      it("an install in the earlier location is still found, and updates where it is", async () => {
+        const res = await detect(installIn(earlierPrefix, "1.19.0"));
+        expect(res.state).toBe("ready");
+        expect(res.version).toBe("1.19.0");
+        expect(res.installation).toBe(`${earlierPrefix}\\node_modules\\opencode-ai\\bin\\opencode.exe`);
+        expect(res.updateCommand?.executable).toBe(`${earlierPrefix}\\node.exe`);
+        expect(res.updateCommand?.cwd).toBe(earlierPrefix);
+        expect(res.updateCommand?.args).toContain(earlierPrefix);
+      });
+
+      it("npm's own global folder wins, then a folder on PATH, then the earlier location", async () => {
+        const everywhere = { ...installIn(npmPrefix, "1.21.0"), ...installIn(onPath, "1.20.0"), ...installIn(earlierPrefix, "1.19.0") };
+        expect((await detect(everywhere)).version).toBe("1.21.0");
+        expect((await detect({ ...installIn(onPath, "1.20.0"), ...installIn(earlierPrefix, "1.19.0") })).version).toBe("1.20.0");
+        const fromPath = await detect(installIn(onPath, "1.20.0"));
+        expect(fromPath.state).toBe("ready");
+        expect(fromPath.updateCommand?.cwd).toBe(onPath);
+      });
+
+      it("says how to install it when it is nowhere, naming the usual place and no other product", async () => {
+        const res = await detect({});
+        expect(res.state).toBe("missing");
+        expect(res.detail).toBe("OpenCode was not found. Install it with npm (npm install -g opencode-ai) and choose Refresh versions.");
+        expect(res.installation).toBe(`${npmPrefix}\\node_modules\\opencode-ai\\bin\\opencode.exe`);
+      });
+
+      it("a running OpenCode counts wherever it was started from", () => {
+        const env = { APPDATA: appdata, LOCALAPPDATA: local, PATH: onPath };
+        for (const prefix of [npmPrefix, onPath, earlierPrefix]) {
+          const exe = `${prefix}\\node_modules\\opencode-ai\\bin\\opencode.exe`;
+          expect(isExternalProcessRunningForCli("opencode", [{ pid: 999999, executablePath: exe, commandLine: null }], env), prefix).toBe(999999);
+        }
+        expect(isExternalProcessRunningForCli("opencode", [
+          { pid: 999999, executablePath: "D:\\elsewhere\\opencode-ai\\bin\\opencode.exe", commandLine: null },
+        ], env)).toBeNull();
+      });
+
+      it("a chat starts the program itself from the same places, never a .cmd shim", () => {
+        const env = { APPDATA: appdata, LOCALAPPDATA: local, USERPROFILE: "C:\\Users\\test", PATH: `C:\\Windows\\System32;${onPath}` };
+        const find = (files: string[], extra: Record<string, string> = {}) =>
+          findOpenCodeProgram({ ...env, ...extra }, (path) => files.includes(path));
+        const v1 = (prefix: string) => `${prefix}\\node_modules\\opencode-ai\\bin\\opencode.exe`;
+        const v2 = (prefix: string) => `${prefix}\\node_modules\\@opencode\\cli\\bin\\opencode.exe`;
+        const installer = "C:\\Users\\test\\.opencode\\bin\\opencode.exe";
+
+        expect(find([])).toBeNull();
+        expect(find([v1(earlierPrefix)])).toBe(v1(earlierPrefix));
+        expect(find([v1(earlierPrefix), installer])).toBe(v1(earlierPrefix));
+        expect(find([installer])).toBe(installer);
+        // An npm shim on PATH is found through its package, since a shim cannot be started without a shell.
+        expect(find([`${onPath}\\opencode.cmd`, v2(onPath), v1(earlierPrefix)])).toBe(v2(onPath));
+        expect(find([`${onPath}\\opencode.cmd`])).toBeNull();
+        expect(find([`${onPath}\\opencode.exe`])).toBe(`${onPath}\\opencode.exe`);
+        // The newer package wins inside one folder; npm's own folder wins over the others.
+        expect(find([v1(npmPrefix), v2(npmPrefix), v2(onPath)])).toBe(v2(npmPrefix));
+        expect(find([v1(npmPrefix)], { OPENCODE_BIN: "D:\\custom\\opencode.exe" })).toBe(v1(npmPrefix));
+        expect(find([v1(npmPrefix), "D:\\custom\\opencode.exe"], { OPENCODE_BIN: "D:\\custom\\opencode.exe" })).toBe("D:\\custom\\opencode.exe");
+        expect(openCodePrefixes(env)).toEqual([npmPrefix, "C:\\Windows\\System32", onPath, earlierPrefix]);
+      });
+    });
+
     it("marks unsupported if OPENCODE_BIN override is set", async () => {
       const deps: CliDetectorDeps = {
         platform: "win32",
-        env: { LOCALAPPDATA: localappdata, OPENCODE_BIN: "C:\\custom\\opencode.exe" },
+        env: { APPDATA: appdata, OPENCODE_BIN: "C:\\custom\\opencode.exe" },
         fs: createMockFs({}),
         runner: fakeRunner,
       };
@@ -847,13 +926,13 @@ describe("cli-update-providers", () => {
       expect(match).toBeNull();
     });
 
-    it("does not treat Hermes node running Bridge as OpenCode", () => {
+    it("does not treat the Node that runs the Bridge as OpenCode, even from a folder OpenCode may be in", () => {
       const match = isExternalProcessRunningForCli(
         "opencode",
         [
           {
             pid: 999999,
-            executablePath: "C:/fixture/local/hermes/node/node.exe",
+            executablePath: "C:/fixture/roaming/npm/node.exe",
             commandLine: "node C:/fixture/bridge/index.js",
           },
         ],

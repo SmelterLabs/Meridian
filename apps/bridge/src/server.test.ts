@@ -103,9 +103,7 @@ describe("Bridge server", () => {
   let store: AccountStore;
 
   beforeEach(async () => {
-    const scratch = join(process.env.LOCALAPPDATA ?? tmpdir(), "hermes", "cache", "scratch");
-    await mkdir(scratch, { recursive: true });
-    root = await mkdtemp(join(scratch, "meridian-bridge-server-"));
+    root = await mkdtemp(join(tmpdir(), "meridian-bridge-server-"));
     const appDataDir = join(root, "app");
     const uiDir = join(root, "ui");
     const homes = join(root, "homes");

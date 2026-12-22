@@ -7,7 +7,7 @@ import { createServer } from "vite";
 import config from "./vite.config";
 import { httpRouteTable } from "./src/transport/http";
 
-const scratch = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "hermes/cache/scratch") : tmpdir();
+const scratch = tmpdir();
 it("proxies every retained transport route, including bootstrap and health", () => {
   const proxy = config.server!.proxy!;
   const paths = [...Object.values(httpRouteTable).map((route) => route.path), "/token-bootstrap", "/health"];

@@ -23,7 +23,7 @@ INSTALL = os.path.join(REPO, "scripts", "install-services.ps1")
 LAUNCHER = os.path.join(REPO, "scripts", "run-service-hidden.vbs")
 NODE_EXE = r"C:\Program Files\nodejs\node.exe"
 SHELL = shutil.which("pwsh") or shutil.which("powershell")
-SCRATCH_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "hermes", "cache", "scratch")
+SCRATCH_ROOT = tempfile.gettempdir()
 
 MOCKED = [
     "Get-NetTCPConnection", "Get-Process", "Invoke-WebRequest", "Invoke-RestMethod",

@@ -1,5 +1,6 @@
 import { open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { openCodeExtraPrefixes } from "./opencode-install.js";
 import {
   scrubChildEnv,
   spawnBoundedProcess,
@@ -384,6 +385,8 @@ interface ProviderBase {
 interface NpmProviderSpec extends ProviderBase {
   readonly kind: "npm";
   readonly prefixSubpath: readonly string[];
+  /** More npm prefixes to look in after the first, in order. The first that holds a package is the install. */
+  readonly extraPrefixes?: (env: Record<string, string | undefined>) => readonly string[];
   readonly packages: readonly NpmPackageCandidate[];
   readonly missingDetail: string;
   readonly shimName: string;
@@ -443,9 +446,11 @@ const CLI_PROVIDERS: Readonly<Record<CliId, ProviderSpec>> = {
   opencode: {
     id: "opencode",
     kind: "npm",
-    envRoot: "LOCALAPPDATA",
+    // npm's own global folder first, then the rest of the shared search order (opencode-install.ts).
+    envRoot: "APPDATA",
     overrideEnvVar: "OPENCODE_BIN",
-    prefixSubpath: ["hermes", "node"],
+    prefixSubpath: ["npm"],
+    extraPrefixes: openCodeExtraPrefixes,
     packages: [
       {
         packageName: "opencode-ai",
@@ -465,7 +470,7 @@ const CLI_PROVIDERS: Readonly<Record<CliId, ProviderSpec>> = {
         launchSubpath: ["bin", "opencode.exe"],
       },
     ],
-    missingDetail: "OpenCode binary not found in Hermes node tree",
+    missingDetail: "OpenCode was not found. Install it with npm (npm install -g opencode-ai) and choose Refresh versions.",
     shimName: "opencode",
     preferPrefixNode: true,
     extraCmdFragment: "node_modules/opencode",
@@ -527,6 +532,19 @@ function cmdMatchesShim(cmd: string, shim: string): boolean {
   return false;
 }
 
+/** The npm prefixes a CLI may be installed under, in search order. */
+function npmPrefixes(spec: NpmProviderSpec, env: Record<string, string | undefined>): string[] {
+  const root = env[spec.envRoot];
+  const prefixes = [...(root ? [join(root, ...spec.prefixSubpath)] : []), ...(spec.extraPrefixes?.(env) ?? [])];
+  const seen = new Set<string>();
+  return prefixes.filter((prefix) => {
+    const key = normalizePath(prefix).replace(/\/+$/, "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * Matches running processes against a CLI's installation prefix or launcher path.
  * Avoids blocking unrelated Codex Desktop by matching node command line with @openai/codex
@@ -551,21 +569,23 @@ export function isExternalProcessRunningForCli(
     const cmd = proc.commandLine ? normalizePath(proc.commandLine) : "";
 
     if (spec.kind === "npm") {
-      const prefix = `${root}/${spec.prefixSubpath.join("/")}`;
-      const pkgRoots = spec.packages.map(
-        (pkg) => `${prefix}/node_modules/${pkg.packageDir.join("/")}`,
-      );
-      const shim = `${prefix}/${spec.shimName}`;
-      const matchesExe =
-        pkgRoots.some((pkgRoot) => pathUnder(exe, pkgRoot)) ||
-        (pathUnder(exe, prefix) &&
-          (exe.endsWith(`/${spec.shimName}.exe`) || exe.endsWith(`/${spec.shimName}.cmd`)));
-      const matchesCmd =
-        pkgRoots.some((pkgRoot) => cmd.includes(pkgRoot)) ||
-        cmdMatchesShim(cmd, shim) ||
-        (spec.extraCmdFragment !== undefined &&
-          cmd.includes(`${prefix}/${spec.extraCmdFragment}`));
-      if (matchesExe || matchesCmd) return proc.pid;
+      // A process started from any folder the CLI may be installed in counts.
+      for (const prefix of npmPrefixes(spec, env).map(normalizePath)) {
+        const pkgRoots = spec.packages.map(
+          (pkg) => `${prefix}/node_modules/${pkg.packageDir.join("/")}`,
+        );
+        const shim = `${prefix}/${spec.shimName}`;
+        const matchesExe =
+          pkgRoots.some((pkgRoot) => pathUnder(exe, pkgRoot)) ||
+          (pathUnder(exe, prefix) &&
+            (exe.endsWith(`/${spec.shimName}.exe`) || exe.endsWith(`/${spec.shimName}.cmd`)));
+        const matchesCmd =
+          pkgRoots.some((pkgRoot) => cmd.includes(pkgRoot)) ||
+          cmdMatchesShim(cmd, shim) ||
+          (spec.extraCmdFragment !== undefined &&
+            cmd.includes(`${prefix}/${spec.extraCmdFragment}`));
+        if (matchesExe || matchesCmd) return proc.pid;
+      }
     } else if (spec.kind === "self-update") {
       const binDir = `${root}/${spec.dirSubpath.join("/")}/bin`;
       if (pathUnder(exe, binDir) || cmd.includes(binDir)) return proc.pid;
@@ -632,9 +652,7 @@ async function detectNpmProvider(
 ): Promise<DetectedCli> {
   const { id } = spec;
   const name = CLI_DISPLAY_NAMES[id];
-  const prefix = join(envRootPath, ...spec.prefixSubpath);
-
-  const resolvedCandidates = spec.packages.map((pkg) => {
+  const candidatesIn = (prefix: string) => spec.packages.map((pkg) => {
     const pkgDir = join(prefix, "node_modules", ...pkg.packageDir);
     return {
       ...pkg,
@@ -643,15 +661,25 @@ async function detectNpmProvider(
     };
   });
 
+  // The first prefix that holds one of the packages is the install; the update runs in that prefix.
+  const standardPrefix = join(envRootPath, ...spec.prefixSubpath);
+  let prefix = standardPrefix;
+  let resolvedCandidates = candidatesIn(standardPrefix);
   let matched: (typeof resolvedCandidates)[number] | null = null;
-  for (const candidate of resolvedCandidates) {
-    if (await deps.fs.fileExists(candidate.launchFile)) {
-      matched = candidate;
-      break;
+  search: for (const candidatePrefix of npmPrefixes(spec, deps.env)) {
+    const candidates = candidatesIn(candidatePrefix);
+    for (const candidate of candidates) {
+      if (await deps.fs.fileExists(candidate.launchFile)) {
+        prefix = candidatePrefix;
+        resolvedCandidates = candidates;
+        matched = candidate;
+        break search;
+      }
     }
   }
   if (!matched) {
-    return nonReadyResult(id, "missing", spec.missingDetail, resolvedCandidates[0]!.launchFile);
+    // Named where a standard install would be, so the message points at the usual place.
+    return nonReadyResult(id, "missing", spec.missingDetail, candidatesIn(standardPrefix)[0]!.launchFile);
   }
 
   const pkgJsonPath = join(matched.pkgDir, "package.json");

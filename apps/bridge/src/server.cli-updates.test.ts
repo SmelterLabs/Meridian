@@ -180,9 +180,7 @@ describe("CLI updates HTTP routes & admission integration", () => {
   let base: string;
 
   beforeEach(async () => {
-    const scratch = join(process.env.LOCALAPPDATA ?? tmpdir(), "hermes", "cache", "scratch");
-    await mkdir(scratch, { recursive: true });
-    root = await mkdtemp(join(scratch, "cli-updates-server-test-"));
+    root = await mkdtemp(join(tmpdir(), "cli-updates-server-test-"));
     appDataDir = join(root, "app");
     uiDir = join(root, "ui");
     await mkdir(appDataDir, { recursive: true });

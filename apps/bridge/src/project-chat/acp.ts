@@ -1,6 +1,7 @@
 import { ChildProcess, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { findOpenCodeProgram } from "../opencode-install.js";
 import { killProcessTreeAndWait } from "../bounded-spawn.js";
 
 export type RpcId = number | string;
@@ -294,17 +295,11 @@ function newestMuseBinary(env: NodeJS.ProcessEnv): string | null {
   return newest ? join(dir, newest.name) : null;
 }
 
-/** The same OpenCode install Meridian's terminals use (runtime harness/mod.rs `installed_opencode`). */
+/** The same OpenCode install Meridian's terminals use, found by the shared search order (opencode-install.ts). */
 export function openCodeBinary(env: NodeJS.ProcessEnv): string {
-  const override = env.OPENCODE_BIN || process.env.OPENCODE_BIN;
-  if (override && existsSync(override)) return override;
-  const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
-  const root = localAppData ? join(localAppData, "hermes", "node", "node_modules") : "";
-  return firstExisting(root ? [
-    join(root, "@opencode", "cli", "bin", "opencode.exe"),
-    join(root, "opencode-ai", "bin", "opencode.exe"),
-    join(root, "opencode-windows-x64", "bin", "opencode.exe"),
-  ] : []) ?? "opencode";
+  // The child's environment may be a trimmed one: what it lacks is read from the Bridge's own.
+  const lookup = { ...process.env, ...env };
+  return findOpenCodeProgram(lookup) ?? "opencode";
 }
 
 export type AcpCli = "antigravity" | "grok" | "opencode" | "muse";

@@ -96,6 +96,8 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_set_preview_command: { method: "POST", path: "/projects/preview-command", void: true },
   // Mission Control rail app-launcher buttons — the daemon launches the local app.
   open_external_app: { method: "POST", path: "/external-apps/open", void: true },
+  // Which of those apps are installed on the host: the rail draws a button for each and no others.
+  list_external_apps: { method: "GET", path: "/external-apps", unwrap: "apps" },
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },

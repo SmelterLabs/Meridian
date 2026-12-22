@@ -334,7 +334,7 @@ describe("createModelFleet", () => {
 
     const listed = await fleet.snapshot();
     expect(listed.harnesses.opencode.models.map((model) => model.id)).toEqual([
-      "zai/glm-5.3", "zai/glm-5.3-flash", "ollama/sparrow:7b", "ollama/sparrow:8b",
+      "default", "zai/glm-5.3", "zai/glm-5.3-flash", "ollama/sparrow:7b", "ollama/sparrow:8b",
     ]);
     // Only OpenCode's list gains them.
     expect(listed.harnesses.codex.models.map((model) => model.id)).not.toContain("ollama/sparrow:7b");

@@ -305,6 +305,15 @@ pub(super) fn opencode_models() -> (u16, String, Effect) {
     (status, body, Effect::None)
 }
 
+/// The desktop apps installed on this computer: the rail shows a button for each and no others.
+pub(super) fn external_apps_list() -> (u16, String, Effect) {
+    let apps: Vec<serde_json::Value> = crate::external_apps::installed_apps()
+        .into_iter()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    (200, json_response(json!({ "apps": apps })), Effect::None)
+}
+
 pub(super) fn external_apps_open(body: &str) -> (u16, String, Effect) {
     let req = match serde_json::from_str::<ExternalAppRequest>(body) {
         Ok(req) => req,

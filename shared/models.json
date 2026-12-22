@@ -94,6 +94,7 @@
     "opencode": {
       "efforts": ["n/a"],
       "models": [
+        { "id": "default", "label": "OpenCode default", "group": "opencode-own" },
         { "id": "zai/glm-5.3", "label": "GLM 5.3", "group": "zai-coding-plan" },
         { "id": "zai/glm-5.3-flash", "label": "GLM 5.3 Flash", "group": "zai-coding-plan" }
       ],

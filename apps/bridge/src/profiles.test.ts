@@ -87,6 +87,23 @@ describe("ProfilesStore seed from baseline", () => {
     expect(byId(doc, "codex").fallbackProfileId).toBeNull();
   });
 
+  it("a new install's OpenCode profile is OpenCode's own default, and a saved choice is never replaced by it", async () => {
+    // New install: no provider's model is named for the person.
+    const fresh = await makeStore(await makeDir()).getDocument();
+    expect(byId(fresh, "opencode")).toMatchObject({ model: "default", effort: "n/a" });
+
+    // An install from before the default changed has its model saved in the profile, and keeps it.
+    const dir = await makeDir();
+    const saved = JSON.parse(JSON.stringify(fresh));
+    saved.profiles.find((profile: { id: string }) => profile.id === "opencode").model = "zai/glm-5.3";
+    await writeFile(join(dir, PROFILES_FILENAME), JSON.stringify(saved), "utf8");
+    const logs: string[] = [];
+    const kept = await makeStore(dir, { log: (message) => logs.push(message) }).getDocument();
+    expect(byId(kept, "opencode").model).toBe("zai/glm-5.3");
+    expect(logs).toEqual([]);
+    expect(JSON.parse(await readFile(join(dir, PROFILES_FILENAME), "utf8"))).toEqual(saved);
+  });
+
   it("moves a saved profile off a provider Meridian no longer configures, onto the harness default, and logs it once", async () => {
     const [retiredProvider] = SHARED_MODELS.harnesses.opencode!.retiredProviders!;
     const stored = `${retiredProvider}/finch-7b`;

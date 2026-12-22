@@ -180,7 +180,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Select supported models, accounts and the remembered Codex Fast preference at launch. Pickers offer [only the newest model of each family](docs/providers.md#models), and saved choices follow their family.
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
-- Open supported host desktop tools from Apps.
+- Open a desktop app on the host from the foot of the rail: a button for each installed app and none for the rest, with the reason shown when one does not open ([rules](docs/terminals.md), [component tests](apps/ui/src/mc/AppButtons.test.tsx)).
 - Observe another terminal read-only, then explicitly take over input.
 - Copy selections, interrupt with no selection, paste text or supported images and use right-click.
 - Search scrollback with Ctrl/Command+Shift+F, match case and step with Enter or Shift+Enter.

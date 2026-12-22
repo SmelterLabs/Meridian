@@ -13,6 +13,7 @@ import {
 import { describe, it, expect, vi } from "vitest";
 import { getProfiles } from "../transport/profiles";
 import { getCachedLaunchRoster, resetLaunchRosterForTesting } from "./launchRoster";
+import { AppButtons } from "./AppButtons";
 import { ProjectsRail } from "./ProjectsRail";
 import { NewTerminalDialog } from "./NewTerminalDialog";
 
@@ -61,16 +62,11 @@ describe("McRail workflow-first order", () => {
       at((child) => child.type === ProjectsRail),
       at((child) => child.props?.["data-testid"] === "mc-rail-error"),
       at((child) => child.props?.className === "mc-rail-actions"),
-      at((child) => child.props?.className === "mc-apps-group"),
+      at((child) => child.type === AppButtons),
     ];
     // Nothing sits above the projects, and nothing else sits in the rail.
     expect(order).toEqual([0, 1, 2, 3]);
     expect(kids).toHaveLength(4);
-    const apps = kids[order[3]!];
-    expect(apps.props["aria-label"]).toBe("Apps");
-    expect(findNodes(apps, (node) => node.type === "button").map(textOf)).toEqual([
-      "Antigravity", "Claude", "Codex", "Cursor", "Grok",
-    ]);
   });
 
   it("leads the action row with + New terminal, which opens the dialog for the active project", () => {

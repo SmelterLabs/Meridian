@@ -8,6 +8,8 @@ import {
 import type { Catalog, CatalogProvider, CatalogProviderId } from "./catalogClient";
 import {
   catalogModelLabel,
+  OPENCODE_OWN_GROUP,
+  OPENCODE_OWN_LABEL,
   ZAI_CODING_PLAN_GROUP,
   ZAI_CODING_PLAN_LABEL,
   type ModelOption,
@@ -54,6 +56,8 @@ const PROVIDER_ORDER: readonly { id: CatalogProviderId; fallback: string }[] = [
 
 const LOCAL_KEY = "local";
 const STATIC_GROUPS = [
+  // First, under the tool's own name: it is the starting choice and belongs to no provider or server.
+  { key: OPENCODE_OWN_GROUP, title: OPENCODE_OWN_LABEL },
   { key: LOCAL_KEY, title: "Local" },
   { key: ZAI_CODING_PLAN_GROUP, title: ZAI_CODING_PLAN_LABEL },
 ] as const;

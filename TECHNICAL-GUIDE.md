@@ -295,8 +295,12 @@ Verify with the [extraction tests](apps/bridge/src/usage/context-usage.test.ts),
 | Codex | Use live per-model options when available, otherwise the shared catalogue. Send `effort` on each `turn/start`, including resumed threads. The 900K suffix still selects the thread context window. |
 | Antigravity | Pick a concrete model id from the inventory, including its thought level. Orchestrator names are distinct models. |
 | Grok | Set ACP `reasoning_effort` after the model. The 4.5 list ends at High. The 4.6 and 4.7 lists include XHigh. |
-| OpenCode | GLM 5.3 and Flash use ACP `effort` with Low, High, Max or Default. Explicitly send `default` to clear an earlier override. Other OpenCode models have no effort choice. |
+| OpenCode | The model `default` (**OpenCode default**, the launch default) sets no model: OpenCode uses the one it is configured for. GLM 5.3 and Flash use ACP `effort` with Low, High, Max or Default. Explicitly send `default` to clear an earlier override. Other OpenCode models have no effort choice. |
 | Muse | The subscription selects the model. Its ACP interface exposes no effort setting. |
+
+**A launch default names nothing a person may not have.** The defaults in [coding-model-policy.json](shared/coding-model-policy.json) seed a new install's profiles. Claude, Codex, Grok and Antigravity each default to a model every account of that tool has. OpenCode has no such model: what it can run depends on the providers a person signed in to, so its default is `default`, which passes OpenCode no model at all (the Runtime's adapter and the chat driver both skip it). A default that named one provider's model made the first message fail for everyone without that provider. A saved profile is never rewritten by a change of default: an install that saved another OpenCode model keeps it ([profile tests](apps/bridge/src/profiles.test.ts)).
+
+**OpenCode is looked for in the usual places.** One search order ([opencode-install.ts](apps/bridge/src/opencode-install.ts), mirrored by `opencode_search` in the [Runtime](apps/runtime/src/harness/mod.rs)) serves chats, terminals and the CLI updater: `OPENCODE_BIN`, npm's global folder, the folders on `PATH`, OpenCode's own installer folder, and last a Node tree under `%LOCALAPPDATA%` that earlier setups installed it into, kept so those installs still start and update. The updater runs npm in whichever prefix it found the package in. When OpenCode is nowhere, the message says how to install it and names no other program.
 
 A live change is published after driver configuration and persistence. If a driver accepts the model but refuses the effort, retire that driver so the next turn reopens the saved pair. Claude and Codex can still refuse a setting when the next turn runs. Their turn errors remain visible. Run `pnpm review:ui model-picker` for the browser interaction check and the [Bridge tests](apps/bridge/src/project-chat.test.ts) for transport and restart coverage.
 
@@ -537,7 +541,7 @@ cargo test --locked --manifest-path apps/runtime/Cargo.toml -- --test-threads=1
 cargo clippy --locked --manifest-path apps/runtime/Cargo.toml --all-targets -- -D warnings
 ```
 
-Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. The gate does not run the Python tests for the task helper and the service scripts: run the `unittest` command above after changing anything under `scripts/pm`. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
+Tests write only under the system temp folder (`os.tmpdir()`, `std::env::temp_dir()`, `tempfile`), never into a folder of the user's profile or another program's: running the suites leaves nothing behind on a contributor's computer. Run Rust tests serially: some change process-wide environment paths. The separate Node tests above cover gate selection and hooks in temporary repositories. The gate does not run the Python tests for the task helper and the service scripts: run the `unittest` command above after changing anything under `scripts/pm`. UI `.test.mjs` files using Vitest belong to the UI suite, not `node --test`.
 
 ### Choosing regression checks
 
