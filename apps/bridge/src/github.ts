@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, parse, resolve } from "node:path";
 import type {
   GitHubLinkRemoteResponse,
@@ -12,8 +12,7 @@ import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./regis
 import {
   buildRegisteredProjectEntry,
   checkScaffoldIdentity,
-  defaultBuiltinProjects,
-  PROJECTS_ROOT,
+  emptyProjectList,
   seedCheckout,
 } from "./projects.js";
 
@@ -437,11 +436,17 @@ export interface CloneGitHubRepoOptions {
 export async function cloneGitHubRepo(options: CloneGitHubRepoOptions): Promise<ProjectEntry> {
   const runner = options.runner ?? defaultGitHubRunner;
   const parsed = parseGitHubRepoRef(options.repo);
-  const parentInput = options.parentFolder?.trim() || options.devRoot || PROJECTS_ROOT;
+  const chosenParent = options.parentFolder?.trim();
+  const parentInput = chosenParent || options.devRoot;
+  if (!parentInput) {
+    throw new GitHubError("No projects folder is set. Choose one in Settings → Projects, or give a parent folder.", 400, "invalid_parent");
+  }
+  // The projects folder is a setting, so it may not exist yet; a parent a person typed must.
+  if (!chosenParent && isAbsolute(parentInput)) await mkdir(parentInput, { recursive: true });
   await verifyParentDirectory(parentInput);
   const projectName = validateFolderName(options.name?.trim() || parsed.defaultName);
   const destination = join(parentInput, projectName);
-  const initialize = () => defaultBuiltinProjects(new Date(options.now()).toISOString());
+  const initialize = emptyProjectList;
 
   // Check registry identity conflicts before touching disk.
   await options.writer.rmw((list) => {

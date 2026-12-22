@@ -1,6 +1,7 @@
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { readBodyBuffer, sendJson } from "../http-util.js";
 import { patchProjectSettings, ProjectSettingsError, readProjectSettings } from "../project-settings.js";
+import { ProjectsFolderError, ProjectsFolderStore } from "../projects-folder.js";
 import { RegistryWriter } from "../registry-writer.js";
 import {
   PROJECT_REGISTRY_ERROR_CODE,
@@ -13,6 +14,7 @@ import type { FeatureContext, FeatureRoute } from "./context.js";
 
 export function createProjects({ options, config, requireAuth, log }: FeatureContext) {
   const writer = options.registryRouteDeps?.writer ?? (options.registryPath && new RegistryWriter(options.registryPath));
+  const projectsFolder = options.registryRouteDeps?.projectsFolder ?? new ProjectsFolderStore(config.appDataDir);
   async function handleProjectsList(res: ServerResponse, asReload = false): Promise<void> {
     let rows;
     try {
@@ -67,6 +69,39 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
         }
         return true;
       }
+      // The folder new projects are created in: one setting, read by the interface and used by scaffold and clone.
+      if (path === "/projects/folder") {
+        if (!requireAuth(req, res)) return true;
+        try {
+          if (method === "GET") {
+            req.resume();
+            sendJson(res, 200, { ...projectsFolder.get() });
+          } else if (method === "PUT") {
+            const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, 16 * 1024));
+            if (!Buffer.isBuffer(raw)) {
+              sendJson(res, raw.status, { error: raw.message });
+              return true;
+            }
+            let body: unknown;
+            try { body = JSON.parse(raw.toString("utf8")); }
+            catch { throw new ProjectsFolderError("Invalid JSON body."); }
+            if (body === null || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "folder")) {
+              throw new ProjectsFolderError("Send { folder } with a full path, or null to use the default.");
+            }
+            sendJson(res, 200, { ...projectsFolder.set((body as { folder: unknown }).folder) });
+          } else {
+            res.setHeader("Allow", "GET, PUT");
+            sendJson(res, 405, { error: "Method not allowed." });
+          }
+        } catch (error) {
+          if (error instanceof ProjectsFolderError) sendJson(res, 400, { error: error.message });
+          else {
+            log("[projects] projects folder unavailable: " + String(error));
+            sendJson(res, 503, { error: "The projects folder setting could not be saved." });
+          }
+        }
+        return true;
+      }
       if (method === "GET" && path === "/projects") {
         if (!requireAuth(req, res)) return true;
         await handleProjectsList(res);
@@ -91,7 +126,7 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
           req,
           res,
           { method, path, url: pathWithSearch },
-          options.registryRouteDeps,
+          { projectsFolder, ...options.registryRouteDeps },
         );
         if (handled) return true;
       }

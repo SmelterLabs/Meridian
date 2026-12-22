@@ -175,12 +175,12 @@ it("clears a failed pin's message once a later pin is saved", async () => {
 
 it("falls back to a listed project in both pickers when the active project is retired", () => {
   const { render, props } = fixture();
-  props.projects = [{ ...atlas, key: "home-base" }, bolt];
+  props.projects = [{ ...atlas, hidden: true }, bolt];
   const view = render();
   expect(view.picks).toHaveLength(1);
   expect(view.path.props.children).toBe(bolt.folder);
   expect(all(view.tree, (node) => node.type === "option").map((node) => node.props.value)).toEqual([bolt.folder]);
-  props.projects = [{ ...atlas, key: "home-base" }];
+  props.projects = [{ ...atlas, hidden: true }];
   const empty = render();
   expect(empty.heading).toBeUndefined();
   expect(empty.button("Remove from Meridian")).toBeUndefined();

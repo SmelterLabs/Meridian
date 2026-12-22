@@ -8,12 +8,14 @@ import {
   linkProjectRemote,
   listGitHubRepos,
 } from "../github.js";
+import { ProjectsFolderStore } from "../projects-folder.js";
+import { projectsFolderOf } from "../registry-routes.js";
 import type { FeatureContext, FeatureHandler } from "./context.js";
 
 const GET_PATHS = new Set(["/github/status", "/github/repos", "/github/remote"]);
 
 /** `/github/*`: local-first GitHub CLI status, repository listing, clone-and-register, and remote linking. */
-export function createGitHubFeature({ options, requireAuth }: FeatureContext) {
+export function createGitHubFeature({ options, config, requireAuth }: FeatureContext) {
   const runner = options.githubRunner ?? defaultGitHubRunner;
 
   const handle: FeatureHandler = async (req, res, { method, path, url }) => {
@@ -75,7 +77,8 @@ export function createGitHubFeature({ options, requireAuth }: FeatureContext) {
             sendJson(res, 400, { error: "name must be a string.", code: "invalid_request" });
             return true;
           }
-          const { writer, git, now, devRoot } = options.registryRouteDeps;
+          const { writer, git, now } = options.registryRouteDeps;
+          const devRoot = projectsFolderOf({ projectsFolder: new ProjectsFolderStore(config.appDataDir), ...options.registryRouteDeps });
           const project = await cloneGitHubRepo({
             writer,
             git,

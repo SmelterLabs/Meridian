@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { withRegistryLock } from "./registry-lock.js";
-import { readRegistryFile, replaceRegistry, stripRetiredFields } from "./registry-writer.js";
+import { migrateRegistryRow, readRegistryFile, replaceRegistry } from "./registry-writer.js";
 
 /** `%USERPROFILE%\.meridian\projects.json`, shared with the runtime. */
 export function defaultProjectRegistryPath(
@@ -196,7 +196,7 @@ async function loadRows(registryPath: string) {
       );
     }
     const row = entry as Record<string, unknown>;
-    if (stripRetiredFields(row)) changed = true;
+    if (migrateRegistryRow(row)) changed = true;
     rows.push(row);
   }
   return { raw, rows, changed };

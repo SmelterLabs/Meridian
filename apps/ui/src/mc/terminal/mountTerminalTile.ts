@@ -5,7 +5,6 @@ import { DENSITIES, getAppearance, monoFamily, subscribeAppearance } from "../..
 import { Terminal } from "@xterm/xterm";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { registerTerminal, unregisterTerminal } from "../terminalRegistry";
-import { terminalFontSize } from "../homeBase";
 import { lastKnownGrid, type Grid } from "../gridGeometry";
 import { createPtyWriteCoalescer } from "../ptyWriteCoalescer";
 import { tryLoadWebglAddon } from "../webglRenderer";
@@ -68,7 +67,7 @@ export function mountTerminalTile({
   // omitted from deps so updateParameters({ serialized: undefined }) cannot remount.
   const seed = attach ? undefined : serialized; // attached sessions replay from WebSocket
 
-  const baseSize = terminalFontSize(cwd, 13, terminalRole);
+  const baseSize = 13;
   const defaultFamily = "Consolas, 'Cascadia Mono', monospace";
   const term = new Terminal({
     fontFamily: defaultFamily,

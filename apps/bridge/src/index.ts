@@ -13,6 +13,7 @@ import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
+import { ProjectsFolderStore } from "./projects-folder.js";
 import {
   createRegistryOnFirstRun,
   defaultProjectRegistryPath,
@@ -93,8 +94,9 @@ async function main(): Promise<void> {
   });
 
   const registryPath = defaultProjectRegistryPath();
+  const projectsFolder = new ProjectsFolderStore(config.appDataDir);
   const registryRouteDeps: RegistryRouteDeps | undefined = registryPath
-    ? { writer: new RegistryWriter(registryPath), git: runGit, now: Date.now }
+    ? { writer: new RegistryWriter(registryPath), git: runGit, now: Date.now, projectsFolder }
     : undefined;
   if (registryPath) {
     try {
@@ -102,7 +104,11 @@ async function main(): Promise<void> {
       if (await createRegistryOnFirstRun(registryPath, () => hasSavedProjectData(config.appDataDir))) {
         console.log(`[bridge] first run: created an empty project list at ${registryPath}`);
       }
-      await readProjectRegistryRows(registryPath);
+      const rows = await readProjectRegistryRows(registryPath);
+      // An install that already has projects keeps creating new ones where it always did.
+      if (projectsFolder.keepEarlierFolder(rows.length > 0)) {
+        console.log("[bridge] kept the earlier projects folder as this install's setting");
+      }
     } catch (error) {
       console.warn("[bridge] initial project registry load failed:", error);
     }

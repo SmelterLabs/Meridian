@@ -92,7 +92,7 @@ function placeName(folder: string): string {
 /** Display name for a session's folder: agent worktrees show the PROJECT name.
  *  Nested (`…\Proj\codex`, leaf === harness) → parent segment ("Proj").
  *  Sibling (`…\Proj-codex`, leaf ends with `-{harness}`) → leaf minus the suffix ("Proj").
- *  Anything else (Home Base, plain folders) → the leaf, unchanged. */
+ *  Anything else (plain folders) → the leaf, unchanged. */
 function displayFolder(harness: string, folder: string): string {
   const parts = folder.split(/[\\/]/).filter(Boolean);
   const leaf = folderName(folder);

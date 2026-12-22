@@ -35,11 +35,50 @@ describe("readProjectRegistryRows: fail-closed registry read", () => {
     const dir = await registryDir();
     const path = join(dir, "projects.json");
     const rows = [
-      { key: "home-base", name: "Home Base", folder: "C:\\hb", permanent: true },
+      { key: "notes", name: "Notes", folder: "D:\\work\\notes", permanent: true },
       { key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", order: 0 },
     ];
-    await writeFile(path, JSON.stringify(rows, null, 2), "utf8");
+    const raw = JSON.stringify(rows, null, 2);
+    await writeFile(path, raw, "utf8");
     expect(await readProjectRegistryRows(path)).toEqual(rows);
+    // An existing list is served as it is and not rewritten.
+    expect(await readFile(path, "utf8")).toBe(raw);
+  });
+
+  describe("a list from a version that seeded a built-in desk row", () => {
+    const desk = { key: "home-base", name: "Home Base", folder: "D:\\notes\\desk", permanent: true, order: 3, layout: "sibling" };
+    const other = { key: "atlas", name: "Atlas", folder: "C:\\dev\\Atlas", pinned: true, project_settings: { reviewLane: "deep" } };
+
+    it("keeps that row out of the terminal and settings lists by saving `hidden` on it, once", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const raw = JSON.stringify([desk, other]);
+      await writeFile(path, raw, "utf8");
+      const expected = [{ ...desk, hidden: true }, other];
+      expect(await readProjectRegistryRows(path)).toEqual(expected);
+      // Every other field and row is as it was, and the original bytes are backed up.
+      expect(JSON.parse(await readFile(path, "utf8"))).toEqual(expected);
+      expect(await readFile(path + ".bak", "utf8")).toBe(raw);
+      const migrated = await readFile(path, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual(expected);
+      expect(await readFile(path, "utf8")).toBe(migrated);
+    });
+
+    it("respects a `hidden` value already on the row", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const raw = JSON.stringify([{ ...desk, hidden: false }]);
+      await writeFile(path, raw, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual([{ ...desk, hidden: false }]);
+      expect(await readFile(path, "utf8")).toBe(raw);
+    });
+
+    it("leaves alone a project a person registered under the same name", async () => {
+      const path = join(await registryDir(), "projects.json");
+      const mine = { key: "home-base", name: "Home Base", folder: "D:\\work\\home-base" };
+      const raw = JSON.stringify([mine]);
+      await writeFile(path, raw, "utf8");
+      expect(await readProjectRegistryRows(path)).toEqual([mine]);
+      expect(await readFile(path, "utf8")).toBe(raw);
+    });
   });
 
   it("throws `missing` rather than inventing projects when the registry is gone", async () => {

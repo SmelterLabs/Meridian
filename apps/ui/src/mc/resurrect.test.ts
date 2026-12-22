@@ -13,15 +13,15 @@ import {
   resurrectWorkspace,
   type ManifestEntry,
 } from "./resurrect";
-import { HOME_BASE_FOLDER } from "./homeBase";
+const NOTES_FOLDER = "C:\\Projects\\Notes";
 import type { Project } from "./projectModel";
 
 const projects: Project[] = [
   { name: "Atlas", folder: "C:\\dev\\Atlas", createdAt: "", lastActiveAt: "" },
   { name: "CS Console", folder: "C:\\dev\\CS Console", createdAt: "", lastActiveAt: "", layout: "nested" },
   {
-    name: "Home Base",
-    folder: HOME_BASE_FOLDER,
+    name: "Notes",
+    folder: NOTES_FOLDER,
     createdAt: "",
     lastActiveAt: "",
     permanent: true,
@@ -59,7 +59,7 @@ const atlasManifest: ManifestEntry[] = [
   {
     id: "hb1",
     harness: "claude",
-    folder: HOME_BASE_FOLDER,
+    folder: NOTES_FOLDER,
     model: "opus",
     terminal_role: "desk",
   },
@@ -235,9 +235,9 @@ describe("resurrectWorkspace", () => {
     );
   });
 
-  it("excludes Home Base folders even when the snapshot lists them", async () => {
+  it("brings nothing back for a folder no project owns", async () => {
     const stage = stageWithPanels();
-    await resurrectWorkspace(stage, HOME_BASE_FOLDER, projects, []);
+    await resurrectWorkspace(stage, "C:\\dev\\Unregistered", projects, []);
     expect(stage.addTerminal).not.toHaveBeenCalled();
   });
 

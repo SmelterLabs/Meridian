@@ -154,7 +154,7 @@ describe("TerminalStage launch intent", () => {
     expect(freshPanel!.params.terminalKind).toBe("freeform");
 
     // 2. Desk terminal (has terminalRole: "desk")
-    stage.addTerminal("claude", "C:\\Users\\dev/Home Base", "opus", { terminalRole: "desk" });
+    stage.addTerminal("claude", "C:\\Users\\dev/Notes", "opus", { terminalRole: "desk" });
     const deskPanel = api.panels.find((p) => p.params.terminalRole === "desk");
     expect(deskPanel).toBeDefined();
     expect(deskPanel!.params.terminalKind).toBeUndefined();

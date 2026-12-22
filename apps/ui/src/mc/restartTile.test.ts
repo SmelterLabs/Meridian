@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { restartSpecForSession, resolveRestartResume } from "./restartTile";
-import { HOME_BASE_FOLDER } from "./homeBase";
+const NOTES_FOLDER = "C:\\Projects\\Notes";
 
 const panel = (params?: unknown) => ({ params });
 
@@ -111,11 +111,11 @@ describe("restartSpecForSession", () => {
     });
   });
 
-  it("preserves Home Base desk model/effort (not the CLI default)", () => {
+  it("preserves Notes desk model/effort (not the CLI default)", () => {
     const target = panel({
       sessionId: "desk",
       harness: "claude",
-      folder: HOME_BASE_FOLDER,
+      folder: NOTES_FOLDER,
       model: "sonnet",
       effort: "medium",
       terminalRole: "desk",
@@ -156,7 +156,7 @@ describe("resolveRestartResume", () => {
       panel: panel(),
       sessionId: "dead-desk",
       harness: "claude",
-      folder: HOME_BASE_FOLDER,
+      folder: NOTES_FOLDER,
       resume: "latest",
       terminalRole: "desk",
     }, invokeFn)).resolves.toBe("latest");

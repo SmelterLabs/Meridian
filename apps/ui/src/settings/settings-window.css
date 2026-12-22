@@ -907,3 +907,15 @@
     padding: 7px 14px;
   }
 }
+
+/* Settings → Projects: the folder new projects are created in, under the project list. */
+.settings-projects-folder {
+  margin: 4px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--panel-border);
+}
+/* The project column is narrow: the path takes the whole line and Save sits under it. */
+.settings-projects-folder .settings-project-preview-row { flex-wrap: wrap; }
+.settings-projects-folder .settings-project-preview-row input { flex: 1 1 100%; }
+.settings-projects-folder .settings-project-button { justify-self: start; overflow-wrap: anywhere; text-align: left; }
+.settings-projects-folder .settings-project-preview-row .settings-project-button { white-space: nowrap; }

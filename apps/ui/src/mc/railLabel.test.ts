@@ -116,8 +116,8 @@ describe("railLabel", () => {
   });
 
   it("handles forward slashes and trailing separators", () => {
-    const a = s("1", "C:/dev/Home Base/");
-    expect(railLabel(a, [a])).toBe("claude · Home Base");
+    const a = s("1", "C:/dev/Notes/");
+    expect(railLabel(a, [a])).toBe("claude · Notes");
   });
 
   it("appends #1/#2 when two sessions share harness + folder", () => {
@@ -180,16 +180,16 @@ describe("runWord: the tile names the model for every harness", () => {
 
 describe("terminalTabTitle", () => {
   it("is harness · worktree leaf, with a middle dot, on every surface", () => {
-    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base" })).toBe("claude · Home Base");
+    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Notes" })).toBe("claude · Notes");
     expect(terminalTabTitle({ harness: "codex", folder: "C:\\dev\\CS Dashboard\\codex" })).toBe("codex · codex");
     expect(terminalTabTitle({ harness: "codex", folder: "C:\\dev\\Atlas-codex" })).toBe("codex · Atlas-codex");
     expect(terminalTabTitle({ harness: "claude", folder: "C:\\Projects\\Meridian\\w6" })).toBe("claude · w6");
     expect(terminalTabTitle({ harness: "codex", folder: "codex" })).toBe("codex · codex");
   });
 
-  it("uses a distinct title for the Home Base router tile", () => {
-    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Home Base", terminalRole: "router" })).toBe(
-      "Router - Home Base",
+  it("uses a distinct title for the Notes router tile", () => {
+    expect(terminalTabTitle({ harness: "claude", folder: "C:\\Users\\dev\\Notes", terminalRole: "router" })).toBe(
+      "Router - Notes",
     );
   });
 

@@ -601,7 +601,7 @@ describe("TerminalTile layoutTile integration", () => {
     invokeMock.mockClear();
     terminalResizeSpy.mockClear();
     const handle = getTerminal("browser-attached-session");
-    // Stage authority push after dock/overlay settle (e.g. Home Base router).
+    // Stage authority push after dock/overlay settle (e.g. Notes router).
     // Host is measurable at 800×480 → grid prefers host over raw panel push.
     handle?.layoutTile(1000, 480);
     handle?.flushLayout();

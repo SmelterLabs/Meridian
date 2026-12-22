@@ -5,6 +5,7 @@ import {
   type ProjectCommand, deleteProject, scaffoldProject, setProjectOrder, setProjectPinned, setProjectPreviewCommand, touchProject,
 } from "./projects.js";
 import { PROJECT_MUTATION_PATHS } from "./routes-table.js";
+import type { ProjectsFolderStore } from "./projects-folder.js";
 import type { RegistryWriter } from "./registry-writer.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
 
@@ -13,7 +14,16 @@ export interface RegistryRouteDeps {
   readonly git: ProjectCommand;
   readonly now: () => number;
   readonly gh?: ProjectCommand;
+  /** The saved projects folder setting: where a new project's folder is created. */
+  readonly projectsFolder?: ProjectsFolderStore;
+  /** A fixed projects folder that wins over the setting (tests). */
   readonly devRoot?: string;
+}
+
+/** The folder new projects are created in for these routes, or undefined when none can be found. */
+export function projectsFolderOf(deps: Pick<RegistryRouteDeps, "devRoot" | "projectsFolder">): string | undefined {
+  if (deps.devRoot) return deps.devRoot;
+  try { return deps.projectsFolder?.get().folder; } catch { return undefined; }
 }
 
 interface RouteMatch {
@@ -77,7 +87,7 @@ async function handleProjectMutation(
         }
         const wantGithubRepo = create_github_repo === true || createGithubRepo === true;
         const project =
-          await scaffoldProject(writer, name, folder, create_folder, git, now, deps.devRoot, {
+          await scaffoldProject(writer, name, folder, create_folder, git, now, projectsFolderOf(deps), {
             createGithubRepo: wantGithubRepo,
             ...(rawVisibility ? { githubVisibility: rawVisibility } : {}),
             ...(deps.gh ? { gh: deps.gh } : {}),

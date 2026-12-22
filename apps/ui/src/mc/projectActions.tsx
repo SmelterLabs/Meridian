@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { DropPlacement } from "../components/reorder";
 import { getTransport } from "../transport";
+import { childFolder, getProjectsFolder } from "../transport/projectsFolder";
 import { runBrowserBrowse, type FolderPick } from "./folderBrowse";
 import { isListedProject, isProtectedProject, normPath, orderProjects, type Project } from "./projectModel";
 import { notifyProjectsChanged } from "./workspaceStorage";
@@ -215,7 +216,14 @@ export function useProjectActions(
     const name = draft.trim();
     if (!name) return false;
     setError(null);
-    return scaffold("C:\\Projects\\" + name, name, true);
+    let parent: string;
+    try {
+      parent = (await getProjectsFolder()).folder;
+    } catch (err) {
+      setError(errorMessage(err, "Could not find out where new projects go."));
+      return false;
+    }
+    return scaffold(childFolder(parent, name), name, true);
   }
 
   async function openExisting() {

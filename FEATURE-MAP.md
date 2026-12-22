@@ -43,14 +43,15 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 [Project lifecycle](apps/bridge/README.md#registry-and-project-lifecycle) · [Add project](apps/ui/src/chat/AddProjectDialog.tsx) · [GitHub](apps/bridge/src/github.ts)
 
-- Scaffold a named local repository and starter documents.
+- Scaffold a named local repository and starter documents, inside the projects folder.
+- Choose the [folder new projects are created in](USER-GUIDE.md#choose-where-new-projects-go) in Settings → Projects; it defaults to `Projects` under the home folder and an install from before the setting keeps its earlier folder ([rules](TECHNICAL-GUIDE.md#configuration-and-first-run), [Bridge tests](apps/bridge/src/projects-folder.test.ts), [field tests](apps/ui/src/settings/ProjectsFolderField.test.tsx)).
 - Optionally create and push a private or public GitHub repository.
 - Search repositories or supply a clone target, parent and destination name.
 - Register a host folder and fill missing project files, including Git initialization when needed.
 - Inspect or link a remote, or create one for an existing folder (API).
 - Select, pin, reorder, fold and reopen projects.
 - Copy a project path or jump to its settings or terminals.
-- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)).
+- See the same projects in Settings and the terminal sidebar, excluding hidden and retired entries ([list tests](apps/ui/src/mc/ProjectsRail.test.tsx)). Meridian adds no projects of its own to the list ([rule](TECHNICAL-GUIDE.md#architecture)).
 - Close a workspace and its terminals while keeping the project registered.
 - Use **Remove from Meridian** in [Settings → Projects](apps/ui/src/settings/ProjectsSettings.test.tsx) to confirm removal, close the project’s terminals and unregister it without deleting files.
 - Review the full path before confirming **Delete repo from disk…** to permanently delete the entire repository folder and its linked Git worktrees ([confirmation](apps/ui/src/mc/projectActions.tsx)).

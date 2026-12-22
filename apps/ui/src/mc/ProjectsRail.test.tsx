@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McRail } from "./McRail";
 import { ProjectsRail } from "./ProjectsRail";
 import { ProjectsSettings } from "../settings/ProjectsSettings";
-import { HOME_BASE_FOLDER } from "./homeBase";
 import type { Project } from "./projectModel";
 import { HttpTransportError } from "../transport/types";
 import type { WorkspaceState } from "./workspaces";
@@ -23,6 +22,11 @@ vi.mock("../transport", () => ({
   }),
 }));
 
+// The folder new projects go in is the Bridge's setting; the rail asks for it before creating.
+vi.mock("../transport/projectsFolder", async (original) => ({
+  ...await original<typeof import("../transport/projectsFolder")>(),
+  getProjectsFolder: async () => ({ folder: "D:\\Work\\Projects", defaultFolder: "D:\\Work\\Projects", saved: false }),
+}));
 vi.mock("../transport/profiles", () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
 }));
@@ -488,8 +492,8 @@ describe("ProjectsRail production interactions", () => {
     const [alpha, beta, gamma] = baseProjects;
     const live = mountRail([
       ...baseProjects,
-      { ...alpha!, key: "home-base", folder: "D:/old-desk", name: "Moved desk", permanent: true },
-      { ...alpha!, folder: HOME_BASE_FOLDER.toLowerCase() + "/", name: "Legacy desk" },
+      // The row an earlier version seeded: the Bridge saves `hidden` on it when it loads the list.
+      { ...alpha!, key: "notes", folder: "D:/old-desk", name: "Moved desk", permanent: true, hidden: true },
       { ...beta!, folder: "D:/hidden", name: "Hidden", hidden: true },
       { ...gamma!, folder: "D:/retired", name: "Retired", retired: true },
     ], true);
@@ -1389,11 +1393,13 @@ describe("what a failed project action puts in front of the user", () => {
     callMock.mockRejectedValueOnce(denied());
     await fire(byClass(rail.container, "mc-projects-confirm")[0], "click");
 
-    expect(callMock).toHaveBeenCalledWith("project_scaffold", {
+    // The new project's folder is built from the projects folder setting, not a fixed path.
+    await vi.waitFor(() => expect(callMock).toHaveBeenCalledWith("project_scaffold", {
       name: "Delta",
-      folder: "C:\\Projects\\Delta",
+      folder: "D:\\Work\\Projects\\Delta",
       createFolder: true,
-    });
+    }));
+    await vi.waitFor(() => expect(byClass(rail.container, "mc-projects-error")[0]).toBeTruthy());
     const shown = byClass(rail.container, "mc-projects-error")[0].textContent;
     expect(shown).toContain("is not writable");
     expect(shown).not.toContain("HttpTransportError");

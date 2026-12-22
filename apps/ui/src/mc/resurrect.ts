@@ -1,6 +1,5 @@
 import { getTransport } from "../transport";
-import { projectForCwd, normPath, type Project } from "./projectModel";
-import { HOME_BASE_FOLDER } from "./homeBase";
+import { normPath, type Project } from "./projectModel";
 import { resolveSessionProject } from "./reattach";
 import { harnessLaunchSpec } from "./launchDefaults";
 import type { TerminalKind } from "./TerminalPanel";
@@ -86,20 +85,9 @@ function belongsToWorkspace(
   projects: Project[],
 ): boolean {
   // The same owner reattach uses, so a terminal in a task's copy counts as
-  // live on its project's screen and not as a Home Base orphan.
+  // live on its project's screen. A folder no project owns belongs to no workspace.
   const target = resolveSessionProject({ folder: sessionFolder }, projects);
-  if (target) {
-    return pathKey(target.folder) === pathKey(workspaceFolder);
-  }
-  // Orphans fall to Home Base (same rule as reattach).
-  return pathKey(workspaceFolder) === pathKey(HOME_BASE_FOLDER);
-}
-
-/** Home Base terminals have their own ensure/dedup machinery — never resurrect them. */
-function isHomeBaseEntry(entry: ManifestEntry, projects: Project[]): boolean {
-  if (pathKey(entry.folder) === pathKey(HOME_BASE_FOLDER)) return true;
-  const proj = projectForCwd(entry.folder, projects);
-  return !!proj && pathKey(proj.folder) === pathKey(HOME_BASE_FOLDER);
+  return !!target && pathKey(target.folder) === pathKey(workspaceFolder);
 }
 
 function hasPanelForFolderHarness(
@@ -161,7 +149,6 @@ export async function resurrectWorkspace(
   const mine = snapshot.filter(
     (e) =>
       belongsToWorkspace(e.folder, workspaceFolder, projects) &&
-      !isHomeBaseEntry(e, projects) &&
       !consumedRecoveryIds.has(e.id),
   );
 

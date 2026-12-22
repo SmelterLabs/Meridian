@@ -11,11 +11,12 @@ import { reattachOnMount } from "./reattach";
 import { resurrectWorkspace } from "./resurrect";
 import { useTerminalLifecycle } from "./useTerminalLifecycle";
 import { closeTerminal, terminalCloseError } from "./terminalClose";
-import { HOME_BASE_FOLDER } from "./homeBase";
 import {
+  EMPTY_WORKSPACES,
   WorkspaceState,
   openWorkspace,
   closeWorkspace,
+  hasWorkspace,
   isActive,
 } from "./workspaces";
 import {
@@ -92,9 +93,27 @@ export function flushPendingSeeds(
 const LAST_PROJECT_WORKSPACE_KEY = "meridian.lastProjectWorkspace";
 
 export function initialWorkspaceState(_view: SurfaceView, stored: string | null): WorkspaceState {
+  // Only a folder path is restored. With nothing stored no project is open: there is no
+  // built-in workspace, and the first registered project is opened once the list loads.
   const isPath = !!stored && /^[a-zA-Z]:[\\/]/.test(stored);
-  const activeFolder = isPath && normPath(stored!) !== normPath(HOME_BASE_FOLDER) ? stored! : HOME_BASE_FOLDER;
-  return { activeFolder, openFolders: [activeFolder] };
+  return isPath ? { activeFolder: stored!, openFolders: [stored!] } : EMPTY_WORKSPACES;
+}
+
+/**
+ * What the screen shows once the project list has been read. A workspace whose folder is not a
+ * registered project is a leftover (a removed project, a stale stored value): it is dropped, and
+ * when that leaves nothing on screen the first listed project is opened. With no listed project
+ * the result is no workspace at all. Returns the same object when nothing changes.
+ */
+export function reconcileWorkspaces(state: WorkspaceState, projects: readonly Project[]): WorkspaceState {
+  const known = new Set(projects.map((p) => normPath(p.folder)));
+  const openFolders = state.openFolders.filter((folder) => known.has(normPath(folder)));
+  const activeKept = hasWorkspace(state) && known.has(normPath(state.activeFolder));
+  if (activeKept && openFolders.length === state.openFolders.length) return state;
+  if (activeKept) return { ...state, openFolders };
+  const fallback = openFolders.at(-1) ?? projects.find(isListedProject)?.folder;
+  if (fallback === undefined) return state.openFolders.length === 0 && !hasWorkspace(state) ? state : EMPTY_WORKSPACES;
+  return openWorkspace({ ...state, openFolders }, fallback);
 }
 
 
@@ -135,6 +154,8 @@ export function MissionControl({
 } = {}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  // True once a read of the project list has succeeded. An empty list before that says nothing.
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   // A failed read is an answer, not a list: null = last read succeeded (even
   // a genuinely empty one), non-null = the Bridge's fail-closed diagnostic.
   const [projectsLoadError, setProjectsLoadError] = useState<ProjectsLoadError | null>(null);
@@ -150,26 +171,33 @@ export function MissionControl({
     // newer pending read or overwrite its registry/error state.
     const p = transport.call<Project[]>("projects_list")
       .then((list) => {
-        if (version === projectsReadVersionRef.current) setProjectsLoadError(null);
-        return list ?? [];
+        const rows = list ?? [];
+        // The list and "it has loaded" are published together: a render that saw one without
+        // the other would reconcile the open workspaces against a list that is not the real one.
+        if (version === projectsReadVersionRef.current) {
+          setProjectsLoadError(null);
+          setProjects(rows);
+          setProjectsLoaded(true);
+        }
+        return rows;
       })
       .catch((err) => {
         console.error("Failed to load projects", err);
-        if (version === projectsReadVersionRef.current) setProjectsLoadError(describeProjectsLoadError(err));
+        if (version === projectsReadVersionRef.current) {
+          setProjectsLoadError(describeProjectsLoadError(err));
+          setProjects([]);
+        }
         return [] as Project[];
       });
     projectsPromiseRef.current = p;
-    p.then((list) => {
-      if (version === projectsReadVersionRef.current) setProjects(list);
-    });
     return p;
   }, []);
 
   // Start the projects fetch EAGERLY, at first render — child stage mount
   // effects (bootstrap/reattach) run BEFORE this component's own effects, and
   // reattach routes every terminal via the projects list: an unset promise meant
-  // terminals mis-routed to the Home Base workspace on browser boot (empty-list
-  // fallback), leaving the visible workspace blank. The ref guard keeps this
+  // terminals were matched against an empty list on browser boot and none was
+  // put back, leaving the visible workspace blank. The ref guard keeps this
   // a single fetch across re-renders.
   if (projectsPromiseRef.current === undefined) {
     refreshProjects();
@@ -189,18 +217,15 @@ export function MissionControl({
     return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
   }, []);
 
-  // Registry reconciliation for the stored active workspace: once projects
-  // load, an activeFolder that matches NO registry project is a poisoned
-  // leftover — snap to the first registry project so the visible stage is
-  // always a real, populated workspace.
+  // Registry reconciliation for the stored active workspace: once a read of the
+  // project list has succeeded, an open folder that matches NO registry project
+  // is a poisoned leftover. It is dropped and the first listed project shown, so
+  // the visible stage is always a real workspace, or none when there is no project.
+  // A failed read proves nothing about the list and changes nothing.
   useEffect(() => {
-    if (projects.length === 0) return;
-    const known = new Set([normPath(HOME_BASE_FOLDER), ...projects.map((p) => normPath(p.folder))]);
-    if (!known.has(normPath(workspaceState.activeFolder))) {
-      const fallback = projects.find(isListedProject)?.folder ?? HOME_BASE_FOLDER;
-      setWorkspaceState((s) => openWorkspace(s, fallback));
-    }
-  }, [projects]);
+    if (!projectsLoaded || projectsLoadError) return;
+    setWorkspaceState((s) => reconcileWorkspaces(s, projects));
+  }, [projects, projectsLoaded, projectsLoadError]);
 
   const stagesRef = useRef<Map<string, TerminalStageHandle>>(new Map());
   const stageHandle = useRef<TerminalStageHandle | null>(null);
@@ -241,18 +266,20 @@ export function MissionControl({
   const workspaceActiveIdRef = useRef<Map<string, string | null>>(new Map());
 
 
-  function activeProject(): Project {
+  /** The project on screen, or undefined when no project is open. */
+  function activeProject(): Project | undefined {
+    if (!hasWorkspace(workspaceState)) return undefined;
     const activeFolder = workspaceState.activeFolder;
     const existing = projects.find((p) => normPath(p.folder) === normPath(activeFolder));
     if (existing) return existing;
 
+    // Shown before the project list has loaded: the stored folder, named by its last part.
     const parts = activeFolder.replace(/[\\/]+$/, "").split(/[\\/]/);
     return {
       name: parts[parts.length - 1] || activeFolder,
       folder: activeFolder,
       createdAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
-      permanent: normPath(activeFolder) === normPath(HOME_BASE_FOLDER),
     };
   }
 
@@ -492,7 +519,7 @@ export function MissionControl({
    *  project's screen whichever folder it runs in. */
   const handleNewTerminal = (launch: NewTerminalLaunch) => {
     const project = activeProject();
-    const stage = stageFor(project.folder) ?? stageHandle.current;
+    const stage = project ? stageFor(project.folder) ?? stageHandle.current : null;
     if (!stage) {
       setRailError("This project's terminals are not on screen yet, so nothing was opened. Try again in a moment.");
       return;
@@ -591,7 +618,7 @@ export function MissionControl({
                   );
                   // The eager init above guarantees this promise exists before
                   // any stage bootstraps — never fall back to an empty list
-                  // here: reattach would mis-route every terminal to Home Base.
+                  // here: reattach would find no project for any terminal.
                   const activeProjects = await projectsPromiseRef.current;
 
                   const live = await reattachOnMount(
@@ -617,6 +644,18 @@ export function MissionControl({
             </div>
           );
         }),
+        // No project is open: say so, and say how to open one. Before the first read of the
+        // list there is nothing to say yet, and a failed read is reported by the rail.
+        terminals && !hasWorkspace(workspaceState) && projectsLoaded && !projectsLoadError ? (
+          <div key="mc-no-workspace" className="mc-no-workspace" role="status">
+            <p className="mc-no-workspace-title">No project open</p>
+            <p>
+              {projects.some(isListedProject)
+                ? "Choose a project in the list on the left to open its terminals."
+                : "Add a project to open terminals in it: use the + beside Projects on the left, or Add project in Tasks."}
+            </p>
+          </div>
+        ) : null,
         // LAST child on purpose: workspaces are absolutely positioned with
         // inset:0, so only a later sibling paints above them. Kept in the SAME
         // flat child array (not a nested one) so tree walkers see it.

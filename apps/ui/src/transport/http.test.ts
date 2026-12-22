@@ -225,7 +225,7 @@ describe("HttpTransport.call — route mapping", () => {
 
 
   it("leaves projects_list response bodies unchanged because unwrap is opt-in", async () => {
-    const rows = [{ id: "home-base", folder: "C:/dev" }];
+    const rows = [{ id: "notes", folder: "C:/dev" }];
     const body = { ok: true, projects: rows };
     const fetchMock = makeFetch(() => jsonResponse(body));
     const t = makeTransport(fetchMock);

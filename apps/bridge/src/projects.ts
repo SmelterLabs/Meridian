@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { defaultServedRepo } from "./post-merge-deploy.js";
 import { PREVIEW_COMMAND_FIELD } from "./project-registry.js";
 
 import {
@@ -9,9 +10,6 @@ import {
   type ProjectEntry, type RegistryWriter,
 } from "./registry-writer.js";
 
-const MERIDIAN_FOLDER = process.env.MERIDIAN_REPO_FOLDER?.trim() || "";
-const HOME_BASE_FOLDER = process.env.MERIDIAN_HOME_BASE_FOLDER?.trim() || "";
-export const PROJECTS_ROOT = String.raw`C:\Projects`;
 const TOUCH_INTERVAL_MS = 5_000;
 const DELETE_GRACE_MS = 5 * 60_000;
 const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000;
@@ -193,14 +191,23 @@ async function planDelete(entry: ProjectEntry, others: ProjectEntry[], git: Proj
   return { root, worktrees: [...worktrees.values()].sort((a, b) => b.canonical.length - a.canonical.length) };
 }
 
-export function deleteProject(writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number) {
+/**
+ * `servedRepo` is the checkout the running Bridge was started from. It can be unregistered like any
+ * project, but its files are never deleted: that would delete the running app.
+ */
+export function deleteProject(
+  writer: RegistryWriter, folder: string, deleteFiles: boolean, git: ProjectCommand, now: () => number,
+  servedRepo: string | null = defaultServedRepo(),
+) {
   return writer.rmw(async (list) => {
     const entry = findProject(list, folder);
     if (entry.permanent) throw new Error("cannot delete a permanent project");
-    const meridianPaths = [MERIDIAN_FOLDER, await realpath(MERIDIAN_FOLDER).catch(() => MERIDIAN_FOLDER)].map(pathKey);
-    if (meridianPaths.includes(pathKey(entry.folder)) ||
-        meridianPaths.includes(pathKey(await realpath(entry.folder).catch(() => entry.folder)))) {
-      throw new Error("cannot delete the Meridian project");
+    if (deleteFiles && servedRepo) {
+      const servedPaths = [servedRepo, await realpath(servedRepo).catch(() => servedRepo)].map(pathKey);
+      if (servedPaths.includes(pathKey(entry.folder)) ||
+          servedPaths.includes(pathKey(await realpath(entry.folder).catch(() => entry.folder)))) {
+        throw new Error("cannot delete the folder Meridian is running from");
+      }
     }
     const remaining = list.filter((row) => row !== entry);
     if (!deleteFiles) return { list: remaining, result: undefined };
@@ -330,16 +337,8 @@ export async function seedCheckout(name: string, folder: string, git: ProjectCom
   }
 }
 
-function builtinProjects(at: string): ProjectEntry[] {
-  return [
-    { key: "home-base", name: "Home Base", folder: HOME_BASE_FOLDER, permanent: true },
-    { key: "meridian", name: "Meridian", folder: MERIDIAN_FOLDER, permanent: false },
-  ].map((row) => ({ ...row, created_at: at, last_active_at: at, layout: "sibling" }));
-}
-
-export function defaultBuiltinProjects(at: string): ProjectEntry[] {
-  return builtinProjects(at);
-}
+/** A project list that does not exist yet starts empty: Meridian adds no projects of its own. */
+export const emptyProjectList = (): ProjectEntry[] => [];
 
 export function checkScaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
   return scaffoldIdentity(list, name, folder);
@@ -374,10 +373,10 @@ function scaffoldIdentity(list: ProjectEntry[], name: string, folder: string) {
 
 export async function scaffoldProject(
   writer: RegistryWriter, name: string, folder: string, createFolder: boolean, git: ProjectCommand,
-  now: () => number, devRoot = PROJECTS_ROOT, options: ScaffoldProjectOptions = {},
+  now: () => number, devRoot: string | undefined, options: ScaffoldProjectOptions = {},
 ): Promise<ScaffoldProjectResult> {
   if (!isAbsolute(folder)) throw new Error("project folder must be absolute: " + folder);
-  const initialize = () => builtinProjects(new Date(now()).toISOString());
+  const initialize = emptyProjectList;
   let created: VerifiedDirectory | undefined;
   let entry: ProjectEntry;
   try {
@@ -387,6 +386,12 @@ export async function scaffoldProject(
       return { list, result: undefined, skipWrite: true };
     }, { operation: "scaffold", initialize });
     if (createFolder) {
+      if (!devRoot) throw new Error("no projects folder is set; choose one in Settings → Projects");
+      if (pathKey(dirname(folder)) !== pathKey(devRoot) || basename(folder) !== name) {
+        throw new Error("new project destination must be a direct child of " + devRoot + " with a folder name matching the project name");
+      }
+      // The projects folder is a setting, so it may not exist yet: the first project creates it.
+      await mkdir(devRoot, { recursive: true });
       if (pathKey(dirname(folder)) !== pathKey(devRoot) || basename(folder) !== name ||
           pathKey(await realpath(devRoot)) !== pathKey(devRoot)) {
         throw new Error("new project destination must be a direct child of " + devRoot + " with a folder name matching the project name");

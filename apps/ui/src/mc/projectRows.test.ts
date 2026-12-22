@@ -18,8 +18,8 @@ describe("buildProjectRows", () => {
       lastActiveAt: "2026-07-03T00:00:00Z",
     },
     {
-      name: "Home Base",
-      folder: "C:\\Projects\\HomeBase",
+      name: "Notes",
+      folder: "C:\\Projects\\Notes",
       createdAt: "2026-07-01T00:00:00Z",
       lastActiveAt: "2026-06-01T00:00:00Z",
       permanent: true,
@@ -28,21 +28,21 @@ describe("buildProjectRows", () => {
 
   const state: WorkspaceState = {
     activeFolder: "C:\\dev\\Bar",
-    openFolders: ["C:\\Projects\\HomeBase", "C:\\dev\\Bar"],
+    openFolders: ["C:\\Projects\\Notes", "C:\\dev\\Bar"],
   };
 
   it("orders projects permanent-first, then by lastActiveAt desc", () => {
     const sessionsByWorkspace = new Map();
     const rows = buildProjectRows(projects, sessionsByWorkspace, state);
-    expect(rows.map((r) => r.name)).toEqual(["Home Base", "Bar", "Foo"]);
+    expect(rows.map((r) => r.name)).toEqual(["Notes", "Bar", "Foo"]);
   });
 
   it("sets isOpen and isActive correctly", () => {
     const sessionsByWorkspace = new Map();
     const rows = buildProjectRows(projects, sessionsByWorkspace, state);
 
-    // Home Base is open, not active
-    const hb = rows.find((r) => r.name === "Home Base")!;
+    // Notes is open, not active
+    const hb = rows.find((r) => r.name === "Notes")!;
     expect(hb.isOpen).toBe(true);
     expect(hb.isActive).toBe(false);
 
@@ -67,10 +67,10 @@ describe("buildProjectRows", () => {
         ],
       ],
       [
-        "C:\\Projects\\HomeBase",
+        "C:\\Projects\\Notes",
         [
-          { id: "s3", label: "claude · Home Base", status: "working", folder: "C:\\Projects\\HomeBase" },
-          { id: "s4", label: "claude · Home Base", status: "attention", folder: "C:\\Projects\\HomeBase" },
+          { id: "s3", label: "claude · Notes", status: "working", folder: "C:\\Projects\\Notes" },
+          { id: "s4", label: "claude · Notes", status: "attention", folder: "C:\\Projects\\Notes" },
         ],
       ],
     ]);
@@ -83,8 +83,8 @@ describe("buildProjectRows", () => {
     expect(bar.dot).toBe("idle");
     expect(bar.sessions).toHaveLength(2);
 
-    // Home Base has 2 live sessions, one is working, one is attention. Dot precedence says working > attention.
-    const hb = rows.find((r) => r.name === "Home Base")!;
+    // Notes has 2 live sessions, one is working, one is attention. Dot precedence says working > attention.
+    const hb = rows.find((r) => r.name === "Notes")!;
     expect(hb.sessionCount).toBe(2);
     expect(hb.dot).toBe("working");
 
@@ -126,7 +126,7 @@ describe("buildProjectRows", () => {
     }
   });
 
-  it("passes pinned through to row model (Home Base and non-pinned default falsy)", () => {
+  it("passes pinned through to row model (Notes and non-pinned default falsy)", () => {
     const sessionsByWorkspace = new Map();
     const withPin: Project[] = [
       ...projects,
@@ -137,7 +137,7 @@ describe("buildProjectRows", () => {
     expect(pinned.pinned).toBe(true);
     const bar = rows.find((r) => r.name === "Bar")!;
     expect(bar.pinned).toBeFalsy();
-    const hb = rows.find((r) => r.name === "Home Base")!;
+    const hb = rows.find((r) => r.name === "Notes")!;
     expect(hb.pinned).toBeFalsy();
   });
 

@@ -8,8 +8,8 @@ Meridian runs coding tools on the computer hosting your projects. Open [the loca
 
 On an empty list choose **Project**. Otherwise choose **Add project** under **Projects**. The three tabs do different things:
 
-- **New Project**: enter a project name and check the proposed folder. The parent must exist and the new folder must not. Choose **Create** to make a local Git repository. To publish it as well, select **Create GitHub repo**, check **Private** or **Public** and confirm the account first. If GitHub creation fails, look for the local project before trying again.
-- **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
+- **New Project**: enter a project name and check the proposed folder. Projects are created in your projects folder, which is `Projects` in your home folder unless you [choose another](#choose-where-new-projects-go); it is made for you when it does not exist. The new folder itself must not exist yet. Choose **Create** to make a local Git repository. To publish it as well, select **Create GitHub repo**, check **Private** or **Public** and confirm the account first. If GitHub creation fails, look for the local project before trying again.
+- **Clone from GitHub**: choose a repository from the list or enter its URL or `owner/repo`. Filter the list by name, check **Parent folder** and **Folder name**, then choose **Clone**. **Parent folder** starts on your projects folder; type another folder that already exists to clone somewhere else. If a new repository name already exists, use **Clone from GitHub instead** rather than creating a second copy.
 - **Open Local Folder**: choose **Choose local folder…** and select a folder on the host computer. Use a clean checkout. **This can change files**: Meridian can initialize Git, add missing project guides and instructions, and commit them. This setup also runs on clones. Check the resulting changes if the repository has its own commit rules.
 
 For GitHub actions open **Settings → Accounts → Integrations**, verify the signed-in account and use **Rescan** after signing in to GitHub CLI on the host. Signing in does not connect a folder to a remote repository. Before opening a pull request, ensure that the intended repository is its Git remote and you can push there.
@@ -21,6 +21,16 @@ To set what **Preview** runs for a project, open **Settings → Projects**, ente
 **To tidy the list without deleting files**, choose **Remove from Meridian** in **Settings → Projects** or **Remove from Meridian…** in the Tasks project menu. In Settings, check the path and confirm **Remove project**. Meridian closes the project’s terminals first. If a terminal cannot close, the project stays listed. Both removal options keep your files on disk.
 
 **Delete repo from disk…** permanently deletes the entire repository folder and all its linked Git worktrees, including those outside the main folder. Preserve your work first. Check the full path in the warning before choosing **Delete permanently**. If an operation fails, check which folders and list entries remain before retrying.
+
+### Choose where new projects go
+
+**New Project** creates each project as a folder inside your projects folder, and **Clone from GitHub** starts there. Unless you change it, that is `Projects` in your home folder.
+
+1. Open **Settings → Projects** and find **New projects folder** under the project list.
+2. Type the full path of the folder you want, starting from the drive, and choose **Save**. The folder does not have to exist yet: it is made when the first project is created in it. A path that is not a full path is refused with the reason, and nothing changes.
+3. To go back, choose **Use the default**.
+
+Changing the folder moves nothing: projects you already have stay where they are, and only projects created afterwards go to the new folder. If you used an earlier version of Meridian, your projects folder is still `C:\Projects`, where that version always created them.
 
 ### Set project defaults
 
@@ -179,14 +189,14 @@ In **Pull Request**, review the branch and uncommitted files first. Check the st
 
 ## Work in a terminal
 
-Choose **Terminals** and select a project, or choose **Open Terminals** from the project's menu in Tasks. Pick **+ New terminal**.
+Choose **Terminals** and select a project, or choose **Open Terminals** from the project's menu in Tasks. Pick **+ New terminal**. A terminal always belongs to a project: with no project open the screen says **No project open**, and **+ New terminal** appears once you choose a project in the list or add your first one.
 
 1. In **Where**, select the project folder or an open task. To reproduce a task's result, choose its copy, not the project's main folder. Drafts and finished tasks aren't working folders in this picker.
 2. In **Run**, select **Shell** for a prompt or choose Claude Code, Codex, OpenCode, Grok, Antigravity or Muse. Pick a model when available. Only the newest version of each model is listed. A new Claude terminal starts on Opus at medium effort unless your saved default says otherwise. Muse uses its subscription selection.
 3. For Claude Code and Codex, check the account. **Fast** appears for Codex, is remembered, and can use more of your plan. Check the provider's terms before enabling it.
 4. Select **Open terminal**. Answer any folder trust prompt in the tile only if you trust the folder. The terminal does not create a branch. Multiple terminals in the same folder can edit the same files.
 
-Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. **Close project — keeps its files** closes the workspace and its terminals while keeping the project registered. **Delete repo from disk…** also erases the repository and linked Git worktrees after confirmation. Use **Apps** to open a supported installed desktop tool on the host. Choose **Arrange grid** to fit tiles side by side. They wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it. Check that no one else is typing first.
+Switch projects in the rail. Expand a project to find its terminals and select a recent Claude conversation to resume it where available. **Close project — keeps its files** closes the workspace and its terminals while keeping the project registered; the screen then shows the project you opened before it, or **No project open** when that was the last. **Delete repo from disk…** also erases the repository and linked Git worktrees after confirmation. Use **Apps** to open a supported installed desktop tool on the host. Choose **Arrange grid** to fit tiles side by side. They wrap when space is tight. A read-only attachment lets you watch an existing terminal. **Take over** changes who controls it. Check that no one else is typing first.
 
 ### Find and copy terminal output
 

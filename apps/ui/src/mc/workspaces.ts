@@ -1,13 +1,21 @@
-import { HOME_BASE_FOLDER } from "./homeBase";
 import { normPath } from "./projectModel";
 
+/**
+ * Which project screens are mounted and which one is showing. With no project open,
+ * `activeFolder` is `NO_WORKSPACE` and `openFolders` is empty: there is no built-in workspace
+ * to fall back to, and the terminals screen shows its empty state.
+ */
 export interface WorkspaceState {
   activeFolder: string;
   openFolders: string[];
 }
 
-export const HOME_BASE = HOME_BASE_FOLDER;
+export const NO_WORKSPACE = "";
+export const EMPTY_WORKSPACES: WorkspaceState = { activeFolder: NO_WORKSPACE, openFolders: [] };
 
+export function hasWorkspace(s: WorkspaceState): boolean {
+  return s.activeFolder !== NO_WORKSPACE;
+}
 
 export function openWorkspace(s: WorkspaceState, folder: string): WorkspaceState {
   const normTarget = normPath(folder);
@@ -22,20 +30,12 @@ export function openWorkspace(s: WorkspaceState, folder: string): WorkspaceState
 
 export function closeWorkspace(s: WorkspaceState, folder: string): WorkspaceState {
   const normTarget = normPath(folder);
-  const normHB = normPath(HOME_BASE);
-  if (normTarget === normHB) {
-    return s;
-  }
-  let openFolders = s.openFolders.filter((f) => normPath(f) !== normTarget);
+  const openFolders = s.openFolders.filter((f) => normPath(f) !== normTarget);
   let activeFolder = s.activeFolder;
-  if (isActive(s, folder)) {
-    activeFolder = HOME_BASE;
-  }
-  // The selected workspace has to be one that is actually mounted. Closing the
-  // only open project used to point at Home Base while leaving it out of the list.
+  // The selected workspace has to be one that is actually mounted: closing the one on screen
+  // shows the project opened most recently before it, and closing the last one shows none.
   if (!openFolders.some((f) => normPath(f) === normPath(activeFolder))) {
-    activeFolder = HOME_BASE;
-    openFolders = [...openFolders, HOME_BASE];
+    activeFolder = openFolders.at(-1) ?? NO_WORKSPACE;
   }
   return {
     ...s,
@@ -45,5 +45,5 @@ export function closeWorkspace(s: WorkspaceState, folder: string): WorkspaceStat
 }
 
 export function isActive(s: WorkspaceState, folder: string): boolean {
-  return normPath(s.activeFolder) === normPath(folder);
+  return hasWorkspace(s) && normPath(s.activeFolder) === normPath(folder);
 }
