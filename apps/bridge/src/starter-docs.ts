@@ -42,7 +42,9 @@ export class StarterDocsError extends Error {}
 export function builtInStarterDocuments(): StarterDocument[] {
   return BUILT_IN.map(([file, template]) => ({
     file,
-    text: readFileSync(new URL("../../../docs/templates/" + template, import.meta.url), "utf8"),
+    // A Windows checkout that converts line endings holds these templates with CRLF. What a new project is
+    // given has plain line feeds whichever way Meridian itself was checked out.
+    text: readFileSync(new URL("../../../docs/templates/" + template, import.meta.url), "utf8").replace(/\r\n/g, "\n"),
   }));
 }
 

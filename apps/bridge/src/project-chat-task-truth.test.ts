@@ -8,7 +8,7 @@ import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
 import { TaskReviewRunner } from "./project-chat/review.js";
 import { ReviewSettingsStore } from "./review-settings.js";
 import { TaskWorktreeSweeper } from "./sessions/sweep.js";
-import type { GitRunner } from "./sessions/worktree.js";
+import { runGit, type GitRunner } from "./sessions/worktree.js";
 import { TRANSCRIPTS_DIR_NAME as TRANSCRIPTS } from "./project-chat/store.js";
 
 /** A task's screen must not contradict itself: these cover the three ways it did. A pull request opened or
@@ -62,7 +62,14 @@ interface FakePr {
 }
 
 /** A project with a remote, one task with `commits` commits on its branch, and a GitHub that lists `prs`. */
-async function scene(opts: { commits?: number; ghMissing?: boolean } = {}) {
+async function scene(opts: {
+  commits?: number; ghMissing?: boolean;
+  /** Stands in front of real git: answer a call here, or return undefined to let git run. */
+  git?: (args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string } | undefined>;
+  findProcessesInFolder?: typeof noProcesses;
+  /** Waited for before GitHub answers a list of a branch's pull requests. */
+  beforeList?: () => Promise<void>;
+} = {}) {
   const root = makeTempDir();
   const dataDir = join(root, "data");
   const repo = join(root, "repo");
@@ -85,6 +92,7 @@ async function scene(opts: { commits?: number; ghMissing?: boolean } = {}) {
     asked.push(args);
     if (opts.ghMissing) return { code: 1, stdout: "", stderr: "gh was not found on this computer." };
     if (args[0] === "pr" && args[1] === "list") {
+      await opts.beforeList?.();
       const branch = args[args.indexOf("--head") + 1];
       return {
         code: 0, stderr: "",
@@ -107,7 +115,13 @@ async function scene(opts: { commits?: number; ghMissing?: boolean } = {}) {
   };
   const script = fakeCli(root);
   const spawnCli: ChatSpawnFn = ({ cwd, env }) => spawn(process.execPath, [script], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-  const chat = new ProjectChat(dataDir, { spawnCli, gh, findProcessesInFolder: noProcesses, closeRetryDelayMs: 0 });
+  const gitRunner: GitRunner | undefined = opts.git
+    ? async (args, cwd, timeoutMs) => (await opts.git!(args, cwd)) ?? runGit(args, cwd, timeoutMs)
+    : undefined;
+  const chat = new ProjectChat(dataDir, {
+    spawnCli, gh, findProcessesInFolder: opts.findProcessesInFolder ?? noProcesses, closeRetryDelayMs: 0,
+    ...(gitRunner ? { git: gitRunner } : {}),
+  });
   const project = { key: "shop", folder: repo };
   const task = await chat.createSession(project, { title: "Gift wrap" });
   const folder = task.folder!;
@@ -284,6 +298,57 @@ describe("a pull request opened or merged outside Meridian", () => {
     }
   }, 90_000);
 
+  it("lands once when two reads find the same merge and the copy cannot be removed yet", async () => {
+    // Something still runs in the copy, so cleanup is put off: a second landing behind the first would
+    // pull the project folder again and say "merged" twice.
+    // GitHub answers both lookups only once both have asked, so each hears "merged" before either lands.
+    let asking = 0;
+    let bothAsked = () => {};
+    const both = new Promise<void>((resolve) => { bothAsked = resolve; });
+    const s = await scene({
+      findProcessesInFolder: async () => ({ status: "ok" as const, processes: [{ pid: 4242, name: "editor.exe" }] as never }),
+      beforeList: async () => { if (++asking >= 2) bothAsked(); await both; },
+    });
+    try {
+      s.mergeOutside(51);
+      // A click and the sweep each ask for themselves, and each waits for whatever landing it started.
+      const [first, second] = await Promise.all([
+        s.chat.adoptOutsidePullRequest("shop", s.task.id, { fresh: true }),
+        s.chat.adoptOutsidePullRequest("shop", s.task.id, { fresh: true }),
+      ]);
+      expect(first).toMatchObject({ found: "merged", pr: { number: 51 } });
+      expect(second).toMatchObject({ found: "merged", pr: { number: 51 } });
+      // Exactly one of them landed it.
+      expect([first, second].filter((seen) => "landing" in seen && seen.landing)).toHaveLength(1);
+      expect((await s.status()).pr).toMatchObject({ number: 51, state: "merged" });
+      expect(await s.row()).toMatchObject({ landed: false, pr: { number: 51, state: "merged" } });
+      expect(existsSync(s.folder)).toBe(true);
+      expect(s.transcript().split("Pull request #51 was merged.").length - 1).toBe(1);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 60_000);
+
+  it("does not take a commit for the task's own when git cannot count from the task's base", async () => {
+    let unreadable = false;
+    const s = await scene({
+      git: async (args) => unreadable && args[0] === "rev-list" && args[2]?.includes("..") && !args[2].includes("refs/heads/")
+        ? { code: 128, stdout: "", stderr: "fatal: bad revision" } : undefined,
+    });
+    try {
+      // An open pull request whose head is below the tip is the task's only if it lies after the base.
+      const below = git(["rev-parse", `${s.branch}~1`], s.repo);
+      s.prs.push({ number: 52, state: "OPEN", headRefName: s.branch, headRefOid: below });
+      unreadable = true;
+      expect((await s.chat.adoptOutsidePullRequest("shop", s.task.id, { fresh: true })).found).toBe("none");
+      expect(await s.row()).toMatchObject({ pr: null });
+      unreadable = false;
+      expect((await s.chat.adoptOutsidePullRequest("shop", s.task.id, { fresh: true })).found).toBe("open");
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 60_000);
+
   it("is found by the background sweep for a task nobody has open", async () => {
     const s = await scene();
     try {
@@ -379,6 +444,39 @@ describe("a copy that is not on its task branch", () => {
       git(["branch", "kept/stray", stray], s.folder);
       await s.chat.returnToTaskBranch(s.target);
       expect(git(["rev-parse", "--abbrev-ref", "HEAD"], s.folder)).toBe(s.branch);
+    } finally {
+      await s.chat.dispose();
+    }
+  }, 60_000);
+
+  it("lets nothing else start in the copy while it is being returned to its branch", async () => {
+    let held: { reached: () => void; go: Promise<void> } | undefined;
+    const s = await scene({
+      git: async (args) => {
+        if (args[0] === "status" && args.includes("--untracked-files=all") && held) {
+          const wait = held; held = undefined; wait.reached(); await wait.go;
+        }
+        return undefined;
+      },
+    });
+    try {
+      git(["checkout", "-q", "--detach", "main"], s.folder);
+      let release = () => {};
+      const reached = new Promise<void>((resolve) => {
+        held = { reached: resolve, go: new Promise<void>((go) => { release = go; }) };
+      });
+      const returning = s.chat.returnToTaskBranch(s.target);
+      await reached;
+      // Mid-return: a message, Open PR and a second return are all refused, not run beside the checkout.
+      expect(() => s.chat.send(s.target, "carry on", [])).toThrow("Project chat is busy.");
+      await expect(s.chat.openPr(s.target, { merge: false })).rejects.toMatchObject({ status: 409 });
+      await expect(s.chat.returnToTaskBranch(s.target)).rejects.toMatchObject({ status: 409 });
+      release();
+      await returning;
+      expect(git(["rev-parse", "--abbrev-ref", "HEAD"], s.folder)).toBe(s.branch);
+      // The guard is let go: the task takes work again.
+      expect((await s.row()).offBranch).toBeUndefined();
+      await expect(s.chat.returnToTaskBranch(s.target)).resolves.toBeUndefined();
     } finally {
       await s.chat.dispose();
     }

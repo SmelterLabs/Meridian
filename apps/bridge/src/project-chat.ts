@@ -4447,10 +4447,16 @@ export class ProjectChat {
       // Remembered even when unanswered, so a computer without `gh` is not asked on every refresh.
       this.outsidePrChecks.set(key, { tip, at: Date.now() });
       if (!listed) return { found: "unknown" };
+      /** At least one commit lies between the task's base and `head`. A count git could not give (a base
+       *  that cannot be reached) is not a yes: an unreadable history never makes a commit the task's own. */
+      const afterBase = async (head: string) => {
+        const counted = await git(["rev-list", "--count", `${task.base}..${head}`], task.folder);
+        const count = counted.code === 0 && /^\d+$/.test(counted.stdout.trim()) ? Number(counted.stdout.trim()) : 0;
+        return count > 0;
+      };
       /** The head is the tip, or a commit the task itself made below it. */
       const ours = async (head: string) => head === tip || (
-        (await git(["merge-base", "--is-ancestor", head, tip], task.folder)).code === 0 &&
-        (await git(["rev-list", "--count", `${task.base}..${head}`], task.folder)).stdout.trim() !== "0");
+        (await git(["merge-base", "--is-ancestor", head, tip], task.folder)).code === 0 && await afterBase(head));
       const newest = (a: BranchPullRequest, b: BranchPullRequest) => b.number - a.number;
       const whole = listed.filter((pr) => pr.state === "merged" && pr.headSha === tip).sort(newest)[0];
       let open: BranchPullRequest | undefined;
@@ -4509,11 +4515,14 @@ export class ProjectChat {
     if (!opts.fresh) this.outsidePrLookups.set(key, lookup);
     const seen = await lookup;
     if (seen.found !== "merged") return seen;
-    // The one landing path. Marked as merging from here so the row says so and nothing else starts on it.
-    const owned = !this.merging.has(key);
-    if (owned) this.merging.add(key);
+    // The one landing path, taken once. Two callers can hold the same answer (reads that shared a lookup,
+    // or a read and a click): the first marks the task as merging and lands it, and the other leaves it to
+    // that landing. A second landing behind the first would, when cleanup could not finish, pull the project
+    // folder again and say "merged" in the transcript twice.
+    if (this.merging.has(key) || isTaskMerged(this.loadStore().get(key))) return seen;
+    this.merging.add(key);
     const land = this.landExternallyMergedTask(projectKey, sessionId, seen.pr, opts.extraHeld)
-      .finally(() => { if (owned) this.merging.delete(key); });
+      .finally(() => { this.merging.delete(key); });
     if (!opts.background) return { ...seen, landing: await land };
     const operation: Promise<void> = land.then(() => {}, (error: unknown) => {
       this.deps.log?.(`[project-chat] could not land a pull request merged outside Meridian: ${error instanceof Error ? error.message : String(error)}`);
@@ -4561,6 +4570,19 @@ export class ProjectChat {
       throw new ProjectChatError(409, "Wait for the task's current work to finish before changing its branch.");
     }
     const git = this.deps.git ?? runGit;
+    // Held from here to the end, with nothing awaited since the check above: a message, a model change,
+    // Open PR, a plan step and an outside-merge landing all refuse or wait while a chat is being edited, so
+    // none of them can start in the copy between the checks below and the checkout.
+    const state = this.state(project);
+    state.editing = true;
+    try {
+      await this.checkOutTaskBranch(key, task, git);
+    } finally {
+      state.editing = false;
+    }
+  }
+
+  private async checkOutTaskBranch(key: string, task: PersistedProject & TaskPlace, git: GitRunner): Promise<void> {
     const off = await this.offTaskBranch(task);
     if (!off) return;
     if (!await taskBranchTip(task, git)) {
@@ -4580,6 +4602,10 @@ export class ProjectChat {
       if (count > 0) {
         throw new ProjectChatError(409, `The copy's detached HEAD has ${count === 1 ? "1 commit that is" : `${count} commits that are`} on no branch and would be left unreachable. Put ${count === 1 ? "it" : "them"} on a branch first (git branch <name>); nothing was changed.`);
       }
+    }
+    // A close or a merge does not wait for an edit: looked at again, with nothing awaited before the checkout.
+    if (this.closing.has(key) || this.merging.has(key) || isTaskMerged(this.loadStore().get(key))) {
+      throw new ProjectChatError(409, "The task started closing or merging meanwhile, so its branch was not changed.");
     }
     const moved = await git(["checkout", task.branch], task.folder, 120_000);
     if (moved.code !== 0) {
