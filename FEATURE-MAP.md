@@ -78,7 +78,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
 - Steer a running turn with text and surface refused delivery.
-- Respond to exceptional permission requests; ordinary tool access may be automatic.
+- Answer a tool's permission requests in the chat, or have them [approved automatically per tool](USER-GUIDE.md#permissions-api-keys-and-the-cost-question) in Settings → Permissions ([rules](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool), [Bridge tests](apps/bridge/src/tool-settings.test.ts), [section tests](apps/ui/src/settings/PermissionsSettings.test.tsx)).
+- Choose whether API keys and tokens in the environment reach the tools, and whether a resumed conversation's cost question is answered for you (same section).
 - Stop a turn with Stop or Escape and resume interrupted work explicitly.
 - Tasks and running Grouped Plan Runs cut off by a Bridge restart [resume once on their own](docs/chat.md#53-resume-after-a-bridge-restart); Project Chat, paused plans and pull request turns wait for the person ([tests](apps/bridge/src/project-chat-restart-resume.test.ts)).
 - Reconnect a failed session and recover from an unusable provider resume.

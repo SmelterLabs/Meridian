@@ -40,7 +40,7 @@ In **Settings → Appearance**, try **Compact** for more conversation on screen 
 
 ## Plan in Project Chat
 
-Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands, and many permission requests are allowed automatically.
+Select a project in **All**. Ask about the repository, paste a screenshot or describe the outcome you want. Project Chat works in the project's main folder. It is instructed to hand coding work to tasks, not confined to a read-only view. Only open trusted projects: the coding tools can run commands. Whether a tool asks you first is [your setting](#permissions-api-keys-and-the-cost-question), per tool; when it asks, the question appears above the message box with the tool's own answers (such as **Allow once** and **Deny**), and the row in the sidebar reads **Needs approval**.
 
 Use **New project chat tab** for a separate discussion in the same project. Look for unread or attention indicators when you return. **New session** starts the current chat over when a long conversation has filled the CLI's memory: it asks first, then archives the conversation on screen and starts the CLI with an empty context that remembers nothing said before. The archived conversation is not deleted. It stays at the top of the chat as **Earlier session** with the time it ended; click it to read it, and click again to fold it away. The project's files and tasks are not touched. The button is unavailable while a reply is running, and the same action is in the chat's right-click menu. Tasks have no New session, because a task's reviews read its conversation: to give a task a fresh CLI session, change its model. Use another tab instead if you want two conversations side by side. Closing an extra tab removes that conversation after confirmation.
 
@@ -219,6 +219,23 @@ The small ring beside the model button shows how much of the model's context win
 - **`~` before the percent.** Claude names a model's window only when a reply ends. During a session's first reply Meridian uses the window Claude last reported for that model and marks the percent with `~` until the reply ends.
 - **Not known.** If a tool has reported nothing yet, the detail says the figure appears after its next reply. If a tool reports tokens and no window size, the detail gives the tokens and the ring stays empty. Meridian never fills in a number the tool did not report.
 - **Not your account's limit.** The ring is one conversation's context window. Your account's allowance is the **Quota** panel in Terminals (below).
+
+## Permissions, API keys and the cost question
+
+Open **Settings → Permissions**. Every change saves the moment you make it; the line at the bottom says **Saved**, or says what was refused and puts the control back.
+
+**Approval prompts.** Each tool has its own choice:
+
+- **Ask me** leaves it to the tool's own rules. When the tool wants to run a command or change a file it asks, and nothing happens until you answer. In a chat or task the question appears above the message box with the tool's own answers (such as **Allow once** and **Deny**), and the task's row reads **Needs approval**. In a terminal the tool asks in the terminal. This is how a new installation starts.
+- **Approve automatically** answers yes for you and, where the tool has one, starts it in its no-prompt mode. The tool then runs commands and edits files on this computer without asking. Choose it only for projects you trust.
+
+What a choice reaches is written under each tool. For Codex, Antigravity, Grok and Muse it covers chats, tasks and terminals. For Claude Code and OpenCode it covers chats and tasks: a Claude Code terminal uses the permission mode Claude Code starts in, and an OpenCode terminal follows OpenCode's own configuration. A change applies to the next request in a chat or task, and to terminals and chat sessions started afterwards; one that is already running keeps the mode it was started in until you restart it. A step of a Grouped Plan Run that runs in parallel with others has no conversation to ask in, so with **Ask me** its requests are declined and the step's log says so: switch that tool to automatic approval, or run the step on its own. A review is not affected by this setting: it reads without asking and is refused anything that would change files, unless you switched on its live UI check.
+
+**API keys and tokens.** With **Pass my API keys and tokens to the tools** off, Meridian removes environment variables that look like a key or token before it starts a tool, so each tool uses the sign-in you gave it. The [README](README.md#what-meridian-decides-when-it-starts-a-tool) lists what is removed. Two things follow: a tool you pay for by API key says it is not signed in, and a command that needs a token variable (`GITHUB_TOKEN`, for example) fails inside Meridian although it works in your own terminal. Switch it on to pass them through. A tool that finds a key may use it in place of its sign-in, and the provider then bills that key. It applies to tools started after the change. A plain shell terminal always has your full environment.
+
+**Cost question.** When you resume a long Claude Code conversation in a terminal, Claude Code can ask whether to continue at the cost it shows. With the switch off, the question stays on screen for you. With it on, Meridian chooses to continue.
+
+If you updated from an earlier version, your settings start as that version behaved: automatic approval for every tool and the cost question answered for you. A setting that concerns terminals takes full effect once the Runtime has been updated as well (see [Update Meridian itself](#update-meridian-itself)); until then terminals behave as the earlier version did.
 
 ## Accounts, models and usage
 

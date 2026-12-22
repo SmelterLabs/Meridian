@@ -919,3 +919,23 @@
 .settings-projects-folder .settings-project-preview-row input { flex: 1 1 100%; }
 .settings-projects-folder .settings-project-button { justify-self: start; overflow-wrap: anywhere; text-align: left; }
 .settings-projects-folder .settings-project-preview-row .settings-project-button { white-space: nowrap; }
+
+/* Settings → Permissions: approval prompts per tool, key passing and the cost question. */
+.settings-permissions { display: grid; gap: 22px; }
+.settings-permissions-heading { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+.settings-permissions-tools { margin: 0 0 10px; }
+.settings-permissions-tool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--panel-border);
+}
+.settings-permissions-tool-text { display: grid; gap: 2px; flex: 1 1 220px; min-width: 0; }
+.settings-permissions-reach { color: var(--text-dim); font-size: 12.5px; line-height: 1.4; }
+.settings-permissions-tool select { flex: 0 0 auto; min-width: 190px; }
+.settings-permissions .settings-switch-row + .settings-note { margin-top: 2px; }
+.settings-permissions code { font-family: var(--font-mono); font-size: 12px; }
+.settings-permissions-status { margin: 0; }

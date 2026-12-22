@@ -79,11 +79,12 @@ impl super::HarnessAdapter for ClaudeAdapter {
         vec!["--session-id".to_string(), tile_id.to_string()]
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn prepare_env(&self, cmd: &mut CommandBuilder) {
         // Strip the parent Claude Code session markers so the tile starts as a
         // clean top-level agent (a nested child session does NOT persist its own
         // transcript JSONL, so the badge meter would have no file to read). Keep
-        // CLAUDE_CODE_OAUTH_TOKEN -> subscription billing (SPEC §6 / §2).
+        // CLAUDE_CODE_OAUTH_TOKEN, the sign-in of the account the tile runs under.
+        // This is not key removal: it runs whatever the key setting is.
         for k in super::merged_env_names(cmd) {
             if k == "CLAUDE_CODE_OAUTH_TOKEN" {
                 continue;
@@ -96,8 +97,10 @@ impl super::HarnessAdapter for ClaudeAdapter {
                 cmd.env_remove(&k);
             }
         }
-        // Named Anthropic metered keys (in case they land without matching the
-        // session-marker patterns above), then the shared catch-all.
+    }
+
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
+        // Named Anthropic metered keys, then the shared catch-all.
         cmd.env_remove("ANTHROPIC_API_KEY");
         cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
         super::strip_api_key_env(cmd, &["CLAUDE_CODE_OAUTH_TOKEN"]);

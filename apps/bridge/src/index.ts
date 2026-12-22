@@ -14,11 +14,11 @@ import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
 import { ProjectsFolderStore } from "./projects-folder.js";
+import { ToolSettingsStore } from "./tool-settings.js";
 import {
-  createRegistryOnFirstRun,
   defaultProjectRegistryPath,
   hasSavedProjectData,
-  readProjectRegistryRows,
+  readInstallAtStart,
 } from "./project-registry.js";
 import type { RegistryRouteDeps } from "./registry-routes.js";
 import { RegistryWriter } from "./registry-writer.js";
@@ -95,22 +95,26 @@ async function main(): Promise<void> {
 
   const registryPath = defaultProjectRegistryPath();
   const projectsFolder = new ProjectsFolderStore(config.appDataDir);
+  const toolSettings = new ToolSettingsStore(config.appDataDir);
   const registryRouteDeps: RegistryRouteDeps | undefined = registryPath
     ? { writer: new RegistryWriter(registryPath), git: runGit, now: Date.now, projectsFolder }
     : undefined;
   if (registryPath) {
+    // A new install starts with an empty project list; a used one whose list is gone still reports it.
+    const install = await readInstallAtStart(registryPath, () => hasSavedProjectData(config.appDataDir));
+    if (install.created) console.log(`[bridge] first run: created an empty project list at ${registryPath}`);
+    if (install.error) console.warn("[bridge] initial project registry load failed:", install.error);
     try {
-      // A new install starts with an empty project list; a used one whose list is gone still reports it.
-      if (await createRegistryOnFirstRun(registryPath, () => hasSavedProjectData(config.appDataDir))) {
-        console.log(`[bridge] first run: created an empty project list at ${registryPath}`);
-      }
-      const rows = await readProjectRegistryRows(registryPath);
-      // An install that already has projects keeps creating new ones where it always did.
-      if (projectsFolder.keepEarlierFolder(rows.length > 0)) {
+      // An install that was already in use keeps creating projects where it always did,
+      // and keeps approving and answering for the person as it always did.
+      if (projectsFolder.keepEarlierFolder(install.existingInstall)) {
         console.log("[bridge] kept the earlier projects folder as this install's setting");
       }
+      if (toolSettings.keepEarlierBehaviour(install.existingInstall)) {
+        console.log("[bridge] kept automatic approval and the cost answer as this install's settings");
+      }
     } catch (error) {
-      console.warn("[bridge] initial project registry load failed:", error);
+      console.warn("[bridge] could not save this install's earlier settings:", error);
     }
   }
 
@@ -146,6 +150,7 @@ async function main(): Promise<void> {
     localModelCatalog,
     ...(modelFleet ? { modelFleet } : {}),
     ...(registryRouteDeps ? { registryRouteDeps } : {}),
+    toolSettings,
     ...(registryPath ? { registryPath } : {}),
     termhostOrigin,
   });

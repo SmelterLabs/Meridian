@@ -234,7 +234,7 @@ impl super::HarnessAdapter for OpencodeAdapter {
         }
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn prepare_env(&self, cmd: &mut CommandBuilder) {
         // Isolate config/auth to a per-folder home derived from the worktree (set
         // by the spawn boundary via cmd.cwd before this runs).
         let cwd = cmd
@@ -250,14 +250,16 @@ impl super::HarnessAdapter for OpencodeAdapter {
         cmd.env("XDG_CACHE_HOME", home.join("cache"));
         // OpenCode's own explicit config-dir override, pinned to the same home.
         cmd.env("OPENCODE_CONFIG_DIR", config.join("opencode"));
-
-        // Billing/routing discipline: strip API-key-shaped env so the terminal uses
-        // its own per-home auth.json, never an ambient metered key. Nothing here
-        // (or in model_args) ever places a secret on argv.
-        super::strip_api_key_env(cmd, &[]);
         if matches!(self.install, OpenCodeInstall::V2(_)) {
             self.apply_v2_config(cmd);
         }
+    }
+
+    // With keys removed the terminal uses its own per-home auth.json, never a key
+    // from the environment. Nothing here (or in model_args) ever places a secret
+    // on argv.
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
+        super::strip_api_key_env(cmd, &[]);
     }
 }
 

@@ -45,7 +45,7 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 
 **Launch arguments** come from one function, `spawn_command`: base program, Fast-lane args, model, effort, permission, resume, then id-dependent args (Claude and Grok get `--session-id <tile id>`). A Claude kickoff up to 25,000 characters is appended to argv; a longer one is logged and dropped, and the caller must deliver it.
 
-**Environment**: request env keys whose names look like API keys (`API_KEY`, `_TOKEN`, `_SECRET`, …) are refused for every program; Claude keeps `CLAUDE_CODE_OAUTH_TOKEN`. Each adapter then strips its own keys from the merged environment. `TERM=xterm-256color`, `COLORTERM=truecolor`, and `NO_COLOR` removed.
+**Environment**: every adapter first prepares the merged environment (`prepare_env`: Claude's parent-session markers removed, OpenCode's per-folder home and generated configuration set). Then, unless the start request says `pass_api_keys`, keys are removed: request env keys whose names look like API keys (`API_KEY`, `_TOKEN`, `_SECRET`, …) are refused for every program, Claude keeps `CLAUDE_CODE_OAUTH_TOKEN`, and each adapter strips its own keys (`strip_api_keys`). A plain shell or a literal program strips nothing either way. With `pass_api_keys` nothing is refused or stripped. `TERM=xterm-256color`, `COLORTERM=truecolor`, and `NO_COLOR` removed.
 
 ### Stream
 
@@ -125,10 +125,11 @@ The [dialog tests](../apps/ui/src/mc/NewTerminalDialog.test.tsx) and [Runtime ro
 
 ## Non-obvious features
 
-- **Claude cost picker.** A Claude start with a non-empty `resume` watches the buffer for up to 60 s and answers the "Resuming this conversation will cost … Answer (1-3):" prompt with `1`.
+- **Claude cost picker.** Only when the start request says `answer_cost_prompt`: a Claude start with a non-empty `resume` watches the buffer for up to 60 s and answers the "Resuming this conversation will cost … Answer (1-3):" prompt with `1`. Otherwise the question is left on screen.
 - **Resume flags.** Claude: `latest` → `--continue --fork-session`; an id → `--resume <id> --fork-session`.
 - **Codex `-900k` models** are a Meridian suffix: the provider model is passed without it, plus `-c model_context_window=872000`.
-- **Hands-off flags are base arguments**: Codex `--dangerously-bypass-approvals-and-sandbox`, Grok `--always-approve --minimal`, Antigravity `--dangerously-skip-permissions`, Muse `--yolo`. Fast is never a base argument; it comes only from the per-CLI switch.
+- **No-prompt flags are never base arguments.** They come from `permission_args`, and only for a `permission_mode` that asks for a no-prompt start (`bypassPermissions`, `unrestricted`, `yolo`): Codex `--dangerously-bypass-approvals-and-sandbox`, Grok `--always-approve`, Antigravity `--dangerously-skip-permissions`, Muse `--yolo`. Any other mode, the empty string included, starts the tool asking by its own rules. Grok's `--minimal` is a display flag and stays a base argument. Fast is never a base argument either; it comes only from the per-CLI switch.
+- **Three start fields are the person's settings, written by the Bridge.** `permission_mode` (for Codex, Grok, Antigravity and Muse), `pass_api_keys` and `answer_cost_prompt` are set by the Bridge from Settings → Permissions on every `/pty/start`, over whatever the page sent. A start that names none of them gets the defaults: ask, remove keys, answer nothing.
 - **OpenCode gets a private home per start folder** (`~/.meridian/opencode-homes/<folder key>`) with a seeded theme; while DEC mode 2031 is on, the tile reports the theme as dark or light.
 - **Copy and paste.** Selecting text copies it. `Ctrl+C` copies when there is a selection and interrupts otherwise. `Ctrl+V` lets the browser paste text; an image on the clipboard is sent to the CLI as `Alt+V`. Right-click copies a selection or pastes.
 - **Search and export.** `Ctrl+Shift+F` opens the tile's search bar; the scan runs in chunks between frames and restarts when output or the grid changes. **Export** downloads the scrollback as `terminal-<id>-L<from>-<to>.txt`.

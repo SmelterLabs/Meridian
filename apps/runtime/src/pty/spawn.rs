@@ -30,33 +30,53 @@ pub struct SpawnSessionRequest {
     pub terminal_kind: Option<String>,
     pub kickoff: String,
     pub fast: bool,
+    /// Leave API keys and tokens in the child's environment. False removes them,
+    /// which is what a caller that says nothing gets.
+    pub pass_api_keys: bool,
+    /// Answer "continue" for the person when a resumed Claude conversation asks
+    /// about its cost. False leaves the question on screen.
+    pub answer_cost_prompt: bool,
     pub env: std::collections::HashMap<String, String>,
 }
 
 /// Caller-supplied env (the Bridge's account pick: CLAUDE_CONFIG_DIR / CODEX_HOME)
-/// is filtered, merged, and then the harness's subscription-only policy runs
-/// over the merged environment:
+/// is filtered and merged, the harness prepares the merged environment, and then,
+/// unless the person chose to pass keys on (`pass_api_keys`), keys are removed:
 /// - a request key the shared API-key catch-all matches is refused for every
 ///   program, so harnesses with no policy of their own (`cmd`, a literal exe)
-///   never receive one; Claude keeps its one subscription credential;
-/// - the adapter policy then strips its own keys whether the Runtime inherited
-///   them or the request supplied them.
+///   never receive one; Claude keeps the sign-in of its account;
+/// - the adapter then strips its own keys whether the Runtime inherited them or
+///   the request supplied them.
+///
+/// With `pass_api_keys` nothing is refused or stripped: the child gets the keys
+/// and tokens the Runtime was started with, as a tool started by hand would.
 pub(super) fn apply_spawn_env(
     cmd: &mut CommandBuilder,
     adapter: &dyn crate::harness::HarnessAdapter,
     program: &str,
     env: &std::collections::HashMap<String, String>,
+    pass_api_keys: bool,
 ) {
-    // The one subscription credential the Claude policy keeps.
+    // The one sign-in credential the Claude policy keeps.
     let keep: &[&str] = if program == "claude" { &["CLAUDE_CODE_OAUTH_TOKEN"] } else { &[] };
     for (key, value) in env {
-        if crate::harness::should_strip_env(key, keep) {
-            eprintln!("[pty] caller env {key} refused: stripped by the subscription-only policy");
+        if !pass_api_keys && crate::harness::should_strip_env(key, keep) {
+            eprintln!("[pty] caller env {key} refused: keys and tokens are removed unless the setting passes them");
             continue;
         }
         cmd.env(key, value);
     }
-    adapter.apply_env_policy(cmd);
+    adapter.prepare_env(cmd);
+    if !pass_api_keys {
+        adapter.strip_api_keys(cmd);
+    }
+}
+
+/// Whether the Runtime answers "continue" when a resumed conversation asks about
+/// its cost. The question is the person's: it is answered for them only when the
+/// start request says so, and only a resumed Claude conversation asks it.
+pub(super) fn answers_cost_prompt(answer_cost_prompt: bool, program: &str, resume: &str) -> bool {
+    answer_cost_prompt && program == "claude" && !resume.is_empty()
 }
 
 pub(super) fn apply_terminal_capability_env(cmd: &mut CommandBuilder) {
@@ -146,6 +166,8 @@ impl PtySupervisor {
             terminal_kind,
             kickoff,
             fast,
+            pass_api_keys,
+            answer_cost_prompt,
             env,
         } = req;
         // Reserve the session id before any PTY or process exists. Drop rolls
@@ -229,7 +251,7 @@ impl PtySupervisor {
         cmd.cwd(&cwd);
 
         adapter.before_spawn(&cwd);
-        apply_spawn_env(&mut cmd, adapter.as_ref(), &program, &env);
+        apply_spawn_env(&mut cmd, adapter.as_ref(), &program, &env, pass_api_keys);
         apply_terminal_capability_env(&mut cmd);
 
         #[cfg(test)]
@@ -377,7 +399,7 @@ impl PtySupervisor {
             }
         });
 
-        if program == "claude" && !resume.is_empty() {
+        if answers_cost_prompt(answer_cost_prompt, &program, &resume) {
             let id_w = id.clone();
             let sup_w = self.clone();
             let child_w = Arc::clone(&child_arc);

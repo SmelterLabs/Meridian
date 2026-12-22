@@ -206,8 +206,9 @@ reports through the stream.
    (`extractLeadingTitle`); tool rows open on first sight and are diffed against the file before the
    edit (`lineDiff`, files ≤512 KiB). A tool row records `durationMs` once, when it is first seen
    completed or failed (`settleToolDuration`); the reviewer's rows do the same. A 2 s throttled save checkpoints the conversation.
-   Permission requests are answered at once with the CLI's `allow_always`, else `allow_once`; only a
-   request with neither reaches the browser.
+   A permission request is the person's to answer unless the tool is set to approve automatically
+   (Settings → Permissions): then it is answered at once with the CLI's `allow_always`, else
+   `allow_once`, and only a request with neither reaches the browser.
 10. **End.** Steers are drained. If the task still has the placeholder title, the first line of the
     prompt (or first attachment name, ≤72 chars) becomes the title. The conversation is saved.
 11. **Commit** (tasks only, §6). Then PR work (§7) or a cheap merged/closed check when the task has an

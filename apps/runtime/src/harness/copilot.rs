@@ -30,7 +30,7 @@ impl super::HarnessAdapter for CopilotAdapter {
         }
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
         cmd.env_remove("COPILOT_GITHUB_TOKEN");
         cmd.env_remove("GH_TOKEN");
         cmd.env_remove("GITHUB_TOKEN");

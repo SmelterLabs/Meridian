@@ -7,7 +7,6 @@
 //! are stripped so the CLI cannot fall back to pay-per-call billing
 //! (`META_API_KEY` matches the shared `API_KEY` pattern).
 
-use portable_pty::CommandBuilder;
 
 pub struct MuseAdapter;
 
@@ -35,16 +34,18 @@ impl super::HarnessAdapter for MuseAdapter {
         super::spawn_via_shell_if_shim(resolve_muse_bin())
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn strip_api_keys(&self, cmd: &mut super::CommandBuilder) {
         super::strip_api_key_env(cmd, &[]);
     }
 
-    // the maintainer chose Unrestricted for Meridian Muse launches. Keep that choice
-    // local to child argv; never rewrite the installed CLI's global settings.
+    // Muse asks by its own rules unless the caller asks for the no-prompt start.
+    // The choice stays in the child's argv; the installed CLI's own settings are
+    // never rewritten.
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
-        match permission_mode {
-            "" | "bypassPermissions" | "unrestricted" | "yolo" => vec!["--yolo".into()],
-            _ => vec![],
+        if super::is_no_prompt_mode(permission_mode) {
+            vec!["--yolo".into()]
+        } else {
+            vec![]
         }
     }
 }
@@ -52,6 +53,7 @@ impl super::HarnessAdapter for MuseAdapter {
 #[cfg(test)]
 mod tests {
     use super::super::HarnessAdapter;
+    use portable_pty::CommandBuilder;
     use super::*;
 
     #[test]
@@ -62,11 +64,12 @@ mod tests {
     }
 
     #[test]
-    fn muse_honors_unrestricted_without_broadening_explicit_restricted_modes() {
-        for mode in ["", "bypassPermissions", "unrestricted", "yolo"] {
+    fn muse_skips_prompts_only_when_asked_to() {
+        for mode in ["bypassPermissions", "unrestricted", "yolo"] {
             assert_eq!(MuseAdapter.permission_args(mode), vec!["--yolo"]);
         }
-        for mode in ["default", "untrusted", "on-request", "unknown"] {
+        // No mode at all is Muse's own default, not a silent no-prompt start.
+        for mode in ["", "default", "untrusted", "on-request", "unknown"] {
             assert!(MuseAdapter.permission_args(mode).is_empty());
         }
     }

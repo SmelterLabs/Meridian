@@ -455,6 +455,10 @@ export function answerRequest(method, url) {
     case "/token-bootstrap": return { body: { token: "review-ui" } };
     case "/health": return { body: { service: "meridian-bridge", version: "0.0.0", ready: true, chatTurns: 0, ui: { served: true } } };
     case "/projects": return { body: PROJECTS };
+    case "/tools/settings": return { body: {
+      approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
+      passApiKeys: false, answerCostPrompt: false,
+    } };
     case "/projects/folder": return { body: { folder: "D:\\Users\\dev\\Projects", defaultFolder: "D:\\Users\\dev\\Projects", saved: false } };
     case "/projects/settings": return { body: known ? {
       reviewLane: "deep",

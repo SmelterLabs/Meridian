@@ -9,6 +9,7 @@ import {
   createRegistryOnFirstRun,
   defaultProjectRegistryPath,
   hasSavedProjectData,
+  readInstallAtStart,
   readProjectRegistryRows,
   toDaemonProjectRow,
 } from "./project-registry.js";
@@ -267,6 +268,42 @@ describe("createRegistryOnFirstRun: a new install starts empty", () => {
     expect(await hasSavedProjectData(appData)).toBe(true);
     await writeFile(index, JSON.stringify({ pad: "x".repeat(70 * 1024) }), "utf8");
     expect(await hasSavedProjectData(appData)).toBe(true);
+  });
+});
+
+describe("readInstallAtStart: is this an install that was already in use?", () => {
+  async function home(): Promise<{ registry: string; appData: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "meridian-install-at-start-"));
+    const appData = join(dir, "appdata");
+    await mkdir(appData);
+    return { registry: join(dir, ".meridian", "projects.json"), appData };
+  }
+  const start = ({ registry, appData }: { registry: string; appData: string }) =>
+    readInstallAtStart(registry, () => hasSavedProjectData(appData));
+
+  it("a new install gets its empty list and is not an existing one", async () => {
+    const paths = await home();
+    expect(await start(paths)).toEqual({ created: true, existingInstall: false });
+    // Still not one at the next start, while it has no projects.
+    expect(await start(paths)).toEqual({ created: false, existingInstall: false });
+  });
+
+  it("a list with projects is an existing install", async () => {
+    const paths = await home();
+    await mkdir(join(paths.registry, ".."), { recursive: true });
+    await writeFile(paths.registry, JSON.stringify([{ key: "alpha", name: "Alpha", folder: "D:\\work\\alpha" }]), "utf8");
+    expect(await start(paths)).toEqual({ created: false, existingInstall: true });
+  });
+
+  it("a list that cannot be served belongs to an install that was used, so its earlier behaviour is kept", async () => {
+    const damaged = await home();
+    await mkdir(join(damaged.registry, ".."), { recursive: true });
+    await writeFile(damaged.registry, "[{ not json", "utf8");
+    expect(await start(damaged)).toMatchObject({ created: false, existingInstall: true, error: { failure: "unparseable" } });
+
+    const gone = await home();
+    await writeFile(join(gone.appData, "project-chat.json"), JSON.stringify({ "alpha::main": { title: "Chat" } }), "utf8");
+    expect(await start(gone)).toMatchObject({ created: false, existingInstall: true, error: { failure: "missing" } });
   });
 });
 

@@ -51,7 +51,9 @@ pub trait HarnessAdapter: Send + Sync {
         vec![]
     }
 
-    /// Per-harness permission flag. Empty `permission_mode` -> no flag.
+    /// Per-harness permission flag. Empty `permission_mode` -> no flag: the tool
+    /// asks by its own rules. A harness with a no-prompt start emits its flag only
+    /// for a mode `is_no_prompt_mode` accepts; the caller decides, never the adapter.
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
         let _ = permission_mode;
         vec![]
@@ -69,10 +71,24 @@ pub trait HarnessAdapter: Send + Sync {
         vec![]
     }
 
-    /// Subscription-billing discipline: keep the OAuth/subscription token, strip
-    /// API-key env vars so the CLI cannot fall back to pay-per-call billing.
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    /// Environment work that does not depend on the key setting and always runs:
+    /// session markers, per-folder homes, generated configuration.
+    fn prepare_env(&self, cmd: &mut CommandBuilder) {
         let _ = cmd;
+    }
+
+    /// Remove API keys and tokens from the child's environment, so the CLI uses
+    /// its own sign-in. Skipped when the person chose to pass keys on. The default
+    /// removes nothing: a plain shell or a literal program keeps the environment
+    /// it inherits, whatever the setting.
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
+        let _ = cmd;
+    }
+
+    /// The environment of a start with keys removed, which is the default.
+    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+        self.prepare_env(cmd);
+        self.strip_api_keys(cmd);
     }
 
     /// Filesystem preparation that must happen before the child starts, given
@@ -81,6 +97,12 @@ pub trait HarnessAdapter: Send + Sync {
     fn before_spawn(&self, cwd: &str) {
         let _ = cwd;
     }
+}
+
+/// The `permission_mode` values that ask for a tool's no-prompt start. Anything
+/// else, the empty string included, starts the tool asking by its own rules.
+pub fn is_no_prompt_mode(permission_mode: &str) -> bool {
+    matches!(permission_mode, "bypassPermissions" | "unrestricted" | "yolo")
 }
 
 /// Patterns in an uppercased env-var name that mark it as an API-key / secret.
@@ -284,6 +306,10 @@ mod tests {
         assert!(lit.fast_lane_args(false).is_empty());
         assert!(lit.effort_args("medium").is_empty());
         assert!(lit.permission_args("bypassPermissions").is_empty());
+        assert!(is_no_prompt_mode("bypassPermissions"));
+        for asks in ["", "default", "acceptEdits", "plan", "on-request"] {
+            assert!(!is_no_prompt_mode(asks), "{asks} must not switch prompts off");
+        }
         assert!(lit.resume_args("latest").is_empty());
         assert!(lit.extra_spawn_args("tile").is_empty());
     }

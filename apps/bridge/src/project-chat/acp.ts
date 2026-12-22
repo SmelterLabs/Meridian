@@ -211,7 +211,11 @@ export function terminateChildProcess(
   return work;
 }
 
-export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean, effort?: string): string[] {
+/**
+ * `autoApprove` false starts Claude in its own default permission mode, which asks before an edit
+ * as well as before a command; anything else accepts edits, as every chat used to.
+ */
+export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean, effort?: string, autoApprove?: boolean): string[] {
   const args = [
     "-p",
     "--input-format", "stream-json",
@@ -223,7 +227,7 @@ export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolea
     ...(readOnly ? [
       "--permission-mode", "manual", "--restricted", "--strict-mcp-config",
       "--tools", "Read,Glob,Grep,Bash,PowerShell",
-    ] : ["--permission-mode", "acceptEdits"]),
+    ] : ["--permission-mode", autoApprove === false ? "default" : "acceptEdits"]),
     "--permission-prompt-tool", "stdio",
     "--model", modelId,
   ];
@@ -239,9 +243,10 @@ export function spawnClaude(
   resumeId?: string,
   readOnly?: boolean,
   effort?: string,
+  autoApprove?: boolean,
 ): ChildProcessWithoutNullStreams {
   const exe = claudeExecutable(env);
-  const args = claudeArgs(modelId, resumeId, readOnly, effort);
+  const args = claudeArgs(modelId, resumeId, readOnly, effort, autoApprove);
   return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
@@ -304,8 +309,11 @@ export function openCodeBinary(env: NodeJS.ProcessEnv): string {
 
 export type AcpCli = "antigravity" | "grok" | "opencode" | "muse";
 
-/** The command line that serves the Agent Client Protocol over stdio, per CLI. */
-export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv): { exe: string; args: string[] } {
+/**
+ * The command line that serves the Agent Client Protocol over stdio, per CLI. `autoApprove` false
+ * leaves out a CLI's "approve everything" flag, so it asks by its own rules.
+ */
+export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv, autoApprove?: boolean): { exe: string; args: string[] } {
   const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
   const userProfile = env.USERPROFILE || process.env.USERPROFILE || "";
   switch (cli) {
@@ -314,7 +322,7 @@ export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv): { exe: string; 
     case "grok":
       return {
         exe: firstExisting([userProfile ? join(userProfile, ".grok", "bin", "grok.exe") : null]) ?? "grok",
-        args: ["agent", "--always-approve", "stdio"],
+        args: autoApprove === false ? ["agent", "stdio"] : ["agent", "--always-approve", "stdio"],
       };
     case "opencode":
       return { exe: openCodeBinary(env), args: ["acp"] };
@@ -332,8 +340,8 @@ export function spawnAcpProcess(
   return spawn(exe, [...args], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
-export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
-  const { exe, args } = acpCommand(cli, env);
+export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv, autoApprove?: boolean): ChildProcessWithoutNullStreams {
+  const { exe, args } = acpCommand(cli, env, autoApprove);
   return spawnAcpProcess(exe, args, cwd, env);
 }
 

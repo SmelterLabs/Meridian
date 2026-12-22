@@ -316,6 +316,34 @@ export function stripSecretEnvironment(
   return env;
 }
 
+/** True for a name `stripSecretEnvironment` or the credential-name grammar would remove. */
+function isRemovedSecretName(name: string): boolean {
+  return /api[_-]?key|auth[_-]?token|bearer|secret|password|credential/i.test(name) || isAuthEnvName(name);
+}
+
+/**
+ * The "pass API keys" setting, switched on: put back the keys and tokens that were removed from a
+ * tool's environment, with the values the Bridge itself was started with. A name the environment
+ * already has is left alone, so an account's own credential keeps the value its sign-in chose.
+ * Never passed, whatever the setting: Meridian's own variables (`MERIDIAN_*`) and
+ * `CLAUDE_CODE_OAUTH_TOKEN`, which belongs to the Claude account a session runs under and is set
+ * from that account, not from the environment.
+ */
+export function passApiKeyEnvironment(
+  env: NodeJS.ProcessEnv,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env };
+  const present = new Set(Object.keys(next).map((name) => name.toUpperCase()));
+  for (const [name, value] of Object.entries(base)) {
+    const upper = name.toUpperCase();
+    if (value === undefined || present.has(upper)) continue;
+    if (upper.startsWith("MERIDIAN_") || upper === "CLAUDE_CODE_OAUTH_TOKEN") continue;
+    if (isRemovedSecretName(name)) next[name] = value;
+  }
+  return next;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Optional sccache detection for Rust builds                         */
 /* ------------------------------------------------------------------ */

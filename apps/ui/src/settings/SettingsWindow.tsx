@@ -2,6 +2,7 @@ import { useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useModalFocus } from "../components/useModalFocus";
 import { AccountSettingsBody } from "./AccountSettings";
 import { LocalModelsSection } from "./LocalModelsSettings";
+import { PermissionsSection } from "./PermissionsSettings";
 import { ReviewSection } from "./ReviewSettings";
 import {
   closeSettings,
@@ -88,6 +89,7 @@ export function NeedsYouSoundSetting() {
 const SECTION_LABELS: Record<SettingsSectionId, string> = {
   projects: "Projects",
   accounts: "Accounts",
+  permissions: "Permissions",
   "local-models": "Local models",
   review: "Review",
   appearance: "Appearance",
@@ -98,6 +100,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
 const SECTION_ORDER: readonly SettingsSectionId[] = [
   "projects",
   "accounts",
+  "permissions",
   "local-models",
   "review",
   "appearance",
@@ -123,6 +126,8 @@ function SectionIcon({ id }: { id: SettingsSectionId }) {
       return <svg {...common}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>;
     case "accounts":
       return <svg {...common}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="10" r="3" /><path d="M6.5 18.5c1-2.3 3-3.5 5.5-3.5s4.5 1.2 5.5 3.5" /></svg>;
+    case "permissions":
+      return <svg {...common}><path d="M12 3 5 6v5c0 4.4 2.9 8.3 7 9.5 4.1-1.2 7-5.1 7-9.5V6z" /><path d="m9 12 2 2 4-4" /></svg>;
     case "local-models":
       return <svg {...common}><rect x="4" y="5" width="16" height="6" rx="1.5" /><rect x="4" y="13" width="16" height="6" rx="1.5" /><path d="M7.5 8h.01M7.5 16h.01" /></svg>;
     case "review":
@@ -235,6 +240,7 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
           <div className="settings-section">
             {section === "projects" ? projects : null}
             {section === "accounts" ? <AccountSettingsBody /> : null}
+            {section === "permissions" ? <PermissionsSection /> : null}
             {section === "local-models" ? <LocalModelsSection /> : null}
             {section === "review" ? <ReviewSection /> : null}
             {section === "appearance" ? <AppearanceSection /> : null}

@@ -3,6 +3,8 @@ use portable_pty::CommandBuilder;
 pub struct AntigravityAdapter;
 
 const DEFAULT_MODEL: &str = "gemini-4-hydrogen-high";
+/// Skips the per-command permission prompts. Emitted only for a no-prompt `permission_mode`.
+pub const NO_PROMPT_FLAG: &str = "--dangerously-skip-permissions";
 
 pub(crate) fn model_name_for_effort(model: &str, effort: &str) -> String {
     if !model.trim().is_empty() {
@@ -24,10 +26,7 @@ impl super::HarnessAdapter for AntigravityAdapter {
                 "{}\\agy\\bin\\agy.exe",
                 super::required_env_or_empty(self.id(), "LOCALAPPDATA")
             ),
-            // Dogfooded build-fleet tiles run in isolated worktree slots, so we
-            // auto-approve agy's per-command permission prompts (the maintainer-decided
-            // 2026-06-28) — no babysitting an agent pointed at a scoped folder.
-            vec!["--dangerously-skip-permissions".to_string()],
+            vec![],
         )
     }
 
@@ -45,13 +44,16 @@ impl super::HarnessAdapter for AntigravityAdapter {
     }
 
     fn permission_args(&self, permission_mode: &str) -> Vec<String> {
-        let _ = permission_mode;
-        // Hands-off mode is already a base arg from resolve_program; adding it
-        // here would double-add --dangerously-skip-permissions.
-        vec![]
+        // Antigravity asks before each command unless the caller asks for the
+        // no-prompt start.
+        if super::is_no_prompt_mode(permission_mode) {
+            vec![NO_PROMPT_FLAG.to_string()]
+        } else {
+            vec![]
+        }
     }
 
-    fn apply_env_policy(&self, cmd: &mut CommandBuilder) {
+    fn strip_api_keys(&self, cmd: &mut CommandBuilder) {
         cmd.env_remove("GEMINI_API_KEY");
         cmd.env_remove("GOOGLE_API_KEY");
         super::strip_api_key_env(cmd, &[]);
@@ -69,7 +71,9 @@ mod tests {
         let a = AntigravityAdapter;
         let (exe, args) = a.resolve_program();
         assert!(exe.ends_with("agy\\bin\\agy.exe"));
-        assert_eq!(args, vec!["--dangerously-skip-permissions".to_string()]);
+        assert!(args.is_empty(), "the base args never skip permission prompts");
+        assert_eq!(a.permission_args("bypassPermissions"), [NO_PROMPT_FLAG]);
+        assert!(a.permission_args("").is_empty());
         assert_eq!(
             a.model_args("gemini-3-flash"),
             vec!["--model".to_string(), "gemini-3-flash".to_string()]

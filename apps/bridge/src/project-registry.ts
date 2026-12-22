@@ -86,6 +86,25 @@ export async function createRegistryOnFirstRun(
 }
 
 /**
+ * What the Bridge learns about the install from its project list when it starts. `existingInstall`
+ * decides whether settings that changed their default keep the earlier behaviour: it is true for a
+ * list with projects, and for a list that is there (or should be) but cannot be served, because
+ * only an install that was used can have one. A new install's empty list is false.
+ */
+export async function readInstallAtStart(
+  registryPath: string,
+  hasProjectData: () => boolean | Promise<boolean>,
+): Promise<{ created: boolean; existingInstall: boolean; error?: unknown }> {
+  let created = false;
+  try {
+    created = await createRegistryOnFirstRun(registryPath, hasProjectData);
+    return { created, existingInstall: (await readProjectRegistryRows(registryPath)).length > 0 };
+  } catch (error) {
+    return { created, existingInstall: error instanceof ProjectRegistryUnavailableError, error };
+  }
+}
+
+/**
  * True when the Bridge's data folder holds any saved chat or task, which only a registered project
  * can have. A chat index that is missing or an empty object is a new install; one that cannot be
  * read or understood counts as data.

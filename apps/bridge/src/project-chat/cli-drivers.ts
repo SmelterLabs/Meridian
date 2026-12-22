@@ -73,6 +73,11 @@ export interface ChatSpawnRequest {
   effort?: string | undefined;
   resumeId?: string | undefined;
   readOnly?: boolean | undefined;
+  /**
+   * False starts the CLI asking by its own rules: no "never ask" flag or mode, and its permission
+   * requests go to the person. Anything else is the no-prompt start every caller used to get.
+   */
+  autoApprove?: boolean | undefined;
 }
 
 export type ChatSpawnFn = (req: ChatSpawnRequest) => ChildProcessWithoutNullStreams;
@@ -87,9 +92,9 @@ export function parseProviderModel(fullId: string): { provider: ChatProvider; mo
 }
 
 export function defaultSpawnCli(req: ChatSpawnRequest): ChildProcessWithoutNullStreams {
-  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly, req.effort);
+  if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly, req.effort, req.autoApprove);
   if (req.provider === "codex") return spawnCodex(req.cwd, req.env);
-  return spawnAcp(req.provider, req.cwd, req.env);
+  return spawnAcp(req.provider, req.cwd, req.env, req.autoApprove);
 }
 
 const FRAME_BYTES = 12 * 1024 * 1024;
@@ -194,6 +199,7 @@ export class ClaudeDriver implements ChatDriver {
     private readonly cb: ChatDriverCallbacks,
     private readonly readOnly?: boolean,
     private effort?: string,
+    private readonly autoApprove?: boolean,
   ) {
     this.modelId = modelId;
     this.sessionId = resumeId;
@@ -211,6 +217,7 @@ export class ClaudeDriver implements ChatDriver {
       effort: this.effort,
       resumeId: this.sessionId,
       ...(this.readOnly !== undefined ? { readOnly: this.readOnly } : {}),
+      ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}),
     });
     this.child = child;
     const childClosed = new Promise<void>((resolve) => {
@@ -550,6 +557,7 @@ export class CodexDriver implements ChatDriver {
   private modelId: string;
   private extended: boolean;
   private effort: string | undefined;
+  private autoApprove = true;
   private activeTurn: { turnId: string; resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
   private streamedReplies = new Set<string>();
 
@@ -588,6 +596,7 @@ export class CodexDriver implements ChatDriver {
     cb: ChatDriverCallbacks,
     readOnly?: boolean,
     effort?: string,
+    autoApprove?: boolean,
   ): Promise<CodexDriver> {
     const child = spawnCli({
       provider: "codex",
@@ -597,9 +606,11 @@ export class CodexDriver implements ChatDriver {
       modelId,
       resumeId,
       ...(readOnly !== undefined ? { readOnly } : {}),
+      ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
     const driver = new CodexDriver(child, cwd, modelId, cb);
     driver.effort = effort;
+    driver.autoApprove = autoApprove !== false;
     try {
       await driver.rpc.request("initialize", {
         clientInfo: { name: "meridian", version: "0.1.0" },
@@ -609,8 +620,7 @@ export class CodexDriver implements ChatDriver {
       const resolved = resolveCodexModel(modelId);
       const threadBase: Fields = {
         cwd,
-        approvalPolicy: "on-request",
-        sandbox: "danger-full-access",
+        ...driver.accessPolicy(),
         model: resolved.model,
         ...(resolved.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
       };
@@ -794,6 +804,15 @@ export class CodexDriver implements ChatDriver {
     }).catch(() => {});
   }
 
+  /**
+   * With automatic approval the thread runs unsandboxed and asks only when the model requests it,
+   * and those requests are answered for the person. Without it neither field is sent, so Codex
+   * uses the approval policy and sandbox of its own configuration.
+   */
+  private accessPolicy(): Fields {
+    return this.autoApprove ? { approvalPolicy: "on-request", sandbox: "danger-full-access" } : {};
+  }
+
   async setModel(modelId: string, effort?: string): Promise<void> {
     const next = resolveCodexModel(modelId);
     const windowChanged = next.extended !== this.extended;
@@ -801,8 +820,7 @@ export class CodexDriver implements ChatDriver {
       await this.rpc.request("thread/resume", {
         threadId: this.threadId,
         cwd: this.cwd,
-        approvalPolicy: "on-request",
-        sandbox: "danger-full-access",
+        ...this.accessPolicy(),
         model: next.model,
         ...(next.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
       });
@@ -824,7 +842,7 @@ export class CodexDriver implements ChatDriver {
 const ACP_LABELS: Record<AcpProvider, string> = {
   antigravity: "Antigravity", grok: "Grok", opencode: "OpenCode", muse: "Muse",
 };
-/** Each CLI names its "never ask" mode differently; the first one it accepts wins. */
+/** Each CLI names its "never ask" mode differently; the first one it accepts wins. Used only with automatic approval. */
 const ACP_MODES: Record<AcpProvider, readonly string[]> = {
   antigravity: ["auto"],
   grok: ["always-approve", "alwaysApprove", "auto", "yolo"],
@@ -871,6 +889,7 @@ export class AcpDriver implements ChatDriver {
     cb: ChatDriverCallbacks,
     readOnly?: boolean,
     effort?: string,
+    autoApprove?: boolean,
   ): Promise<AcpDriver> {
     const child = spawnCli({
       provider,
@@ -879,6 +898,7 @@ export class AcpDriver implements ChatDriver {
       modelId,
       resumeId,
       ...(readOnly !== undefined ? { readOnly } : {}),
+      ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
     const driver = new AcpDriver(provider, child, cb);
     try {
@@ -903,7 +923,8 @@ export class AcpDriver implements ChatDriver {
       }
       driver.sessionId = sid;
       cb.onSessionId(sid);
-      for (const modeId of ACP_MODES[provider]) {
+      // Without automatic approval the session stays in the mode the CLI starts in, and asks by its own rules.
+      for (const modeId of autoApprove === false ? [] : ACP_MODES[provider]) {
         const ok = await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).then(() => true, () => false);
         if (ok) break;
       }
@@ -1088,10 +1109,10 @@ export async function createChatDriver(
   cb: ChatDriverCallbacks,
 ): Promise<ChatDriver> {
   if (req.provider === "claude") {
-    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
+    return new ClaudeDriver(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort, req.autoApprove);
   }
   if (req.provider === "codex") {
-    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
+    return CodexDriver.create(req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort, req.autoApprove);
   }
-  return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort);
+  return AcpDriver.create(req.provider, req.cwd, req.env, req.modelId, req.resumeId, spawnCli, cb, req.readOnly, req.effort, req.autoApprove);
 }
