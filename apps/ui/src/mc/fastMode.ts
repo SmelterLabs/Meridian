@@ -1,14 +1,16 @@
-/** Harnesses that own a paid fast lane. Everything else is always off. */
-export const FAST_CAPABLE_HARNESSES = ["claude", "codex"] as const;
+/**
+ * CLIs whose offered models have a paid fast lane. Everything else is always off. Claude is absent: its fast
+ * lane covers none of the models Meridian offers when switched on by a launch flag (Opus 5.6 has none on the
+ * Anthropic API, and Fable 5.2 needs `/fast` typed in the session). The Runtime still knows the Claude flag.
+ */
+export const FAST_CAPABLE_HARNESSES = ["codex"] as const;
 export type FastCapableHarness = (typeof FAST_CAPABLE_HARNESSES)[number];
 
 /** The switch's name and what the lane costs against standard speed. */
 export const FAST_LABELS: Record<FastCapableHarness, string> = {
-  claude: "Claude Fast",
   codex: "Codex Fast",
 };
 export const FAST_MULTIPLIERS: Record<FastCapableHarness, string> = {
-  claude: "2×",
   codex: "2.5×",
 };
 

@@ -169,7 +169,7 @@ describe("resurrectWorkspace", () => {
       "claude",
       "C:\\dev\\Atlas-claude",
       "claude-opus-5-6",
-      { effort: "high" },
+      { effort: "medium" },
     );
   });
 
@@ -225,7 +225,7 @@ describe("resurrectWorkspace", () => {
       "claude",
       "C:\\dev\\Atlas",
       "claude-opus-5-6",
-      { effort: "high" },
+      { effort: "medium" },
     );
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
@@ -258,7 +258,7 @@ describe("resurrectWorkspace", () => {
       "claude",
       "C:\\dev\\Atlas-claude",
       "claude-opus-5-6",
-      { effort: "high" },
+      { effort: "medium" },
     );
   });
 

@@ -278,7 +278,7 @@ function fleetSnapshot(): ModelFleetSnapshot {
     defaults,
     lastChanges: [
       { harness: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", reason: "superseded", profiles: 1, at: "2026-11-18T15:04:00.000Z" },
-      { harness: "claude", from: "opus[1m]", to: "claude-opus-5-5", reason: "default-changed", profiles: 2, at: "2026-11-18T15:05:00.000Z" },
+      { harness: "claude", from: "claude-opus-5-4", to: "claude-opus-5-5", reason: "default-changed", profiles: 2, at: "2026-11-18T15:05:00.000Z" },
       { harness: "grok", from: "grok-4.6", to: "grok-4.7", reason: "superseded", profiles: 1, at: "2026-11-18T15:06:00.000Z" },
     ],
   };
@@ -357,7 +357,7 @@ describe("Fleet panel", () => {
     expect(bodyText()).toContain("3 models");
     expect(bodyText()).toContain("1 model");
     expect(bodyText()).toContain("Codex: GPT-6.1 Sol replaced by GPT-6.2 Sol (1 profile)");
-    expect(bodyText()).toContain("Claude: Opus 5 · 1M replaced by Opus 5.5 (2 profiles)");
+    expect(bodyText()).toContain("Claude: Opus 5.4 replaced by Opus 5.5 (2 profiles)");
     expect(bodyText()).toContain("Grok: Grok 4.6 replaced by Grok 4.7 (1 profile)");
     const models = findAll(document.body as unknown as FakeNode, (el) => el.getAttribute("data-section") === "models")[0];
     expect(findAll(models, (el) => el.tagName === "STRONG").map((el) => el.textContent)).toEqual(["Muse", "Codex", "Claude", "Grok", "Antigravity", "Opencode"]);

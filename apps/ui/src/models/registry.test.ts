@@ -17,7 +17,7 @@ import {
 describe("model registry", () => {
   it("resolves GPT-6 Sol and Claude Opus 5.5 as themselves, not their older counterparts", () => {
     expect(canonicalModelId("gpt-6-sol")).toBe("gpt-6-sol");
-    expect(canonicalModelId("claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(canonicalModelId("claude-opus-5-5")).toBe("claude-opus-5-6");
     expect(canonicalModelId("claude-opus-5-6")).toBe("claude-opus-5-6");
     expect(defaultModelForHarness("codex")?.id).toBe("gpt-6.2-sol");
     expect(defaultModelForHarness("claude")?.id).toBe("claude-opus-5-6");
@@ -32,13 +32,13 @@ describe("model registry", () => {
   });
 
   it("normalizes case, surrounding whitespace, bracket suffixes, and dated suffixes", () => {
-    expect(modelLabel("  OPUS[1M]  ")).toBe("Opus 5 · 1M");
-    expect(canonicalModelId("claude-opus-5")).toBe("opus[1m]");
+    expect(modelLabel("  OPUS[1M]  ")).toBe("Opus 5.6");
+    expect(canonicalModelId("claude-opus-5")).toBe("claude-opus-5-6");
     expect(canonicalModelId("fable")).toBe("claude-fable-5-2");
-    expect(modelLabel("claude-opus-4-8[1m]")).toBe("Opus 4.8");
-    expect(modelLabel("claude-opus-4-8-20260101")).toBe("Opus 4.8");
-    expect(canonicalModelId(" CLAUDE-HAIKU-4-5-20251001 ")).toBe(
-      "claude-haiku-4-5",
+    expect(modelLabel("claude-opus-4-8[1m]")).toBe("Opus 5.6");
+    expect(modelLabel("claude-opus-5-6-20260101")).toBe("Opus 5.6");
+    expect(canonicalModelId(" CLAUDE-HAIKU-5-5-20261001 ")).toBe(
+      "claude-haiku-5-5",
     );
   });
 
@@ -93,10 +93,7 @@ describe("model registry", () => {
   it("lists the real Codex selections and preserves retired ids only as migrations", () => {
     expect(modelsForHarness("claude")).toEqual([
       { id: "claude-opus-5-6", label: "Opus 5.6" },
-      { id: "claude-opus-5-5", label: "Opus 5.5" },
-      { id: "opus[1m]", label: "Opus 5 · 1M" },
       { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
-      { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
       { id: "claude-fable-5-2", label: "Fable 5.2" },
       { id: "claude-haiku-5-5", label: "Haiku 5.5" },
     ]);
@@ -401,10 +398,7 @@ describe("live Codex model list", () => {
     setLiveCodexModelsForTesting([live("gpt-5.6-sol")]);
     expect(modelsForHarness("claude").map((o) => o.id)).toEqual([
       "claude-opus-5-6",
-      "claude-opus-5-5",
-      "opus[1m]",
       "claude-sonnet-5-6",
-      "claude-sonnet-5-5",
       "claude-fable-5-2",
       "claude-haiku-5-5",
     ]);

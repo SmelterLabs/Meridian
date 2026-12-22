@@ -43,7 +43,7 @@ function setup() {
   const chat = new ProjectChat(dataDir, {
     taskHome: tempDir(), spawnCli, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
   });
-  const create = (title: string) => chat.createSession({ key: "alpha", folder: repo }, { title, model: "claude:claude-sonnet-5-5" });
+  const create = (title: string) => chat.createSession({ key: "alpha", folder: repo }, { title, model: "claude:claude-sonnet-5-6" });
   const row = async (id: string) => (await chat.listSessions("alpha")).find((session) => session.id === id)!;
   const saved = (id: string) =>
     (JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, SavedRow>)[`alpha\u0000${id}`]!;

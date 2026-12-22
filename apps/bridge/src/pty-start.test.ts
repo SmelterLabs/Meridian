@@ -12,7 +12,7 @@ import { ANTIGRAVITY_MODEL, OPENCODE_MODEL, SHARED_MODELS } from "./model-defaul
 function profile(partial: Partial<Profile> & Pick<Profile, "id" | "harness" | "accountRef">): Profile {
   return {
     label: partial.id,
-    model: "opus[1m]",
+    model: "claude-opus-5-6",
     effort: "high",
     fallbackProfileId: null,
     rank: 1,
@@ -26,7 +26,7 @@ const START_BODY = {
   id: "tile-1",
   program: "claude",
   cwd: "C:\\Projects\\Atlas",
-  model: "opus[1m]",
+  model: "claude-opus-5-6",
   effort: "high",
   permission_mode: "default",
   resume: null,

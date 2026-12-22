@@ -57,7 +57,7 @@ describe("model-defaults baseline and seed", () => {
     expect(DEFAULT_CLAUDE_MODEL).toBe("claude-opus-5-6");
     expect(CODEX_MODEL).toBe("gpt-6.2-sol");
     expect(isModelSelectable("claude", "claude-opus-5-6")).toBe(true);
-    expect(isModelSelectable("claude", "claude-opus-5-5")).toBe(true);
+    expect(SELECTABLE_MODELS.claude).toEqual(["claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-haiku-5-5"]);
     expect(isModelSelectable("claude", "claude-sonnet-5-6")).toBe(true);
     expect(isModelSelectable("codex", "gpt-6-sol")).toBe(true);
     expect(normalizePersistedModel("codex", "gpt-6-sol")).toBe("gpt-6-sol");
@@ -65,7 +65,7 @@ describe("model-defaults baseline and seed", () => {
   it("anchors primary baselines to the launch constants", () => {
     expect(MODEL_DEFAULTS_BASELINE.claude.primary).toEqual({
       model: DEFAULT_CLAUDE_MODEL,
-      effort: "high",
+      effort: "medium",
     });
     expect(MODEL_DEFAULTS_BASELINE.codex.primary).toEqual({
       model: CODEX_MODEL,
@@ -164,17 +164,22 @@ describe("model-defaults baseline and seed", () => {
   });
 
   it("offers effort tiers per harness with the astra override", () => {
-    expect(effortOptionsForModel("claude", "opus[1m]")).toEqual([
+    expect(effortOptionsForModel("claude", "claude-opus-5-6")).toEqual([
       "low", "medium", "high", "xhigh", "max",
     ]);
     expect(effortOptionsForModel("codex", "gpt-6-astra")).toContain("ultra");
     expect(effortOptionsForModel("codex", "gpt-6-sol")).toContain("ultra");
     expect(effortOptionsForModel("grok", GROK_MODEL)).toEqual(["high"]);
-    expect(isModelSelectable("claude", "opus[1m]")).toBe(true);
+    expect(isModelSelectable("claude", "opus[1m]")).toBe(false);
     expect(isModelSelectable("claude", "gpt-6-sol")).toBe(false);
   });
 
   it("migrates retired persisted ids and passes everything else through", () => {
+    for (const old of ["claude-opus-5-5", "opus[1m]", "claude-opus-5", "claude-opus-4-8"]) {
+      expect(normalizePersistedModel("claude", old)).toBe("claude-opus-5-6");
+    }
+    expect(normalizePersistedModel("claude", "claude-sonnet-5-5")).toBe("claude-sonnet-5-6");
+    expect(normalizePersistedModel("claude", "claude-haiku-4-5")).toBe("claude-haiku-5-5");
     expect(normalizePersistedModel("grok", "grok-4.6")).toBe(GROK_MODEL);
     expect(normalizePersistedModel("codex", "gpt-5.3-codex-spark")).toBe("gpt-5.6-sol");
     expect(normalizePersistedModel("codex", "gpt-5.6-terra")).toBe("gpt-5.6-terra");

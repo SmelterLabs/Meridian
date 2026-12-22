@@ -239,7 +239,7 @@ it("uses the live Codex ladder for both context sizes, including new tiers and e
     const draft = await chat.createSession(project, { model: rows[1]!.id, title: "Extended", draft: true });
     expect(draft.effort).toBe("medium");
     expect((await chat.updateDraft(project, draft.id, { effort: "persistent" })).effort).toBe("persistent");
-    expect((await chat.updateDraft(project, draft.id, { model: "claude:claude-opus-5-5" })).effort).toBe("medium");
+    expect((await chat.updateDraft(project, draft.id, { model: "claude:claude-opus-5-6" })).effort).toBe("medium");
   } finally {
     await chat.dispose();
   }
@@ -447,25 +447,25 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
   ]);
 
   // Same-provider model switch keeps messages and records a persisted model-switch notice.
-  expect((await post("model", { model: "claude:claude-sonnet-5-5" })).status).toBe(200);
+  expect((await post("model", { model: "claude:claude-sonnet-5-6" })).status).toBe(200);
   const switchNotice = await a.until("message", ({ message }) => message.role === "notice" && message.status === "model");
   expect(switchNotice.message).toMatchObject({
     role: "notice",
     status: "model",
-    model: "claude:claude-sonnet-5-5",
+    model: "claude:claude-sonnet-5-6",
     text: expect.stringContaining("Switched to Claude"),
   });
-  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-5" });
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-6" });
 
   // Consecutive switches before another message update the trailing notice in place instead of stacking.
-  const claudeAlt = a.first.models.find((m) => m.id.startsWith("claude:") && m.id !== "claude:claude-sonnet-5-5")!.id;
+  const claudeAlt = a.first.models.find((m) => m.id.startsWith("claude:") && m.id !== "claude:claude-sonnet-5-6")!.id;
   expect((await post("model", { model: claudeAlt })).status).toBe(200);
   const updatedNotice = await a.until("message", ({ message }) => message.role === "notice" && message.status === "model");
   expect(updatedNotice.message.id).toBe(switchNotice.message.id);
   expect(updatedNotice.message.model).toBe(claudeAlt);
   expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: claudeAlt });
-  expect((await post("model", { model: "claude:claude-sonnet-5-5" })).status).toBe(200);
-  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-5" });
+  expect((await post("model", { model: "claude:claude-sonnet-5-6" })).status).toBe(200);
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "claude:claude-sonnet-5-6" });
 
   // Persists across Bridge restart and resumes with sessionId.
   const saved = JSON.parse(await readFile(join(root, "project-chat.json"), "utf8"));
@@ -474,13 +474,13 @@ it("runs Claude with primary account env, streams deltas, steers mid-turn, stops
   await stopBridge();
   await startBridge();
   const after = await connect();
-  expect(after.first.model).toBe("claude:claude-sonnet-5-5");
+  expect(after.first.model).toBe("claude:claude-sonnet-5-6");
   expect(after.first.messages.length).toBeGreaterThan(0);
   const persistedSwitches = after.first.messages.filter((m) => m.role === "notice" && m.status === "model");
   expect(persistedSwitches).toHaveLength(1);
   expect(persistedSwitches[0]).toMatchObject({
     id: switchNotice.message.id,
-    model: "claude:claude-sonnet-5-5",
+    model: "claude:claude-sonnet-5-6",
   });
   expect(after.first.messages.find((m) => m.role === "assistant")?.model).toBe(a.first.model);
 });
@@ -966,7 +966,7 @@ describe("project settings", () => {
     const snapshot = async (): Promise<TaskReviewSnapshot> =>
       (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
     const review = async () => {
-      const response = await post("review/start", { session, model: "claude:claude-opus-5-5" });
+      const response = await post("review/start", { session, model: "claude:claude-opus-5-6" });
       expect(response.status).toBe(200);
       await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
       return (await snapshot()).latest!;
@@ -1042,7 +1042,7 @@ it("acknowledges the actual findings prompt and carries only its finished answer
   const snapshot = async (): Promise<TaskReviewSnapshot> =>
     (await fetch(base + "/review?project=alpha&session=" + session, { headers })).json();
   const review = async () => {
-    expect((await post("review/start", { session, model: "claude:claude-opus-5-5" })).status).toBe(200);
+    expect((await post("review/start", { session, model: "claude:claude-opus-5-6" })).status).toBe(200);
     await vi.waitFor(async () => expect((await snapshot()).latest?.status).toBe("completed"), { timeout: 10000 });
     return (await snapshot()).latest!;
   };
@@ -4198,7 +4198,7 @@ it("reports behindCount, conflictingFiles, and each conflict-resolution stage on
   let taskId = "";
   const chat: ProjectChat = new ProjectChat(data, { spawnCli, gh, git });
   try {
-    const task = await chat.createSession({ key: "conflict-proj", folder: repo }, { title: "Conflict test", model: "claude:claude-opus-5-5" });
+    const task = await chat.createSession({ key: "conflict-proj", folder: repo }, { title: "Conflict test", model: "claude:claude-opus-5-6" });
     const target = { key: "conflict-proj", folder: task.folder!, session: task.id };
     taskId = task.id;
     const progress = async () => (await chat.projectStatus({ key: "conflict-proj", folder: repo }, task.id)).task?.resolvingConflicts;

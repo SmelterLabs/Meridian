@@ -8,9 +8,6 @@ import { SHARED_MODELS } from "../models/sharedModels";
 
 const CONFIGURABLE_HARNESSES = new Set(["claude", "codex"]);
 
-/** Default effort for every configurable harness (matches shared policy). */
-export const DEFAULT_CHAT_EFFORT = "high";
-
 export type EffortOption = { id: string; label: string };
 
 /** Labels for effort ids (the shared table and the live Codex list); unknown ids are title-cased. */

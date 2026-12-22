@@ -55,6 +55,21 @@ export function compareVersions(a: readonly number[], b: readonly number[]): num
   return 0;
 }
 
+/** Keep the highest version of each family, in the given order. Ids with no version always stay. */
+export function newestPerFamily<T extends { readonly id: string }>(models: readonly T[]): T[] {
+  const newest = new Map<string, readonly number[]>();
+  for (const { id } of models) {
+    const parsed = parseModelFamily(id);
+    if (!parsed) continue;
+    const best = newest.get(parsed.family);
+    if (!best || compareVersions(parsed.version, best) > 0) newest.set(parsed.family, parsed.version);
+  }
+  return models.filter(({ id }) => {
+    const parsed = parseModelFamily(id);
+    return !parsed || compareVersions(parsed.version, newest.get(parsed.family)!) === 0;
+  });
+}
+
 /**
  * Detect supersessions for one live-read harness:
  * - A successor is a current id not in `known` that has a family and is the

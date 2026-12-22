@@ -305,7 +305,7 @@ describe("formatModelDisplayName and formatProviderModelLabel", () => {
   it("formats known models across every provider with clean versions and context/effort suffixes", () => {
     expect(formatModelDisplayName("claude:claude-opus-5-5")).toBe("Claude Opus 5.5");
     expect(formatModelDisplayName("claude:claude-opus-5.5")).toBe("Claude Opus 5.5");
-    expect(formatModelDisplayName("claude:opus[1m]")).toBe("Claude Opus 5 · 1M");
+    expect(formatModelDisplayName("claude:opus[1m]")).toBe("Claude Opus 5.6 · 1M");
     expect(formatModelDisplayName("claude:claude-sonnet-5-5")).toBe("Claude Sonnet 5.5");
     expect(formatModelDisplayName("claude:claude-fable-5-2")).toBe("Claude Fable 5.2");
     expect(formatModelDisplayName("claude:claude-haiku-5-5")).toBe("Claude Haiku 5.5");
@@ -336,7 +336,7 @@ describe("formatModelDisplayName and formatProviderModelLabel", () => {
   it("formats Provider · Model labels without duplicating provider prefixes", () => {
     expect(formatProviderModelLabel("claude:claude-opus-5-5")).toBe("Claude · Opus 5.5");
     expect(formatProviderModelLabel("claude:claude-opus-6-0")).toBe("Claude · Opus 6.0");
-    expect(formatProviderModelLabel("claude:opus[1m]")).toBe("Claude · Opus 5 · 1M");
+    expect(formatProviderModelLabel("claude:opus[1m]")).toBe("Claude · Opus 5.6 · 1M");
     expect(formatProviderModelLabel("codex:gpt-6.2-sol")).toBe("Codex · GPT-6.2 Sol");
     expect(formatProviderModelLabel("codex:gpt-6.2-sol-900k")).toBe("Codex · GPT-6.2 Sol · 900K");
     expect(formatProviderModelLabel("antigravity:gemini-4-neon-medium")).toBe("Antigravity · Gemini 4 Neon (Medium)");
@@ -373,7 +373,7 @@ describe("formatModelDisplayName and formatProviderModelLabel", () => {
     expect(providerDisplayName("gemini:foo")).toBe("gemini");
     expect(providerDisplayName("openai:bar")).toBe("openai");
     expect(formatModelDisplayName("claude:claude-opus-5-5[200k]")).toBe("Claude Opus 5.5 · 200K");
-    expect(formatModelDisplayName("claude:opus[200k]")).toBe("Claude Opus · 200K");
+    expect(formatModelDisplayName("claude:opus[200k]")).toBe("Claude Opus 5.6 · 200K");
     expect(formatModelDisplayName("claude:claude-opus-6-0", { includeFamilyPrefix: false })).toBe("Opus 6.0");
     expect(modelDisplayName("llama-3-70")).toBe("Llama 3 70");
     expect(modelDisplayName("mistral-small-24-09")).toBe("Mistral Small 24 09");

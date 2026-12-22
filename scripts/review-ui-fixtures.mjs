@@ -12,10 +12,10 @@ const NOW = Date.parse("2026-01-15T15:00:00Z");
 const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
 
 const MODELS = [
-  { id: "claude:claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude:claude-opus-5-6", label: "Claude Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
   { id: "codex:gpt-6.1-codex", label: "GPT-6.1 Codex", efforts: ["low", "medium", "high", "xhigh"] },
-  { id: "claude:opus[1m]", label: "Opus 5 · 1M", efforts: ["low", "medium", "high", "xhigh", "max"] },
-  { id: "claude:claude-sonnet-5-5", label: "Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude:claude-fable-5-2", label: "Fable 5.2", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude:claude-sonnet-5-6", label: "Sonnet 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
   { id: "codex:gpt-6.3-astra-900k", label: "GPT-6.3 Astra · 900K", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
   ...["high", "medium", "low", "xhigh"].map((variantEffort) => ({
     id: `antigravity:gemini-4-neon-${variantEffort}`, label: "Gemini 4 Neon", variantEffort,
@@ -1029,7 +1029,7 @@ export const SHOTS = [
       await page.click(trigger);
       await verify('document.activeElement.matches(".model-search input")');
       await verify('document.querySelector(".model-segments [aria-pressed=true]").textContent === "Medium"');
-      await verify('document.querySelector(".model-row[data-current=true]").textContent.includes("Opus 5.5")');
+      await verify('document.querySelector(".model-row[data-current=true]").textContent.includes("Opus 5.6")');
       // The second click chooses both provider and effort, without a provider tab or confirmation.
       const codex = '.model-main[title^="Codex"]';
       const row = await page.evaluate(`document.querySelector('${codex}').getBoundingClientRect().toJSON()`);

@@ -505,7 +505,7 @@ describe("MissionControl workspace refresh seam", () => {
         "claude",
         NEXT_FOLDER,
         "claude-opus-5-6",
-        { effort: "high", resume: "claude-history-session" },
+        { effort: "medium", resume: "claude-history-session" },
       );
     });
   });

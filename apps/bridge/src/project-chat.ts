@@ -24,6 +24,7 @@ import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
+import { offeredModel } from "./offered-model.js";
 import { projectEffort, projectModel } from "./project-settings.js";
 import { chatEffort } from "../../../shared/chat-effort.js";
 import { effortOptionsForModel, SELECTABLE_MODELS, SHARED_MODELS } from "./model-defaults-policy.js";
@@ -2028,11 +2029,10 @@ export class ProjectChat {
       const defaultModel = projectModel(defaults, models, fleet);
       const chosenModel = opts.targetModel && models.some((m) => m.id === opts.targetModel)
         ? opts.targetModel
-        : saved && models.some((m) => m.id === saved.model)
-          ? saved.model
-          // The saved model is no longer offered: stay on the same CLI if it has any model, so the
-          // conversation resumes, before falling back to the default.
-          : (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
+        // A saved model that is no longer offered continues on its family's current one, then on any model
+        // of the same CLI, so the conversation resumes, before falling back to the default.
+        : offeredModel(models, saved?.model)
+          ?? (saved && models.find((m) => parseProviderModel(m.id)?.provider === saved.provider)?.id) ?? defaultModel;
       if (!reset && opts.targetModel && opts.targetModel !== chosenModel) throw new ProjectChatError(400, "Unknown model.");
       const parsed = parseProviderModel(chosenModel)!;
       const account = await this.resolveAccountEnv(parsed.provider, project.folder, settings);
@@ -2247,14 +2247,15 @@ export class ProjectChat {
     // The catalog is the real one: the page takes the models it offers for a new task from the open chat.
     const passive = merged ?? draft;
     const models = passive ? await this.buildModels() : [];
+    const passiveModel = offeredModel(models, passive?.model) ?? models[0]?.id ?? "";
     const shown: Snapshot = passive ? {
       type: "snapshot",
       messages: merged
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
         : [],
       models,
-      effort: resolveEffort(models, passive.model, undefined, passive.effort),
-      model: models.some(({ id }) => id === passive.model) ? passive.model : models[0]?.id ?? "",
+      effort: resolveEffort(models, passiveModel, undefined, passive.effort),
+      model: passiveModel,
       turnId: null,
       interrupting: false,
       permission: null,
@@ -3104,9 +3105,8 @@ export class ProjectChat {
         }
         if (prepared.conflicted) {
           const { models, fleet } = await this.modelCatalog();
-          const preferredModel = models.some((m) => m.id === currentRow.model)
-            ? currentRow.model
-            : projectModel((await this.projectSettings(project.key)).task, models, fleet);
+          const preferredModel = offeredModel(models, currentRow.model)
+            ?? projectModel((await this.projectSettings(project.key)).task, models, fleet);
           const parsed = preferredModel ? parseProviderModel(preferredModel) : null;
           if (!preferredModel || !parsed) {
             await cleanupTemp(false);
@@ -3842,6 +3842,7 @@ export class ProjectChat {
     // The task helper forwards the listed pair as an explicit choice. Resolve saved
     // levels against today's catalogue just as opening the chat would, without a write.
     const byId = new Map(models.map((model) => [model.id, model]));
+    for (const session of sessions) if (!session.landed) session.model = offeredModel(models, session.model) ?? session.model;
     for (const session of sessions) session.effort = chatEffort(byId.get(session.model), session.effort);
     return sessions;
   }
@@ -4840,7 +4841,7 @@ export class ProjectChat {
     let nextEffort = row.effort;
     if (opts.model !== undefined || opts.effort !== undefined) {
       const models = await this.buildModels();
-      nextModel = opts.model ?? row.model;
+      nextModel = opts.model ?? offeredModel(models, row.model) ?? row.model;
       const parsed = parseProviderModel(nextModel);
       if (!parsed || !models.some(({ id }) => id === nextModel)) {
         throw new ProjectChatError(400, "Unknown model.");
@@ -4948,9 +4949,7 @@ export class ProjectChat {
     const requestedModel = opts.model ?? row.model;
     const model = opts.model !== undefined
       ? opts.model
-      : models.some(({ id }) => id === requestedModel)
-        ? requestedModel
-        : projectModel(settings.task, models, fleet);
+      : offeredModel(models, requestedModel) ?? projectModel(settings.task, models, fleet);
     const parsed = model ? parseProviderModel(model) : null;
     if (!model || !parsed || !models.some(({ id }) => id === model)) {
       throw new ProjectChatError(400, "Unknown model.");
@@ -5385,7 +5384,7 @@ export class ProjectChat {
       const { models, fleet } = await this.modelCatalog();
       const settings = await this.projectSettings(project.key);
       const defaultModel = projectModel(settings.task, models, fleet);
-      const chosenModel = models.some((m) => m.id === row.model) ? row.model : defaultModel;
+      const chosenModel = offeredModel(models, row.model) ?? defaultModel;
       const parsed = parseProviderModel(chosenModel)!;
       if (this.deps.prepare) {
         await this.deps.prepare(root, subFolder, parsed.provider).catch((err) => {

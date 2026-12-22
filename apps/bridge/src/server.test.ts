@@ -123,7 +123,7 @@ describe("Bridge server", () => {
             id: "claude",
             label: "Claude",
             harness: "claude",
-            model: "opus[1m]",
+            model: "claude-opus-5-6",
             effort: "high",
             accountRef: "claude_work",
             fallbackProfileId: null,
@@ -275,7 +275,7 @@ describe("Bridge server", () => {
   });
 
   it("injects the account home into POST /pty/start when a profile_id is given", async () => {
-    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Atlas", model: "opus[1m]", profile_id: "claude" };
+    const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Atlas", model: "claude-opus-5-6", profile_id: "claude" };
     const res = await fetch(`${base}/pty/start`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -402,9 +402,9 @@ describe("Bridge server", () => {
     // baseline harnesses on first read and bumps the revision once.
     expect(doc.revision).toBe(2);
     expect(doc.harnesses.claude).toMatchObject({
-      primary: { model: "opus[1m]", effort: "high" },
+      primary: { model: "claude-opus-5-6", effort: "high" },
       fallback: null,
-      previousPrimary: { model: "opus[1m]", effort: "high" },
+      previousPrimary: { model: "claude-opus-5-6", effort: "high" },
     });
     expect(doc.harnesses.claude).not.toHaveProperty("planner");
     expect(Object.keys(doc.baseline)).toContain("codex");
