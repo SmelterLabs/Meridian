@@ -5361,9 +5361,7 @@ a.project-chat-pill-btn { text-decoration: none; }
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .project-chat-project-checkbox {
