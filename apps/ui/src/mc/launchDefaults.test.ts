@@ -6,8 +6,8 @@ describe("harnessLaunchSpec", () => {
     expect(harnessLaunchSpec("claude").model).toBe("claude-opus-5-6");
     expect(harnessLaunchSpec("codex").model).toBe("gpt-6.2-sol");
   });
-  it("returns the approved best-model/high table for every coding harness", () => {
-    expect(harnessLaunchSpec("claude")).toEqual({ model: "claude-opus-5-6", opts: { effort: "high" } });
+  it("returns the approved launch table for every coding harness", () => {
+    expect(harnessLaunchSpec("claude")).toEqual({ model: "claude-opus-5-6", opts: { effort: "medium" } });
     expect(harnessLaunchSpec("codex")).toEqual({
       model: "gpt-6.2-sol",
       opts: { effort: "medium" },
@@ -42,17 +42,17 @@ describe("harnessLaunchSpec", () => {
 });
 
 describe("resolveBuilderFleetSpawn", () => {
-  it("fills an empty bus model from Builder policy and carries high effort", () => {
+  it("fills an empty bus model from Builder policy and carries its effort", () => {
     expect(resolveBuilderFleetSpawn("codex", "")).toEqual({
       model: "gpt-6.2-sol",
       opts: { effort: "medium" },
     });
   });
 
-  it("preserves an explicit bus model while applying Builder high effort", () => {
+  it("preserves an explicit bus model while applying the Builder effort", () => {
     expect(resolveBuilderFleetSpawn("claude", "sonnet")).toEqual({
       model: "sonnet",
-      opts: { effort: "high" },
+      opts: { effort: "medium" },
     });
   });
 });

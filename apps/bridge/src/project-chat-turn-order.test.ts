@@ -74,7 +74,7 @@ describe("ProjectChat: the task list's ordering stamp", () => {
       taskHome: tempDir(), spawnCli, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
     });
     try {
-      const created = await chat.createSession({ key: "alpha", folder: repo }, { title: "Order me", model: "claude:claude-sonnet-5-5" });
+      const created = await chat.createSession({ key: "alpha", folder: repo }, { title: "Order me", model: "claude:claude-sonnet-5-6" });
       const project = { key: "alpha", folder: created.folder!, session: created.id };
       const key = `alpha\u0000${created.id}`;
       const row = async () => (await chat.listSessions("alpha")).find(({ id }) => id === created.id)!;
@@ -231,7 +231,7 @@ describe("ProjectChat: the task list's ordering stamp", () => {
   it("leaves a session saved before the stamp existed without one, and lists it by its last update", async () => {
     const dataDir = tempDir();
     const task = (session: string, extra: Record<string, unknown>) => ({
-      provider: "claude", model: "claude:claude-opus-5-5", sessionId: "", messageCount: 0, lastAssistantMessageId: null,
+      provider: "claude", model: "claude:claude-opus-5-6", sessionId: "", messageCount: 0, lastAssistantMessageId: null,
       project: "alpha", session, kind: "task", title: session, draft: true, draftPrompt: "", commits: 0, ...extra,
     });
     writeFileSync(join(dataDir, "project-chat.json"), JSON.stringify({

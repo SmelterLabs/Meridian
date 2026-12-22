@@ -163,6 +163,25 @@ describe("createModelFleet", () => {
     expect(savedAgain.profiles.find((p) => p.id === "codex")?.model).toBe("gpt-custom-beta");
   });
 
+  it("offers only the newest Claude model of each family", async () => {
+    const dir = await makeTempDir();
+    const claude = ["claude-opus-5-7", "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-6"];
+    const fleet = createModelFleet({
+      appDataDir: dir,
+      profilesStore: new ProfilesStore(dir),
+      inventory: createModelInventoryService({
+        appDataDir: dir,
+        platform: "linux",
+        env: {},
+        codexModels: { load: async () => makeCodexResult([]) },
+        claudeModels: { load: async () => ({ ok: true, models: claude.map((id) => ({ id, label: id, efforts: null })) }) },
+      }),
+    });
+    const { harnesses } = await fleet.refresh();
+    expect(harnesses.claude.source).toBe("live");
+    expect(harnesses.claude.models.map((m) => m.id)).toEqual(["claude-opus-5-7", "claude-fable-5-2", "claude-sonnet-5-6"]);
+  });
+
   it("refresh applies supersessions to profiles, and repeat refresh is a no-op", async () => {
     const dir = await makeTempDir();
 

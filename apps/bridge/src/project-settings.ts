@@ -4,6 +4,7 @@ import type { AccountManager } from "./account-types.js";
 import type { ModelFleet } from "./model-fleet.js";
 import type { ModelFleetSnapshot } from "./model-fleet-types.js";
 import { DEFAULT_CLAUDE_MODEL, effortOptionsForModel, MODEL_DEFAULTS_BASELINE, SELECTABLE_MODELS } from "./model-defaults-policy.js";
+import { offeredModel } from "./offered-model.js";
 import { isChatProvider, parseProviderModel } from "./project-chat/cli-drivers.js";
 import { validatePreviewCommand } from "./project-chat/preview.js";
 import { PREVIEW_COMMAND_FIELD, projectPreviewCommand, readProjectRegistryRows, type ProjectRegistryRow } from "./project-registry.js";
@@ -43,10 +44,10 @@ function selectedModel(defaults: ProjectLaunchDefaults, fleet?: ModelFleetSnapsh
 /** Saved choices can disappear after a CLI update. Prefer another model on the selected CLI. */
 export function projectModel(defaults: ProjectLaunchDefaults | undefined, models: ProjectChatModel[], fleet?: ModelFleetSnapshot) {
   // No project selection keeps Chat's existing default, independent of terminal profiles.
-  if (!defaults?.cli && !defaults?.model) return models.find(m => m.id === "claude:" + DEFAULT_CLAUDE_MODEL)?.id ?? models[0]!.id;
+  if (!defaults?.cli && !defaults?.model) return offeredModel(models, "claude:" + DEFAULT_CLAUDE_MODEL) ?? models[0]!.id;
   const { cli, model, primary } = selectedModel(defaults, fleet);
-  return models.find(m => m.id === cli + ":" + model)?.id
-    ?? models.find(m => m.id === cli + ":" + primary.model)?.id
+  return offeredModel(models, cli + ":" + model)
+    ?? offeredModel(models, cli + ":" + primary.model)
     ?? models.find(m => m.id.startsWith(cli + ":"))?.id
     ?? models[0]!.id;
 }

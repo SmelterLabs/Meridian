@@ -1,8 +1,5 @@
 /** The Home Base desk: optional pinned workspace configured at runtime. */
 export const HOME_BASE_FOLDER = "C:\\Projects\\HomeBase";
-export const HOME_BASE_MODEL = "opus[1m]";
-export const HOME_BASE_EFFORT = "medium";
-export const HOME_BASE_PERMISSION_MODE = "bypassPermissions";
 
 /** The Home Base desk tile renders larger text than fleet tiles for readability. */
 export const HOME_BASE_FONT_SIZE = 16;

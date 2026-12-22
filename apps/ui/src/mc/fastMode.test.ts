@@ -28,41 +28,31 @@ function fakeStorage(): Storage {
 }
 
 describe("per-harness Fast toggle storage", () => {
-  it("exports exactly the two fast-capable harnesses", () => {
-    expect([...FAST_CAPABLE_HARNESSES]).toEqual(["claude", "codex"]);
+  it("offers a fast lane for Codex only", () => {
+    expect([...FAST_CAPABLE_HARNESSES]).toEqual(["codex"]);
   });
 
   it("defaults off for each capable harness and only treats stored true as on", () => {
     const storage = fakeStorage();
-    expect(readFastMode("claude", storage)).toBe(false);
     expect(readFastMode("codex", storage)).toBe(false);
 
-    storage.setItem(fastModeStorageKey("claude"), "false");
-    expect(readFastMode("claude", storage)).toBe(false);
-
-    storage.setItem(fastModeStorageKey("claude"), "true");
-    expect(readFastMode("claude", storage)).toBe(true);
-    // Codex stays independent
+    storage.setItem(fastModeStorageKey("codex"), "false");
     expect(readFastMode("codex", storage)).toBe(false);
+
+    storage.setItem(fastModeStorageKey("codex"), "true");
+    expect(readFastMode("codex", storage)).toBe(true);
   });
 
-  it("persists Claude and Codex under independent keys", () => {
+  it("persists the switch, and ignores a Claude switch saved by an earlier version", () => {
     const storage = fakeStorage();
-    writeFastMode("claude", true, storage);
+    writeFastMode("codex", true, storage);
+    expect(storage.getItem("meridian.fastMode.codex")).toBe("true");
+    expect(readFastMode("codex", storage)).toBe(true);
     writeFastMode("codex", false, storage);
-
-    expect(storage.getItem("meridian.fastMode.claude")).toBe("true");
-    expect(storage.getItem("meridian.fastMode.codex")).toBe("false");
-    expect(readFastMode("claude", storage)).toBe(true);
     expect(readFastMode("codex", storage)).toBe(false);
 
-    writeFastMode("codex", true, storage);
-    expect(readFastMode("claude", storage)).toBe(true);
-    expect(readFastMode("codex", storage)).toBe(true);
-
-    writeFastMode("claude", false, storage);
+    storage.setItem("meridian.fastMode.claude", "true");
     expect(readFastMode("claude", storage)).toBe(false);
-    expect(readFastMode("codex", storage)).toBe(true);
   });
 
   it("returns false for non-capable harnesses without touching storage", () => {
@@ -92,7 +82,6 @@ describe("per-harness Fast toggle storage", () => {
     const storage = fakeStorage();
     storage.setItem(FAST_MODE_LEGACY_KEY, "true");
 
-    expect(readFastMode("claude", storage)).toBe(false);
     expect(readFastMode("codex", storage)).toBe(false);
     expect(storage.getItem(FAST_MODE_LEGACY_KEY)).toBeNull();
   });
@@ -119,8 +108,8 @@ describe("per-harness Fast toggle storage", () => {
       },
     };
 
-    expect(readFastMode("claude", broken)).toBe(false);
-    expect(() => writeFastMode("claude", true, broken)).not.toThrow();
+    expect(readFastMode("codex", broken)).toBe(false);
+    expect(() => writeFastMode("codex", true, broken)).not.toThrow();
   });
 });
 
@@ -129,12 +118,12 @@ describe("subscribeFastMode", () => {
     const storage = fakeStorage();
     const listener = vi.fn();
     const unsubscribe = subscribeFastMode(listener);
-    writeFastMode("claude", true, storage);
-    expect(listener).toHaveBeenCalledTimes(1);
     writeFastMode("codex", true, storage);
+    expect(listener).toHaveBeenCalledTimes(1);
+    writeFastMode("codex", false, storage);
     expect(listener).toHaveBeenCalledTimes(2);
     unsubscribe();
-    writeFastMode("claude", false, storage);
+    writeFastMode("codex", true, storage);
     expect(listener).toHaveBeenCalledTimes(2);
   });
 
@@ -154,9 +143,9 @@ describe("subscribeFastMode", () => {
     vi.stubGlobal("StorageEvent", TestStorageEvent);
     const listener = vi.fn();
     const unsubscribe = subscribeFastMode(listener);
-    const key = fastModeStorageKey("claude");
+    const key = fastModeStorageKey("codex");
     try {
-      writeFastMode("claude", true, fakeStorage());
+      writeFastMode("codex", true, fakeStorage());
       expect(listener).toHaveBeenCalledTimes(1);
       expect(storageEvents).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key }));
 

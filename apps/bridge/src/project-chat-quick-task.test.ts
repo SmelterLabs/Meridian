@@ -491,7 +491,7 @@ describe("quick task create", () => {
       ...Array.from({ length: 12 }, () => "Video playback and panel widths changed."),
     ].map((text, i) => ({ id: String(i), role: "assistant", text }));
     writeFileSync(join(data, "project-chat.json"), JSON.stringify({
-      editor: { provider: "claude", model: "claude:claude-opus-5-5", sessionId: "past", messages },
+      editor: { provider: "claude", model: "claude:claude-opus-5-6", sessionId: "past", messages },
     }));
     const received: string[] = [];
     const delivered: string[] = [];
@@ -1014,7 +1014,7 @@ describe("quick task create", () => {
     const project = { key: "reports", folder: tempDir("retired-repo-") };
     initGitRepo(project.folder);
     const oldModel = "grok:grok-4.7";
-    const fallback = "claude:claude-sonnet-5-5";
+    const fallback = "claude:claude-sonnet-5-6";
     const received: string[] = [];
     const planner = vi.fn<ProcessRunner>(quickPlanRunner);
     const worker = vi.fn<ChatSpawnFn>(recordingSpawn(received));
@@ -1049,10 +1049,10 @@ describe("quick task create", () => {
       expect(started).toMatchObject({ model: fallback, provider: "claude", title: "Saved report" });
       await vi.waitFor(() => expect(chat.activeTurns).toBe(0), { timeout: 8000 });
       expect(planner).toHaveBeenCalledTimes(1);
-      expect(planner.mock.calls[0]![1]).toContain("claude-sonnet-5-5");
+      expect(planner.mock.calls[0]![1]).toContain("claude-sonnet-5-6");
       expect(planner.mock.calls[0]![2]!.stdin).not.toContain("Obsolete guidance");
       expect(worker).toHaveBeenCalledTimes(1);
-      expect(worker.mock.calls[0]![0]).toMatchObject({ provider: "claude", modelId: "claude-sonnet-5-5" });
+      expect(worker.mock.calls[0]![0]).toMatchObject({ provider: "claude", modelId: "claude-sonnet-5-6" });
       expect(received[0]).toContain(prompt + "\n\n" + BRIEF);
     } finally { await chat.dispose(); }
   });
@@ -1225,7 +1225,7 @@ describe("quick task routes", () => {
     expect((await post("session/create", { draft: true, attachments: [
       { ...attachment, base64: Buffer.alloc(4 * 1024 * 1024 + 1).toString("base64") },
     ] })).status).toBe(413);
-    const go = await post("session/create", { attachments: [attachment], model: "claude:claude-opus-5-5", prompt: "Make the export button blue.", context: true, start: true });
+    const go = await post("session/create", { attachments: [attachment], model: "claude:claude-opus-5-6", prompt: "Make the export button blue.", context: true, start: true });
     expect(go.status).toBe(200);
     const { session } = await go.json() as { session: { id: string; running: boolean; folder: string } };
     expect(session.running).toBe(true);

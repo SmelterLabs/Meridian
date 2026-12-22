@@ -174,7 +174,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 [Terminal architecture](docs/terminals.md) · [New terminal](apps/ui/src/mc/NewTerminalDialog.tsx) · [Terminal controls](apps/ui/src/mc/terminal/TerminalChrome.tsx)
 
 - Start a shell or one of six coding tools in a project or live task without another branch. Settings → Projects → Workspace chooses the [Shell program](docs/terminals.md#shell-programs) for New Terminal. Options include Command Prompt, Windows PowerShell, PowerShell 7, Bash and WSL.
-- Select supported models, accounts and remembered Fast preferences at launch.
+- Select supported models, accounts and the remembered Codex Fast preference at launch. Claude offers [only the newest model of each family](docs/providers.md#models), and saved choices follow their family.
 - Open several tiles in one folder and arrange them into a responsive grid.
 - Switch workspaces and return to existing terminals or recent conversations.
 - Open supported host desktop tools from Apps.

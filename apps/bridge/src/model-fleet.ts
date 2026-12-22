@@ -8,6 +8,7 @@ import {
   policyViewFromProfiles,
   type ModelDefaultsHarness,
 } from "./model-defaults-policy.js";
+import { newestPerFamily } from "./model-family.js";
 import type {
   FleetInventory,
   HarnessInventory,
@@ -100,9 +101,11 @@ function filterHarnessModels(
   harness: ModelDefaultsHarness,
   entry: HarnessInventory,
 ): HarnessInventory {
+  const current = entry.models.filter((model) => !isRetiredModel(harness, model.id));
   return {
     source: entry.source,
-    models: entry.models.filter((model) => !isRetiredModel(harness, model.id)),
+    // Claude Code lists earlier versions beside the newest; only the newest of each family is offered.
+    models: harness === "claude" ? newestPerFamily(current) : current,
     error: entry.error,
   };
 }

@@ -2035,7 +2035,7 @@ describe("Bridge /review/settings HTTP routes", () => {
       const startRes = await fetch(`${base}/project-chat/review/start`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ project: "demo", session: sessionId, model: "claude:claude-opus-5-5" }),
+        body: JSON.stringify({ project: "demo", session: sessionId, model: "claude:claude-opus-5-6" }),
       });
       expect(startRes.status).toBe(200);
 

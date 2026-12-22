@@ -24,7 +24,7 @@ describe("restartSpecForSession", () => {
       harness: "claude",
       folder: "C:\\dev\\Atlas-claude",
       model: "claude-opus-5-6",
-      effort: "high",
+      effort: "medium",
       permissionMode: "bypassPermissions",
       resume: "latest",
     });

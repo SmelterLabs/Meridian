@@ -28,7 +28,7 @@ describe("shared/model-display", () => {
   it("formats catalog models and effort/context suffixes cleanly", () => {
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-opus-5-5")).toBe("Claude Opus 5.5");
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-opus-5.5")).toBe("Claude Opus 5.5");
-    expect(formatModelDisplayName(SHARED_MODELS, "claude:opus[1m]")).toBe("Claude Opus 5 · 1M");
+    expect(formatModelDisplayName(SHARED_MODELS, "claude:opus[1m]")).toBe("Claude Opus 5.6 · 1M");
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-sonnet-5-5")).toBe("Claude Sonnet 5.5");
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-fable-5-2")).toBe("Claude Fable 5.2");
     expect(formatModelDisplayName(SHARED_MODELS, "codex:gpt-6.2-sol")).toBe("GPT-6.2 Sol");
@@ -93,7 +93,7 @@ describe("shared/model-display", () => {
   it("preserves explicit bracketed context and trailing effort suffixes on catalogue matches", () => {
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-opus-5-5[200k]")).toBe("Claude Opus 5.5 · 200K");
     expect(formatModelDisplayName(SHARED_MODELS, "claude-opus-4-8[1m]")).toBe("Claude Opus 4.8 · 1M");
-    expect(formatModelDisplayName(SHARED_MODELS, "claude:opus[200k]")).toBe("Claude Opus · 200K");
+    expect(formatModelDisplayName(SHARED_MODELS, "claude:opus[200k]")).toBe("Claude Opus 5.6 · 200K");
     expect(formatModelDisplayName(SHARED_MODELS, "claude:claude-opus-6-0", { includeFamilyPrefix: false })).toBe("Opus 6.0");
     expect(humanizeModelId("llama-3-70")).toBe("Llama 3 70");
     expect(humanizeModelId("mistral-small-24-09")).toBe("Mistral Small 24 09");

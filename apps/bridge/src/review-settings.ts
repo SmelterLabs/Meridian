@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import { isLocalCanonicalModel } from "./local-models/provider.js";
+import { offeredModel } from "./offered-model.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
 
 const SETTINGS_FILE = "review-settings.json";
@@ -128,6 +129,13 @@ export interface PickReviewerModelInput {
   readonly excludeAuthorProvider: boolean;
 }
 
+/** The ranking as it applies today: each entry on the model it continues on, without repeats or models not offered. */
+function rankedAvailable(rankedModels: readonly string[], available: readonly string[]): string[] {
+  const models = available.map((id) => ({ id }));
+  const current = rankedModels.map((raw) => offeredModel(models, raw.trim())).filter((id) => id !== undefined);
+  return [...new Set(current)];
+}
+
 /**
  * Picks the highest-ranked available reviewer model for a task.
  * - Filters `rankedModels` to models currently available in the fleet (falling back to `availableModels`
@@ -151,15 +159,7 @@ export function pickReviewerModel(input: PickReviewerModelInput): string | null 
   }
   if (availableList.length === 0) return null;
 
-  const filteredRanked: string[] = [];
-  const rankedSeen = new Set<string>();
-  for (const raw of input.rankedModels) {
-    const id = raw.trim();
-    if (!id || rankedSeen.has(id) || !availableSet.has(id)) continue;
-    rankedSeen.add(id);
-    filteredRanked.push(id);
-  }
-
+  const filteredRanked = rankedAvailable(input.rankedModels, availableList);
   const candidates = filteredRanked.length > 0 ? filteredRanked : availableList;
   const author = input.authorModel?.trim() || null;
   const authorProvider = providerOf(author);
@@ -215,19 +215,9 @@ export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInp
   if (availableUntried.length === 0) return null;
 
   const hasConfiguredLadder = input.rankedModels.some((raw) => raw.trim().length > 0);
-  let candidates: string[];
-  if (hasConfiguredLadder) {
-    const seen = new Set<string>();
-    candidates = [];
-    for (const raw of input.rankedModels) {
-      const id = raw.trim();
-      if (!id || seen.has(id) || triedSet.has(id) || !availableSet.has(id)) continue;
-      seen.add(id);
-      candidates.push(id);
-    }
-  } else {
-    candidates = availableUntried;
-  }
+  const candidates = hasConfiguredLadder
+    ? rankedAvailable(input.rankedModels, [...availableSet]).filter((id) => !triedSet.has(id))
+    : availableUntried;
 
   if (candidates.length === 0) return null;
 

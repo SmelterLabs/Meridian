@@ -38,7 +38,7 @@ const SESSIONS: ChatSessionSummary[] = [
 ];
 
 const PROFILES: RailProfile[] = [
-  { id: "claude", label: "Claude", harness: "claude", model: "claude-opus-5-5", effort: "max" },
+  { id: "claude", label: "Claude", harness: "claude", model: "claude-opus-5-6", effort: "max" },
   { id: "codex", label: "Codex", harness: "codex", model: "gpt-6.2-sol" },
   { id: "grok", label: "Grok", harness: "grok", model: "grok-4.7" },
   { id: "opencode", label: "Qwen", harness: "opencode", model: "example-local/qwen9.9-11b", effort: "n/a" },
@@ -103,11 +103,12 @@ describe("New terminal: what the dialog offers and launches", () => {
     const launch = (harness: string, model: string, extra: { accountId?: string; fast?: boolean } = {}) =>
       newTerminalLaunch({ place, harness, model, fast: extra.fast ?? false, accountId: extra.accountId }, context);
 
-    expect(launch("claude", "claude-opus-5-5", { accountId: "claude_work", fast: true })).toEqual({
+    // Claude has no fast lane, so a stray flag is dropped.
+    expect(launch("claude", "claude-opus-5-6", { accountId: "claude_work", fast: true })).toEqual({
       harness: "claude",
       folder: place.folder,
-      model: "claude-opus-5-5",
-      opts: { effort: "max", profileId: "claude", accountId: "claude_work", fast: true, terminalKind: "freeform" },
+      model: "claude-opus-5-6",
+      opts: { effort: "max", profileId: "claude", accountId: "claude_work", fast: false, terminalKind: "freeform" },
       ...(place.place ? { place: place.place } : {}),
     });
     // No pick: the provider's own default account.
@@ -115,8 +116,8 @@ describe("New terminal: what the dialog offers and launches", () => {
       effort: "medium", profileId: "codex", accountId: "codex_personal", fast: false, terminalKind: "freeform",
     });
     // A model no profile names: no profile, the shared default effort.
-    expect(launch("claude", "claude-sonnet-5-5").opts).toEqual({
-      effort: "high", accountId: "claude_personal", fast: false, terminalKind: "freeform",
+    expect(launch("claude", "claude-sonnet-5-6").opts).toEqual({
+      effort: "medium", accountId: "claude_personal", fast: false, terminalKind: "freeform",
     });
     // CLIs without accounts carry none, and Fast is never on for them.
     expect(launch("grok", "grok-4.7", { fast: true }).opts).toEqual({
@@ -211,13 +212,13 @@ describe("NewTerminalDialog", () => {
     await mount();
     expect(optionLabels("terminal-place")).toEqual(["Project folder · Atlas", "Task · Fix the login"]);
     expect(optionLabels("terminal-program")).toEqual(TERMINAL_PROGRAMS.map((program) => program.label));
-    expect(field("terminal-model").value).toBe("claude-opus-5-5");
+    expect(field("terminal-model").value).toBe("claude-opus-5-6");
     expect(optionLabels("terminal-account")).toEqual(["Claude Personal", "Claude Work"]);
     click(openButton());
     expect(opened).toEqual([{
       harness: "claude",
       folder: PROJECT.folder,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       opts: { effort: "max", profileId: "claude", accountId: "claude_personal", fast: false, terminalKind: "freeform" },
     }]);
     expect(closed).toBe(1);
@@ -255,7 +256,7 @@ describe("NewTerminalDialog", () => {
       harness: "claude",
       folder: TASK_FOLDER,
       model: sonnet.value,
-      opts: { effort: "high", accountId: "claude_work", fast: false, terminalKind: "freeform" },
+      opts: { effort: "medium", accountId: "claude_work", fast: false, terminalKind: "freeform" },
       place: { projectFolder: PROJECT.folder, label: "Fix the login" },
     }]);
   });
@@ -263,19 +264,15 @@ describe("NewTerminalDialog", () => {
   it("shows the Fast switch only for a CLI with a paid lane, and remembers it", async () => {
     await mount();
     const fastSwitch = () => findOptional(container, (node) => node.getAttribute("role") === "switch");
-    expect(fastSwitch()?.getAttribute("aria-label")).toBe("Claude Fast 2×");
-    expect(fastSwitch()?.checked).toBe(false);
-    flip(fastSwitch()!);
-    expect(readFastMode("claude")).toBe(true);
-    expect(readFastMode("codex")).toBe(false);
-    expect(fastSwitch()?.checked).toBe(true);
-    click(openButton());
-    expect(opened[0].opts.fast).toBe(true);
-
     choose("terminal-program", "codex");
     expect(fastSwitch()?.getAttribute("aria-label")).toBe("Codex Fast 2.5×");
     expect(fastSwitch()?.checked).toBe(false);
-    for (const harness of ["opencode", "grok", "antigravity", "muse", "cmd"]) {
+    flip(fastSwitch()!);
+    expect(readFastMode("codex")).toBe(true);
+    expect(fastSwitch()?.checked).toBe(true);
+    click(openButton());
+    expect(opened[0].opts.fast).toBe(true);
+    for (const harness of ["claude", "opencode", "grok", "antigravity", "muse", "cmd"]) {
       choose("terminal-program", harness);
       expect(fastSwitch(), harness).toBeUndefined();
     }
