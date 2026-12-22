@@ -140,6 +140,10 @@ export function recommendNextAction(state) {
   if (review?.status === "running") return null;
   if (state.taskRunning || state.merging || state.resolvingConflicts) return null;
   if (state.commits <= 0 && !prOpen) return null;
+  // The copy is on another branch or on none: a review or a pull request turn would act on the wrong place.
+  if (state.offBranch) {
+    return rec("check_work", "The task's copy is not on its branch. Return it before reviewing or shipping.");
+  }
   if (state.workUnknown) {
     return rec("check_work", "Verify the current commit and review before acting. Refresh task details.");
   }

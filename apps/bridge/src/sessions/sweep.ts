@@ -57,6 +57,7 @@ export type SweepProjectChat = Pick<
   | "canSweepRowlessWorktrees"
   | "getSweepSnapshot"
   | "landExternallyMergedTask"
+  | "adoptOutsidePullRequest"
   | "retryMergedTaskCleanup"
   | "setTaskCleanupError"
 >;
@@ -215,7 +216,8 @@ export class TaskWorktreeSweeper {
       root: string;
       folder: string;
       branch: string;
-      pr: TaskPullRequest;
+      /** Null for a task with commits and no pull request on its row: GitHub is asked for one by branch. */
+      pr: TaskPullRequest | null;
     }> = [];
     for (const project of projects) {
       if (this.stopped) break;
@@ -484,7 +486,16 @@ export class TaskWorktreeSweeper {
       //     and no repeated remote-branch delete or project fast-forward.
       for (const row of snapshot.rows) {
         if (this.stopped) break;
-        if (row.landed || row.busy || !row.pr) continue;
+        if (row.landed || row.busy) continue;
+        if (!row.pr || row.pr.state === "closed") {
+          // No pull request of its own: one may have been opened or merged for its branch outside Meridian.
+          if (row.commits > 0) {
+            openPrCandidates.push({
+              projectKey: project.key, session: row.session, root: row.root, folder: row.folder, branch: row.branch, pr: null,
+            });
+          }
+          continue;
+        }
         if (row.pr.state === "merged") {
           const backfillGh: GitRunner = async (args, cwd, timeoutMs) => {
             if (ghUnavailable || ghChecksRemaining <= 0) {
@@ -555,6 +566,25 @@ export class TaskWorktreeSweeper {
       if (this.stopped || ghUnavailable || ghChecksRemaining <= 0) break;
       ghChecksRemaining--;
       this.prCheckedAt.set(`${candidate.projectKey}\u0000${candidate.session}`, Date.now());
+      if (!candidate.pr) {
+        // The same lookup the task's own screen makes, and the same landing path for a merge it finds.
+        const outside = await this.deps.projectChat.adoptOutsidePullRequest(
+          candidate.projectKey, candidate.session, { fresh: true, gh: guardedGh, extraHeld: () => true },
+        ).catch(() => null);
+        if (outside?.found !== "merged" || !outside.landing) continue;
+        if (outside.landing.didCleanup) {
+          cleaned.push({
+            project: candidate.projectKey, folder: candidate.folder, kind: "merged-pr", branch: candidate.branch,
+            prNumber: outside.pr.number,
+          });
+        } else if (!outside.landing.landed || outside.landing.cleanupError) {
+          skipped.push({
+            project: candidate.projectKey, folder: candidate.folder, session: candidate.session, branch: candidate.branch,
+            reason: outside.landing.cleanupError ?? "could not land merged PR",
+          });
+        }
+        continue;
+      }
       const seen = await pullRequestState(candidate.root, candidate.pr.url, guardedGh);
       if (seen?.state === "merged") {
         const mergedPr: TaskPullRequest = {

@@ -9,7 +9,7 @@ import {
   type ChatSessionSummary,
 } from "./chatClient";
 import { IconChevron } from "./chatShared";
-import { PlanProgressLabel, STEP_STATUS_LABELS, StepStatusGlyph, planProgressPillProps } from "./PlanStepInspector";
+import { PlanProgressLabel, StepStatusGlyph, planProgressPillProps, stepStatusLabel } from "./PlanStepInspector";
 
 const STATE_LABELS: Record<TaskPlanRun["state"], string> = {
   idle: "Ready",
@@ -48,7 +48,9 @@ export function PlanProgressTrack({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const stateLabel = isDraft ? "Draft plan" : STATE_LABELS[plan.state];
+  // A plan stopped on a step its own session declared blocked says so: nothing went wrong with the run.
+  const stoppedOnBlocked = plan.state === "failed" && Boolean(plan.steps.find((s) => s.status === "failed")?.blocked);
+  const stateLabel = isDraft ? "Draft plan" : stoppedOnBlocked ? "Blocked" : STATE_LABELS[plan.state];
   const runningSteps = plan.steps.filter((s) => s.status === "running");
   const completedCount = plan.steps.filter((s) => s.status === "done" || s.status === "skipped").length;
   const parallelWaveActive = plan.state === "running" && runningSteps.length > 1;
@@ -208,7 +210,11 @@ export function PlanProgressTrack({
                       <span className="plan-track-step-deps"> ({depsHint})</span>
                     )}
                   </span>
-                  {step.error && <span className="plan-track-step-error">{step.error}</span>}
+                  {step.error && (
+                    <span className="plan-track-step-error" data-blocked={step.blocked ? "true" : undefined}>
+                      {step.blocked ? `Blocked: ${step.error}` : step.error}
+                    </span>
+                  )}
                 </span>
               </>
             );
@@ -217,13 +223,14 @@ export function PlanProgressTrack({
                 key={step.id}
                 className={`plan-track-step${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
                 data-status={step.status}
+                data-blocked={step.blocked && step.status === "failed" ? "true" : undefined}
               >
                 {onSelectStep ? (
                   <button
                     type="button"
                     className="plan-track-step-open"
                     aria-current={isSelected ? "true" : undefined}
-                    aria-label={`Step ${index + 1} of ${plan.steps.length}: ${step.title} (${STEP_STATUS_LABELS[step.status]})`}
+                    aria-label={`Step ${index + 1} of ${plan.steps.length}: ${step.title} (${stepStatusLabel(step)})`}
                     title={isSelected ? "Back to the plan" : "Open this step"}
                     onClick={() => onSelectStep(isSelected ? null : index)}
                   >

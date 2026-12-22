@@ -107,6 +107,15 @@ const TASK_PLAN_DONE = "task-order-history";
 const TASK_PLAN_PARALLEL = "task-wishlist";
 const TASK_PLAN_FAILED = "task-coupons";
 const TASK_COMMIT_BLOCKED = "task-loyalty-points";
+const TASK_OFF_BRANCH = "task-gift-wrap";
+const TASK_BLOCKED_STEP = "task-newsletter";
+const TASK_OUTSIDE_MERGE = "task-stock-badges";
+
+/** A pull request that was merged outside the cockpit before the task's last commit: that commit is not in it. */
+const OUTSIDE_MERGE = {
+  number: 219, url: "https://example.com/orchard/pull/219", missingCount: 1,
+  missing: [{ sha: "6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a", subject: "Show the badge on the product page too" }],
+};
 
 /** A commit the project's own pre-commit check refused: the task's changes are in its copy, not on its branch. */
 const COMMIT_REFUSED = {
@@ -214,6 +223,22 @@ const SESSIONS = [
     },
   }),
   session(TASK_COMMIT_BLOCKED, "Loyalty points at checkout", { commits: 0, lastTurnAt: ago(7), commitFailure: COMMIT_REFUSED }),
+  // Someone checked out main inside the task's copy: its commits are on its branch, the copy is not.
+  session(TASK_OFF_BRANCH, "Gift wrap option", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(12), offBranch: { on: "main" } }),
+  session(TASK_BLOCKED_STEP, "Newsletter signup", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(9),
+    // The last step's own session said it could not do the step: it is blocked, not failed, and not counted.
+    plan: {
+      state: "failed", currentStepIndex: 2,
+      steps: [
+        { id: "step-1", title: "Signup form", prompt: "Signup form.", status: "done" },
+        { id: "step-2", title: "Confirmation email", prompt: "Confirmation email.", status: "done" },
+        { id: "step-3", title: "Publish the release", prompt: "Publish the release.", status: "failed", blocked: true,
+          error: "A release needs this plan's branch merged first." },
+      ],
+    },
+  }),
+  session(TASK_OUTSIDE_MERGE, "Low-stock badges", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(14), outsideMerge: OUTSIDE_MERGE }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
     pr: { number: 201, url: "https://example.com/orchard/pull/201", state: "merged", base: "main", mergedAt: ago(2_900) },
@@ -297,6 +322,21 @@ const TRANSCRIPTS = {
     { id: "c-3", role: "notice", status: "failed", text: "Parallel Step 2/4 (Apply at checkout) could not merge: Merge conflict in src/checkout/Checkout.tsx" },
     { id: "c-4", role: "notice", status: "failed", text: "Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue." },
   ],
+  [TASK_OFF_BRANCH]: [
+    { id: "g-1", role: "user", text: "Let shoppers add gift wrap at checkout." },
+    { id: "g-2", role: "assistant", model: MODELS[0].id, text: "Gift wrap is a checkbox on the order summary, priced per order." },
+    { id: "g-3", role: "notice", text: "Committed 3 files." },
+  ],
+  [TASK_BLOCKED_STEP]: [
+    { id: "n-1", role: "user", text: "Add a newsletter signup and publish it." },
+    { id: "n-2", role: "assistant", model: MODELS[0].id, text: "I did not publish a release: a release is cut from the main branch, and this plan's branch is not merged yet." },
+    { id: "n-3", role: "notice", status: "failed", text: "Plan stopped on Step 3/3 (Publish the release): blocked. A release needs this plan's branch merged first." },
+  ],
+  [TASK_OUTSIDE_MERGE]: [
+    { id: "s-1", role: "user", text: "Show a low-stock badge when few are left." },
+    { id: "s-2", role: "assistant", model: MODELS[0].id, text: "The badge shows on the product page as well as in the list." },
+    { id: "s-3", role: "notice", text: "Committed 1 file." },
+  ],
   [TASK_COMMIT_BLOCKED]: [
     { id: "l-1", role: "user", text: "Give shoppers loyalty points at checkout." },
     { id: "l-2", role: "assistant", model: MODELS[0].id, text: "Points are earned on each order and shown in the order summary. The guide has a new section on how they are worked out." },
@@ -343,9 +383,14 @@ function taskStatus(id) {
         ? [{ status: "A", path: "src/checkout/OrderSummary.tsx" }, { status: "A", path: "src/checkout/orderSummary.css" }, { status: "M", path: "src/checkout/Checkout.tsx" }, { status: "A", path: "src/checkout/OrderSummary.test.tsx" }]
         : row.landed ? [] : [{ status: "A", path: "api/cart/totals.ts" }, { status: "A", path: "api/cart/shipping.ts" }, { status: "M", path: "api/routes.ts" }],
       uncommitted: [], behindCount: 0, conflictingFiles: [], resolvingConflicts: null, cleanupError: null,
+      ...(row.offBranch ? { offBranch: row.offBranch } : {}),
+      ...(row.outsideMerge ? { outsideMerge: row.outsideMerge } : {}),
     },
   };
 }
+
+/** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
+const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE];
 
 function reviewSnapshot(id) {
   const reviewed = id === TASK_REVIEWED;
@@ -355,7 +400,7 @@ function reviewSnapshot(id) {
     history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
-    headSha: ui ? UI_HEAD : reviewed ? REVIEW_RUN.commitSha : null,
+    headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,
     uiFilesTouched: ui,
     stale: false,
     suggestedEffort: "standard",
@@ -933,6 +978,74 @@ export const SHOTS = [
         return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
       })()`);
       if (row !== "Commit blocked") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // A copy that is on another branch: both cards say where it is by name, the row says it too, nothing
+    // that would act on the branch can be pressed, and the way back is one button.
+    file: "26-off-branch.png",
+    width: 1440,
+    height: 1100,
+    async prepare(page) {
+      await openTask(page, "Gift wrap option");
+      await page.waitFor("[data-testid='pr-off-branch']");
+      await page.waitFor("[data-testid='review-off-branch']");
+      const said = "This task's copy is on main, not on its branch task/gift-wrap.";
+      for (const id of ["pr-off-branch", "review-off-branch"]) {
+        const words = await page.evaluate(`document.querySelector("[data-testid='${id}']").textContent`);
+        if (!words.includes(said)) throw new Error(`${id} reads "${words}".`);
+      }
+      const off = await page.evaluate(`["pr-ship-btn", "pr-open-btn", "review-run-btn"].filter((id) => !document.querySelector("[data-testid='" + id + "']")?.disabled).join(", ")`);
+      if (off) throw new Error(`Still enabled while the copy is off its branch: ${off}.`);
+      const back = await page.evaluate(`document.querySelector("[data-testid='pr-return-branch-btn']").textContent.trim()`);
+      if (back !== "Return to task branch") throw new Error(`The button reads "${back}".`);
+      await page.waitFor("[data-testid='next-action-recommendation']");
+      const advice = await page.evaluate(`document.querySelector("[data-testid='next-action-recommendation']").textContent`);
+      if (!advice.startsWith("Recommended: Return to task branch.")) throw new Error(`The recommendation reads "${advice}".`);
+      const row = await page.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Gift wrap option");
+        return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
+      })()`);
+      if (row !== "Copy off its branch") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // A step its own session declared blocked: worded as blocked with its reason, not counted as done.
+    file: "27-blocked-step.png",
+    async prepare(page) {
+      await openTask(page, "Newsletter signup");
+      await page.waitFor(".plan-track-pill");
+      await page.waitFor("[data-testid='pr-plan-incomplete']");
+      const pill = await page.evaluate(`document.querySelector(".plan-track-pill").textContent.trim()`);
+      if (pill !== "2/3") throw new Error(`The plan's pill reads "${pill}".`);
+      const state = await page.evaluate(`document.querySelector(".plan-track-state").textContent.trim()`);
+      if (state !== "Blocked") throw new Error(`The plan's state reads "${state}".`);
+      const step = await page.evaluate(`document.querySelector(".plan-track-step[data-blocked='true']")?.textContent ?? ""`);
+      if (!step.includes("Blocked: A release needs this plan's branch merged first.")) throw new Error(`The blocked step reads "${step}".`);
+      const words = await page.evaluate(`document.querySelector("[data-testid='pr-plan-incomplete']").textContent`);
+      if (!words.includes("Plan incomplete (2/3): 1 step is blocked")) throw new Error(`The pull request warning reads "${words}".`);
+      const actions = await page.evaluate(`[...document.querySelectorAll(".plan-track-actions button")].map((el) => el.textContent.trim()).join(", ")`);
+      if (actions !== "Retry step, Mark done, Skip step") throw new Error(`The blocked plan offers "${actions}".`);
+      const row = await page.evaluate(`(() => {
+        const row = [...document.querySelectorAll(".project-chat-session")]
+          .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === "Newsletter signup");
+        return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
+      })()`);
+      if (row !== "Plan step blocked") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // A pull request merged outside the cockpit that left a commit out: the task stays open and says which.
+    file: "28-outside-merge.png",
+    async prepare(page) {
+      await openTask(page, "Low-stock badges");
+      await page.waitFor("[data-testid='pr-outside-merge']");
+      const words = await page.evaluate(`document.querySelector("[data-testid='pr-outside-merge']").textContent`);
+      if (!words.includes("Pull request #219 was merged outside Meridian, but 1 commit on this task's branch is not in it")) {
+        throw new Error(`The pull request warning reads "${words}".`);
+      }
+      if (!words.includes("6f8a0c2 Show the badge on the product page too")) throw new Error(`The left-out commit is not listed: "${words}".`);
     },
   },
   {

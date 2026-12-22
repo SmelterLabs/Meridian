@@ -10,9 +10,10 @@ import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
-  ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
+  ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskOffBranch, TaskOutsideMerge, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
 import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from "../../../shared/commit-failure.js";
+import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
@@ -38,9 +39,9 @@ import {
 import { ProjectKnowledge } from "./project-chat/project-knowledge.js";
 import { draftDependency, refreshDraftWaits } from "./project-chat/draft-dependencies.js";
 import {
-  clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt, isParallelPlan, isPlanAllFinished,
-  MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, planStepCommitMessage, readyPlanStepIndices,
-  runningPlanStepIndices, settlePlanAfterManualStep,
+  blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt,
+  isParallelPlan, isPlanAllFinished, MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, onlyBlockedPlanSteps,
+  parsePlanStepBlocked, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
 } from "./project-chat/plan-run.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
@@ -67,8 +68,8 @@ import {
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
-  taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree,
-  type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
+  taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
+  type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
   type TaskPlace, type TaskPullRequest, type TaskStand,
 } from "./sessions/worktree.js";
 import { ensureVisualProofDropDir, VISUAL_PROOF_DIR_ENV } from "./project-chat/visual-proof.js";
@@ -209,6 +210,25 @@ export function isTaskMerged(
   return Boolean(row?.landed || row?.pr?.state === "merged");
 }
 
+/** The outside merge a task's row records, while it still applies: the task is not merged and has no open
+ *  pull request of its own. */
+function outsideMergeOf(row: PersistedProject): TaskOutsideMerge | undefined {
+  return row.outsideMerge && !row.landed && (!row.pr || row.pr.state === "closed") ? row.outsideMerge : undefined;
+}
+
+/** How long a passive read trusts the last GitHub lookup of an unchanged branch tip. */
+const OUTSIDE_PR_RECHECK_MS = 120_000;
+
+/** What GitHub holds for a task's branch that the task's row does not: nothing; a pull request to adopt as
+ *  the task's own; one that merged with the branch as it is (the task is landed through the usual path);
+ *  or one that merged without every commit on the branch (`partial`: the task stays open). `unknown` is
+ *  "not asked or not answered" (the task is busy, `gh` is missing, offline or signed out) and changes nothing. */
+export type OutsidePullRequest =
+  | { found: "none" | "unknown" }
+  | { found: "open"; pr: TaskPullRequest }
+  | { found: "merged"; pr: TaskPullRequest; landing?: { landed: boolean; didCleanup: boolean; cleanupError?: string } }
+  | { found: "partial"; gap: TaskOutsideMerge };
+
 /** How many open tasks (drafts included) a project may hold before a new task or draft is refused. */
 export const MAX_OPEN_TASKS_PER_PROJECT = 64;
 /** How many extra Project Chat tabs a project may hold. Counted apart from tasks: neither can block the other. */
@@ -325,6 +345,7 @@ export function projectChatBriefing(projectKey: string, folder: string): string 
     "Do directly, without a task: answer questions, diagnose with read-only inspection, plan, check status, review and merge finished tasks when asked, and coordinate.",
     `Create a task with a clear, self-contained brief by running: python "${SPAWN_TASK_SCRIPT}" --project "${projectKey}" --title "<short title>" --prompt "<self-contained brief>" (add --model "<provider:model>" only if the user specifies a different model; omitting --model uses the project's task default, then Project Chat's current model). Add --draft to save a task as a draft in the sidebar without creating a worktree or starting it yet.`,
     "Multi-step work (default): create ONE Grouped Plan Run on a single shared branch/PR with a JSON array of 2–24 {id?, title, prompt, dependsOn?} steps via --steps-file <json> (add --draft to park it; omit --prompt). Parallel waves are built in: give steps ids (e.g. \"1a\", \"1b\", \"2\") and dependsOn arrays ([] for wave 1; [\"1a\", \"1b\"] for later steps) and independent steps run concurrently in sub-worktrees and auto-merge. Never split into separate --draft tasks just for parallelism. Reply with plan title, model, branch/draft, and numbered steps.",
+    "A step that needs the plan's own branch merged first (a release, a deploy) cannot be a step of that plan, whose PR merges only after every step: make it a separate --draft task with --after <plan session id>.",
     "Separate tasks ONLY when the user asks for separate PRs: create ALL up front (first live, later --draft), titled \"<Work name> N/M: <what this step does>\" (e.g. \"Terminal updates 2/8: New terminal button\"; parallel: 3a/8, 3b/8; max 120 chars), start each brief with its dependency, pass --after <session-id> for merge order (--condition ONLY for an extra non-merge manual check: it blocks automatic Ready), and reply with the numbered list.",
     "After spawning a single task, reply concisely with the created task title, model, and branch so the user can keep rapid-firing requests.",
   ].join("\n") + "\n\n";
@@ -932,6 +953,15 @@ export class ProjectChat {
   /** The log of every plan step attempt running now, keyed by storeKey -> stepIndex. A finished attempt's
    *  log is in its file (`ProjectChatStore.stepLogPath`), not here. */
   private readonly planStepRecorders = new Map<string, Map<number, PlanStepRecorder>>();
+  /** When GitHub was last asked for a pull request of a task's branch, and the branch tip it was asked
+   *  about, keyed by storeKey. A passive read (opening or refreshing a task) does not ask again for the same
+   *  tip within `OUTSIDE_PR_RECHECK_MS`; a click (review, open, ship) and the sweep always ask. */
+  private readonly outsidePrChecks = new Map<string, { tip: string; at: number }>();
+  /** Lookups in flight, so a status read and a click on the same task share one `gh` call. */
+  private readonly outsidePrLookups = new Map<string, Promise<OutsidePullRequest>>();
+  /** The branch tip each task's saved commit count was last taken at, keyed by storeKey: a tip that moved
+   *  outside a turn (a commit made by hand, a branch reset) makes the saved count stale. */
+  private readonly countTips = new Map<string, string>();
   /** Streams opened with `planSteps=1`: the only ones sent plan step events. */
   private readonly planStepStreams = new WeakSet<ServerResponse>();
   /** Streams opened with `localModels=1`: the only ones sent local model progress. */
@@ -2373,6 +2403,8 @@ export class ProjectChat {
     let cutShort = false;
     let commitFailed = false;
     let commitShaAfter: string | undefined;
+    /** The reason a plan step's own session gave for not completing it (its reply's closing blocked line). */
+    let stepBlocked: string | undefined;
     let pendingHandoff = opts.handoff;
     let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
@@ -2581,6 +2613,21 @@ export class ProjectChat {
               const steered = conversation.messages.slice(index + 1).some((message) => message.role === "user");
               const finished = terminal === "finished" && !cutShort && !turn.interrupting;
               prompt.status = steered ? "steered" : finished ? "completed" : "interrupted";
+            }
+          }
+          // A plan step that could not be completed says so with one exact closing line. It is read here,
+          // off the reply the model finished, and taken out of what the transcript shows.
+          if (turn.planStepIndex !== undefined && terminal === "finished" && !cutShort && !turn.interrupting) {
+            const reply = [...turn.replies.values()].at(-1);
+            const shown = reply && conversation.messages.find((message) => message.id === reply.id);
+            const blocked = parsePlanStepBlocked(shown?.text ?? reply?.raw ?? "");
+            if (blocked) {
+              stepBlocked = blocked.reason;
+              if (shown) {
+                shown.text = blocked.text || `This step was not completed: ${blocked.reason}`;
+                publish(state, { type: "message", message: shown, mode: "replace" });
+                this.mirrorPlanStepRow(key, turn, shown, "replace");
+              }
             }
           }
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
@@ -2851,6 +2898,7 @@ export class ProjectChat {
                 interrupting: turn.interrupting,
                 commitFailed,
                 commitSha: commitShaAfter,
+                blocked: stepBlocked,
                 failure: turn.failure,
                 accountCapNotice: turn.accountCapNotice,
               });
@@ -2899,9 +2947,24 @@ export class ProjectChat {
     const key = storeKey(project.key, session);
     this.cancelIdlePruneTimer(key);
     await this.waitForPendingPrune(key);
-    const task = this.taskRow(project.key, session);
+    let task = this.taskRow(project.key, session);
+    // A pull request may already exist for this branch, opened or merged outside Meridian: asked before
+    // another is opened. Merged, the task was landed by the usual path and there is nothing left to do;
+    // open, it is the task's from here, so Open PR is done and Ship & Merge goes on to merge it.
+    if (!opts.resolveConflicts && task.pr?.state !== "open") {
+      const outside = await this.adoptOutsidePullRequest(project.key, session, { fresh: true });
+      if (outside.found === "merged") return;
+      busy();
+      this.assertNotMerged(project);
+      if (outside.found === "open" && !merge) return;
+      task = this.taskRow(project.key, session);
+    }
+    // Everything below pushes, merges or runs a turn in the copy, which must be on the task's branch
+    // (`assertOnTaskBranch`, asked on each path where it does not change the order merges queue in).
     if (opts.resolveConflicts) {
       if (task.pr?.state !== "open") throw new ProjectChatError(409, "This task has no open pull request.");
+      await this.assertOnTaskBranch(task);
+      busy();
       const base = task.pr.base || "main";
       this.send(project, `Resolving merge conflicts with ${base}…`, [], {
         instruction: conflictBrief(base, task.branch),
@@ -2919,6 +2982,7 @@ export class ProjectChat {
         if (!merge) throw new ProjectChatError(409, `Pull request #${task.pr.number} is already open for this task.`);
         const pr = task.pr;
         await this.withProjectMergeLock(project.key, async () => {
+          await this.assertOnTaskBranch(task);
           const existing = await pullRequestState(task.root, pr.url, this.deps.gh);
           if (existing?.state === "merged") {
             const mergedPr: TaskPullRequest = {
@@ -2993,6 +3057,7 @@ export class ProjectChat {
       if (ahead && (ahead.code !== 0 || ahead.stdout.trim() === "0")) {
         throw new ProjectChatError(409, "This task has no commits to open a pull request for.");
       }
+      await this.assertOnTaskBranch(task);
       // Git was waited for: another request may have opened the pull request, or started a turn, meanwhile.
       busy();
       const again = this.taskRow(project.key, session);
@@ -3592,6 +3657,7 @@ export class ProjectChat {
         ...(row?.reviewLane ? { reviewLaneOverride: row.reviewLane } : {}),
         ...(row?.cleanupError ? { cleanupError: row.cleanupError } : {}),
         ...(row?.lastCommitFailure && !isTaskMerged(row) ? { commitFailure: withoutOutput(row.lastCommitFailure) } : {}),
+        ...(row && outsideMergeOf(row) ? { outsideMerge: outsideMergeOf(row)! } : {}),
         ...(row?.plan ? { plan: clonePlanRun(row.plan) } : {}),
       } : {}),
       createdAt: row?.createdAt ?? null,
@@ -3820,17 +3886,45 @@ export class ProjectChat {
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
     const prepare = this.prepareSessionReview;
-    const reviewable = (row: ChatSessionSummary) => Boolean(prepare && (row.commits || row.latestReview || row.pr?.state === "open"));
+    /** A task with work to act on: its copy is read whether or not a review service is attached. */
+    const actionable = (row: ChatSessionSummary) => Boolean(row.commits || row.latestReview || row.pr?.state === "open");
+    const reviewable = (row: ChatSessionSummary) => Boolean(prepare) && actionable(row);
+    let recounted = false;
     {
       const pending = tasks.filter((row) => row.folder && !row.landed && !row.draft && !row.running && !row.merging &&
-        row.pr?.state !== "merged" && (reviewable(row) || row.commitFailure));
+        row.pr?.state !== "merged" && (actionable(row) || row.commitFailure));
       const readNext = async () => {
         for (let row = pending.pop(); row; row = pending.pop()) {
           const status = await (this.deps.git ?? runGit)(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind"], row.folder!);
-          const { head, entries } = readStatus(status.stdout);
+          const { head, ref, entries } = readStatus(status.stdout);
           if (status.code !== 0 || !head) {
             if (reviewable(row)) row.workUnknown = true;
             continue;
+          }
+          // The copy is on another branch, or on none: said by name, and nothing below is read from a HEAD
+          // that is not the task's (its review would be judged against someone else's commit).
+          const onBranch = ref === `refs/heads/${row.branch}`;
+          if (!onBranch) row.offBranch = { on: ref ? ref.slice("refs/heads/".length) : null };
+          // The saved count is the branch's own. A tip that moved since it was taken (a commit made by
+          // hand, a reset) makes it stale, so it is taken again; the same tip is never counted twice.
+          const rowKey = storeKey(projectKey, row.id);
+          const saved = store.get(rowKey);
+          if (this.isTask(rowKey, saved, projectKey)) {
+            const tip = onBranch ? head : await taskBranchTip(saved, this.deps.git).catch(() => "");
+            if (tip && !this.countTips.has(rowKey) && this.counted.has(rowKey)) {
+              // This Bridge has just counted the task itself (above, or when its last turn ended).
+              this.countTips.set(rowKey, tip);
+            } else if (tip && this.countTips.get(rowKey) !== tip) {
+              const count = await this.taskCommitCount(saved);
+              if (count !== undefined) {
+                this.countTips.set(rowKey, tip);
+                if (store.get(rowKey) === saved && saved.commits !== count && !this.projects.get(rowKey)?.turn) {
+                  saved.commits = count;
+                  recounted = true;
+                }
+                row.commits = saved.commits ?? count;
+              }
+            }
           }
           // A copy with nothing left to commit is not waiting behind a refused commit any more, however it
           // got there (the changes were committed by hand, or thrown away).
@@ -3838,6 +3932,7 @@ export class ProjectChat {
           if (!prepare || !reviewable(row)) continue;
           if (entries.length) row.hasUncommitted = true;
           if (entries.some((entry) => entry.startsWith("u "))) row.hasLocalConflicts = true;
+          if (!onBranch) continue;
           const lane = await prepare(projectKey, row.id, head);
           if (lane) row.suggestedLane = lane;
           if (lane === null) row.workUnknown = true;
@@ -3845,6 +3940,7 @@ export class ProjectChat {
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, readNext));
+      if (recounted) this.trySave();
     }
     projectChats.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""));
     const orderedAt = (row: ChatSessionSummary) => row.lastTurnAt ?? row.updatedAt ?? row.createdAt ?? "";
@@ -3874,7 +3970,9 @@ export class ProjectChat {
   }
 
   /** Read-only snapshot of a project's git/worktree health and (when a task session is named) that task's
-   *  commits, changed files, PR, and working-tree status. Never mutates anything. */
+   *  commits, changed files, PR, and working-tree status. It changes nothing in the project or the copy. It
+   *  does bring the task's row up to date with what it reads: the commit count, an open pull request's
+   *  mergeability, and a pull request opened or merged outside Meridian (`adoptOutsidePullRequest`). */
   async projectStatus(project: { key: string; folder: string }, session?: string): Promise<ProjectChatStatus> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     const git = this.deps.git ?? runGit;
@@ -3914,8 +4012,25 @@ export class ProjectChat {
         let rawCopyStatus = "";
         let headSha: string | null = null;
         let observedPr: TaskPullRequest | null = null;
+        let offBranch: TaskOffBranch | null = null;
         const copyExists = !row.landed && existsSync(row.folder);
+        // A task with commits and no pull request of its own may have had one opened or merged outside
+        // Meridian. Asked alongside the git reads below; a merge is landed in the background, so this read
+        // answers "merged" without waiting for the copy to be removed.
+        const outside = copyExists
+          ? this.adoptOutsidePullRequest(project.key, session, { background: true }).catch((): OutsidePullRequest => ({ found: "unknown" }))
+          : undefined;
         if (copyExists) {
+          offBranch = await this.offTaskBranch(row);
+          // The count the list, the cards and the recommendation read is the branch's own, taken again here.
+          if (!this.projects.get(key)?.turn && !this.merging.has(key)) {
+            const count = await this.taskCommitCount(row);
+            const current = store.get(key);
+            if (count !== undefined && current && !current.landed && current.commits !== count) {
+              current.commits = count;
+              this.trySave();
+            }
+          }
           if (row.base) {
             const logRes = await git(["log", "--max-count=20", "--format=%h%x00%s", `${row.base}..refs/heads/${row.branch}`], row.folder);
             if (logRes.code === 0) {
@@ -3962,6 +4077,8 @@ export class ProjectChat {
             });
           }
         }
+        const seenOutside = await outside;
+        if (seenOutside?.found === "merged") observedPr = withMergeTime(seenOutside.pr, undefined);
         const now = store.get(key) ?? row;
         const activeTurn = this.projects.get(key)?.turn;
         const base = now.pr?.base || now.baseBranch || projectBranch || "main";
@@ -3992,7 +4109,8 @@ export class ProjectChat {
           branch: row.branch,
           folder: row.folder,
           landed: Boolean(row.landed),
-          pr: now.pr?.state === "open" && observedPr?.number === now.pr.number ? observedPr : now.pr ?? null,
+          pr: seenOutside?.found === "merged" ? now.pr?.state === "merged" ? now.pr : observedPr
+            : now.pr?.state === "open" && observedPr?.number === now.pr.number ? observedPr : now.pr ?? null,
           headSha,
           commits,
           changedFiles,
@@ -4002,6 +4120,8 @@ export class ProjectChat {
           resolvingConflicts,
           ...(now.cleanupError ? { cleanupError: now.cleanupError } : {}),
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
+          ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
+          ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
         };
       }
     }
@@ -4209,6 +4329,8 @@ export class ProjectChat {
       pr: TaskPullRequest | null;
       landed: boolean;
       busy: boolean;
+      /** Commits on the task's branch, as last counted. */
+      commits: number;
       cleanupError?: string;
     }>;
     heldByTask: (folder: string) => boolean;
@@ -4225,6 +4347,7 @@ export class ProjectChat {
       pr: TaskPullRequest | null;
       landed: boolean;
       busy: boolean;
+      commits: number;
       cleanupError?: string;
     }> = [];
     for (const [key, row] of store) {
@@ -4248,6 +4371,7 @@ export class ProjectChat {
         pr: row.pr ?? null,
         landed: Boolean(row.landed),
         busy,
+        commits: row.commits ?? 0,
         ...(row.cleanupError ? { cleanupError: row.cleanupError } : {}),
       });
     }
@@ -4276,6 +4400,219 @@ export class ProjectChat {
       delete row.cleanupError;
     }
     this.trySave();
+  }
+
+  /** Finds a pull request that was opened or merged for a task's branch outside Meridian, for a task whose
+   *  row has none, and acts on it through the paths a pull request made here takes:
+   *  - open: it becomes the task's pull request;
+   *  - merged, and its head is the branch tip: the task is landed by `landExternallyMergedTask`, the one
+   *    landing path (awaited, or started in the background for a read that must not wait for cleanup);
+   *  - merged, and the branch has commits it does not hold: nothing is landed or cleaned up, and the row
+   *    records which commits are left out.
+   *  A pull request is the task's only when it is in the project's own repository under this branch name
+   *  (`findBranchPullRequests`) and its head commit is the branch tip or one of the task's own commits: a
+   *  branch name alone proves nothing, since names are reused. Nothing is asked for a task with a tracked
+   *  pull request, no commits, or work in flight, and an unanswered `gh` leaves everything as it was. */
+  async adoptOutsidePullRequest(
+    projectKey: string,
+    sessionId: string,
+    opts: { fresh?: boolean; background?: boolean; gh?: GitRunner; extraHeld?: (folder: string) => boolean } = {},
+  ): Promise<OutsidePullRequest> {
+    if (this.disposed || !sessionId || sessionId === MAIN_SESSION) return { found: "unknown" };
+    const key = storeKey(projectKey, sessionId);
+    const eligible = () => {
+      const row = this.loadStore().get(key);
+      if (!this.isTask(key, row, projectKey) || row.landed || !row.base) return null;
+      if (row.pr && row.pr.state !== "closed") return null;
+      const live = this.projects.get(key);
+      if (live?.turn || live?.editing || this.merging.has(key) || this.closing.has(key) || this.hasParallelPlanWorkers(key)) return null;
+      return row;
+    };
+    if (!eligible()) return { found: "unknown" };
+    // Passive reads of one task share a lookup. A click never waits behind another's: it asks for itself,
+    // and whichever answer comes second finds the row already settled and changes nothing.
+    const pending = opts.fresh ? undefined : this.outsidePrLookups.get(key);
+    if (pending) return pending;
+    const lookup = (async (): Promise<OutsidePullRequest> => {
+      const task = eligible();
+      if (!task) return { found: "unknown" };
+      const git = this.deps.git ?? runGit;
+      const tip = await taskBranchTip(task, git).catch(() => "");
+      if (!tip) return { found: "unknown" };
+      const last = this.outsidePrChecks.get(key);
+      if (!opts.fresh && last?.tip === tip && Date.now() - last.at < OUTSIDE_PR_RECHECK_MS) return { found: "unknown" };
+      if (!await this.taskCommitCount(task)) return { found: "none" };
+      if ((await git(["remote", "get-url", "origin"], task.root)).code !== 0) return { found: "none" };
+      const listed = await findBranchPullRequests(task.root, task.branch, git, opts.gh ?? this.deps.gh);
+      // Remembered even when unanswered, so a computer without `gh` is not asked on every refresh.
+      this.outsidePrChecks.set(key, { tip, at: Date.now() });
+      if (!listed) return { found: "unknown" };
+      /** At least one commit lies between the task's base and `head`. A count git could not give (a base
+       *  that cannot be reached) is not a yes: an unreadable history never makes a commit the task's own. */
+      const afterBase = async (head: string) => {
+        const counted = await git(["rev-list", "--count", `${task.base}..${head}`], task.folder);
+        const count = counted.code === 0 && /^\d+$/.test(counted.stdout.trim()) ? Number(counted.stdout.trim()) : 0;
+        return count > 0;
+      };
+      /** The head is the tip, or a commit the task itself made below it. */
+      const ours = async (head: string) => head === tip || (
+        (await git(["merge-base", "--is-ancestor", head, tip], task.folder)).code === 0 && await afterBase(head));
+      const newest = (a: BranchPullRequest, b: BranchPullRequest) => b.number - a.number;
+      const whole = listed.filter((pr) => pr.state === "merged" && pr.headSha === tip).sort(newest)[0];
+      let open: BranchPullRequest | undefined;
+      let part: BranchPullRequest | undefined;
+      if (!whole) {
+        for (const pr of listed.filter((item) => item.state === "open").sort(newest)) {
+          if (await ours(pr.headSha)) { open = pr; break; }
+        }
+        if (!open) {
+          for (const pr of listed.filter((item) => item.state === "merged").sort(newest)) {
+            if (await ours(pr.headSha)) { part = pr; break; }
+          }
+        }
+      }
+      // Git and GitHub were waited for: the task may have started work or got its pull request meanwhile.
+      const row = eligible();
+      if (!row || await taskBranchTip(row, git).catch(() => "") !== tip) return { found: "unknown" };
+      if (whole) {
+        if (row.outsideMerge) { delete row.outsideMerge; this.trySave(); }
+        return {
+          found: "merged",
+          pr: {
+            number: whole.number, url: whole.url, state: "merged", base: whole.base, headSha: whole.headSha,
+            ...(whole.mergedAt ? { mergedAt: whole.mergedAt } : {}),
+            ...(whole.mergeCommitSha ? { mergeCommitSha: whole.mergeCommitSha } : {}),
+          },
+        };
+      }
+      if (open) {
+        const pr: TaskPullRequest = { number: open.number, url: open.url, state: "open", base: open.base, headSha: open.headSha };
+        row.pr = pr;
+        delete row.outsideMerge;
+        await this.note(key, `Pull request #${pr.number} was opened for this task's branch outside Meridian: ${pr.url}. It is now this task's pull request.`);
+        return { found: "open", pr };
+      }
+      if (part) {
+        const log = await git(["log", "--max-count=20", "--format=%h%x00%s", `${part.headSha}..${tip}`], row.folder);
+        const counted = await git(["rev-list", "--count", `${part.headSha}..${tip}`], row.folder);
+        const missing = log.code === 0 ? log.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+          const cut = line.indexOf("\0");
+          return { sha: line.slice(0, cut), subject: line.slice(cut + 1, cut + 201) };
+        }).filter((commit) => commit.sha) : [];
+        const missingCount = Math.max(missing.length, counted.code === 0 ? Number(counted.stdout.trim()) || 0 : 0);
+        if (!missingCount) return { found: "unknown" };
+        const gap: TaskOutsideMerge = { number: part.number, url: part.url, missing, missingCount };
+        const known = row.outsideMerge;
+        if (known?.number !== gap.number || known.missingCount !== gap.missingCount || known.missing[0]?.sha !== gap.missing[0]?.sha) {
+          row.outsideMerge = gap;
+          await this.note(key, `${outsideMergeSentence(gap)} Not in it: ${missing.slice(0, 5).map((commit) => `${commit.sha} ${commit.subject}`).join("; ")}${missingCount > 5 ? "; …" : ""}.`, "failed");
+        }
+        return { found: "partial", gap };
+      }
+      if (row.outsideMerge) { delete row.outsideMerge; this.trySave(); }
+      return { found: "none" };
+    })().finally(() => { if (this.outsidePrLookups.get(key) === lookup) this.outsidePrLookups.delete(key); });
+    if (!opts.fresh) this.outsidePrLookups.set(key, lookup);
+    const seen = await lookup;
+    if (seen.found !== "merged") return seen;
+    // The one landing path, taken once. Two callers can hold the same answer (reads that shared a lookup,
+    // or a read and a click): the first marks the task as merging and lands it, and the other leaves it to
+    // that landing. A second landing behind the first would, when cleanup could not finish, pull the project
+    // folder again and say "merged" in the transcript twice.
+    if (this.merging.has(key) || isTaskMerged(this.loadStore().get(key))) return seen;
+    this.merging.add(key);
+    const land = this.landExternallyMergedTask(projectKey, sessionId, seen.pr, opts.extraHeld)
+      .finally(() => { this.merging.delete(key); });
+    if (!opts.background) return { ...seen, landing: await land };
+    const operation: Promise<void> = land.then(() => {}, (error: unknown) => {
+      this.deps.log?.(`[project-chat] could not land a pull request merged outside Meridian: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => { this.operations.delete(operation); });
+    this.operations.add(operation);
+    return seen;
+  }
+
+  /** Called before a review starts: a task whose pull request already merged outside Meridian has nothing
+   *  left to review, and is landed instead. */
+  async beforeTaskReview(projectKey: string, sessionId: string): Promise<void> {
+    const outside = await this.adoptOutsidePullRequest(projectKey, sessionId, { fresh: true, background: true });
+    if (outside.found === "merged") {
+      throw new ProjectChatError(409, `Pull request #${outside.pr.number} for this task was already merged outside Meridian, so there is nothing left to review.`);
+    }
+  }
+
+  /** Where a task's copy is when that is not its own branch; null when it is on it, or git cannot say. */
+  private async offTaskBranch(task: TaskPlace): Promise<TaskOffBranch | null> {
+    if (!existsSync(task.folder)) return null;
+    const on = await copyBranch(task.folder, this.deps.git);
+    return on === undefined || on === task.branch ? null : { on };
+  }
+
+  /** Refuses work that needs the copy on the task's branch, naming where it is instead. */
+  private async assertOnTaskBranch(task: TaskPlace): Promise<void> {
+    const off = await this.offTaskBranch(task);
+    if (off) throw new ProjectChatError(409, `${offBranchSentence(task.branch, off.on)} ${OFF_BRANCH_FIX}`);
+  }
+
+  /** Checks the task's own branch out again in its copy, when a person asks. It never happens by itself:
+   *  whoever moved the copy may have had a reason, and what is checked out there is theirs to lose. Refused
+   *  while the copy has any uncommitted change, and while a detached HEAD holds commits no branch or tag
+   *  has, which a checkout would leave reachable from nothing. */
+  async returnToTaskBranch(project: Project): Promise<void> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task has a branch to return to.");
+    }
+    this.assertNotMerged(project);
+    const key = storeKey(project.key, project.session);
+    const task = this.taskRow(project.key, project.session);
+    const live = this.projects.get(key);
+    if (live?.turn || live?.editing || this.merging.has(key) || this.closing.has(key) || this.hasParallelPlanWorkers(key)) {
+      throw new ProjectChatError(409, "Wait for the task's current work to finish before changing its branch.");
+    }
+    const git = this.deps.git ?? runGit;
+    // Held from here to the end, with nothing awaited since the check above: a message, a model change,
+    // Open PR, a plan step and an outside-merge landing all refuse or wait while a chat is being edited, so
+    // none of them can start in the copy between the checks below and the checkout.
+    const state = this.state(project);
+    state.editing = true;
+    try {
+      await this.checkOutTaskBranch(key, task, git);
+    } finally {
+      state.editing = false;
+    }
+  }
+
+  private async checkOutTaskBranch(key: string, task: PersistedProject & TaskPlace, git: GitRunner): Promise<void> {
+    const off = await this.offTaskBranch(task);
+    if (!off) return;
+    if (!await taskBranchTip(task, git)) {
+      throw new ProjectChatError(409, `The branch ${task.branch} no longer exists in this repository, so the copy cannot be returned to it.`);
+    }
+    const status = await git(["status", "--porcelain", "--untracked-files=all"], task.folder, 60_000);
+    if (status.code !== 0) throw new ProjectChatError(409, "The task's copy could not be read, so its branch was not changed.");
+    const loose = status.stdout.split(/\r?\n/).filter(Boolean).length;
+    if (loose) {
+      throw new ProjectChatError(409, `The copy has ${loose === 1 ? "1 uncommitted change" : `${loose} uncommitted changes`} on ${copyPlace(off.on)}. Commit or discard ${loose === 1 ? "it" : "them"} there first; nothing was changed.`);
+    }
+    if (off.on === null) {
+      // Not `--all`, which counts HEAD itself as a ref and so would never find anything.
+      const stray = await git(["rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes"], task.folder);
+      const count = stray.code === 0 ? Number(stray.stdout.trim()) : NaN;
+      if (!Number.isFinite(count)) throw new ProjectChatError(409, "The copy's commits could not be read, so its branch was not changed.");
+      if (count > 0) {
+        throw new ProjectChatError(409, `The copy's detached HEAD has ${count === 1 ? "1 commit that is" : `${count} commits that are`} on no branch and would be left unreachable. Put ${count === 1 ? "it" : "them"} on a branch first (git branch <name>); nothing was changed.`);
+      }
+    }
+    // A close or a merge does not wait for an edit: looked at again, with nothing awaited before the checkout.
+    if (this.closing.has(key) || this.merging.has(key) || isTaskMerged(this.loadStore().get(key))) {
+      throw new ProjectChatError(409, "The task started closing or merging meanwhile, so its branch was not changed.");
+    }
+    const moved = await git(["checkout", task.branch], task.folder, 120_000);
+    if (moved.code !== 0) {
+      throw new ProjectChatError(409, `Git could not check out ${task.branch}: ${moved.stderr.trim().split(/\r?\n/).pop()?.slice(0, 300) || "no reason was given."}`);
+    }
+    this.countTips.delete(key);
+    await this.note(key, `The task's copy was returned to its branch ${task.branch} (it was on ${copyPlace(off.on)}).`);
   }
 
   /** Lands a task whose PR was merged outside Meridian, serialized under the project merge lock.
@@ -5205,7 +5542,7 @@ export class ProjectChat {
     row.plan.state = "running";
     row.plan.currentStepIndex = stepIndex;
     step.status = "running";
-    delete step.error;
+    clearPlanStepOutcome(step);
     row.updatedAt = new Date().toISOString();
     this.trySave();
     const framed = formatPlanStepPrompt(row.plan, stepIndex);
@@ -5348,7 +5685,7 @@ export class ProjectChat {
     for (const idx of batch) {
       const step = plan.steps[idx]!;
       step.status = "running";
-      delete step.error;
+      clearPlanStepOutcome(step);
     }
     row.updatedAt = now;
     this.markRestartResume(key, "plan");
@@ -5498,6 +5835,17 @@ export class ProjectChat {
         return;
       }
 
+      // The same closing line a sequential step is read for, taken out of the step's log.
+      let blockedReason: string | undefined;
+      const closing = [...(this.planStepRecorders.get(key)?.get(stepIndex)?.log.messages ?? [])]
+        .reverse().find((message) => message.role === "assistant" && message.text.trim());
+      const blocked = closing && parsePlanStepBlocked(closing.text);
+      if (closing && blocked) {
+        blockedReason = blocked.reason;
+        const text = blocked.text || `This step was not completed: ${blocked.reason}`;
+        this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({ ...closing, text }, "replace"));
+      }
+
       const commitMsg = planStepCommitMessage(row.title || "Task", plan, stepIndex);
       const committed = await commitTaskWork(subFolder, beforeStand, commitMsg, this.deps.git);
       if ("failed" in committed) {
@@ -5539,8 +5887,14 @@ export class ProjectChat {
         return;
       }
 
+      if (blockedReason) {
+        // Its commits are merged like any step's, so nothing it did is lost; the step itself is not done.
+        blockPlanStep(step, blockedReason);
+        this.appendPlanNotice(key, `Parallel Step ${stepNum}/${total} (${step.title}) is blocked: ${step.error}`, "failed");
+        return;
+      }
       step.status = "done";
-      delete step.error;
+      clearPlanStepOutcome(step);
       const closingReply = planStepClosingReply(this.planStepRecorders.get(key)?.get(stepIndex)?.log.messages ?? []);
       this.appendPlanNotice(key, planStepMergedNotice(stepNum, total, step.title, closingReply));
     } catch (error) {
@@ -5597,7 +5951,9 @@ export class ProjectChat {
       plan.currentStepIndex = failedIdx;
       row.updatedAt = now;
       this.trySave();
-      this.appendPlanNotice(key, `Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue.`, "failed");
+      this.appendPlanNotice(key, onlyBlockedPlanSteps(plan)
+        ? `Parallel wave finished with blocked step(s). Retry, mark done or skip each one to continue.`
+        : `Parallel wave finished with failed step(s). Retry failed step(s) sequentially or skip to continue.`, "failed");
       return;
     }
     const ready = readyPlanStepIndices(plan);
@@ -5633,6 +5989,8 @@ export class ProjectChat {
       interrupting: boolean;
       commitFailed: boolean;
       commitSha?: string | undefined;
+      /** The reason the step's own session gave for not completing it. */
+      blocked?: string | undefined;
       /** Why the turn failed, when the CLI or the Bridge said. */
       failure?: string | undefined;
       /** Account usage-limit notice prepared when the active account hit its limit. */
@@ -5677,8 +6035,22 @@ export class ProjectChat {
       return;
     }
 
+    // The turn ended cleanly and its session said the step is not done. That stops the plan as a failure
+    // does, worded as what it is; whatever the step committed stays on the branch.
+    if (outcome.blocked) {
+      blockPlanStep(step, outcome.blocked);
+      if (outcome.commitSha) step.commitSha = outcome.commitSha;
+      plan.state = "failed";
+      plan.currentStepIndex = stepIndex;
+      row.updatedAt = now;
+      this.trySave();
+      this.settlePlanStepLog(key, stepIndex);
+      this.appendPlanNotice(key, `Plan stopped on Step ${stepNum}/${total} (${step.title}): the step is blocked: ${step.error}`, "failed");
+      return;
+    }
+
     step.status = "done";
-    delete step.error;
+    clearPlanStepOutcome(step);
     if (outcome.commitSha) step.commitSha = outcome.commitSha;
     this.settlePlanStepLog(key, stepIndex);
     if (isPlanAllFinished(plan)) {
@@ -5800,7 +6172,7 @@ export class ProjectChat {
       throw new ProjectChatError(409, "There is no pending or failed step to skip.");
     }
     step.status = "skipped";
-    delete step.error;
+    clearPlanStepOutcome(step);
     settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
     this.saveStoreOrThrow();
@@ -5824,7 +6196,7 @@ export class ProjectChat {
       throw new ProjectChatError(409, "Only a failed step can be marked done.");
     }
     step.status = "done";
-    delete step.error;
+    clearPlanStepOutcome(step);
     settlePlanAfterManualStep(plan);
     row.updatedAt = new Date().toISOString();
     this.saveStoreOrThrow();

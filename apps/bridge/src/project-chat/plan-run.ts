@@ -166,6 +166,8 @@ export function readPersistedPlanRun(raw: unknown): TaskPlanRun | undefined {
     }
     if (limitedString(item.commitSha, 128)) step.commitSha = item.commitSha;
     if (limitedString(item.error, 1024)) step.error = item.error;
+    // A plan saved before the field has none: its failed steps read as failed, as they were.
+    if (item.blocked === true && recoveredStatus === "failed") step.blocked = true;
     steps.push(step);
   }
   const rawIndex = typeof obj.currentStepIndex === "number" && Number.isInteger(obj.currentStepIndex)
@@ -263,6 +265,49 @@ export function settlePlanAfterManualStep(plan: TaskPlanRun): void {
     : (readyPlanStepIndices(plan)[0] ?? Math.max(0, nextPendingStepIndex(plan, 0)));
 }
 
+/** What starts the one line a step's session ends its reply with when it could not complete the step. */
+export const PLAN_STEP_BLOCKED_MARKER = "MERIDIAN-STEP-BLOCKED:";
+/** Longest blocked reason kept on a step. */
+export const MAX_PLAN_STEP_BLOCKED_REASON = 300;
+
+/** Reads the blocked line off the end of a step's final reply. Only the reply's last line that says
+ *  anything counts, and only when it is exactly the marker (from the first column) and a reason: the same
+ *  words quoted earlier in the reply, indented, or inside a sentence are prose, and a step is never judged
+ *  from prose. Returns the reason and the reply without the line; null when the reply does not end with it. */
+export function parsePlanStepBlocked(reply: string): { reason: string; text: string } | null {
+  const lines = reply.replace(/\r\n?/g, "\n").split("\n");
+  let last = lines.length - 1;
+  while (last >= 0 && !lines[last]!.trim()) last--;
+  if (last < 0) return null;
+  const line = lines[last]!.trimEnd();
+  if (!line.startsWith(PLAN_STEP_BLOCKED_MARKER)) return null;
+  const reason = line.slice(PLAN_STEP_BLOCKED_MARKER.length).replace(/\s+/g, " ").trim();
+  if (!reason) return null;
+  return {
+    reason: reason.slice(0, MAX_PLAN_STEP_BLOCKED_REASON),
+    text: lines.slice(0, last).join("\n").trimEnd(),
+  };
+}
+
+/** Marks a step blocked: failed, with the reason its own session gave. */
+export function blockPlanStep(step: TaskPlanStep, reason: string): void {
+  step.status = "failed";
+  step.blocked = true;
+  step.error = reason.slice(0, MAX_PLAN_STEP_BLOCKED_REASON);
+}
+
+/** Forgets how a step's last attempt ended, before it runs again or is settled by hand. */
+export function clearPlanStepOutcome(step: TaskPlanStep): void {
+  delete step.error;
+  delete step.blocked;
+}
+
+/** Whether every failed step of the plan is one its session declared blocked (false when none failed). */
+export function onlyBlockedPlanSteps(plan: TaskPlanRun): boolean {
+  const failed = plan.steps.filter((step) => step.status === "failed");
+  return failed.length > 0 && failed.every((step) => step.blocked);
+}
+
 /** Builds the framed prompt sent to the task's CLI for a single plan step. */
 export function formatPlanStepPrompt(
   plan: TaskPlanRun,
@@ -278,6 +323,9 @@ export function formatPlanStepPrompt(
   return [
     `[Plan Step ${stepIndex + 1}/${total}: ${step.title}]`,
     guidance,
+    // The only way a step is marked not done: Meridian never guesses it from the reply's prose or from
+    // whether files changed, because a step can validly change nothing.
+    `If you could not complete this step (it is impossible from here, it waits on something outside this branch, or you stopped without doing it), make the very last line of your reply exactly \`${PLAN_STEP_BLOCKED_MARKER} <one-line reason>\`, starting at the first column with nothing after the reason. Meridian then stops the plan on this step and shows the reason. Never write that line for a step you completed, including one that needed no changes.`,
     "",
     step.prompt,
   ].join("\n");

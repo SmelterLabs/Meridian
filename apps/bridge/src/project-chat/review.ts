@@ -44,7 +44,8 @@ import {
 } from "../review-settings.js";
 import { offeredModel } from "../offered-model.js";
 import type { ReviewSettings } from "../../../../shared/contracts/review.js";
-import { commentPullRequest, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
+import { commentPullRequest, copyBranch, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
+import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { settleToolDuration } from "./store.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
@@ -2151,6 +2152,8 @@ export interface TaskReviewRunnerDeps {
   readonly onIdle?: (() => void) | undefined;
   /** Called before a review or follow-up touches the worktree (e.g. waits for any in-flight build-cache prune). */
   readonly beforeStart?: ((projectKey: string, sessionId: string) => Promise<void>) | undefined;
+  /** The last look before a new review round (not a question to a reviewer): throws to refuse it. */
+  readonly beforeReview?: ((projectKey: string, sessionId: string) => Promise<void>) | undefined;
   readonly onFollowUpMessages?: (project: string, session: string, messages: ProjectChatMessage[]) => Promise<void>;
   /** Called when a review or follow-up finishes so idle build-cache pruning can be scheduled. */
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
@@ -3149,6 +3152,13 @@ export class TaskReviewRunner {
     await this.deps.beforeStart?.(projectKey, sessionId);
     let started = false;
     try {
+      await this.deps.beforeReview?.(projectKey, sessionId);
+      // The review reads the copy's HEAD, and the commit count everywhere else is the task branch's. They
+      // are the same commit only while the copy is on that branch; when it is not, that is the fault to name.
+      const on = await copyBranch(task.folder, this.deps.git ?? runGit);
+      if (on !== undefined && on !== task.branch) {
+        throw new ProjectChatError(409, `${offBranchSentence(task.branch, on)} ${OFF_BRANCH_FIX}`);
+      }
       const [gitState, models, project] = await Promise.all([
         this.readGitState(task),
         this.deps.getAvailableModels(),

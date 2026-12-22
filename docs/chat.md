@@ -343,6 +343,12 @@ branch is pushed (`pushTaskBranch`; a push that "failed" but left the remote at 
 as success), and `gh pr create --repo <push remote> --head <branch>` runs in the copy. If creation is
 refused but the branch already has an open PR, that one is adopted.
 
+Before any of that, `openPr` asks GitHub whether the branch already has a pull request made outside
+Meridian (§7.5): merged with the branch as it is, the task is landed and nothing is opened; open, it is
+adopted, so Open PR is finished and Ship & Merge goes on to merge it (§7.2). It then refuses a copy that
+is not on the task's branch (§7.6), on the merge path inside the project's merge lock so the order
+merges queue in is the order they were asked for.
+
 ### 7.2 Merging
 
 Inside `withProjectMergeLock` (a per-project FIFO promise chain; different projects run in parallel):
@@ -413,6 +419,42 @@ fast-forwards the local project folder (notifying `onLanded`; the served checkou
 `revertPrUrl` on the original task's PR record. If `git revert` hits conflicts against newer commits, the live
 `revert/...` worktree (with its active conflict state) is registered as a normal task so the user can resolve
 conflicts and ship the revert branch.
+
+### 7.5 A pull request made outside Meridian (`adoptOutsidePullRequest`)
+
+For a task with commits and no open or merged `pr` on its row. `findBranchPullRequests` runs
+`gh pr list --repo <push remote> --head <branch> --state all` (30 s) and keeps rows that are not
+cross-repository, list exactly this head and carry a head commit. A row is the task's when that commit is
+the branch tip, or an ancestor of it with at least one commit after the task's base. Then, newest first:
+
+| Found | What happens |
+|---|---|
+| Merged, head equal to the branch tip | `landExternallyMergedTask` (§7.3), awaited, or started in the background for a status read |
+| Open, the task's | `row.pr` is set and a notice names the pull request |
+| Merged, the task's, tip ahead of its head | `row.outsideMerge` keeps the number, URL and the commits `<head>..<tip>`; a failed notice says so once per change; nothing is landed |
+| Nothing, or only rows that are not the task's | A stale `outsideMerge` is removed |
+| `gh` did not answer | Nothing changes |
+
+Callers: `projectStatus` (background landing, the read answers `merged` from what it saw),
+`openPr`, the review runner's `beforeReview` hook (throws 409 naming the merged pull request) and the
+sweeper, which passes its guarded `gh` and counts the lookup against its per-pass cap. A passive read
+skips an unchanged tip for `OUTSIDE_PR_RECHECK_MS` and shares a lookup in flight; a caller with
+`fresh` always asks and never waits behind another. The row is read again after every await: a task that
+started a turn, began merging or got its pull request meanwhile is left alone.
+
+### 7.6 A copy that is not on its task branch
+
+`copyBranch` reads what the copy has checked out: a branch name, `null` for a detached HEAD, or
+`undefined` when git did not say (which is never treated as off the branch). `listSessions` sets
+`offBranch` on a row from the status read it already makes for a task with work to act on, skips that
+row's review freshness (its HEAD is not the task's), and takes the commit count again when the branch tip
+differs from the one the count was taken at (`countTips`). `projectStatus` reports `offBranch` and
+writes a fresh count to the row. `openPr` and `TaskReviewRunner.start` refuse with
+`offBranchSentence` from [`shared/task-branch.js`](../shared/task-branch.js), the words the cockpit
+shows. `returnToTaskBranch` (`POST /project-chat/branch/return`) refuses a busy task, a missing branch,
+any `git status --porcelain --untracked-files=all` entry, and on a detached HEAD any commit in
+`git rev-list HEAD --not --branches --tags --remotes` (not `--all`, which counts HEAD itself); otherwise
+it runs `git checkout <branch>` and adds a notice. Nothing calls it but that route.
 
 ## 8. Task create, draft start, close
 
@@ -755,6 +797,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Area | Tests |
 |---|---|
 | Turns, steering, attachments, persistence, task sessions, commit, PR, Ship & Merge, landing, status, tabs, drafts, merge lock, auto-title, dispose | [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
+| A pull request made outside Meridian, a copy off its task branch, a blocked plan step | [`project-chat-task-truth.test.ts`](../apps/bridge/src/project-chat-task-truth.test.ts), [`project-chat/plan-run.test.ts`](../apps/bridge/src/project-chat/plan-run.test.ts) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |
 | Sync with base before merge | [`project-chat-autosync.test.ts`](../apps/bridge/src/project-chat-autosync.test.ts) |

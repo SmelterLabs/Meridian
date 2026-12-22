@@ -169,7 +169,9 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--prompt", help="Opening task brief (or '-' to read from stdin)")
     group.add_argument("--prompt-file", help="Path to a UTF-8 file containing the opening task brief")
-    group.add_argument("--steps-file", help="Path to a UTF-8 JSON file of 2–24 {title, prompt} steps for a Grouped Plan Run (or '-' for stdin)")
+    group.add_argument("--steps-file", help="Path to a UTF-8 JSON file of 2–24 {title, prompt} steps for a Grouped Plan Run (or '-' for stdin). "
+                       "A step that needs the plan's own branch merged first (a release, a deploy) cannot be a step of that plan, "
+                       "because the plan's pull request merges only after every step finishes: make it a separate --draft task with --after")
     parser.add_argument("--model", default="", help="Optional provider:model override (default: project task model, then Project Chat's current model)")
     parser.add_argument("--draft", action="store_true", help="Save as a lightweight draft task without creating a worktree or starting it")
     parser.add_argument("--after", action="append", help="Wait for this project task session ID to merge (repeat for all prerequisites)")

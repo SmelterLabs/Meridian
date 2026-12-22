@@ -9,6 +9,7 @@ import type {
   ProjectChatMessage,
   ProjectChatSessionKind,
   TaskCommitFailure,
+  TaskOutsideMerge,
   TaskPlanRun,
 } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
@@ -109,6 +110,9 @@ export interface PersistedSessionMeta {
   /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
    *  through or the copy has no changes left. */
   lastCommitFailure?: TaskCommitFailure;
+  /** A pull request for this branch merged outside Meridian without every commit on the branch. Removed
+   *  when a later lookup no longer finds the gap or the task gets a pull request of its own. */
+  outsideMerge?: TaskOutsideMerge;
   /** Present when this task is a Grouped Plan Run executing ordered steps on one shared branch. */
   plan?: TaskPlanRun;
   /** Set while a task's turn (`"task"`) or its Grouped Plan Run (`"plan"`) is in flight, and removed when that
@@ -537,6 +541,19 @@ export class ProjectChatStore {
                   at: refused.at, step: refused.step, reason: refused.reason, files: refused.files,
                   ...(typeof refused.output === "string" && refused.output ? { output: clipCommitOutput(refused.output) } : {}),
                 };
+              }
+              const outside = fields(obj.outsideMerge);
+              if (outside && typeof outside.number === "number" && Number.isInteger(outside.number) && limitedString(outside.url, 1024) &&
+                  typeof outside.missingCount === "number" && Number.isInteger(outside.missingCount) && outside.missingCount > 0 &&
+                  Array.isArray(outside.missing)) {
+                const missing: TaskOutsideMerge["missing"] = [];
+                for (const item of outside.missing.slice(0, 20)) {
+                  const commit = fields(item);
+                  if (commit && limitedString(commit.sha, 64) && typeof commit.subject === "string") {
+                    missing.push({ sha: commit.sha, subject: commit.subject.slice(0, 200) });
+                  }
+                }
+                row.outsideMerge = { number: outside.number, url: outside.url, missingCount: outside.missingCount, missing };
               }
               if (obj.titleProtected === true) row.titleProtected = true;
               if (typeof obj.draftPrompt === "string") row.draftPrompt = obj.draftPrompt.slice(0, 32_768);

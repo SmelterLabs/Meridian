@@ -3,7 +3,7 @@ import type {
   ProjectChatInterrupt,
   ProjectChatMessage, ProjectChatModel, ProjectChatModelChoice, ProjectChatPermission, ProjectChatPermissionChoice,
   ProjectChatPrRevertResponse, ProjectChatPullRequest, ProjectChatSend, ProjectChatSessionSummary, ProjectChatStatus,
-  ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog,
+  ProjectChatStreamEvent, TaskPlanRun, TaskPlanStep, TaskPlanStepInput, TaskPlanStepLog, TaskOffBranch, TaskOutsideMerge,
 } from "../../../../shared/contracts/project-chat";
 import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
@@ -12,6 +12,7 @@ import { recommendForTask, type ShownRecommendation } from "./reviewRecommendati
 import { countNoun, describeReviewStatus, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
+import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
 import { requestBridge } from "../transport/http";
 import { LiveStream, bridgeRefusal, type LiveStreamAttempt, type LiveStreamEnv } from "../transport/liveStream";
 import { HttpTransportError } from "../transport/types";
@@ -658,7 +659,20 @@ const taskPlanStep = (value: unknown): value is TaskPlanStep =>
   object(value) && string(value.id) && string(value.title) && string(value.prompt) &&
   (value.status === "pending" || value.status === "running" || value.status === "done" || value.status === "failed" || value.status === "skipped") &&
   (value.commitSha === undefined || string(value.commitSha)) &&
-  (value.error === undefined || string(value.error));
+  (value.error === undefined || string(value.error)) &&
+  (value.blocked === undefined || typeof value.blocked === "boolean");
+
+/** Where a task's copy is when it is not on its own branch, as the Bridge sends it. */
+export function isOffBranch(value: unknown): value is TaskOffBranch {
+  return object(value) && (value.on === null || string(value.on));
+}
+
+/** A pull request merged outside Meridian that left commits out, as the Bridge sends it. */
+export function isOutsideMerge(value: unknown): value is TaskOutsideMerge {
+  return object(value) && typeof value.number === "number" && string(value.url) && value.url.startsWith("https://") &&
+    typeof value.missingCount === "number" && Array.isArray(value.missing) &&
+    value.missing.every((commit) => object(commit) && string(commit.sha) && typeof commit.subject === "string");
+}
 
 const taskPlanRun = (value: unknown): value is TaskPlanRun =>
   object(value) &&
@@ -679,6 +693,14 @@ function normalizeSessionSummary(row: ChatSessionSummary): ChatSessionSummary {
   }
   if (next.commitFailure !== undefined && !isCommitFailure(next.commitFailure)) {
     const { commitFailure: _dropped, ...rest } = next;
+    next = rest;
+  }
+  if (next.offBranch !== undefined && !isOffBranch(next.offBranch)) {
+    const { offBranch: _dropped, ...rest } = next;
+    next = rest;
+  }
+  if (next.outsideMerge !== undefined && !isOutsideMerge(next.outsideMerge)) {
+    const { outsideMerge: _dropped, ...rest } = next;
     next = rest;
   }
   return next;
@@ -797,6 +819,8 @@ export type TaskStatus = {
   kind: TaskStatusKind; label: string; review?: TaskReviewState; cleanupFailed?: boolean;
   /** Set to `blocker` while the latest review round has an open blocker: the row is drawn red. */
   severity?: ReviewSeverity;
+  /** The label with its reason, for the row's tooltip, where the row itself has no room for it. */
+  detail?: string;
 };
 
 export function taskReviewState(
@@ -867,7 +891,13 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (open?.mergeError) return { kind: "pr", label: `PR #${open.number} · merge failed` };
   // Before the plan and review states: none of them can move while the work cannot reach the branch.
   if (row.commitFailure) return { kind: "failed", label: COMMIT_BLOCKED_LABEL };
-  if (plan?.state === "failed" || plan?.steps.some((step) => step.status === "failed")) return { kind: "failed", label: "Plan step failed" };
+  // The copy is somewhere else: no review, pull request or plan step can act on the branch from there.
+  if (row.offBranch) return { kind: "waiting", label: OFF_BRANCH_LABEL };
+  const failedStep = plan?.steps.find((step) => step.status === "failed");
+  // A step its own session declared blocked is worded as blocked, with the reason it gave.
+  // The row has room for the two words only; the reason is its tooltip and is in the plan's own track.
+  if (failedStep?.blocked) return { kind: "failed", label: blockedStepLabel(""), detail: blockedStepLabel(failedStep.error, 200) };
+  if (plan?.state === "failed" || failedStep) return { kind: "failed", label: "Plan step failed" };
   if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
   if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
   if (open || commits > 0) {
@@ -1128,6 +1158,11 @@ export async function shipChatPullRequest(project: string, session: string): Pro
 /** Opens the task's pull request through a turn, without merging it. */
 export async function openChatPullRequest(project: string, session: string): Promise<void> {
   await postSession("pr", { project, session, merge: false }, "Couldn’t open the pull request.");
+}
+
+/** Checks the task's own branch out again in its copy. The Bridge refuses while that would lose work. */
+export async function returnChatTaskBranch(project: string, session: string): Promise<void> {
+  await postSession("branch/return", { project, session }, "Couldn’t return the copy to the task branch.");
 }
 
 /** Starts a turn in which the task's CLI merges its base into its branch and resolves the conflicts. */

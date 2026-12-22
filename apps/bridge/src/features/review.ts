@@ -29,6 +29,7 @@ export function createReviewFeature(
     onIdle,
     onFollowUpMessages: (project, session, messages) => chat.recordReviewerMessages(project, session, messages),
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
+    beforeReview: (projectKey, sessionId) => chat.beforeTaskReview(projectKey, sessionId),
     onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
   });
   chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
