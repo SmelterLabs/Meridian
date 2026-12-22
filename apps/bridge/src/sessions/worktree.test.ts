@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
-  branchBehindCount, checkSessionClose, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
+  branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
   openPullRequest, originRepo, parseUnmergedPaths, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
   removeSessionWorktree, runGit, syncBranchWithBase, taskStand, type GitRunner,
@@ -945,4 +945,171 @@ it("matches running processes targeting a copy folder with path-boundary accurac
   expect(matched.map((p) => p.pid)).toEqual([100, 101, 102, 103, 104, 105, 106, 107]);
   expect(formatProcessesInFolder(matched)).toContain("sample-app.exe (PID 100)");
   expect(formatProcessesInFolder(matched)).toContain("cargo.exe (PID 102)");
+});
+
+it("recognizes untracked generated tool files on landing while protecting config.json and naming the exact file", async () => {
+  const task = join(root, ".meridian-sessions", "t-untracked-tool");
+  git(["worktree", "add", "-q", "-b", "task/t-untracked-tool", task, "HEAD"]);
+  const hook = JSON.stringify({ version: 1, sessions: { s1: { updatedAt: 1, files: {} } } });
+  mkdirSync(join(task, ".impeccable"), { recursive: true });
+  writeFileSync(join(task, ".impeccable", "hook.cache.json"), hook);
+
+  // Manual close still treats untracked .impeccable as uncommitted changes.
+  const manual = await checkSessionClose(task, [], []);
+  expect(manual.dirty).toEqual([".impeccable"]);
+
+  // Landing recognizes untracked generated tool files when nothing else is in the folder.
+  expect(await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true })).toEqual({
+    dirty: [],
+    extraIgnored: [],
+  });
+
+  // Adding .impeccable/config.json blocks landing and names the exact file, not just the folder.
+  const configPath = join(task, ".impeccable", "config.json");
+  writeFileSync(configPath, '{"detector":{"ignoreRules":["keep"]}}');
+  const blocked = await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true });
+  expect(blocked.dirty).toEqual([".impeccable/config.json"]);
+  const refused = await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true });
+  expect(refused.removed).toBe(false);
+  expect(refused.reason).toContain(".impeccable/config.json");
+  expect(readFileSync(configPath, "utf8")).toContain("keep");
+  expect(existsSync(join(task, ".impeccable", "hook.cache.json"))).toBe(true);
+
+  // An untracked symlink inside .impeccable pointing outside must not be followed and must block landing.
+  const outside = mkdtempSync(join(tmpdir(), "meridian-untracked-link-"));
+  try {
+    writeFileSync(join(outside, "hook.cache.json"), hook);
+    const link = join(task, ".impeccable", "linked");
+    symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+    rmSync(configPath);
+    const linkBlocked = await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true });
+    expect(linkBlocked.removed).toBe(false);
+    expect(linkBlocked.reason).toContain(".impeccable/linked");
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(outside, "hook.cache.json"), "utf8")).toBe(hook);
+    unlinkSync(link);
+
+    // Once only generated tool files remain, landing deletes the copy cleanly.
+    expect(await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true })).toEqual({ removed: true });
+    expect(existsSync(task)).toBe(false);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+it("supports per-project merge-only cleanup paths (folders and files) without affecting manual close or linked targets", async () => {
+  expect(isDisposableCachePath("out", true, ["out", ".venv", "debug.log"])).toBe(true);
+  expect(isDisposableCachePath("apps/web/out/index.js", false, ["out"])).toBe(true);
+  expect(isDisposableCachePath("debug.log", false, ["debug.log"])).toBe(true);
+  expect(isDisposableCachePath("output/notes.txt", false, ["out"])).toBe(false);
+  expect(isDisposableCachePath("out.txt", false, ["out"])).toBe(false);
+  expect(isDisposableCachePath(".env", false, ["out", "debug.log"])).toBe(false);
+
+  writeFileSync(join(root, ".gitignore"), "out/\n.venv/\ndebug.log\nkeep-ignored/\n");
+  git(["add", ".gitignore"]);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore custom outputs"]);
+  const task = join(root, ".meridian-sessions", "t-extra-paths");
+  git(["worktree", "add", "-q", "-b", "task/t-extra-paths", task, "HEAD"]);
+
+  const outside = mkdtempSync(join(tmpdir(), "meridian-extra-link-"));
+  try {
+    writeFileSync(join(outside, "precious.txt"), "untouched");
+    symlinkSync(outside, join(task, "out"), process.platform === "win32" ? "junction" : "dir");
+    mkdirSync(join(task, ".venv", "lib"), { recursive: true });
+    writeFileSync(join(task, ".venv", "lib", "pkg.py"), "x");
+    writeFileSync(join(task, "debug.log"), "line");
+    // An untracked file with a listed name is NOT ignored and must still block landing.
+    writeFileSync(join(task, "untracked-extra.txt"), "keep");
+
+    const extra = ["out", ".venv", "debug.log", "untracked-extra.txt"];
+    // Manual close behaves as before and lists ignored paths.
+    const manual = await checkSessionClose(task, [], [], runGit, { extraCleanupPaths: extra });
+    expect(manual.extraIgnored.map((e) => e.path).sort()).toEqual([".venv", "debug.log", "out"]);
+
+    // Landing still blocks the untracked file even though its name is in extraCleanupPaths.
+    expect((await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true, extraCleanupPaths: extra })).dirty).toEqual(["untracked-extra.txt"]);
+    rmSync(join(task, "untracked-extra.txt"));
+
+    // Unlisted ignored folder stays protected.
+    mkdirSync(join(task, "keep-ignored"), { recursive: true });
+    writeFileSync(join(task, "keep-ignored", "a.txt"), "keep");
+    expect((await checkSessionClose(task, [], [], runGit, { allowDisposableCaches: true, extraCleanupPaths: extra })).extraIgnored.map((e) => e.path)).toEqual(["keep-ignored/a.txt"]);
+    rmSync(join(task, "keep-ignored"), { recursive: true, force: true });
+
+    // Landing removes the worktree and unlinks the `out` junction without touching its external target.
+    expect(await removeSessionWorktree(root, task, [], runGit, { removeCacheDirs: true, extraCleanupPaths: extra })).toEqual({ removed: true });
+    expect(existsSync(task)).toBe(false);
+    expect(readFileSync(join(outside, "precious.txt"), "utf8")).toBe("untouched");
+
+    // clearRemnants also respects extraCleanupPaths while keeping unlisted files.
+    mkdirSync(join(task, "out"), { recursive: true });
+    writeFileSync(join(task, "out", "a.js"), "1");
+    writeFileSync(join(task, "debug.log"), "2");
+    writeFileSync(join(task, "retain.txt"), "3");
+    const retained: string[] = [];
+    expect(await clearRemnants(task, true, retained, ["out", "debug.log"])).toBe(false);
+    expect(retained).toEqual(["retain.txt"]);
+    expect(existsSync(join(task, "out"))).toBe(false);
+    expect(existsSync(join(task, "debug.log"))).toBe(false);
+    rmSync(join(task, "retain.txt"));
+    expect(await clearRemnants(task, true, [], ["out", "debug.log"])).toBe(true);
+    expect(existsSync(task)).toBe(false);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+it("preserves the underlying git status error and handles Windows long paths via core.longpaths=true", async () => {
+  const task = join(root, ".meridian-sessions", "t-longpath");
+  writeFileSync(join(root, ".gitignore"), "node_modules/\nout/\n");
+  git(["add", ".gitignore"]);
+  git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore dirs"]);
+  git(["worktree", "add", "-q", "-b", "task/t-longpath", task, "HEAD"]);
+
+  // 1. Underlying git stderr detail is preserved in the thrown error.
+  const failingGit: GitRunner = async () => ({
+    code: 0,
+    stdout: "",
+    stderr: "warning: could not open directory 'node_modules/deep/path': Permission denied\n",
+  });
+  await expect(checkSessionClose(task, [], [], failingGit, { allowDisposableCaches: true })).rejects.toThrow(
+    /Permission denied/,
+  );
+
+  // 2. git status is invoked with -c core.longpaths=true and handles >260-char paths both inside
+  //    an ignored folder and behind a linked node_modules junction without touching the linked target.
+  const seenArgs: string[][] = [];
+  const spyGit: GitRunner = async (args, cwd, timeoutMs) => {
+    seenArgs.push(args);
+    return runGit(args, cwd, timeoutMs);
+  };
+  const winLong = (p: string) => (process.platform === "win32" ? "\\\\?\\" + resolve(p) : p);
+  const outside = mkdtempSync(join(tmpdir(), "meridian-longpath-outside-"));
+  try {
+    const longRel = ["a".repeat(60), "b".repeat(60), "c".repeat(60), "d".repeat(60)];
+    const outsideLong = winLong(join(outside, ...longRel));
+    mkdirSync(outsideLong, { recursive: true });
+    writeFileSync(join(outsideLong, "keep.txt"), "outside-target");
+    symlinkSync(outside, join(task, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+
+    const localLong = winLong(join(task, "out", ...longRel));
+    mkdirSync(localLong, { recursive: true });
+    writeFileSync(join(localLong, "artifact.bin"), "build-output");
+
+    const check = await checkSessionClose(task, [], ["node_modules"], spyGit, {
+      allowDisposableCaches: true,
+      extraCleanupPaths: ["out"],
+    });
+    expect(check).toEqual({ dirty: [], extraIgnored: [] });
+    expect(seenArgs.some((args) => args.includes("core.longpaths=true") && args.includes("status"))).toBe(true);
+
+    expect(await removeSessionWorktree(root, task, ["node_modules"], runGit, {
+      removeCacheDirs: true,
+      extraCleanupPaths: ["out"],
+    })).toEqual({ removed: true });
+    expect(existsSync(task)).toBe(false);
+    expect(readFileSync(join(outsideLong, "keep.txt"), "utf8")).toBe("outside-target");
+  } finally {
+    rmSync(winLong(outside), { recursive: true, force: true });
+  }
 });

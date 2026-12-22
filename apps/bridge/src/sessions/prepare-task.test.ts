@@ -333,6 +333,28 @@ describe("prepareTask (configuration)", () => {
     expect(err.message).toContain(MERIDIAN_FILE);
     expect(err.task).toBeDefined();
   });
+
+  it("accepts top-level cleanup_extra_paths and prune settings in meridian.yaml alongside task settings", async () => {
+    const main = await makeDir("task-seed-main-");
+    const task = await makeDir("task-seed-task-");
+    await mkdir(join(main, "shared"));
+    await writeFile(
+      join(main, MERIDIAN_FILE),
+      [
+        "cleanup_extra_paths:",
+        "  - out",
+        "  - debug.log",
+        "prune_extra_dirs: [coverage]",
+        "prune_node_modules: false",
+        "task:",
+        "  sharedDirectories: [shared]",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
+    expect(report.linked).toEqual(["shared"]);
+    expect(report.errors).toEqual([]);
+  });
 });
 
 /* ------------------------------------------------------------------ */

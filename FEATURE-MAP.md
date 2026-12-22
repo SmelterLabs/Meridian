@@ -166,7 +166,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Reconcile an externally completed merge with task state.
 - Advance a clean main checkout when possible; report partial landing or cleanup. Meridian's own served checkout is left for its updater.
 - Clean up merged working copies and branches while keeping read-only task history.
-- Recognize generated cache files, explain retained paths and retry cleanup after interruptions.
+- Recognize generated cache files (ignored or untracked during landing), honor per-project merge-only `cleanup_extra_paths` in `meridian.yaml`, backfill missing merged PR head SHAs, handle Windows long paths, surface exact retained paths or Git errors and retry cleanup after interruptions.
 - Close a task with checks for outstanding work, unique commits, processes and ignored files.
 
 ## Operate terminals

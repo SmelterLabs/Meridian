@@ -64,7 +64,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree,
   type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
@@ -4080,6 +4080,7 @@ export class ProjectChat {
           landing: true,
           extraHeld: opts?.extraHeld,
           mergedHeadSha: pr.headSha,
+          resolveMergedHeadSha: () => this.backfillMergedPrHeadSha(key),
         });
       } catch (error) {
         closeError = error instanceof Error ? error.message : String(error);
@@ -4276,10 +4277,34 @@ export class ProjectChat {
    *  landing could not remove its copy (e.g. copy in use or transient Windows lock). Verifies zero unpushed
    *  commits so post-merge local work is never deleted unattended, never repeats `fastForwardFolder`,
    *  `onLanded`, or duplicate failure notices in the transcript, and skips recording transient busy refusals. */
+  /** Fetches and persists a missing `pr.headSha` (plus `mergedAt` / `mergeCommitSha`) from GitHub
+   *  for an already-merged task row so post-merge commit verification can confirm squash-merged branches. */
+  private async backfillMergedPrHeadSha(key: string, gh?: GitRunner): Promise<string | undefined> {
+    const row = this.loadStore().get(key);
+    if (!row?.pr || row.pr.state !== "merged" || !row.root) return undefined;
+    if (row.pr.headSha) return row.pr.headSha;
+    const ref = row.pr.url || row.branch;
+    if (!ref) return undefined;
+    const seen = await pullRequestState(row.root, ref, gh ?? this.deps.gh);
+    if (!seen || seen.state !== "merged" || !seen.headSha) return undefined;
+    const current = this.loadStore().get(key);
+    if (current?.pr && current.pr.state === "merged") {
+      current.pr = {
+        ...current.pr,
+        headSha: seen.headSha,
+        ...(!current.pr.mergedAt && seen.mergedAt ? { mergedAt: seen.mergedAt } : {}),
+        ...(!current.pr.mergeCommitSha && seen.mergeCommitSha ? { mergeCommitSha: seen.mergeCommitSha } : {}),
+      };
+      this.trySave();
+    }
+    return seen.headSha;
+  }
+
   async retryMergedTaskCleanup(
     projectKey: string,
     sessionId: string,
     extraHeld?: (folder: string) => boolean,
+    gh?: GitRunner,
   ): Promise<{ landed: boolean; didCleanup: boolean; cleanupError?: string }> {
     const key = storeKey(projectKey, sessionId);
     let didCleanup = false;
@@ -4289,25 +4314,29 @@ export class ProjectChat {
       const owned = !this.merging.has(key);
       if (owned) this.merging.add(key);
       try {
+        const resolveMergedHeadSha = () => this.backfillMergedPrHeadSha(key, gh);
         // Pre-check before closeSession so a refused retry does not stop an idle CLI driver that the
         // user may still be conversing with in this copy.
         const place: TaskPlace = { root: row.root, folder: row.folder, branch: row.branch };
         if (this.projects.get(key)?.conversation && existsSync(place.folder)) {
           const preCheckError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
             mergedHeadSha: row.pr.headSha,
+            resolveMergedHeadSha,
           });
           if (preCheckError) {
             this.setTaskCleanupError(projectKey, sessionId, preCheckError);
             return;
           }
         }
+        const mergedHeadSha = this.loadStore().get(key)?.pr?.headSha ?? row.pr.headSha;
         let closeError: string | null = null;
         let transientBusy = false;
         try {
           await this.closeSession({ key: projectKey, folder: row.root }, row.session!, {
             landing: true,
             extraHeld,
-            mergedHeadSha: row.pr.headSha,
+            mergedHeadSha,
+            resolveMergedHeadSha,
           });
         } catch (error) {
           closeError = error instanceof Error ? error.message : String(error);
@@ -4345,7 +4374,7 @@ export class ProjectChat {
     place: TaskPlace,
     seeded: readonly { path: string; sha256: string }[],
     linked: readonly string[],
-    opts: { mergedHeadSha?: string | undefined } = {},
+    opts: { mergedHeadSha?: string | undefined; resolveMergedHeadSha?: (() => Promise<string | undefined>) | undefined } = {},
   ): Promise<string | null> {
     if (taskFolderUnreachable(place.folder)) {
       return "The task's folder cannot be reached right now, so it was not closed.";
@@ -4360,13 +4389,26 @@ export class ProjectChat {
         return `its copy is still in use (${formatProcessesInFolder(procCheck.processes)})`;
       }
     }
+    const extraCleanupPaths = readProjectCleanupPaths(place.root);
     let found;
     try {
-      found = await checkSessionClose(place.folder, seeded, linked, this.deps.git, { allowDisposableCaches: true });
-    } catch {
-      return "Could not read the task's changes.";
+      found = await checkSessionClose(place.folder, seeded, linked, this.deps.git, {
+        allowDisposableCaches: true,
+        extraCleanupPaths,
+      });
+    } catch (error) {
+      return error instanceof Error && error.message ? error.message : "Could not read the task's changes.";
     }
-    return cleanupBlocker(found) ?? cleanupCommitBlocker(place, opts.mergedHeadSha, this.deps.git);
+    const fileBlocker = cleanupBlocker(found);
+    if (fileBlocker) return fileBlocker;
+    let commitBlock = await cleanupCommitBlocker(place, opts.mergedHeadSha, this.deps.git);
+    if (commitBlock && !opts.mergedHeadSha && opts.resolveMergedHeadSha) {
+      const fetchedHeadSha = await opts.resolveMergedHeadSha();
+      if (fetchedHeadSha) {
+        commitBlock = await cleanupCommitBlocker(place, fetchedHeadSha, this.deps.git);
+      }
+    }
+    return commitBlock;
   }
 
   /** The folder a session's CLI works in: the project root for any project chat or draft, its worktree otherwise. */
@@ -5770,6 +5812,8 @@ export class ProjectChat {
       /** Head commit SHA of the merged PR as reported by GitHub; if the local branch tip and HEAD match it
        *  exactly, the copy has no post-merge local commits even if its remote-tracking ref was pruned. */
       mergedHeadSha?: string | undefined;
+      /** Optional lazy backfill for a merged row missing `pr.headSha`. */
+      resolveMergedHeadSha?: (() => Promise<string | undefined>) | undefined;
       /** Manual-close-only confirmed override to proceed past a running-process or process-probe block.
        *  Ignored when `landing` is true (automatic landing and sweep remain strictly fail-closed). */
       ignoreProcesses?: boolean | undefined;
@@ -5874,6 +5918,7 @@ export class ProjectChat {
         if (opts.landing) {
           const landingError = await this.checkLandingCleanup(place, row.seeded ?? [], row.linked ?? [], {
             mergedHeadSha: opts.mergedHeadSha,
+            resolveMergedHeadSha: opts.resolveMergedHeadSha,
           });
           if (landingError) throw new ProjectChatError(409, landingError);
           return;
@@ -5907,8 +5952,8 @@ export class ProjectChat {
           row.seeded ?? [],
           row.linked ?? [],
           this.deps.git,
-        ).catch(() => {
-          throw new ProjectChatError(409, "Could not read the task's changes.");
+        ).catch((error: unknown) => {
+          throw new ProjectChatError(409, error instanceof Error && error.message ? error.message : "Could not read the task's changes.");
         });
         if (found.dirty.length) {
           const listed = `${found.dirty.slice(0, 5).join(", ")}${found.dirty.length > 5 ? ", …" : ""}`;
@@ -5948,6 +5993,7 @@ export class ProjectChat {
         delete row.closing;
         throw new ProjectChatError(507, "Chat history is too large to save, so the task was not closed. Clear old conversations first.");
       }
+      const extraCleanupPaths = opts.landing ? readProjectCleanupPaths(place.root) : [];
       let refusal: unknown;
       try {
         for (let attempt = 1; ; attempt++) {
@@ -5956,7 +6002,7 @@ export class ProjectChat {
             place.folder,
             row.linked ?? [],
             this.deps.git,
-            opts.landing ? { removeCacheDirs: true, seeded: row.seeded ?? [] } : undefined,
+            opts.landing ? { removeCacheDirs: true, seeded: row.seeded ?? [], extraCleanupPaths } : undefined,
           );
           if (removed.removed) break;
           if (!removed.locked || attempt >= CLOSE_ATTEMPTS) {
@@ -5972,7 +6018,7 @@ export class ProjectChat {
       // Whatever the removal reported, git says what is there now. A removal that failed partway (a locked
       // file) can have taken the `.git` entry first, and one that "succeeded" on a missing folder may only
       // have lost sight of a drive.
-      let left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true } : undefined);
+      let left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true, extraCleanupPaths } : undefined);
       if (left === "worktree" || (opts.landing && left === "unknown")) {
         delete row.closing;
         this.trySave(); // a failed save is settled at the next read
@@ -5983,7 +6029,7 @@ export class ProjectChat {
       const emptied = () => { try { return readdirSync(place.folder).length === 0; } catch { return false; } };
       for (let wait = 0; left === "gone" && emptied() && wait < 5; wait++) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true } : undefined);
+        left = await settleClosedFolder(place, this.deps.git, opts.landing ? { removeCacheDirs: true, extraCleanupPaths } : undefined);
       }
       // Still the task, or it cannot be told (the mark stays, the row is hidden, the next read asks again).
       if (left !== "gone") throw refusal ?? new ProjectChatError(409, "The task's folder cannot be reached right now. It is closed once it can be.");

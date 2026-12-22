@@ -13,6 +13,7 @@ import {
   isTaskFolder,
   matchProcessesInFolder,
   pullRequestState,
+  readProjectCleanupPaths,
   removeSessionWorktree,
   retainedFiles,
   runGh,
@@ -233,6 +234,7 @@ export class TaskWorktreeSweeper {
         snapshot.rows.map((row) => [resolve(row.folder).toLowerCase(), row]),
       );
 
+      const extraCleanupPaths = readProjectCleanupPaths(project.folder);
       const projectTaskDir = join(this.deps.projectChat.taskHome, project.key);
       // During a sweep, every folder in `projectTaskDir` is checked individually with Rule 3
       // (`checkProcesses`, dirty/unpushed checks), so `forgetTask` must not opportunistically
@@ -297,7 +299,7 @@ export class TaskWorktreeSweeper {
             for (let attempt = 1; attempt <= SWEEP_REMOVE_ATTEMPTS; attempt++) {
               try {
                 const retained: string[] = [];
-                cleared = await clearRemnants(full, true, retained);
+                cleared = await clearRemnants(full, true, retained, extraCleanupPaths);
                 if (!cleared) reason = retainedFiles(retained);
                 // Returned cleanly (true = removed, false = non-disposable files remain); only retry on thrown locks.
                 break;
@@ -404,9 +406,10 @@ export class TaskWorktreeSweeper {
             try {
               closeCheck = await checkSessionClose(full, row?.seeded ?? [], row?.linked ?? [], git, {
                 allowDisposableCaches: true,
+                extraCleanupPaths,
               });
-            } catch {
-              const reason = "could not read git status";
+            } catch (error) {
+              const reason = error instanceof Error && error.message ? error.message : "could not read git status";
               skipped.push({
                 project: project.key,
                 folder: full,
@@ -440,7 +443,7 @@ export class TaskWorktreeSweeper {
             let lastReason = "could not remove worktree";
             for (let attempt = 1; attempt <= SWEEP_REMOVE_ATTEMPTS; attempt++) {
               const res = await removeSessionWorktree(project.folder, full, row?.linked ?? [], git, {
-                removeCacheDirs: true, seeded: row?.seeded ?? [],
+                removeCacheDirs: true, seeded: row?.seeded ?? [], extraCleanupPaths,
               });
               if (res.removed) {
                 removed = true;
@@ -483,10 +486,18 @@ export class TaskWorktreeSweeper {
         if (this.stopped) break;
         if (row.landed || row.busy || !row.pr) continue;
         if (row.pr.state === "merged") {
+          const backfillGh: GitRunner = async (args, cwd, timeoutMs) => {
+            if (ghUnavailable || ghChecksRemaining <= 0) {
+              return { code: 1, stdout: "", stderr: "gh unavailable" };
+            }
+            ghChecksRemaining--;
+            return guardedGh(args, cwd, timeoutMs);
+          };
           const result = await this.deps.projectChat.retryMergedTaskCleanup(
             project.key,
             row.session,
             keepSiblingsForSweep,
+            backfillGh,
           );
           if (result.didCleanup) {
             cleaned.push({
