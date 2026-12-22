@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   matchesProcessInFolder,
   pruneIdleBuildCaches,
+  readProjectCleanupPaths,
   readProjectPruneConfig,
 } from "./worktree.js";
 
@@ -159,5 +160,43 @@ describe("pruneIdleBuildCaches", () => {
     expect(readProjectPruneConfig(root)).toEqual({ includeNodeModules: false, extraDirs: [] });
     writeFileSync(join(root, "meridian.yaml"), "prune_node_modules: true\nprune_extra_dirs: [out, coverage]\n");
     expect(readProjectPruneConfig(root)).toEqual({ includeNodeModules: true, extraDirs: ["out", "coverage"] });
+  });
+
+  it("reads merge-only cleanup_extra_paths separately from prune_extra_dirs and never idle-prunes them", async () => {
+    expect(readProjectCleanupPaths(root)).toEqual([]);
+    writeFileSync(
+      join(root, "meridian.yaml"),
+      [
+        "cleanup_extra_paths:",
+        "  - out/",
+        "  - .venv",
+        "  - debug.log # trailing comment",
+        "  - ../escape",
+        "  - /abs/path",
+        "  - *.log",
+      ].join("\n") + "\n",
+    );
+    expect(readProjectCleanupPaths(root)).toEqual(["out", ".venv", "debug.log"]);
+    expect(readProjectPruneConfig(root)).toEqual({ includeNodeModules: false, extraDirs: [] });
+
+    // Idle pruning must NOT delete .venv or out when they are only in cleanup_extra_paths.
+    writeFileSync(join(root, ".gitignore"), "node_modules/\ntarget/\ndist/\n.venv/\nout/\n");
+    execFileSync("git", ["add", ".gitignore"], { cwd: root, stdio: "pipe" });
+    execFileSync("git", ["commit", "-q", "-m", "ignore venv and out"], { cwd: root, stdio: "pipe" });
+    execFileSync("git", ["merge", "-q", "main"], { cwd: taskDir, stdio: "pipe" });
+    mkdirSync(join(taskDir, ".venv", "bin"), { recursive: true });
+    writeFileSync(join(taskDir, ".venv", "bin", "python"), "py");
+    mkdirSync(join(taskDir, "out"), { recursive: true });
+    writeFileSync(join(taskDir, "out", "app.js"), "js");
+
+    const pruneConfig = readProjectPruneConfig(root);
+    const result = await pruneIdleBuildCaches(taskDir, {
+      includeNodeModules: pruneConfig.includeNodeModules,
+      extraDirs: pruneConfig.extraDirs,
+      isInUse: async () => false,
+    });
+    expect(result.pruned).toEqual([]);
+    expect(existsSync(join(taskDir, ".venv", "bin", "python"))).toBe(true);
+    expect(existsSync(join(taskDir, "out", "app.js"))).toBe(true);
   });
 });

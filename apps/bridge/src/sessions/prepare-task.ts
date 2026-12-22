@@ -109,21 +109,40 @@ export function parseTaskConfig(content: string): TaskConfig {
     hasTaskBlock: false,
   };
   const seen = new Set<string>();
+  const TOP_LEVEL_CLEANUP_KEYS = new Set([
+    "prune_node_modules", "pruneNodeModules",
+    "prune_extra_dirs", "pruneExtraDirs",
+    "cleanup_extra_paths", "cleanupExtraPaths",
+  ]);
   let inTask = false;
+  let inIgnoredTopLevelList = false;
   let pendingListKey: "sharedDirectories" | "setup" | null = null;
 
-  for (const raw of content.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+  for (const raw of content.replace(/^\uFEFF/, "").split("\n")) {
     const trimmed = raw.trim();
     if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
     const indent = raw.length - raw.trimStart().length;
 
     if (indent === 0) {
       pendingListKey = null;
-      if (trimmed !== "task:" && trimmed !== "seat:") {
-        throw new Error(`unexpected top-level entry: "${trimmed}"`);
+      inIgnoredTopLevelList = false;
+      if (trimmed === "task:" || trimmed === "seat:") {
+        result.hasTaskBlock = true;
+        inTask = true;
+        continue;
       }
-      result.hasTaskBlock = true;
-      inTask = true;
+      const colon = trimmed.indexOf(":");
+      const topKey = colon > 0 ? trimmed.slice(0, colon).trim() : "";
+      if (TOP_LEVEL_CLEANUP_KEYS.has(topKey)) {
+        inTask = false;
+        const rest = trimmed.slice(colon + 1).trim();
+        inIgnoredTopLevelList = rest === "" || rest.startsWith("#");
+        continue;
+      }
+      throw new Error(`unexpected top-level entry: "${trimmed}"`);
+    }
+
+    if (inIgnoredTopLevelList && (trimmed.startsWith("- ") || trimmed === "-")) {
       continue;
     }
 

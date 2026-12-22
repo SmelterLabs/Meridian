@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -1077,6 +1077,232 @@ describe("task worktree cleanup, process-in-use guard, and reconciliation sweep"
           await sweeperPost.dispose();
           await reloadedPost.dispose();
         }
+      } finally {
+        await sweeper.dispose();
+        await reloaded.dispose();
+      }
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("cleans per-project merge-only paths from meridian.yaml while keeping unlisted paths and linked targets", async () => {
+    writeFileSync(join(projectRoot, ".gitignore"), "node_modules/\nout/\n.venv/\ndebug.log\nkeep-ignored/\n");
+    writeFileSync(join(projectRoot, "meridian.yaml"), "cleanup_extra_paths:\n  - out\n  - .venv\n  - debug.log\n");
+    git(["add", ".gitignore", "meridian.yaml"]);
+    git(["commit", "-q", "-m", "add merge cleanup config"]);
+    git(["push", "-q", "origin", "main"]);
+
+    const project = { key: "demo", folder: projectRoot };
+    const deps = { taskHome, findProcessesInFolder: async () => ({ status: "ok" as const, processes: [] }) };
+    const chat = new ProjectChat(dataDir, deps);
+    const sweeper = new TaskWorktreeSweeper({ projectChat: chat, ...deps, listProjects: async () => [project] });
+    const outside = mkdtempSync(join(tmpdir(), "meridian-cleanup-link-"));
+    try {
+      writeFileSync(join(outside, "target.txt"), "do-not-delete");
+      const t1 = await chat.createSession(project, { title: "Configured cleanup" });
+      mkdirSync(join(t1.folder!, "out", "build"), { recursive: true });
+      writeFileSync(join(t1.folder!, "out", "build", "app.js"), "built");
+      mkdirSync(join(t1.folder!, ".venv", "bin"), { recursive: true });
+      writeFileSync(join(t1.folder!, ".venv", "bin", "python"), "venv");
+      writeFileSync(join(t1.folder!, "debug.log"), "log line");
+
+      // Unlisted ignored folder still blocks landing.
+      mkdirSync(join(t1.folder!, "keep-ignored"), { recursive: true });
+      writeFileSync(join(t1.folder!, "keep-ignored", "notes.txt"), "keep");
+      const blocked = await chat.landExternallyMergedTask("demo", t1.id, {
+        number: 41, url: "https://example.test/pull/41", state: "merged",
+      });
+      expect(blocked.landed).toBe(false);
+      expect(blocked.cleanupError).toContain("keep-ignored/notes.txt");
+      expect(existsSync(join(t1.folder!, "out", "build", "app.js"))).toBe(true);
+
+      // Also link a nested junction inside out/ pointing outside; cleanup must leave the target untouched.
+      symlinkSync(outside, join(t1.folder!, "out", "ext-link"), process.platform === "win32" ? "junction" : "dir");
+
+      // Removing the unlisted folder lets the sweep clean out/, .venv/, and debug.log.
+      rmSync(join(t1.folder!, "keep-ignored"), { recursive: true, force: true });
+      const report = await sweeper.sweepNow();
+      expect(report.cleaned).toContainEqual(expect.objectContaining({ kind: "merged-pr", prNumber: 41 }));
+      expect(existsSync(t1.folder!)).toBe(false);
+      expect(readFileSync(join(outside, "target.txt"), "utf8")).toBe("do-not-delete");
+
+      // Remnant folder (no .git) on a landed row also uses cleanup_extra_paths.
+      mkdirSync(join(t1.folder!, "out"), { recursive: true });
+      writeFileSync(join(t1.folder!, "out", "remnant.js"), "left");
+      writeFileSync(join(t1.folder!, "debug.log"), "left");
+      const remReport = await sweeper.sweepNow();
+      expect(remReport.cleaned).toContainEqual(expect.objectContaining({ kind: "landed-leftover", folder: t1.folder }));
+      expect(existsSync(t1.folder!)).toBe(false);
+    } finally {
+      await sweeper.dispose();
+      await chat.dispose();
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("backfills missing pr.headSha on merged rows via pullRequestState and refuses when offline or commits remain", async () => {
+    const project = { key: "demo", folder: projectRoot };
+    const storeFile = join(dataDir, "project-chat.json");
+    const prHeadByUrl = new Map<string, { headSha: string; mergedAt: string } | null>();
+    const fakeGh: GitRunner = async (args) => {
+      if (args[0] === "pr" && args[1] === "view") {
+        const url = args[2] ?? "";
+        const entry = prHeadByUrl.get(url);
+        if (!entry) return { code: 1, stdout: "", stderr: "error connecting to api.github.com" };
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            number: 178, url, state: "MERGED", baseRefName: "main",
+            headRefOid: entry.headSha, mergedAt: entry.mergedAt,
+          }),
+          stderr: "",
+        };
+      }
+      return { code: 1, stdout: "", stderr: "unexpected gh" };
+    };
+
+    const chat = new ProjectChat(dataDir, {
+      taskHome, gh: fakeGh, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    try {
+      const task = await chat.createSession(project, { title: "Squash merged no sha" });
+      writeFileSync(join(task.folder!, "feat.txt"), "shipped\n");
+      git(["add", "feat.txt"], task.folder!);
+      git(["commit", "-q", "-m", "feature commit"], task.folder!);
+      const tipSha = git(["rev-parse", "HEAD"], task.folder!).trim();
+      await chat.dispose();
+
+      // Persist merged PR row without headSha/mergedAt (matching legacy merged rows).
+      const raw = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+      const url = "https://github.com/example/demo/pull/178";
+      raw[`demo\u0000${task.id}`]!.pr = { number: 178, url, state: "merged", base: "main" };
+      writeFileSync(storeFile, JSON.stringify(raw));
+
+      // 1. Offline GitHub: must keep refusing.
+      prHeadByUrl.set(url, null);
+      const offlineChat = new ProjectChat(dataDir, {
+        taskHome, gh: fakeGh, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      });
+      const offlineSweeper = new TaskWorktreeSweeper({
+        projectChat: offlineChat, listProjects: async () => [project], git: runGit, gh: fakeGh,
+        findProcessesInFolder: async () => ({ status: "ok", processes: [] }), removeRetryDelayMs: 1,
+      });
+      try {
+        const offlineReport = await offlineSweeper.sweepNow();
+        expect(offlineReport.skipped.some((s) => s.session === task.id && /1 unpushed commit/.test(s.reason))).toBe(true);
+        expect(existsSync(task.folder!)).toBe(true);
+      } finally {
+        await offlineSweeper.dispose();
+        await offlineChat.dispose();
+      }
+
+      // 2. GitHub reachable: fetches headSha, saves it, and cleans up.
+      prHeadByUrl.set(url, { headSha: tipSha, mergedAt: "2026-12-20T12:00:00.000Z" });
+      const onlineChat = new ProjectChat(dataDir, {
+        taskHome, gh: fakeGh, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      });
+      const onlineSweeper = new TaskWorktreeSweeper({
+        projectChat: onlineChat, listProjects: async () => [project], git: runGit, gh: fakeGh,
+        findProcessesInFolder: async () => ({ status: "ok", processes: [] }), removeRetryDelayMs: 1,
+      });
+      try {
+        const onlineReport = await onlineSweeper.sweepNow();
+        expect(onlineReport.cleaned).toContainEqual(expect.objectContaining({ kind: "merged-pr", prNumber: 178 }));
+        expect(existsSync(task.folder!)).toBe(false);
+        expect(git(["branch", "--list", task.branch!]).trim()).toBe("");
+        const saved = (await onlineChat.listSessions("demo")).find((s) => s.id === task.id);
+        expect(saved?.landed).toBe(true);
+        expect(saved?.pr?.headSha).toBe(tipSha);
+        expect(saved?.pr?.mergedAt).toBe("2026-12-20T12:00:00.000Z");
+      } finally {
+        await onlineSweeper.dispose();
+        await onlineChat.dispose();
+      }
+
+      // 3. When a local commit exists past the fetched headSha, backfill saves headSha and STILL refuses.
+      const extraChat = new ProjectChat(dataDir, {
+        taskHome, gh: fakeGh, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      });
+      try {
+        const extraTask = await extraChat.createSession(project, { title: "Extra local commit" });
+        writeFileSync(join(extraTask.folder!, "a.txt"), "1\n");
+        git(["add", "a.txt"], extraTask.folder!);
+        git(["commit", "-q", "-m", "merged commit"], extraTask.folder!);
+        const mergedSha = git(["rev-parse", "HEAD"], extraTask.folder!).trim();
+        writeFileSync(join(extraTask.folder!, "b.txt"), "2\n");
+        git(["add", "b.txt"], extraTask.folder!);
+        git(["commit", "-q", "-m", "unpushed follow-up"], extraTask.folder!);
+        await extraChat.dispose();
+
+        const url2 = "https://github.com/example/demo/pull/181";
+        prHeadByUrl.set(url2, { headSha: mergedSha, mergedAt: "2026-12-20T13:00:00.000Z" });
+        const raw2 = JSON.parse(readFileSync(storeFile, "utf8")) as Record<string, Record<string, unknown>>;
+        raw2[`demo\u0000${extraTask.id}`]!.pr = { number: 181, url: url2, state: "merged", base: "main" };
+        writeFileSync(storeFile, JSON.stringify(raw2));
+
+        const extraReloaded = new ProjectChat(dataDir, {
+          taskHome, gh: fakeGh, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+        });
+        const extraSweeper = new TaskWorktreeSweeper({
+          projectChat: extraReloaded, listProjects: async () => [project], git: runGit, gh: fakeGh,
+          findProcessesInFolder: async () => ({ status: "ok", processes: [] }), removeRetryDelayMs: 1,
+        });
+        try {
+          const extraReport = await extraSweeper.sweepNow();
+          expect(extraReport.skipped.some((s) => s.session === extraTask.id && /unpushed commit/.test(s.reason))).toBe(true);
+          expect(existsSync(extraTask.folder!)).toBe(true);
+          const savedExtra = (await extraReloaded.listSessions("demo")).find((s) => s.id === extraTask.id);
+          expect(savedExtra?.landed).toBe(false);
+          expect(savedExtra?.pr?.headSha).toBe(mergedSha);
+        } finally {
+          await extraSweeper.dispose();
+          await extraReloaded.dispose();
+        }
+      } finally {
+        await extraChat.dispose();
+      }
+    } finally {
+      await chat.dispose();
+    }
+  });
+
+  it("surfaces the underlying git error in landing cleanupError and sweep skipped reason", async () => {
+    const project = { key: "demo", folder: projectRoot };
+    const failingStatusGit: GitRunner = async (args, cwd, timeoutMs) => {
+      if (args.includes("status") && args.includes("--ignored")) {
+        return { code: 0, stdout: "", stderr: "warning: could not open directory 'out/broken': Permission denied\n" };
+      }
+      return runGit(args, cwd, timeoutMs);
+    };
+    const chat = new ProjectChat(dataDir, {
+      taskHome, git: failingStatusGit, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    });
+    try {
+      const task = await chat.createSession(project, { title: "Status warning" });
+      const landed = await chat.landExternallyMergedTask("demo", task.id, {
+        number: 55, url: "https://example.test/pull/55", state: "merged",
+      });
+      expect(landed.landed).toBe(false);
+      expect(landed.cleanupError).toContain("Permission denied");
+      expect(landed.cleanupError).toContain("out/broken");
+
+      // Orphan worktree sweep path also preserves the underlying git error.
+      await chat.dispose();
+      const reloaded = new ProjectChat(dataDir, {
+        taskHome, git: failingStatusGit, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+      });
+      const orphanDir = join(taskHome, "demo", "orphan-status-err");
+      git(["worktree", "add", "-q", "-b", "task/orphan-status-err", orphanDir, "HEAD"]);
+      const sweeper = new TaskWorktreeSweeper({
+        projectChat: reloaded, listProjects: async () => [project], git: failingStatusGit,
+        findProcessesInFolder: async () => ({ status: "ok", processes: [] }), removeRetryDelayMs: 1,
+      });
+      try {
+        const report = await sweeper.sweepNow();
+        const skippedOrphan = report.skipped.find((s) => s.folder === orphanDir);
+        expect(skippedOrphan?.reason).toContain("Permission denied");
+        expect(skippedOrphan?.reason).toContain("out/broken");
       } finally {
         await sweeper.dispose();
         await reloaded.dispose();

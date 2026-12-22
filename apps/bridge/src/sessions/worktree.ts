@@ -879,8 +879,9 @@ export const PRUNABLE_BUILD_CACHE_DIRS: ReadonlySet<string> = new Set([
   ".parcel-cache",
 ]);
 
-/** Whether a gitignored path is (or sits inside) a disposable dependency/build/test cache directory or file. */
-export function isDisposableCachePath(rel: string, isDirectory: boolean): boolean {
+/** Whether a gitignored path is (or sits inside) a disposable dependency/build/test cache directory or file,
+ *  or matches an optional per-project post-merge cleanup entry from `meridian.yaml`. */
+export function isDisposableCachePath(rel: string, isDirectory: boolean, extraPaths?: readonly string[]): boolean {
   const norm = normal(rel);
   const parts = norm.split("/").filter(Boolean);
   if (!parts.length) return false;
@@ -888,7 +889,19 @@ export function isDisposableCachePath(rel: string, isDirectory: boolean): boolea
   const last = parts[parts.length - 1]!;
   if (isDirectory && DISPOSABLE_CACHE_DIRS.has(last)) return true;
   if (!isDirectory && isDisposableCacheFileName(last)) return true;
-  return parts.slice(0, -1).some((part) => DISPOSABLE_CACHE_DIRS.has(part));
+  if (parts.slice(0, -1).some((part) => DISPOSABLE_CACHE_DIRS.has(part))) return true;
+  if (extraPaths?.length) {
+    for (const raw of extraPaths) {
+      const entry = normal(raw);
+      if (!entry) continue;
+      if (entry.includes("/")) {
+        if (norm === entry || norm.startsWith(`${entry}/`)) return true;
+      } else if (parts.includes(entry)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export type FolderInUseChecker = (folder: string) => Promise<boolean>;
@@ -996,8 +1009,68 @@ export interface ProjectPruneConfig {
   extraDirs: string[];
 }
 
+function sanitizeYamlPathItem(raw: string, allowSlash: boolean): string | null {
+  const trimmed = raw.trim();
+  const unquoted = trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))
+    ? trimmed.slice(1, -1).trim()
+    : trimmed.replace(/\s+#.*$/, "").trim();
+  const cleaned = unquoted.replace(/\/+$/, "");
+  if (!cleaned || cleaned.startsWith("/") || /^[A-Za-z]:/.test(cleaned)) return null;
+  if (cleaned.includes("\\") || /[*?\[]/.test(cleaned)) return null;
+  if (!allowSlash && cleaned.includes("/")) return null;
+  const parts = cleaned.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return null;
+  return cleaned;
+}
+
+function readYamlPathList(text: string, keys: readonly string[], allowSlash: boolean): string[] {
+  const keySet = new Set(keys);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: string) => {
+    const item = sanitizeYamlPathItem(raw, allowSlash);
+    if (item && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  };
+  const lines = text.replace(/^\uFEFF/, "").split("\n").map((line) => line.trimEnd());
+  let inBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (inBlock) {
+      if (indent > 0 && trimmed.startsWith("- ")) {
+        add(trimmed.slice(2));
+        continue;
+      }
+      inBlock = false;
+    }
+    if (indent !== 0) continue;
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0) continue;
+    const key = trimmed.slice(0, colon).trim();
+    if (!keySet.has(key)) continue;
+    const rest = trimmed.slice(colon + 1).trim();
+    if (!rest || rest.startsWith("#")) {
+      inBlock = true;
+      continue;
+    }
+    if (rest.startsWith("[") && rest.includes("]")) {
+      const inner = rest.slice(1, rest.indexOf("]"));
+      for (const raw of inner.split(",")) add(raw);
+      return out;
+    }
+    add(rest);
+    return out;
+  }
+  return out;
+}
+
 /**
- * Reads optional per-project prune settings from `<projectRoot>/meridian.yaml`:
+ * Reads optional per-project idle-prune settings from `<projectRoot>/meridian.yaml`:
  * - `prune_node_modules: true` (or `pruneNodeModules: true`)
  * - `prune_extra_dirs: [build, out, coverage]` (inline YAML array or indented `- item` list)
  */
@@ -1005,29 +1078,24 @@ export function readProjectPruneConfig(projectRoot: string): ProjectPruneConfig 
   try {
     const text = readFileSync(join(projectRoot, "meridian.yaml"), "utf8");
     const includeNodeModules = /^\s*(?:prune_node_modules|pruneNodeModules)\s*:\s*true\b/m.test(text);
-    const extraDirs: string[] = [];
-    const inlineMatch = /^\s*(?:prune_extra_dirs|pruneExtraDirs)\s*:\s*\[([^\]]*)\]/m.exec(text);
-    if (inlineMatch) {
-      for (const raw of inlineMatch[1]!.split(",")) {
-        const cleaned = raw.trim().replace(/^["']|["']$/g, "");
-        if (cleaned && !cleaned.includes("/") && !cleaned.includes("\\") && cleaned !== "." && cleaned !== "..") {
-          extraDirs.push(cleaned);
-        }
-      }
-    } else {
-      const blockMatch = /^\s*(?:prune_extra_dirs|pruneExtraDirs)\s*:\s*\r?\n((?:[ \t]+-[ \t]+[^\r\n]+\r?\n?)+)/m.exec(text);
-      if (blockMatch) {
-        for (const line of blockMatch[1]!.split(/\r?\n/)) {
-          const item = /^[ \t]+-[ \t]+(.+)$/.exec(line)?.[1]?.trim().replace(/^["']|["']$/g, "");
-          if (item && !item.includes("/") && !item.includes("\\") && item !== "." && item !== "..") {
-            extraDirs.push(item);
-          }
-        }
-      }
-    }
+    const extraDirs = readYamlPathList(text, ["prune_extra_dirs", "pruneExtraDirs"], false);
     return { includeNodeModules, extraDirs };
   } catch {
     return { includeNodeModules: false, extraDirs: [] };
+  }
+}
+
+/**
+ * Reads optional per-project post-merge cleanup entries from `<projectRoot>/meridian.yaml`:
+ * - `cleanup_extra_paths: [out, .venv, debug.log]` (inline array, indented `- item` list, or scalar)
+ * Kept separate from `prune_extra_dirs` so environments like `.venv` are never pruned mid-task.
+ */
+export function readProjectCleanupPaths(projectRoot: string): string[] {
+  try {
+    const text = readFileSync(join(projectRoot, "meridian.yaml"), "utf8");
+    return readYamlPathList(text, ["cleanup_extra_paths", "cleanupExtraPaths"], true);
+  } catch {
+    return [];
   }
 }
 
@@ -1075,7 +1143,7 @@ export async function pruneIdleBuildCaches(
   if (!await ownWorktree(folder, git)) return { pruned: [], failed: [], skipped: "not_worktree" };
   if (opts.shouldAbort?.()) return { pruned: [], failed: [], skipped: "aborted" };
 
-  const status = await git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder, 60_000);
+  const status = await git(["-c", "core.longpaths=true", "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder, 60_000);
   if (status.code !== 0) return { pruned: [], failed: [], skipped: "git_failed" };
   if (opts.shouldAbort?.()) return { pruned: [], failed: [], skipped: "aborted" };
 
@@ -1376,7 +1444,12 @@ export async function findProcessesInFolder(folder: string, timeoutMs = 10_000):
  *  Uses async fs operations so multi-GB cache trees never block the Bridge event loop.
  *  A non-disposable file is not a leftover (git deleted the ones it checked; this one came after), so it
  *  stays, and so do the folders above it. True when `dir` itself went. */
-export async function clearRemnants(folder: string, removeCacheDirs = false, retained: string[] = []): Promise<boolean> {
+export async function clearRemnants(
+  folder: string,
+  removeCacheDirs = false,
+  retained: string[] = [],
+  extraCleanupPaths?: readonly string[],
+): Promise<boolean> {
   if (!realTaskDirectory(folder)) throw new Error("Cannot verify the task folder or its parent.");
   const walk = async (dir: string, prefix: string): Promise<boolean> => {
     if (!(await lstat(dir)).isDirectory()) throw new Error("Refusing to clean through a linked folder.");
@@ -1387,13 +1460,13 @@ export async function clearRemnants(folder: string, removeCacheDirs = false, ret
       if (entry.isSymbolicLink()) {
         await unlink(path);
       } else if (entry.isDirectory()) {
-        if (removeCacheDirs && isDisposableCachePath(rel, true)) {
+        if (removeCacheDirs && isDisposableCachePath(rel, true, extraCleanupPaths)) {
           if (!await safeRemovePath(path)) throw new Error("Could not remove cache " + rel);
         } else if (!await walk(path, rel + "/")) {
           empty = false;
         }
       } else if (removeCacheDirs && entry.isFile() &&
-          (isDisposableCachePath(rel, false) || await generatedToolFile(folder, rel))) {
+          (isDisposableCachePath(rel, false, extraCleanupPaths) || await generatedToolFile(folder, rel))) {
         await unlink(path);
       } else {
         if (retained.length < 6) retained.push(rel);
@@ -1415,14 +1488,16 @@ export async function clearRemnants(folder: string, removeCacheDirs = false, ret
 export async function settleClosedFolder(
   { root, folder }: TaskPlace,
   git: GitRunner = runGit,
-  opts?: { removeCacheDirs?: boolean },
+  opts?: { removeCacheDirs?: boolean; extraCleanupPaths?: readonly string[] },
 ): Promise<"worktree" | "gone" | "unknown"> {
   if (taskFolderUnreachable(folder)) return "unknown";
   if (!existsSync(folder)) return "gone";
   const held = await registered(root, folder, git);
   if (held === undefined) return "unknown";
   if (existsSync(join(folder, ".git"))) return held ? "worktree" : "unknown";
-  try { await clearRemnants(folder, opts?.removeCacheDirs); } catch { /* a leftover that will not go stays; it is no longer a task */ }
+  try {
+    await clearRemnants(folder, opts?.removeCacheDirs, [], opts?.extraCleanupPaths);
+  } catch { /* a leftover that will not go stays; it is no longer a task */ }
   return "gone";
 }
 
@@ -1522,26 +1597,37 @@ function stampEntry(folder: string, rel: string): string {
 /** What closing would lose. A status entry is exempt only when it is a seeded file with its recorded hash,
  *  sits behind a shared-folder link that is still a link (unlinking deletes nothing), or (when
  *  `allowDisposableCaches` is set during post-merge landing) is a disposable cache or verified tool file. */
+function gitStatusErrorDetail(status: { code: number; stderr: string }): string {
+  const lines = status.stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  const specific = lines.find((line) => /could not open directory|permission denied|unable to access|filename too long|fatal:|error:/i.test(line));
+  const picked = (specific ?? lines[0] ?? "").slice(0, 260);
+  if (picked) return picked;
+  return status.code !== 0 ? `git status exited with code ${status.code}` : "";
+}
+
 export async function checkSessionClose(
   folder: string,
   seeded: readonly SeededFile[],
   linked: readonly string[],
   git: GitRunner = runGit,
-  opts: { allowDisposableCaches?: boolean; caches?: CacheEntry[] } = {},
+  opts: { allowDisposableCaches?: boolean; caches?: CacheEntry[]; extraCleanupPaths?: readonly string[] } = {},
 ): Promise<CloseCheck> {
   if (!existsSync(folder)) return { dirty: [], extraIgnored: [] };
   if (!realTaskDirectory(folder)) throw new Error("Cannot verify the task folder or its parent.");
   // `normal`, not `all`: an ignored folder is one entry, so a real node_modules cannot flood the answer.
   // `-z`: paths arrive as they are, NUL-separated, with no quoting of non-ASCII names.
-  const status = await git(["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder);
+  // `core.longpaths=true`: prevents Windows MAX_PATH warnings on deep build or linked node_modules trees.
+  const status = await git(["-c", "core.longpaths=true", "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder);
   if (status.code !== 0 || /could not open directory|permission denied|unable to access/i.test(status.stderr)) {
-    throw new Error("Could not read the task's changes.");
+    const detail = gitStatusErrorDetail(status);
+    throw new Error(detail ? `Could not read the task's changes (${detail}).` : "Could not read the task's changes.");
   }
   const hashes = new Map(seeded.map(({ path, sha256 }) => [normal(path), sha256]));
   const links = new Set(linked.map(normal));
   const dirty: string[] = [];
   const extraIgnored: IgnoredEntry[] = [];
   const landing = opts.allowDisposableCaches;
+  const extraCleanupPaths = landing ? opts.extraCleanupPaths : undefined;
   const protectedPaths = [...hashes.keys(), ...links];
   const blocked = (rel: string) => {
     // Automatic checks need actionable leaf paths. Only an explicit close uses confirmation stamps.
@@ -1558,14 +1644,14 @@ export async function checkSessionClose(
     if (hashes.has(rel)) return hashFile(path) === hashes.get(rel) || blocked(rel);
     if (stat.isSymbolicLink()) {
       // An orphan has no recorded links. Match the ignored entry itself without probing the target.
-      if (!landing || !(isDisposableCachePath(rel, true) || isDisposableCachePath(rel, false))) return blocked(rel);
+      if (!landing || !(isDisposableCachePath(rel, true, extraCleanupPaths) || isDisposableCachePath(rel, false, extraCleanupPaths))) return blocked(rel);
       opts.caches?.push({ rel, kind: "link" });
       return true;
     }
     const directory = stat.isDirectory();
     if (!directory && !stat.isFile()) return blocked(rel);
     // Don't skip a changed seed or a replaced shared link inside a bulk cache.
-    if (landing && isDisposableCachePath(rel, directory) &&
+    if (landing && isDisposableCachePath(rel, directory, extraCleanupPaths) &&
         !(directory && protectedPaths.some((entry) => entry.startsWith(rel + "/")))) {
       opts.caches?.push({ rel, kind: directory ? "directory" : "file" });
       return true;
@@ -1588,6 +1674,35 @@ export async function checkSessionClose(
     }
     return safe;
   };
+  const visitUntracked = async (rel: string, depth: number): Promise<boolean> => {
+    const blockUntracked = () => {
+      if (dirty.length < 6) dirty.push(rel);
+      return false;
+    };
+    if (++seen > MAX_WALK_ENTRIES || depth > 64) return blockUntracked();
+    const path = join(folder, rel);
+    let stat;
+    try { stat = await lstat(path); } catch { return blockUntracked(); }
+    if (stat.isSymbolicLink()) return blockUntracked();
+    if (stat.isFile()) {
+      if (await generatedToolFile(folder, rel)) {
+        opts.caches?.push({ rel, kind: "tool" });
+        return true;
+      }
+      return blockUntracked();
+    }
+    if (!stat.isDirectory()) return blockUntracked();
+    let names;
+    try { names = (await readdir(path)).sort(); } catch { return blockUntracked(); }
+    let safe = true;
+    for (const name of names) {
+      if (!await visitUntracked(rel + "/" + name, depth + 1)) {
+        safe = false;
+        if (dirty.length >= 6 || seen > MAX_WALK_ENTRIES) break;
+      }
+    }
+    return safe;
+  };
   const entries = status.stdout.split("\0");
   for (let index = 0; index < entries.length; index++) {
     const line = entries[index]!;
@@ -1600,6 +1715,11 @@ export async function checkSessionClose(
       continue;
     }
     if (links.has(rel) && isLink(join(folder, rel)) && (code === "!!" || code === "??")) continue;
+    if (code === "??" && landing) {
+      seen = 0;
+      await visitUntracked(rel, 0);
+      continue;
+    }
     if (code !== "!!") {
       dirty.push(rel);
       continue;
@@ -1644,7 +1764,10 @@ export function retainedFiles(paths: string[]): string {
 }
 
 export function cleanupBlocker(found: CloseCheck): string | null {
-  if (found.dirty.length) return "uncommitted changes (" + found.dirty.slice(0, 5).join(", ") + ")";
+  if (found.dirty.length) {
+    const shown = found.dirty.slice(0, 5).join(", ");
+    return "uncommitted changes (" + shown + (found.dirty.length > 5 ? ", …" : "") + ")";
+  }
   return found.extraIgnored.length ? retainedFiles(found.extraIgnored.map(({ path }) => path)) : null;
 }
 
@@ -1659,9 +1782,12 @@ export async function removeSessionWorktree(
   folder: string,
   linked: readonly string[],
   git: GitRunner = runGit,
-  opts?: { removeCacheDirs?: boolean; seeded?: readonly SeededFile[] },
+  opts?: { removeCacheDirs?: boolean; seeded?: readonly SeededFile[]; extraCleanupPaths?: readonly string[] },
 ): Promise<{ removed: boolean; locked?: boolean; reason?: string }> {
   if (!existsSync(folder)) return { removed: true };
+  const extraCleanupPaths = opts?.removeCacheDirs
+    ? (opts.extraCleanupPaths ?? readProjectCleanupPaths(projectFolder))
+    : [];
   if (opts?.removeCacheDirs) {
     if (!realTaskDirectory(folder) || !await registered(projectFolder, folder, git) || !await ownWorktree(folder, git)) {
       return { removed: false, reason: "Could not verify the task worktree." };
@@ -1670,7 +1796,7 @@ export async function removeSessionWorktree(
     // delete an ignored file added since the first check, even without --force.
     const caches: CacheEntry[] = [];
     const inspect = async (collect: CacheEntry[]) => cleanupBlocker(await checkSessionClose(
-      folder, opts.seeded ?? [], linked, git, { allowDisposableCaches: true, caches: collect },
+      folder, opts.seeded ?? [], linked, git, { allowDisposableCaches: true, caches: collect, extraCleanupPaths },
     ));
     try {
       const reason = await inspect(caches);
@@ -1681,8 +1807,18 @@ export async function removeSessionWorktree(
             (kind === "tool" && !await generatedToolFile(folder, rel))) {
           return { removed: false, reason: retainedFiles([rel]) };
         }
-        if (kind !== "directory") await unlink(path);
-        else if (!await safeRemovePath(path)) {
+        if (kind !== "directory") {
+          await unlink(path);
+          if (kind === "tool") {
+            // Prune now-empty ancestor tool directories inside the task copy so `git worktree remove` sees a clean tree.
+            let parent = dirname(path);
+            const rootResolved = resolve(folder);
+            while (resolve(parent) !== rootResolved) {
+              try { await rmdir(parent); } catch { break; }
+              parent = dirname(parent);
+            }
+          }
+        } else if (!await safeRemovePath(path)) {
           return { removed: false, locked: true, reason: "Could not remove cache " + rel };
         }
       }
@@ -1713,7 +1849,7 @@ export async function removeSessionWorktree(
     if (existsSync(folder)) {
       const retained: string[] = [];
       try {
-        if (!await clearRemnants(folder, opts?.removeCacheDirs, retained) && opts?.removeCacheDirs) {
+        if (!await clearRemnants(folder, opts?.removeCacheDirs, retained, extraCleanupPaths) && opts?.removeCacheDirs) {
           return { removed: false, reason: retainedFiles(retained) };
         }
       } catch (error) {
