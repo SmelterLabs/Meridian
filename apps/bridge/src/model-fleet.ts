@@ -8,7 +8,7 @@ import {
   policyViewFromProfiles,
   type ModelDefaultsHarness,
 } from "./model-defaults-policy.js";
-import { newestPerFamily } from "./model-family.js";
+import { newestPerFamily, withoutOutdated } from "./model-family.js";
 import type {
   FleetInventory,
   HarnessInventory,
@@ -104,8 +104,8 @@ function filterHarnessModels(
   const current = entry.models.filter((model) => !isRetiredModel(harness, model.id));
   return {
     source: entry.source,
-    // Claude Code lists earlier versions beside the newest; only the newest of each family is offered.
-    models: harness === "claude" ? newestPerFamily(current) : current,
+    // The CLIs list earlier versions beside the newest; only the newest of each family is offered.
+    models: newestPerFamily(current),
     error: entry.error,
   };
 }
@@ -114,6 +114,13 @@ function filterRetiredFromInventory(harnesses: FleetInventory): FleetInventory {
   const filtered = {} as Record<ModelDefaultsHarness, HarnessInventory>;
   for (const harness of MODEL_DEFAULTS_HARNESSES) {
     filtered[harness] = filterHarnessModels(harness, harnesses[harness]);
+  }
+  // Antigravity resells Claude models and can lag behind Claude Code; an overtaken one is not offered either.
+  if (filtered.claude.source === "live") {
+    filtered.antigravity = {
+      ...filtered.antigravity,
+      models: withoutOutdated(filtered.antigravity.models, filtered.claude.models),
+    };
   }
   return filtered;
 }

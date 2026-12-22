@@ -163,7 +163,7 @@ describe("createModelFleet", () => {
     expect(savedAgain.profiles.find((p) => p.id === "codex")?.model).toBe("gpt-custom-beta");
   });
 
-  it("offers only the newest Claude model of each family", async () => {
+  it("offers only the newest model of each family, whichever CLI lists it", async () => {
     const dir = await makeTempDir();
     const claude = ["claude-opus-5-7", "claude-opus-5-6", "claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-6"];
     const fleet = createModelFleet({
@@ -173,12 +173,17 @@ describe("createModelFleet", () => {
         appDataDir: dir,
         platform: "linux",
         env: {},
-        codexModels: { load: async () => makeCodexResult([]) },
+        codexModels: { load: async () => makeCodexResult(
+          ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-5.6-luna"].map((id) => ({ id, label: id, efforts: ["low"] })),
+        ) },
         claudeModels: { load: async () => ({ ok: true, models: claude.map((id) => ({ id, label: id, efforts: null })) }) },
       }),
     });
     const { harnesses } = await fleet.refresh();
     expect(harnesses.claude.source).toBe("live");
+    expect(harnesses.codex.models.map((m) => m.id)).toEqual([
+      "gpt-6.3-astra", "gpt-6.3-astra-900k", "gpt-6.2-sol", "gpt-6.2-sol-900k", "gpt-5.6-luna", "gpt-5.6-luna-900k",
+    ]);
     expect(harnesses.claude.models.map((m) => m.id)).toEqual(["claude-opus-5-7", "claude-fable-5-2", "claude-sonnet-5-6"]);
   });
 

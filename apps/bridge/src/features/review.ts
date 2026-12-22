@@ -85,7 +85,7 @@ export function createReviewFeature(
 
       if (path === "/review/settings") {
         if (method === "GET") {
-          sendJson(res, 200, { ...settingsStore.load() });
+          sendJson(res, 200, { ...await runner.currentSettings() });
           return true;
         }
         const raw = await readBodyBuffer(req, Math.min(config.maxBodyBytes, MAX_REVIEW_BODY_BYTES));

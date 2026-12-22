@@ -461,7 +461,7 @@ function preMuseProfiles(): Profile[] {
     harness: "codex",
     // Literals, not the (removed) fallback-seed constant: this fixture is the
     // shape of a real pre-migration store already on disk.
-    model: "gpt-5.6-sol",
+    model: "gpt-6.2-sol",
     effort: "medium",
     rank: 9,
   });

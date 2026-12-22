@@ -1890,8 +1890,9 @@ describe("Bridge /review/settings HTTP routes", () => {
 
       const reloaded = await fetch(`${base}/review/settings`, { headers });
       expect(reloaded.status).toBe(200);
+      // Shown as the model a review would use today; the saved ranking is untouched.
       expect(await reloaded.json()).toEqual({
-        rankedModels: ["codex:gpt-5.4", "claude:claude-opus-4-6"],
+        rankedModels: ["codex:gpt-5.4", "claude:claude-opus-5-6"],
         excludeAuthorProvider: true,
         verifyUiByDefault: false,
         uiVerifyMode: "headless",

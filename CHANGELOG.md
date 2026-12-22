@@ -19,7 +19,7 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
-- **Claude's model list shows only the latest models.** Every model picker now offers one Opus, one Sonnet, one Fable and one Haiku, and a newer version replaces the older one by itself. Chats, tasks, drafts, project defaults and reviewer rankings saved on an older version continue on the current model of the same family.
+- **Model lists show only the latest models.** Every picker now offers the newest version of each model: for Claude one Opus, one Sonnet, one Fable and one Haiku; for Codex one Astra, Sol, Terra and Luna, each with its 900K variant; Grok and Antigravity follow the same rule. A newer version replaces the older one by itself. Chats, tasks, drafts, project defaults and reviewer rankings saved on an older version continue on the current model of the same family.
 - **Claude terminals start at medium effort.** A new terminal uses Opus 5.6 at medium in place of high. An effort saved in your profile still wins.
 - **No Fast switch for Claude.** The New terminal dialog no longer offers Claude Fast: none of the models listed can be sped up by it, so it promised a speed it did not give. Codex keeps its switch.
 - **No built-in local model.** Meridian no longer ships an OpenCode provider that pointed at one fixed local server and model. OpenCode now starts on GLM 5.3 by default, the **Local Qwen** entry is gone from the model pickers, and a saved profile or terminal that still names a `llama.cpp/...` model starts on the OpenCode default. A project that defines its own OpenCode provider under the id `llama.cpp` should give it another id.

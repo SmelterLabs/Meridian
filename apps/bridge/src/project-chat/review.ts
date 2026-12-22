@@ -42,6 +42,8 @@ import {
   pickReviewerModel,
   type ReviewSettingsStore,
 } from "../review-settings.js";
+import { offeredModel } from "../offered-model.js";
+import type { ReviewSettings } from "../../../../shared/contracts/review.js";
 import { commentPullRequest, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { settleToolDuration } from "./store.js";
@@ -3015,6 +3017,13 @@ export class TaskReviewRunner {
     if (!task) return null;
     const gitState = await this.readGitState(task);
     return { headSha: gitState.headSha, landed: task.landed, running: task.running };
+  }
+
+  /** The saved settings with each ranked model shown as the one a review would use today. */
+  async currentSettings(): Promise<ReviewSettings> {
+    const settings = this.settingsStore.load();
+    const models = await this.deps.getAvailableModels().catch(() => []);
+    return { ...settings, rankedModels: [...new Set(settings.rankedModels.map((id) => offeredModel(models, id) ?? id))] };
   }
 
   async snapshot(projectKey: string, sessionId: string): Promise<TaskReviewSnapshot> {

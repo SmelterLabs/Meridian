@@ -70,15 +70,15 @@ describe("model registry", () => {
     expect(modelLabel("gpt-6-astra")).toBe("GPT-6 Astra");
   });
 
-  // S0-G (UI-6): Spark is retired. The Bridge and Runtime already launched it as GPT-5.6 Sol,
+  // S0-G (UI-6): Spark is retired. The Bridge launches it as the current Sol,
   // so its label now names the model that actually runs instead of "GPT-5.3 Codex Spark".
-  it("resolves GPT-5.3 Codex Spark ids to GPT-5.6 Sol, the model they launch as", () => {
-    expect(canonicalModelId("gpt-5.3-codex-spark")).toBe("gpt-5.6-sol");
-    expect(canonicalModelId("gpt-5.3-spark")).toBe("gpt-5.6-sol");
-    expect(canonicalModelId("spark")).toBe("gpt-5.6-sol");
-    expect(canonicalModelId("codex-spark")).toBe("gpt-5.6-sol");
-    expect(modelLabel("gpt-5.3-codex-spark")).toBe("GPT-5.6 Sol");
-    expect(modelLabel("spark")).toBe("GPT-5.6 Sol");
+  it("resolves GPT-5.3 Codex Spark ids to the current Sol, the model they launch as", () => {
+    expect(canonicalModelId("gpt-5.3-codex-spark")).toBe("gpt-6.2-sol");
+    expect(canonicalModelId("gpt-5.3-spark")).toBe("gpt-6.2-sol");
+    expect(canonicalModelId("spark")).toBe("gpt-6.2-sol");
+    expect(canonicalModelId("codex-spark")).toBe("gpt-6.2-sol");
+    expect(modelLabel("gpt-5.3-codex-spark")).toBe("GPT-6.2 Sol");
+    expect(modelLabel("spark")).toBe("GPT-6.2 Sol");
   });
 
   it("passes unknown non-empty values through verbatim and leaves empty values blank", () => {
@@ -102,24 +102,10 @@ describe("model registry", () => {
       { id: "gpt-6.3-astra-900k", label: "GPT-6.3 Astra · 900K" },
       { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
       { id: "gpt-6.2-sol-900k", label: "GPT-6.2 Sol · 900K" },
-      { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
-      { id: "gpt-6.2-astra-900k", label: "GPT-6.2 Astra · 900K" },
       { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
       { id: "gpt-6.1-terra-900k", label: "GPT-6.1 Terra · 900K" },
-      { id: "gpt-6-astra", label: "GPT-6 Astra" },
-      { id: "gpt-6-astra-900k", label: "GPT-6 Astra · 900K" },
-      { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
-      { id: "gpt-6.1-sol-900k", label: "GPT-6.1 Sol · 900K" },
-      { id: "gpt-6-sol", label: "GPT-6 Sol" },
-      { id: "gpt-6-sol-900k", label: "GPT-6 Sol · 900K" },
       { id: "gpt-6-luna", label: "GPT-6 Luna" },
       { id: "gpt-6-luna-900k", label: "GPT-6 Luna · 900K" },
-      { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
-      { id: "gpt-5.6-sol-900k", label: "GPT-5.6 Sol · 900K" },
-      { id: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
-      { id: "gpt-5.5", label: "GPT-5.5" },
-      { id: "gpt-5.6-luna", label: "GPT-5.6 Luna" },
-      { id: "gpt-5.6-luna-900k", label: "GPT-5.6 Luna · 900K" },
     ]);
     // Spark stays resolvable (aliases above) but is not offered in the picker.
     expect(modelsForHarness("codex").map((o) => o.id)).not.toContain("gpt-5.3-codex-spark");
@@ -129,7 +115,7 @@ describe("model registry", () => {
     expect(canonicalModelId("gpt-6-luna")).toBe("gpt-6-luna");
     expect(canonicalModelId("gpt-6-luna-900k")).toBe("gpt-6-luna-900k");
     expect(modelLabel("gpt-6-sol")).toBe("GPT-6 Sol");
-    expect(canonicalModelId("gpt-5.6-terra-900k")).toBe("gpt-5.6-sol-900k");
+    expect(canonicalModelId("gpt-5.6-terra-900k")).toBe("gpt-6.1-terra-900k");
   });
 
   it("returns the registry-marked default model for each harness", () => {
@@ -327,25 +313,22 @@ describe("live Codex model list", () => {
 
   it("makes a static entry absent from the live list unselectable, its -900k with it", () => {
     setLiveCodexModelsForTesting([
-      live("gpt-6-astra"),
-      live("gpt-5.6-sol"),
-      live("gpt-5.6-terra"),
-      live("gpt-5.5"),
+      live("gpt-6.3-astra"),
+      live("gpt-6.2-sol"),
+      live("gpt-6-luna", false),
     ]);
     expect(modelsForHarness("codex").map((o) => o.id)).toEqual([
-      "gpt-6-astra",
-      "gpt-6-astra-900k",
-      "gpt-5.6-sol",
-      "gpt-5.6-sol-900k",
-      "gpt-5.6-terra",
-      "gpt-5.5",
+      "gpt-6.3-astra",
+      "gpt-6.3-astra-900k",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol-900k",
     ]);
     // Still resolvable to a readable name.
     expect(modelLabel("gpt-5.6-luna-900k")).toBe("GPT-5.6 Luna · 900K");
     expect(canonicalModelId("gpt-6-luna")).toBe("gpt-6-luna");
   });
 
-  it("-900k selectability follows its base id", () => {
+  it("offers an earlier version when it is the newest the account has, its -900k with it", () => {
     setLiveCodexModelsForTesting([live("gpt-5.6-luna")]);
     expect(modelsForHarness("codex").map((o) => o.id)).toEqual([
       "gpt-5.6-luna",
@@ -355,47 +338,45 @@ describe("live Codex model list", () => {
 
   it("never selects hidden live models, static or new", () => {
     setLiveCodexModelsForTesting([
-      live("gpt-5.6-sol"),
-      live("gpt-5.5", false),
+      live("gpt-6.2-sol"),
+      live("gpt-6-luna", false),
       live("gpt-7-hidden", false, "GPT-7 Hidden"),
     ]);
     expect(modelsForHarness("codex").map((o) => o.id)).toEqual([
-      "gpt-5.6-sol",
-      "gpt-5.6-sol-900k",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol-900k",
     ]);
     expect(modelLabel("gpt-7-hidden")).toBe("GPT-7 Hidden");
   });
 
   it("appends a live, visible model missing from the static table with the Bridge's label", () => {
     setLiveCodexModelsForTesting([
-      live("gpt-5.6-sol"),
+      live("gpt-6.2-sol"),
       live("gpt-7-nova", true, "GPT-7-Nova"),
     ]);
     expect(modelsForHarness("codex")).toEqual([
-      { id: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
-      { id: "gpt-5.6-sol-900k", label: "GPT-5.6 Sol · 900K" },
+      { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { id: "gpt-6.2-sol-900k", label: "GPT-6.2 Sol · 900K" },
       { id: "gpt-7-nova", label: "GPT-7 Nova" },
     ]);
     expect(canonicalModelId("GPT-7-NOVA")).toBe("gpt-7-nova");
     expect(modelLabel("gpt-7-nova")).toBe("GPT-7 Nova");
   });
 
-  it("lists each live GPT-6 and GPT-5.6 Sol once without reviving Spark", () => {
+  it("lists the live Sol once without reviving an id Codex dropped", () => {
     setLiveCodexModelsForTesting([
-      live("gpt-5.6-sol"),
-      live("gpt-6-sol"),
+      live("gpt-6.2-sol"),
+      live("gpt-5.6-terra"),
       live("gpt-5.3-codex-spark"),
     ]);
     expect(modelsForHarness("codex").map((o) => o.id)).toEqual([
-      "gpt-6-sol",
-      "gpt-6-sol-900k",
-      "gpt-5.6-sol",
-      "gpt-5.6-sol-900k",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol-900k",
     ]);
   });
 
   it("leaves other harnesses alone", () => {
-    setLiveCodexModelsForTesting([live("gpt-5.6-sol")]);
+    setLiveCodexModelsForTesting([live("gpt-6.2-sol")]);
     expect(modelsForHarness("claude").map((o) => o.id)).toEqual([
       "claude-opus-5-6",
       "claude-sonnet-5-6",
@@ -406,13 +387,13 @@ describe("live Codex model list", () => {
 
   it("is the static behaviour again with no live list or an empty one", () => {
     const staticCodex = modelsForHarness("codex");
-    setLiveCodexModelsForTesting([live("gpt-5.6-sol")]);
+    setLiveCodexModelsForTesting([live("gpt-6.2-sol")]);
     expect(modelsForHarness("codex")).not.toEqual(staticCodex);
     setLiveCodexModelsForTesting(null);
     expect(modelsForHarness("codex")).toEqual(staticCodex);
     setLiveCodexModelsForTesting([]);
     expect(modelsForHarness("codex")).toEqual(staticCodex);
-    expect(staticCodex).toHaveLength(22);
+    expect(staticCodex).toHaveLength(8);
   });
 });
 

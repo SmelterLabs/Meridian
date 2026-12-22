@@ -314,7 +314,7 @@ it("delivers Codex effort on each turn separately from context, including after 
     } else if (id !== undefined) emit({ id, result: { thread: { id: "thread" } } });
   });
   const a = await connect();
-  const model = "codex:gpt-6.2-astra-900k";
+  const model = "codex:gpt-6.3-astra-900k";
   expect((await post("model", { model })).status).toBe(200);
   expect((await a.until("snapshot", (s) => s.model === model)).effort).toBe("medium");
   await post("send", { text: "one", attachments: [] });
@@ -327,7 +327,7 @@ it("delivers Codex effort on each turn separately from context, including after 
   await post("send", { text: "two", attachments: [] });
   await b.until("turn", ({ state }) => state === "finished");
   expect(methods).toContain("thread/resume");
-  expect(turns).toMatchObject([{ model: "gpt-6.2-astra", effort: "medium" }, { model: "gpt-6.2-astra", effort: "ultra" }]);
+  expect(turns).toMatchObject([{ model: "gpt-6.3-astra", effort: "medium" }, { model: "gpt-6.3-astra", effort: "ultra" }]);
 });
 
 it("applies ACP levels on new and loaded sessions and never publishes a refused pair", async () => {
@@ -515,11 +515,11 @@ it("switches to Codex and Antigravity cleanly, passing Codex primary account env
   await a.until("turn", ({ state }) => state === "finished");
 
   // Codex -900k suffix strips to base model + 872000 context window; failed turns report failure.
-  expect((await post("model", { model: "codex:gpt-6.2-astra-900k" })).status).toBe(200);
-  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "codex:gpt-6.2-astra-900k" });
+  expect((await post("model", { model: "codex:gpt-6.3-astra-900k" })).status).toBe(200);
+  expect(await a.until("model")).toEqual({ type: "model", effort: "medium", model: "codex:gpt-6.3-astra-900k" });
   await post("send", { text: "check-900k", attachments: [] });
-  const astraReply = await a.until("message", ({ message }) => message.role === "assistant" && message.text.includes("gpt-6.2-astra"));
-  expect(astraReply.message.text).toBe(`codex:gpt-6.2-astra:872000:${codexHome}`);
+  const astraReply = await a.until("message", ({ message }) => message.role === "assistant" && message.text.includes("gpt-6.3-astra"));
+  expect(astraReply.message.text).toBe(`codex:gpt-6.3-astra:872000:${codexHome}`);
   await a.until("turn", ({ state }) => state === "finished");
 
   await post("send", { text: "fail", attachments: [] });

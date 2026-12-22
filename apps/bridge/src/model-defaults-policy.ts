@@ -238,9 +238,7 @@ export function effortOptionsForModel(
     return live.efforts;
   }
   const table = sharedHarness(harness);
-  const override = table.models.find(
-    (entry) => entry.id === model && entry.selectable !== false,
-  )?.efforts;
+  const override = table.models.find((entry) => entry.id === model)?.efforts;
   return override ?? table.efforts;
 }
 
@@ -250,6 +248,8 @@ export function isModelSelectable(
   inventory?: ModelInventoryInput,
 ): boolean {
   if (SELECTABLE_MODELS[harness].includes(model)) return true;
+  // An earlier version is not offered, but a profile already on it must not block the next save.
+  if (sharedHarness(harness).models.some((entry) => entry.id === model)) return true;
   return inventoryModelsFor(harness, inventory).some((entry) => entry.id === model);
 }
 

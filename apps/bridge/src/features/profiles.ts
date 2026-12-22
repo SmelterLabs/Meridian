@@ -4,6 +4,7 @@ import { ClaudeModelsLoader } from "../claude-models.js";
 import { CodexModelsLoader } from "../codex-models.js";
 import { ModelChangeApplyError } from "../model-defaults-apply.js";
 import { MODEL_DEFAULTS_BASELINE, policyViewFromProfiles } from "../model-defaults-policy.js";
+import { newestPerFamily } from "../model-family.js";
 import { createModelFleet, validateModelDefaultsBody, type ModelFleet } from "../model-fleet.js";
 import { localInventoryModels } from "../local-models/catalog.js";
 import { createModelInventoryService } from "../model-inventory.js";
@@ -167,8 +168,14 @@ export function createProfiles({ options, config, log, requireAuth, isClosing }:
           sendJson(res, 405, { error: "Method not allowed." });
           return true;
         }
-        const result = await codexModels.load();
-        sendJson(res, result.status, result.body as unknown as Record<string, unknown>);
+        const { status, body } = await codexModels.load();
+        if (!("models" in body)) {
+          sendJson(res, status, { ...body });
+          return true;
+        }
+        // Earlier versions stay in the list, for their labels, but are not offered.
+        const offered = new Set(newestPerFamily(body.models.filter((model) => model.visible)).map((model) => model.id));
+        sendJson(res, status, { ...body, models: body.models.map((model) => ({ ...model, visible: offered.has(model.id) })) });
         return true;
       }
 
