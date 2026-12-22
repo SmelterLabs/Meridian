@@ -112,9 +112,35 @@ it("an empty field cannot be saved, and a failed read says so", async () => {
   const save = vi.spyOn(transport, "saveProjectsFolder");
   await mount();
   expect(alerts()).toEqual(["The Bridge is not reachable."]);
-  expect(input().disabled).toBe(true);
+  expect(button("Save")!.disabled).toBe(true);
   await submit();
   expect(save).not.toHaveBeenCalled();
+});
+
+it("waits for the folder before taking input", async () => {
+  vi.spyOn(transport, "getProjectsFolder").mockReturnValue(new Promise(() => {}));
+  await mount();
+  expect(input().disabled).toBe(true);
+  expect(input().getAttribute("placeholder")).toBe("Loading…");
+});
+
+it("with no folder saved and no home folder to default to, one can still be entered and saved", async () => {
+  const sentence = "No projects folder is set and no home folder was found. Choose one in Settings → Projects.";
+  vi.spyOn(transport, "getProjectsFolder").mockRejectedValue(new Error(sentence));
+  const save = vi.spyOn(transport, "saveProjectsFolder").mockResolvedValue({ folder: "E:\\code", defaultFolder: null, saved: true });
+  await mount();
+  expect(alerts()).toEqual([sentence]);
+  expect(input().disabled).toBe(false);
+  expect(input().value).toBe("");
+  expect(input().getAttribute("placeholder")).toBe("Full path of a folder");
+
+  type("E:\\code");
+  await submit();
+  expect(save).toHaveBeenCalledWith("E:\\code");
+  expect(input().value).toBe("E:\\code");
+  expect(alerts()).toEqual([]);
+  // Nothing to go back to: there is no default folder on this computer.
+  expect(button("Use the default")).toBeUndefined();
 });
 
 it("builds a project's folder with the separator the parent uses", () => {
