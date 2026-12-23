@@ -4,7 +4,7 @@ Give each coding task a branch, a conversation and a working copy of its own. Pl
 
 Meridian is a browser workspace backed by programs on your own computer. It drives Claude Code, Codex, Antigravity, Grok, OpenCode and Muse through their installed command-line tools. You supply the tools and accounts; their data policies, permissions and usage charges still apply. A working copy isolates files, not system access. Use only trusted projects and keep the workspace private.
 
-**[Meridian v0.3.3](https://github.com/SmelterLabs/Meridian/releases/tag/v0.3.3)** adds isolated context and solution planning to [Quick Task](USER-GUIDE.md#quick-task) across providers, auto-resumes tasks and Grouped Plan Runs cut off by a restart, guards PR and review actions on incomplete plans and improves review verdict recovery.
+**[Meridian v0.4.0](https://github.com/SmelterLabs/Meridian/releases/tag/v0.4.0)** can finish what you start: turn on automatic [review, fixes, conflict resolution and merging](USER-GUIDE.md#let-meridian-finish-a-task-for-you), one setting at a time and all off by default. It also runs [models on your own computer](USER-GUIDE.md#coding-on-a-local-model), lets you decide which tools ask before they act, and closes nine security weaknesses, so update if you run an earlier version.
 
 ## Start from source on Windows
 
@@ -15,7 +15,7 @@ In PowerShell:
 ```powershell
 git clone https://github.com/SmelterLabs/Meridian.git
 cd Meridian
-git switch --detach v0.3.3
+git switch --detach v0.4.0
 pnpm install --frozen-lockfile
 pnpm build
 cargo build --locked --release --manifest-path apps/runtime/Cargo.toml
