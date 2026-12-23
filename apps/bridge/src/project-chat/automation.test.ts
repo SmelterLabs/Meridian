@@ -259,6 +259,8 @@ function world(settings: AutomationSettings) {
     /** Runs inside the merge lock, before the guard: something changing while the merge waited its turn. */
     inLock: undefined as (() => void) | undefined,
     uiFilesTouched: false,
+    /** The branch already has a pull request made outside: Open PR records it and starts no turn. */
+    adoptsOutsidePr: false,
     lane: "standard" as "fast" | "standard" | "deep",
     /** What the task’s screen is told automation is doing. */
     activity: null as { state: string; detail?: string } | null,
@@ -303,6 +305,8 @@ function world(settings: AutomationSettings) {
       if (opts.resolveConflicts) { calls.push(`resolve ${JSON.stringify(opts)}`); return; }
       if (!opts.merge) {
         calls.push("open pull request");
+        // Open PR starts a turn that writes the pull request, unless the branch already had one to adopt.
+        task.running = !task.adoptsOutsidePr;
         task.detail = { ...task.detail, pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main" } };
         return;
       }
@@ -612,6 +616,8 @@ describe("TaskAutomation: merging", () => {
     expect(w.calls).toEqual(["open pull request"]);
     expect(w.notices).toEqual(["Automation: opening a pull request for aaaaaaa. It is merged once its checks have passed (“Merge automatically” is on)."]);
     expect(w.task.activity).toEqual({ state: "opening_pr" });
+    // The turn that wrote the pull request ends.
+    w.task.running = false;
     w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
     await w.settle();
     expect(merges(w)).toEqual([]);
@@ -621,6 +627,16 @@ describe("TaskAutomation: merging", () => {
     await w.settle();
     expect(merges(w)).toEqual(["merge aaaaaaa"]);
     expect(w.notices.at(-1)).toBe("Automation: merging pull request #7 at aaaaaaa. The review approved it and its checks passed (“Merge automatically” is on).");
+  });
+
+  it("goes on to the checks when Open PR only adopts a pull request made outside, starting no turn", async () => {
+    const w = world(settings);
+    approved(w, false);
+    // The branch already has a pull request: Open PR records it and nothing runs, so no turn will end.
+    w.task.adoptsOutsidePr = true;
+    await w.settle();
+    expect(w.calls).toEqual(["open pull request", "merge aaaaaaa"]);
+    expect(w.task.said).toEqual(["opening_pr", "merging"]);
   });
 
   it("merges once however many times it is told, and never again for that commit after a refusal", async () => {

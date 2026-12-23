@@ -57,8 +57,18 @@ export const MAX_AUTOMATION_PAUSE_REASON = 200;
 
 /** @param {string} key @param {unknown} value */
 export function isAutomationValue(key, value) {
-  const allowed = /** @type {Record<string, readonly string[]>} */ (AUTOMATION_VALUES)[key];
-  return Boolean(allowed) && typeof value === "string" && allowed.includes(value);
+  const allowed = allowedValues(key);
+  return Boolean(allowed) && typeof value === "string" && /** @type {readonly string[]} */ (allowed).includes(value);
+}
+
+/**
+ * The choices of a setting, or undefined for a name that is not one. Only the list’s own keys count:
+ * `toString` and `constructor` are on every object, and a request that names one is naming an unknown
+ * setting, not asking for a method.
+ * @param {string} key @returns {readonly string[] | undefined}
+ */
+function allowedValues(key) {
+  return Object.hasOwn(AUTOMATION_VALUES, key) ? /** @type {Record<string, readonly string[]>} */ (AUTOMATION_VALUES)[key] : undefined;
 }
 
 /**
@@ -70,7 +80,7 @@ export function isAutomationValue(key, value) {
 export function automationInputError(raw, options = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "automation must be an object of settings.";
   for (const [key, value] of Object.entries(raw)) {
-    const allowed = /** @type {Record<string, readonly string[]>} */ (AUTOMATION_VALUES)[key];
+    const allowed = allowedValues(key);
     if (!allowed) return `Unknown automation setting "${key.slice(0, 64)}".`;
     if (value === null && options.allowNull) continue;
     if (!isAutomationValue(key, value)) return `${key} must be one of: ${allowed.join(", ")}.`;

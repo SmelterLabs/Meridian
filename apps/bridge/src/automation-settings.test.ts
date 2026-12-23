@@ -4,6 +4,7 @@ import {
   AUTOMATION_DEFAULTS,
   AUTOMATION_KEYS,
   automationInputError,
+  isAutomationValue,
   readAutomationPause,
   readGlobalAutomation,
   readStoredAutomation,
@@ -103,6 +104,14 @@ describe("automation settings: what a client may send", () => {
     expect(automationInputError({ autoReview: true })).toContain("autoReview must be one of: off, on.");
     expect(automationInputError({ autoSendFindings: "nits" })).toContain("blockers_and_warnings");
     for (const raw of [null, undefined, "on", ["on"], 3]) expect(automationInputError(raw)).toContain("must be an object");
+    // A name every object has is still not a setting, with a value or with null.
+    for (const name of ["toString", "constructor", "hasOwnProperty", "__proto__", "valueOf"]) {
+      const raw = JSON.parse(`{"${name}": "on"}`);
+      expect(automationInputError(raw), name).toContain("Unknown automation setting");
+      expect(automationInputError(JSON.parse(`{"${name}": null}`), { allowNull: true }), name).toContain("Unknown automation setting");
+      expect(isAutomationValue(name, "on"), name).toBe(false);
+    }
+    expect(readStoredAutomation(JSON.parse(`{"toString": "on", "constructor": "on", "autoReview": "on"}`))).toEqual({ autoReview: "on" });
   });
 });
 

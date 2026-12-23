@@ -776,7 +776,8 @@ are saved and how one value is resolved; §9.9 is what acts on them
 `automation: { values, sources }`, where `sources` names the level each value came from (`task`,
 `project` or `global`). Every level is read with `readStoredAutomation`: an absent key inherits, and a key
 that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
-inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved.
+inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved. Only the settings' own names
+count: a name every object has, such as `toString`, is an unknown key.
 When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
@@ -825,7 +826,8 @@ warnings still open under `blockers_and_warnings`, or `autoMerge` off with `auto
 with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
 
 1. With no open pull request, claims `open-pr:<head>` and calls `openPr({ merge: false })`. The turn's end
-   brings it back.
+   brings it back. When the branch already had a pull request made outside Meridian, `openPr` only
+   adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
 2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
    how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
    first look). `go`: every check finished and passed for this head, or there are none and the head has

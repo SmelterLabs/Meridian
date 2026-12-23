@@ -495,6 +495,11 @@ export class TaskAutomation {
       this.chat.setAutomationActivity(projectKey, session, { state: "opening_pr" });
       // The same call as the Open PR button.
       await this.act(projectKey, session, "open the pull request", async () => this.chat.openPr(await project(), { merge: false }));
+      // Open PR normally starts a turn, whose end brings the task back here. When the branch already had a
+      // pull request, opened outside Meridian, the call only adopts it (or lands it, if it was merged) and
+      // starts nothing: no turn will end, so the task is looked at again now, to read that pull request’s
+      // checks or to clear what was said above.
+      if (!this.chat.automationTask(projectKey, session)?.summary.running) this.notify(projectKey, session);
       return;
     }
     const pr = seen.pr.number;
