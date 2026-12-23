@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { opencodeHome } from "./child-env.js";
+import { mergeLocalProviders } from "./local-models/provider.js";
 import { ensureOpencodeTerminalConfig, opencodeTerminalConfigPath } from "./opencode-terminal-config.js";
 
 const MERIDIAN_SETTINGS = '{"provider":{"local":{}},"permission":"allow"}\n';
@@ -153,6 +154,42 @@ describe("OpenCode provider settings for a terminal", () => {
       expect(result).toBe("written");
       expect(await written()).toBe(MERIDIAN_SETTINGS);
       expect(logged.some((line) => line.includes("local model providers not read"))).toBe(true);
+    });
+  });
+
+  describe("with settings an earlier start left in the private home", () => {
+    const providers = (models: Record<string, { name: string }>) => ({
+      "local-ep-0a1b2c3d": { npm: "@ai-sdk/openai-compatible" as const, name: "Shed", options: { baseURL: "http://127.0.0.1:9000/v1" }, models },
+    });
+    const SAFE = { "osprey-9b": { name: "osprey-9b" } };
+    const UNSAFE = { ...SAFE, "nano-{file:./invented.txt}": { name: "nano" } };
+    const leave = async (text: string) => {
+      const target = opencodeTerminalConfigPath(folder, env);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, text, "utf8");
+      await utimes(target, 1_000_000_000, 1_000_000_000);
+      return target;
+    };
+
+    it.each(["folder-config", "no-settings"])("takes a model id OpenCode would expand out on a %s start", async (result) => {
+      if (result === "folder-config") await writeFile(join(folder, "opencode.json"), FOLDER_SETTINGS, "utf8");
+      else await rm(meridianSettingsPath);
+      const target = await leave(mergeLocalProviders(FOLDER_SETTINGS, providers(UNSAFE))!);
+      expect(await ensure()).toBe(result);
+      expect(await written()).toBe(mergeLocalProviders(FOLDER_SETTINGS, providers(SAFE)));
+      expect(await readdir(dirname(target))).toEqual(["opencode.json"]);
+    });
+
+    it("does not write a file whose placeholders are the person's own", async () => {
+      // Under a provider id Meridian also gives to servers, so only the seed tells whose it is.
+      const seed = JSON.stringify({ provider: providers(UNSAFE) });
+      await mkdir(join(folder, "shared"), { recursive: true });
+      await writeFile(join(folder, "shared", "opencode.seed.json"), seed, "utf8");
+      await writeFile(join(folder, "opencode.json"), FOLDER_SETTINGS, "utf8");
+      const target = await leave(seed);
+      expect(await ensure()).toBe("folder-config");
+      expect(await written()).toBe(seed);
+      expect((await stat(target)).mtimeMs).toBe(1_000_000_000_000);
     });
   });
 

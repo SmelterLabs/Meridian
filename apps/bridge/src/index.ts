@@ -13,6 +13,7 @@ import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
+import { programPath } from "./program-path.js";
 import { ProjectsFolderStore } from "./projects-folder.js";
 import { ClockSettingsStore } from "./clock-settings.js";
 import { StarterDocsStore } from "./starter-docs.js";
@@ -33,7 +34,7 @@ const IDENTITY_STALE_AFTER_MS = 5 * 60_000;
 
 const runGit: RegistryRouteDeps["git"] = (args, cwd) =>
   new Promise((resolve) => {
-    execFile("git", args, { cwd, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(programPath("git"), args, { cwd, windowsHide: true }, (error, stdout, stderr) => {
       resolve({ stdout, stderr, exitCode: error ? 1 : 0 });
     });
   });

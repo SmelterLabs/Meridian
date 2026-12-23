@@ -20,6 +20,7 @@ service boundaries and the [user guide](../USER-GUIDE.md#review-a-change) for th
 | [`project-chat/context-brief.ts`](../apps/bridge/src/project-chat/context-brief.ts) | Quick Task byte limit and formatting, and helpers for `conversationHandoff`. |
 | [`project-chat/store.ts`](../apps/bridge/src/project-chat/store.ts) | `ProjectChatStore`: metadata index plus one transcript file per session; legacy migration; crash recovery of running tool rows. |
 | [`project-chat/cli-drivers.ts`](../apps/bridge/src/project-chat/cli-drivers.ts) | `ClaudeDriver`, `CodexDriver`, `AcpDriver` behind one `ChatDriver` interface. |
+| [`project-chat/edit-text.ts`](../apps/bridge/src/project-chat/edit-text.ts) | Reading the file an edit names for its row's diff, and which paths are never opened (§5, step 9). |
 | [`project-chat/acp.ts`](../apps/bridge/src/project-chat/acp.ts) | CLI spawning, `JsonRpcStdio`, process-tree termination, CLI diagnostic sanitising, error types. |
 | [`features/visual-proof.ts`](../apps/bridge/src/features/visual-proof.ts), [`project-chat/visual-proof.ts`](../apps/bridge/src/project-chat/visual-proof.ts) | HTTP edge for `/project-chat/visual-proof*` and the turn-end take-in; `VisualProofStore` owns each task's drop folder (`MERIDIAN_VISUAL_PROOF_DIR`), checks the PNG files the task's session saved there and keeps them with a manifest. Nothing is run. Rules are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
 | [`project-chat/preview.ts`](../apps/bridge/src/project-chat/preview.ts) | `PreviewRunner`: preview command validation and detection, port selection, readiness, log tail, supervisor process, teardown. Rules and reasons are in the [technical guide](../TECHNICAL-GUIDE.md#architecture). |
@@ -205,11 +206,18 @@ reports through the stream.
    the same message is sent once more with the handoff; a notice says so. Only once per turn.
 9. **Stream.** Deltas update the reply in place; the leading `[TITLE: …]` line is buffered and stripped
    (`extractLeadingTitle`); tool rows open on first sight and are diffed against the file before the
-   edit (`lineDiff`, files ≤512 KiB). A tool row records `durationMs` once, when it is first seen
+   edit (`lineDiff`, files ≤512 KiB). The model picks that path and nobody has approved the call yet, so on
+   Windows `editedFileText` opens no network or device path, named directly or reached through a link:
+   opening one signs in to its host as the user. The one exception is the share the session's own folder is
+   on. Such a row shows what the CLI said instead of a diff. A drive other than the session's and the
+   profile's can be a mapped one that does not answer, so it is read in the background for up to 2 s and
+   the diff follows when it is read. A tool row records `durationMs` once, when it is first seen
    completed or failed (`settleToolDuration`); the reviewer's rows do the same. A 2 s throttled save checkpoints the conversation.
    A permission request is the person's to answer unless the tool is set to approve automatically
    (Settings → Permissions): then it is answered at once with the CLI's `allow_always`, else
-   `allow_once`, and only a request with neither reaches the browser.
+   `allow_once`, and only a request with neither reaches the browser. Codex requests carry `details`:
+   the whole command and its folder, or every file, plus any wider access. The prompt shows them uncut
+   (or says how much is missing), because the driver's `title` is a cut label and nobody can decide on it.
 10. **End.** Steers are drained. If the task still has the placeholder title, the first line of the
     prompt (or first attachment name, ≤72 chars) becomes the title. The conversation is saved.
 11. **Commit** (tasks only, §6). Then PR work (§7) or a cheap merged/closed check when the task has an
@@ -357,7 +365,8 @@ Inside `withProjectMergeLock` (a per-project FIFO promise chain; different proje
 1. Read the PR (`pullRequestState`); if GitHub already says merged, land it.
 2. Push unpushed commits with normal hooks.
 3. Base branch = PR base, else `refs/remotes/origin/HEAD`, else skip sync (`resolveSyncBaseBranch`).
-4. `syncBranchWithBase`: on the task branch and clean only; `fetch origin <base>`; skip when
+4. `syncBranchWithBase`: on the task branch and clean only; `fetch origin refs/heads/<base>` (the full
+   name, because git prefers a tag called `<base>` to the branch); skip when
    `FETCH_HEAD` is an ancestor; else `git -c core.hooksPath=/dev/null merge --no-edit FETCH_HEAD`;
    a conflict is aborted and reported, other failures are reported as errors and the merge proceeds
    unsynced. A clean sync commit is pushed with `--no-verify`.
@@ -371,7 +380,9 @@ Merge PR on an already-open PR runs these steps directly, without a chat turn an
 transcript message from the person.
 
 `{ resolveConflicts: true }` starts a turn whose visible line is a notice and whose prompt
-(`conflictBrief`) asks the CLI to merge `origin/<base>`; the end-of-turn commit and push update the PR.
+(`conflictBrief`) asks the CLI to merge `refs/remotes/origin/<base>`; the end-of-turn commit and push update
+the PR. The Bridge names `origin/<base>` in full wherever it reads it, because git prefers a tag called
+`origin/<base>` to the branch and `git fetch origin` can bring such a tag in.
 
 While that turn runs, `GET /project-chat/status` reports `resolvingConflicts` with a `phase`, and the Pull
 Request panel says only what the phase confirms. The rule: a stage is shown when the task's copy proves it,
@@ -602,8 +613,8 @@ the existing row. Standard task creation and conversation handoff use their exis
 * 404 unknown task; 409 merged or landed, author turn running, review already active, a PR post in
   flight for this task, or zero commits since the diff base.
 * Waits for any in-flight cache prune (`beforeStart`).
-* Diff base (`resolveReviewDiffBase`): `origin/<pr.base>` if that ref exists, else `refs/heads/<pr.base>`,
-  else the same via `refs/remotes/origin/HEAD`, else `task.base`.
+* Diff base (`resolveReviewDiffBase`): `refs/remotes/origin/<pr.base>` if that ref exists, else
+  `refs/heads/<pr.base>`, else the same via `refs/remotes/origin/HEAD`, else `task.base`.
 * `diffHash`: SHA-256 of `git diff --full-index <base>...HEAD` with hunk offsets and blob `index` lines
   removed (binary sections kept as is).
 * Model: the requested one (must be offered), else `pickReviewerModel` over `rankedModels` filtered to
@@ -983,6 +994,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Refused resume, Reconnect | [`project-chat-resume-recovery.test.ts`](../apps/bridge/src/project-chat-resume-recovery.test.ts) |
 | Resume after a Bridge restart | [`project-chat-restart-resume.test.ts`](../apps/bridge/src/project-chat-restart-resume.test.ts) |
 | List order | [`project-chat-turn-order.test.ts`](../apps/bridge/src/project-chat-turn-order.test.ts) |
+| Which edited files are read for a diff | [`project-chat/edit-text.test.ts`](../apps/bridge/src/project-chat/edit-text.test.ts) |
 | Drivers | [`project-chat/cli-drivers.test.ts`](../apps/bridge/src/project-chat/cli-drivers.test.ts), [`project-chat/process-lifecycle.test.ts`](../apps/bridge/src/project-chat/process-lifecycle.test.ts) (fake CLI: [`project-chat/fake-cli.mjs`](../apps/bridge/src/project-chat/fake-cli.mjs)) |
 | Store | [`project-chat/store.test.ts`](../apps/bridge/src/project-chat/store.test.ts) |
 | Draft prerequisites and title recovery | [`project-chat/draft-dependencies.test.ts`](../apps/bridge/src/project-chat/draft-dependencies.test.ts) |

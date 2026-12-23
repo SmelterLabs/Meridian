@@ -1,19 +1,20 @@
 /** A chat on a model that a local server lists: OpenCode is told the provider and the model, and a server that is off is said in plain words. */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { ProjectChatStreamEvent } from "../../../shared/contracts/project-chat.js";
 import type { LocalCatalogModel } from "./local-models/catalog.js";
 import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
-import { providerIdsDefinedIn, type OpencodeProviderConfig } from "./local-models/provider.js";
+import { mergeLocalProviders, providerIdsDefinedIn, type OpencodeProviderConfig } from "./local-models/provider.js";
 import type { LocalTurnGate } from "./local-models/turn-gate.js";
 import { MODEL_DEFAULTS_BASELINE, MODEL_DEFAULTS_HARNESSES, SELECTABLE_MODELS } from "./model-defaults-policy.js";
 import type { ModelFleet } from "./model-fleet.js";
+import { opencodeTerminalConfigPath } from "./opencode-terminal-config.js";
 import type { ChatSpawnRequest } from "./project-chat/cli-drivers.js";
 import { ProjectChat } from "./project-chat.js";
 
@@ -53,6 +54,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await chat.dispose();
+  vi.unstubAllEnvs();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -193,6 +195,20 @@ it("leaves a provider id to a project whose own opencode.json defines it", async
   await chat.edit(project, CLOUD);
   expect(spawns.at(-1)!.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
   expect(await import("node:fs/promises").then(({ readFile }) => readFile(join(project.folder, "opencode.json"), "utf8"))).toBe(own);
+});
+
+it("does not start OpenCode on a model id it would expand in the settings a terminal left in the same home", async () => {
+  vi.stubEnv("USERPROFILE", root);
+  vi.stubEnv("HOME", root);
+  const seed = JSON.stringify({ provider: { examplehost: { options: { apiKey: "{env:EXAMPLE_KEY}" } } } });
+  const unsafe = { ollama: { ...PROVIDERS.ollama!, models: { ...PROVIDERS.ollama!.models, "nano-{file:./invented.txt}": { name: "nano" } } } };
+  const settings = opencodeTerminalConfigPath(join(root, "project"));
+  await mkdir(dirname(settings), { recursive: true });
+  await writeFile(settings, mergeLocalProviders(seed, unsafe)!, "utf8");
+  const { project } = await openChat();
+  await chat.edit(project, CLOUD);
+  expect(join(spawns.at(-1)!.env.OPENCODE_CONFIG_DIR!, "opencode.json")).toBe(settings);
+  expect(await readFile(settings, "utf8")).toBe(mergeLocalProviders(seed, PROVIDERS));
 });
 
 it("fails a turn on a model whose server is off with a plain notice, and asks the CLI nothing", async () => {

@@ -78,6 +78,15 @@ function sendJson(res: StaticUiResponse, status: number, body: string): void {
   res.end(payload);
 }
 
+/**
+ * Sent with every HTML page. A framed cockpit is still signed in, so a foreign
+ * page could lay it under its own buttons and steal a click on an approval.
+ */
+const NO_FRAMING_HEADERS: Record<string, string> = {
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+};
+
 function sendFile(
   res: StaticUiResponse,
   buffer: Buffer,
@@ -88,6 +97,7 @@ function sendFile(
     "Content-Type": mime,
     "Content-Length": String(buffer.length),
     "Cache-Control": cacheControl,
+    ...(mime.startsWith("text/html") ? NO_FRAMING_HEADERS : {}),
   });
   res.end(buffer);
 }

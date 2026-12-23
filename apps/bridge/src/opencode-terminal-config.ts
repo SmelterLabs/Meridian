@@ -20,11 +20,14 @@
  * private home then carries the local providers alone, and OpenCode gives the
  * folder's file the last word on anything both define.
  */
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve as pathResolve } from "node:path";
 
+import { replaceFileAtomicSync } from "./atomic-file.js";
 import { opencodeHome } from "./child-env.js";
-import { mergeLocalProviders, type OpencodeProviderConfig } from "./local-models/provider.js";
+import { cleanGeneratedModels, mergeLocalProviders, type OpencodeProviderConfig } from "./local-models/provider.js";
 import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE, OPENCODE_SEED_PATH } from "./sessions/prepare-task.js";
 
 export type OpencodeTerminalConfigResult =
@@ -76,6 +79,34 @@ export function opencodeTerminalConfigPath(cwd: string, env: NodeJS.ProcessEnv =
   return join(opencodeHome(cwd, env), "config", "opencode", OPENCODE_CONFIG_FILE);
 }
 
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Applies the placeholder rule for a server's model ids and names to the
+ * settings already in the folder's private home. A terminal may have written
+ * them under a build without that rule, and every OpenCode start in the folder
+ * reads them, a chat's included. Throws when a file that has to be changed
+ * cannot be replaced.
+ */
+export function cleanOpencodeTerminalConfig(
+  cwd: string,
+  deps: Pick<OpencodeTerminalConfigDeps, "env" | "meridianSettingsPath"> = {},
+): void {
+  const target = opencodeTerminalConfigPath(cwd, deps.env);
+  const current = readText(target);
+  if (current === null) return;
+  const seeds = [pathResolve(cwd, OPENCODE_SEED_PATH), deps.meridianSettingsPath ?? meridianOpencodeSeedPath()];
+  const cleaned = cleanGeneratedModels(current, seeds.map(readText));
+  if (cleaned === current) return;
+  replaceFileAtomicSync(target, cleaned, { description: "OpenCode's settings file", tmpPath: `${target}.${randomUUID()}.tmp` });
+}
+
 /**
  * Reads a `/pty/start` body and, for an OpenCode start in a folder without its
  * own `opencode.json`, makes sure that folder's private OpenCode home holds
@@ -101,6 +132,8 @@ export async function ensureOpencodeTerminalConfig(
   if (cwd.trim().length === 0) return "not-opencode";
 
   try {
+    // First, because not every start below writes the file anew.
+    cleanOpencodeTerminalConfig(cwd, deps);
     const folderConfigs = [OPENCODE_CONFIG_FILE, "opencode.jsonc"].map((name) => pathResolve(cwd, name));
     let hasFolderConfig = false;
     for (const path of folderConfigs) hasFolderConfig ||= await exists(path);

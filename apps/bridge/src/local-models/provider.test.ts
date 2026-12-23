@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { LOCAL_MODELS_SEEN_FILE, LocalModelCatalog, localInventoryModels } from 
 import { LocalModelLifecycleError } from "./lifecycle.js";
 import {
   assignProviderSlugs,
+  cleanGeneratedModels,
   isLocalCanonicalModel,
   isLocalModelId,
   mergeLocalProviders,
@@ -171,6 +172,82 @@ describe("OpenCode provider configuration", () => {
     expect(mergeLocalProviders("[]", providers)).toBeNull();
     expect([...providerIdsDefinedIn("// comments\n{}")]).toEqual([]);
     expect([...providerIdsDefinedIn(JSON.stringify({ provider: { a: {} }, providers: { b: {} } }))]).toEqual(["a", "b"]);
+  });
+});
+
+describe("a model id or name OpenCode would expand", () => {
+  const FILE_ID = "gpt-nano-{file:./invented.txt}";
+  const ENV_ID = "{env:INVENTED_NAME}";
+  const model = (id: string, name = id) => ({ id, name, contextWindow: null, state: "loaded" as const });
+  const runtime = (models: ReturnType<typeof model>[]) => ({
+    id: "default:11434", source: "default" as const, providerSlug: "ollama", name: "Ollama", runtime: "Ollama", kind: "ollama" as const,
+    baseUrl: "http://127.0.0.1:11434/v1", loopback: true, status: "running" as const, version: null,
+    capabilities: { canLoad: true, canUnload: true, loadsOnRequest: true }, models, error: null,
+  });
+
+  it("is left out of the configuration, or named by its id, and other braces are kept", () => {
+    expect(opencodeLocalProviders([runtime([
+      model("sparrow:7b"), model(FILE_ID), model(ENV_ID), model("open-{file:./invented"),
+      model("heron:latest", "Heron {file:./invented.txt}"), model("wren-{q4}", "Wren {Q4}"),
+    ])]).ollama!.models).toEqual({
+      "sparrow:7b": { name: "sparrow:7b" }, "heron:latest": { name: "heron:latest" }, "wren-{q4}": { name: "Wren {Q4}" },
+    });
+    expect(opencodeLocalProviders([runtime([model(FILE_ID)])])).toEqual({});
+  });
+
+  it("is not listed, whether a server, a saved command or the remembered list names it", async () => {
+    const server = await fakeServer({ "/v1/models": { object: "list", data: [{ id: "osprey-9b" }, { id: FILE_ID }] } });
+    const local = service([{ label: "Other", port: server.port }]);
+    const row = `default:${server.port}`;
+    local.commands.list = async () => [{ endpointId: row, model: ENV_ID, start: null, stop: null, group: "shed", conflictPort: null }];
+    expect((await local.snapshot()).runtimes[0]!.models.map((entry) => entry.id)).toEqual(["osprey-9b"]);
+
+    const port = await closedPort();
+    await writeFile(join(dir, LOCAL_MODELS_SEEN_FILE), JSON.stringify({
+      version: 1,
+      rows: { [`default:${port}`]: { providerSlug: "ollama", name: "Ollama", models: [model("sparrow:7b"), model(FILE_ID), model("heron:latest", ENV_ID)] } },
+    }), "utf8");
+    const catalog = new LocalModelCatalog({ service: service([{ label: "Ollama", port }]), appDataDir: dir });
+    expect((await catalog.list()).map((entry) => [entry.id, entry.name])).toEqual([
+      ["ollama/sparrow:7b", "sparrow:7b"], ["ollama/heron:latest", "heron:latest"],
+    ]);
+  });
+
+  describe("in a configuration that was already written", () => {
+    const provider = (models: Record<string, { name: string; limit?: { context: number; output: number } }>) => ({
+      npm: "@ai-sdk/openai-compatible" as const, name: "Shed", options: { baseURL: "http://127.0.0.1:9000/v1", apiKey: "{env:SHED_KEY}" }, models,
+    });
+    // What a person may write: a key by reference, and a model name by reference, under any provider id.
+    const SEED = JSON.stringify({
+      permission: "allow",
+      provider: {
+        examplehost: { npm: "@ai-sdk/openai-compatible", options: { apiKey: "{file:./my-key.txt}" }, models: { [ENV_ID]: { name: FILE_ID } } },
+        "local-mine": provider({ [ENV_ID]: { name: "Mine" }, plain: { name: ENV_ID } }),
+      },
+    });
+    const BAD = { ollama: provider({ "sparrow:7b": { name: "sparrow:7b" }, [FILE_ID]: { name: FILE_ID, limit: { context: 8, output: 2 } }, heron: { name: ENV_ID } }) };
+    const GOOD = { ollama: provider({ "sparrow:7b": { name: "sparrow:7b" }, heron: { name: "heron" } }) };
+
+    it("is taken out, and every other byte is what it was", () => {
+      expect(cleanGeneratedModels(mergeLocalProviders(SEED, BAD)!, [SEED, null])).toBe(mergeLocalProviders(SEED, GOOD));
+      expect(cleanGeneratedModels(mergeLocalProviders(null, BAD)!, [null, "// not JSON"])).toBe(mergeLocalProviders(null, GOOD));
+      // An id a seed also defines does not make another entry under it the person's.
+      const own = JSON.stringify({ provider: { ollama: provider({ [ENV_ID]: { name: "Mine" } }) } });
+      expect(cleanGeneratedModels(mergeLocalProviders(null, BAD)!, [own])).toBe(mergeLocalProviders(null, GOOD));
+    });
+
+    it("leaves a text without one exactly as written", () => {
+      for (const text of [
+        SEED, `${SEED}\r\n`, "// {file:./my-key.txt}\n{}", "[\"{env:A}\"]", "{\"provider\":\"{env:A}\"}", mergeLocalProviders(SEED, GOOD)!,
+      ]) expect(cleanGeneratedModels(text, [SEED])).toBe(text);
+      // Under a provider id Meridian gives no server, or with settings it never writes, an entry is the person's.
+      const custom = JSON.stringify({ provider: {
+        examplehost: provider({ [ENV_ID]: { name: "x" } }),
+        ollama: { ...provider({}), models: { [ENV_ID]: { name: "x", options: { temperature: 0 } } } },
+        lmstudio: { ...provider({ [ENV_ID]: { name: "x" } }), npm: "@example/other" },
+      } });
+      expect(cleanGeneratedModels(custom, [])).toBe(custom);
+    });
   });
 });
 

@@ -78,6 +78,27 @@ export function outputLimitFor(contextWindow: number): number {
 }
 
 /**
+ * True for text OpenCode would not take literally: it replaces `{env:NAME}`
+ * and `{file:path}` anywhere in its configuration, a model id included.
+ */
+function hasConfigPlaceholder(text: string): boolean {
+  return /\{(?:env|file):/.test(text);
+}
+
+/**
+ * The models that are safe to name in an OpenCode configuration. A server
+ * chooses its own ids and names, and one holding a placeholder would have
+ * OpenCode put a file or a variable of this computer in its place. A model with
+ * such an id is left out, since its server knows it by no other; a model with
+ * such a display name goes by its id.
+ */
+export function withoutConfigPlaceholders<M extends { readonly id: string; readonly name: string }>(models: readonly M[]): M[] {
+  return models
+    .filter((model) => !hasConfigPlaceholder(model.id))
+    .map((model) => (hasConfigPlaceholder(model.name) ? { ...model, name: model.id } : model));
+}
+
+/**
  * One OpenAI-compatible provider per running server, with the models it
  * lists. A server that is not running, or lists nothing, gets no provider. A
  * key is passed as OpenCode's own `{env:NAME}` reference, so the key itself is
@@ -91,11 +112,12 @@ export function opencodeLocalProviders(
   const providers: Record<string, OpencodeProviderConfig> = {};
   for (const runtime of runtimes) {
     // A server that is off still gets its provider when it has models with saved commands: a turn starts it.
-    const managed = runtime.models.some((model) => model.managed !== undefined);
-    if ((runtime.status !== "running" && !managed) || runtime.models.length === 0) continue;
+    const listed = withoutConfigPlaceholders(runtime.models);
+    const managed = listed.some((model) => model.managed !== undefined);
+    if ((runtime.status !== "running" && !managed) || listed.length === 0) continue;
     const apiKeyEnv = endpoints.find((endpoint) => endpoint.id === runtime.id)?.apiKeyEnv ?? null;
     const models: OpencodeProviderConfig["models"] = {};
-    for (const model of runtime.models) {
+    for (const model of listed) {
       models[model.id] = {
         name: model.name,
         ...(model.contextWindow !== null
@@ -161,4 +183,54 @@ export function mergeLocalProviders(
   if (added.length === 0) return settings;
   const existing = isRecord(base.provider) ? base.provider : {};
   return `${JSON.stringify({ ...base, provider: { ...existing, ...Object.fromEntries(added) } }, null, 2)}\n`;
+}
+
+/** The `provider` map of a configuration text, or an empty one when it has none or is not plain JSON. */
+function providerMapOf(configText: string | null): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(configText ?? "null");
+    return isRecord(parsed) && isRecord(parsed.provider) ? parsed.provider : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * A configuration written by `mergeLocalProviders`, with the rule of
+ * `withoutConfigPlaceholders` applied to the models that were generated into
+ * it. Those are the entries of the shape written here, under a provider id
+ * Meridian gives a server, that none of `seeds` (the settings a person wrote)
+ * holds as they are. Everything else stays as it is, and a text without such a
+ * model is returned unchanged.
+ */
+export function cleanGeneratedModels(configText: string, seeds: readonly (string | null)[]): string {
+  if (!hasConfigPlaceholder(configText)) return configText;
+  let config: unknown;
+  try {
+    config = JSON.parse(configText);
+  } catch {
+    // Local providers are only ever merged into plain JSON.
+    return configText;
+  }
+  if (!isRecord(config) || !isRecord(config.provider)) return configText;
+  const written = seeds.map(providerMapOf);
+  let changed = false;
+  for (const [slug, provider] of Object.entries(config.provider)) {
+    if (!isLocalProviderSlug(slug) || !isRecord(provider) || provider.npm !== "@ai-sdk/openai-compatible" || !isRecord(provider.models)) continue;
+    for (const [id, model] of Object.entries(provider.models)) {
+      if (!isRecord(model) || typeof model.name !== "string" || Object.keys(model).some((key) => key !== "name" && key !== "limit")) continue;
+      const [safe] = withoutConfigPlaceholders([{ id, name: model.name }]);
+      if (safe?.name === model.name) continue;
+      const bySeed = written.some((providers) => {
+        const own = providers[slug];
+        return isRecord(own) && isRecord(own.models) && JSON.stringify(own.models[id]) === JSON.stringify(model);
+      });
+      if (bySeed) continue;
+      if (safe) model.name = safe.name;
+      else delete provider.models[id];
+      changed = true;
+    }
+  }
+  // The form `mergeLocalProviders` writes, so what is kept keeps its bytes.
+  return changed ? JSON.stringify(config, null, 2) + configText.slice(configText.trimEnd().length) : configText;
 }

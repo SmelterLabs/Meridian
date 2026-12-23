@@ -7,6 +7,7 @@ import type {
   GitHubRepo,
   GitHubStatus,
 } from "../../../shared/contracts/github.js";
+import { programPath } from "./program-path.js";
 import type { ProjectCommand } from "./projects.js";
 import type { StarterDocument } from "./starter-docs.js";
 import { normalizeFolder, type ProjectEntry, type RegistryWriter } from "./registry-writer.js";
@@ -50,7 +51,7 @@ export class GitHubError extends Error {
 export const defaultGitHubRunner: GitHubCommandRunner = (file, args, options = {}) =>
   new Promise((resolveCommand) => {
     execFile(
-      file,
+      programPath(file),
       [...args],
       {
         cwd: options.cwd,

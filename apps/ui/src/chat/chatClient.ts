@@ -62,6 +62,9 @@ const model = (value: unknown): value is ProjectChatModel =>
     typeof value.local.available === "boolean"));
 const permission = (value: unknown): value is ProjectChatPermission | null =>
   value === null || (object(value) && string(value.id) && string(value.title) &&
+    (value.details === undefined || (Array.isArray(value.details) && value.details.every((detail) =>
+      object(detail) && string(detail.label) && string(detail.text) &&
+      (detail.omitted === undefined || typeof detail.omitted === "number")))) &&
     Array.isArray(value.options) && value.options.every((option) =>
       object(option) && string(option.id) && string(option.label) && string(option.kind)));
 

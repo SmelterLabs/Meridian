@@ -24,7 +24,7 @@ import { ollamaAdapter } from "./adapters/ollama.js";
 import { BlockedAddressError, endpointPaths, isLoopbackUrl } from "./address.js";
 import { LocalModelCommandStore } from "./commands.js";
 import { LocalEndpointStore, parseEndpointsUpdate, type StoredEndpoint } from "./endpoints.js";
-import { assignProviderSlugs, rowProviderSlug } from "./provider.js";
+import { assignProviderSlugs, rowProviderSlug, withoutConfigPlaceholders } from "./provider.js";
 import { PROBE_TIMEOUT_MS, pinAddresses, safeGet, safeRequest, type GetResult, type PinnedAddress, type ResolveHost } from "./http.js";
 
 /**
@@ -236,7 +236,10 @@ export class LocalModelsService {
       Promise.all(this.targets(endpoints).map(async (target) => (await this.probe(target)).runtime)),
       this.commands.list(),
     ]);
-    const probed = raw.map((runtime) => withManagedModels(runtime, commands));
+    const probed = raw.map((runtime) => {
+      const listed = withManagedModels(runtime, commands);
+      return { ...listed, models: withoutConfigPlaceholders(listed.models) };
+    });
     // Provider ids are given across the whole list: two default ports can answer as the same runtime.
     const slugs = assignProviderSlugs(probed);
     const runtimes = probed.map((runtime) => ({ ...runtime, providerSlug: slugs.get(runtime.id)! }));

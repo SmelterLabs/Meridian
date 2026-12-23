@@ -3,6 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { findOpenCodeProgram } from "../opencode-install.js";
 import { killProcessTreeAndWait } from "../bounded-spawn.js";
+import { programPath } from "../program-path.js";
 
 export type RpcId = number | string;
 
@@ -248,7 +249,7 @@ export function spawnClaude(
 ): ChildProcessWithoutNullStreams {
   const exe = claudeExecutable(env);
   const args = claudeArgs(modelId, resumeId, readOnly, effort, autoApprove);
-  return spawn(exe, args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  return spawn(programPath(exe, env), args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
 export function claudeExecutable(env: NodeJS.ProcessEnv): string {
@@ -263,7 +264,7 @@ export function claudeExecutable(env: NodeJS.ProcessEnv): string {
  *  schedule) is never used, so the models Meridian lists are always the models the running CLI accepts. */
 export function spawnCodex(cwd: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
   const [exe, ...args] = codexCommand(env);
-  return spawn(exe, [...args, "app-server", "--stdio"], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  return spawn(programPath(exe, env), [...args, "app-server", "--stdio"], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
 export function codexCommand(env: NodeJS.ProcessEnv): [string, ...string[]] {
@@ -332,7 +333,7 @@ export function spawnAcpProcess(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): ChildProcessWithoutNullStreams {
-  return spawn(exe, [...args], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  return spawn(programPath(exe, env), [...args], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
 export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv, autoApprove?: boolean): ChildProcessWithoutNullStreams {

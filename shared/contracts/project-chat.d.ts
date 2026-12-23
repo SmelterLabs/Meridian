@@ -31,9 +31,18 @@ export interface ProjectChatModel {
    */
   local?: { endpointId: string; endpointName: string; available: boolean };
 }
+/** One part of what a permission request covers, as the tool sent it: the command, its folder, the files. */
+export interface ProjectChatPermissionDetail {
+  label: string;
+  text: string;
+  /** Characters left off the end of `text`, which the prompt must say. Absent when `text` is whole. */
+  omitted?: number;
+}
 export interface ProjectChatPermission {
   id: string;
   title: string;
+  /** What an answer covers, in full. Absent when the tool's driver has only a title to show. */
+  details?: ProjectChatPermissionDetail[];
   options: { id: string; label: string; kind: string }[];
 }
 /** A tool row is one tool call in place in the transcript: `title` is the call, `text` its command,

@@ -2,7 +2,7 @@ import { planQuickTask, plannedOpening, PlanningError, supportsQuickPlanning, ty
 import type { ProcessRunner } from "./bounded-spawn.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,6 +20,7 @@ export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome, passApiKeyEnvironment } from "./child-env.js";
+import { cleanOpencodeTerminalConfig } from "./opencode-terminal-config.js";
 import type { ToolSettingsStore } from "./tool-settings.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
@@ -53,6 +54,7 @@ import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
 } from "./project-chat/plan-step-log.js";
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
+import { editedFileText } from "./project-chat/edit-text.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
 import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
 import { gateLocalTurns, turnRefusalText, type LocalTurnGate } from "./local-models/turn-gate.js";
@@ -61,7 +63,7 @@ import type { LocalModelCatalog } from "./local-models/catalog.js";
 import { isLocalModelId, mergeLocalProviders } from "./local-models/provider.js";
 import {
   CHAT_PROVIDERS, createChatDriver, defaultSpawnCli, parseProviderModel,
-  type ChatDriver, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
+  type ChatDriver, type ChatDriverCallbacks, type ChatProvider, type ChatSpawnFn, type PreparedAttachment,
 } from "./project-chat/cli-drivers.js";
 import {
   appendRestartNoticeIfMissing, compactLandedMessages, MAX_EARLIER_SESSIONS, MAX_MESSAGE, MAX_PERSISTED_MESSAGES, ProjectChatStore,
@@ -318,7 +320,6 @@ export interface ProjectChatDeps {
 const MAX_PROJECTS = 48;
 const MAX_STREAMS = 8;
 const MAX_TOOL_TEXT = 16 * 1024;
-const MAX_DIFF_FILE = 512 * 1024;
 const MAX_HISTORY = 2 * 1024 * 1024;
 // Leave room for transcript text and JSON in the stream's backpressure budget.
 const MAX_HISTORY_IMAGE_CHARS = 8 * 1024 * 1024;
@@ -603,7 +604,7 @@ function extractLeadingTitle(raw: string): { state: "pending" } | { state: "none
 function describeResolveStep(title: string, text: string, editPath?: string): string {
   const combined = `${title}\n${text}`;
   const baseName = (raw: string) => raw.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) || raw;
-  const mergeMatch = /\bgit\s+merge\s+(origin\/[^\s"'`]+)/i.exec(combined);
+  const mergeMatch = /\bgit\s+merge\s+(?:refs\/remotes\/)?(origin\/[^\s"'`]+)/i.exec(combined);
   if (mergeMatch) return `Merging ${mergeMatch[1]}…`;
   if (/\bgit\s+fetch\b/i.test(combined)) return "Fetching origin…";
   if (/\bgit\s+merge\b/i.test(combined)) return "Merging base branch…";
@@ -645,15 +646,16 @@ async function baseMergedThisTurn(
   const merging = await mergeInProgress(folder, git);
   if (merging) return merging !== start.mergeHead;
   if (head === start.head || behind !== 0) return false;
-  const lacked = await git(["rev-list", "--count", `${start.head}..origin/${base}`], folder, 30_000);
+  const lacked = await git(["rev-list", "--count", `${start.head}..refs/remotes/origin/${base}`], folder, 30_000);
   return lacked.code === 0 && Number(lacked.stdout.trim()) > 0;
 }
 
-/** What the task's CLI is asked when its open pull request conflicts with its base. */
+/** What the task's CLI is asked when its open pull request conflicts with its base. The base is named in full:
+ *  git gives a tag called `origin/<base>`, which `git fetch origin` can bring in, precedence over the branch. */
 function conflictBrief(base: string, branch: string): string {
   return [
     `[Meridian] This task's pull request has merge conflicts with ${base}. Resolve them now:`,
-    `1. Run \`git fetch origin\`, then \`git merge origin/${base}\` on this task's branch (${branch}).`,
+    `1. Run \`git fetch origin\`, then \`git merge refs/remotes/origin/${base}\` on this task's branch (${branch}). Keep that full name: a tag can have the short one.`,
     "2. Resolve every conflict cleanly, keeping the intent of both sides, and remove all conflict markers.",
     "3. Finish the merge (`git add` the resolved files and `git commit --no-edit`).",
     "4. Run targeted tests for the files you touched.",
@@ -693,12 +695,13 @@ function storeKey(projectKey: string, session: string | undefined): string {
 
 /** Resolves the PR's base branch for auto-sync without ever guessing from the project folder's
  *  currently checked-out branch. Prefers the explicit PR base (from GitHub), then falls back to
- *  `refs/remotes/origin/HEAD`; returns `null` when unknown so the caller skips auto-sync safely. */
+ *  `refs/remotes/origin/HEAD`, which git shortens to `remotes/origin/<base>` when a tag is called
+ *  `origin/<base>`; returns `null` when unknown so the caller skips auto-sync safely. */
 async function resolveSyncBaseBranch(root: string, explicitBase?: string, git: GitRunner = runGit): Promise<string | null> {
   if (explicitBase && explicitBase.trim()) return explicitBase.trim();
   const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], root, 15_000);
   if (originHead.code === 0) {
-    const trimmed = originHead.stdout.trim().replace(/^origin\//, "");
+    const trimmed = originHead.stdout.trim().replace(/^(?:remotes\/)?origin\//, "");
     if (trimmed) return trimmed;
   }
   return null;
@@ -813,42 +816,52 @@ function trimHistory(conversation: Conversation): boolean {
 
 /** Applies one tool-call update from a CLI driver to the rows held for it, the same way for a chat's own
  *  transcript and for a parallel plan step's log. Null when there is nothing to show; `created` means the
- *  row is new; `appended` is the text just added to it; `silent` means nothing a reader would see changed. */
+ *  row is new; `appended` is the text just added to it; `silent` means nothing a reader would see changed.
+ *  `diffed` is there when the edited file is read in the background: the row then holds what the CLI said,
+ *  and its diff once `diffed` resolves. `folder` is where the CLI works. */
 function applyToolCall(
   tools: Map<string, ToolRow>,
+  folder: string,
   toolId: string,
   title: string,
   status: string,
   text: string,
   opts?: { append?: boolean | undefined; editPath?: string | undefined },
-): { message: ProjectChatMessage; created: boolean; appended?: string; silent?: boolean } | null {
+): { message: ProjectChatMessage; created: boolean; appended?: string; silent?: boolean; diffed?: Promise<void> } | null {
   let tool = tools.get(toolId);
   const existing = tool !== undefined;
   if (!tool) {
     if (!title || tools.size >= MAX_MESSAGES) return null;
-    const path = opts?.editPath;
     tool = {
       message: { id: randomUUID(), role: "tool", text: "", title: title.slice(0, 1024), status: status || "running" },
       start: text,
-      path,
-      before: path === undefined ? undefined : fileText(path),
+      path: undefined,
+      before: undefined,
       startedAt: Date.now(),
     };
     tools.set(toolId, tool);
+    if (opts?.editPath !== undefined) takeBefore(tool, opts.editPath, folder);
   }
   const created = !existing;
   if (title) tool.message.title = title.slice(0, 1024);
   if (status) tool.message.status = status;
   settleToolDuration(tool.message, tool.startedAt);
   if (existing && tool.path === undefined && opts?.editPath && tool.before === undefined && tool.message.status === "running") {
-    tool.path = opts.editPath;
-    tool.before = fileText(opts.editPath);
+    takeBefore(tool, opts.editPath, folder);
   }
   if (existing && !tool.start && text && !opts?.append && tool.message.status === "running") tool.start = text;
   if (tool.path !== undefined && (status === "completed" || status === "failed")) {
-    const after = fileText(tool.path);
-    const diff = tool.before === undefined || after === undefined ? "" : lineDiff(tool.before, after);
-    tool.message.text = (diff || text).slice(0, MAX_TOOL_TEXT);
+    const { message, before } = tool;
+    const show = (after: string | undefined) => {
+      const diff = before === undefined || after === undefined ? "" : lineDiff(before, after);
+      message.text = (diff || text).slice(0, MAX_TOOL_TEXT);
+    };
+    const after = before === undefined ? undefined : editedFileText(tool.path, folder);
+    if (after instanceof Promise) {
+      show(undefined);
+      return { message, created, diffed: after.then(show) };
+    }
+    show(after);
   } else if (opts?.append) {
     const separator = tool.message.text && tool.message.text === tool.start && !tool.message.text.endsWith("\n") ? "\n" : "";
     const slice = (separator + text).slice(0, Math.max(0, MAX_TOOL_TEXT - tool.message.text.length));
@@ -864,12 +877,18 @@ function applyToolCall(
   return { message: tool.message, created };
 }
 
-function fileText(path: string): string | undefined {
-  try {
-    return statSync(path).size > MAX_DIFF_FILE ? undefined : readFileSync(path, "utf8");
-  } catch {
-    return "";
+/** Keeps the file's text from before the edit. Text read in the background that arrives after the call has
+ *  ended is not used, because the file can hold the edit by then: the row has no diff. */
+function takeBefore(tool: ToolRow, path: string, folder: string): void {
+  tool.path = path;
+  const before = editedFileText(path, folder);
+  if (!(before instanceof Promise)) {
+    tool.before = before;
+    return;
   }
+  void before.then((text) => {
+    if (tool.message.status !== "completed" && tool.message.status !== "failed") tool.before = text;
+  });
 }
 
 function lineDiff(before: string, after: string): string {
@@ -906,6 +925,8 @@ function openCodeEnvironment(cwd: string): NodeJS.ProcessEnv {
   } catch {
     // A missing login shows as the CLI's own sign-in error in the chat.
   }
+  // The home may hold the settings of a terminal opened in this folder.
+  cleanOpencodeTerminalConfig(cwd, { env });
   return {
     ...env,
     XDG_CONFIG_HOME: config,
@@ -2099,7 +2120,7 @@ export class ProjectChat {
 
   /**
    * OpenCode's environment with one provider per local model server running now, as inline configuration
-   * (`OPENCODE_CONFIG_CONTENT`), which OpenCode merges with the folder's own. Nothing is written anywhere.
+   * (`OPENCODE_CONFIG_CONTENT`), which OpenCode merges with the folder's own. They are not written anywhere.
    * A provider id the folder's own `opencode.json` defines is left to that file.
    */
   private async openCodeEnvironmentWithLocalModels(cwd: string): Promise<NodeJS.ProcessEnv> {
@@ -2455,6 +2476,7 @@ export class ProjectChat {
           onMessageDelta: (replyKey, text, mode) => this.handleMessageDelta(exitKey, state, conversation, replyKey, text, mode),
           onToolCall: (toolId, title, status, text, toolOpts) => this.handleToolCall(exitKey, state, conversation, toolId, title, status, text, toolOpts),
           onPermission: (req) => this.handlePermission(state, conversation, req),
+          autoApproves: () => this.autoApproves(parsed.provider),
           onSessionId: (sid) => {
             // A running CLI that renames its session (Claude can, on a resume) is the same session, briefing
             // and all. A new id that arrives while the driver is still being made is a session this one did
@@ -3883,7 +3905,7 @@ export class ProjectChat {
       turn.permission = null;
       publish(state, { type: "permission", permission: null });
     }
-    const applied = applyToolCall(conversation.tools, toolId, title, status, text, opts);
+    const applied = applyToolCall(conversation.tools, conversation.folder, toolId, title, status, text, opts);
     if (!applied) return;
     if (applied.created) conversation.messages.push(applied.message);
     if (applied.silent) return;
@@ -3892,12 +3914,18 @@ export class ProjectChat {
     publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message: shown, mode });
     this.mirrorPlanStepRow(key, turn, shown, mode);
     this.scheduleSave(key, state, conversation);
+    void applied.diffed?.then(() => {
+      if (this.disposed || state.conversation !== conversation) return;
+      publish(state, { type: "message", message: applied.message, mode: "replace" });
+      if (state.turn === turn) this.mirrorPlanStepRow(key, turn, applied.message, "replace");
+      this.scheduleSave(key, state, conversation);
+    });
   }
 
   private handlePermission(
     state: ProjectState,
     conversation: Conversation,
-    req: { title: string; toolId?: string | undefined; options: ProjectChatPermission["options"]; respond: (optionId: string | null) => void },
+    req: Parameters<ChatDriverCallbacks["onPermission"]>[0],
   ): void {
     const turn = state.turn;
     if (state.conversation !== conversation || !turn?.driver || turn.interrupting || turn.permission || !req.options.length) {
@@ -3918,7 +3946,8 @@ export class ProjectChat {
     }
     const visible: ProjectChatPermission = {
       id: randomUUID(),
-      title: req.title.slice(0, 1024),
+      title: (req.prompt?.title ?? req.title).slice(0, 1024),
+      ...(req.prompt ? { details: req.prompt.details } : {}),
       options: req.options,
     };
     turn.permission = { toolId: req.toolId, visible, respond: req.respond };
@@ -6099,12 +6128,13 @@ export class ProjectChat {
             this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.delta(replyKey, text, mode, chosenModel));
           },
           onToolCall: (toolId, title, status, text, toolOpts) => {
-            const applied = applyToolCall(tools, toolId, title, status, text, toolOpts);
+            const applied = applyToolCall(tools, subFolder, toolId, title, status, text, toolOpts);
             if (!applied || applied.silent) return;
             const { message, appended } = applied;
             this.recordPlanStepRow(key, stepIndex, (recorder) => appended !== undefined
               ? recorder.upsert({ ...message, text: appended }, "append")
               : recorder.upsert(message, "replace"));
+            void applied.diffed?.then(() => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert(message, "replace")));
           },
           onPermission: (req) => {
             if (this.autoApproves(parsed.provider)) {

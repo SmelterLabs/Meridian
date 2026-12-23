@@ -21,6 +21,7 @@ import {
   opencodeLocalProviders,
   providerIdsDefinedIn,
   splitLocalModelId,
+  withoutConfigPlaceholders,
   type OpencodeProviderConfig,
 } from "./provider.js";
 import type { LocalModelsService } from "./service.js";
@@ -74,7 +75,7 @@ function parseSeen(text: string): SeenRows {
       typeof model.id === "string" && typeof model.name === "string"
         ? [{ id: model.id, name: model.name, contextWindow: typeof model.contextWindow === "number" ? model.contextWindow : null }]
         : []);
-    rows[rowId] = { providerSlug: raw.providerSlug, name: raw.name, models };
+    rows[rowId] = { providerSlug: raw.providerSlug, name: raw.name, models: withoutConfigPlaceholders(models) };
   }
   return rows;
 }
