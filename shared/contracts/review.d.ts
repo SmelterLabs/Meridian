@@ -1,5 +1,6 @@
 import type { ProjectChatMessage } from "./project-chat.js";
 import type { ReviewerRecommendation } from "../review-recommendation.js";
+import type { AutomationSettings } from "./automation.js";
 
 export type { ReviewNextAction, ReviewerRecommendation } from "../review-recommendation.js";
 
@@ -21,6 +22,9 @@ export interface ReviewSettings {
   uiVerifyMode?: TaskReviewBrowserMode;
   /** Optional custom instructions appended to every automated review prompt. */
   instructions: string;
+  /** Install-wide automation of a task's finish; every key off (holds on) until saved. `GET` always
+   *  returns all six keys. A `PUT` may send some of them, or leave the field out to keep what is saved. */
+  automation?: AutomationSettings;
 }
 
 export type TaskReviewVerdict = "approve" | "changes_requested" | "comment";

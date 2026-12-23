@@ -18,6 +18,8 @@ export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
 export declare const DEFAULT_MAX_REVIEW_ROUNDS: number;
 export declare const REVIEW_SEND_BACK_PREFIX: string;
+export declare const REVIEW_REPEAT_NOTE: string;
+export declare const REVIEW_REPEAT_TAG: string;
 export declare function verdictLabel(verdict: string | null): string;
 export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
 export declare function sentReviewHeader(text: string): string | undefined;
@@ -51,7 +53,8 @@ export interface RecommendationReviewState {
   stale?: boolean;
   /** The findings of this round were sent back to the task. */
   sentBack?: boolean;
-  /** Consecutive rounds keep raising the same points. */
+  /** This round, on changed work, raises a point the round before raised. Below the round cap the
+   *  findings are sent back once more; at the cap it is a decision. */
   repeatedFindings?: boolean;
   round?: number;
   sameCommitRereview?: boolean;

@@ -13,6 +13,8 @@ import type {
   TaskPlanRun,
 } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
+import type { AutomationOverrides, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
+import { readAutomationPause, readStoredAutomation } from "../../../../shared/automation-settings.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
@@ -105,6 +107,10 @@ export interface PersistedSessionMeta {
   lastCommitSha?: string;
   /** Explicit per-task review lane override (`"fast"`, `"standard"`, or `"deep"`). */
   reviewLane?: TaskReviewLane;
+  /** This task's own automation settings. A missing key inherits from the project, then the install. */
+  automation?: AutomationOverrides;
+  /** Automation is stopped for this task, with why and when, until it is resumed. */
+  automationPaused?: TaskAutomationPause;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
   cleanupError?: string;
   /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
@@ -492,6 +498,14 @@ export class ProjectChatStore {
               if (obj.reviewLane === "fast" || obj.reviewLane === "standard" || obj.reviewLane === "deep") {
                 row.reviewLane = obj.reviewLane;
               }
+              // A row from before these settings has neither field. A damaged override is kept as the
+              // safe value, never dropped, so it cannot inherit "on" from the project.
+              const automation = readStoredAutomation(obj.automation);
+              if (Object.keys(automation).length) row.automation = automation;
+              const paused = readAutomationPause(obj.automationPaused);
+              if (paused) row.automationPaused = paused;
+              // A pause that cannot be read is still a pause: resuming is the person's call.
+              else if (obj.automationPaused != null) row.automationPaused = { reason: "Paused.", at: new Date(0).toISOString() };
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;
               const pr = fields(obj.pr);
               if (pr && typeof pr.number === "number" && limitedString(pr.url, 2048) &&

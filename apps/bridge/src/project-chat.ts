@@ -26,6 +26,10 @@ import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
+import { automationInputError, automationPauseReason, resolveAutomation } from "../../../shared/automation-settings.js";
+import type {
+  AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
+} from "../../../shared/contracts/automation.js";
 import { offeredModel } from "./offered-model.js";
 import { projectEffort, projectModel } from "./project-settings.js";
 import { chatEffort } from "../../../shared/chat-effort.js";
@@ -995,6 +999,91 @@ export class ProjectChat {
 
   setReviewHandoffHandler(handler: NonNullable<ProjectChat["prepareHandoff"]>): void {
     this.prepareHandoff = handler;
+  }
+
+  private automationDefaults: (() => AutomationSettings) | undefined;
+
+  /** Where the install-wide automation values are read from (the review settings file). */
+  setAutomationDefaults(read: () => AutomationSettings): void {
+    this.automationDefaults = read;
+  }
+
+  /** A task's automation settings as they apply to it. With no settings source attached, or one that
+   *  cannot be read, the install's values are the defaults: everything off. */
+  private taskAutomation(row: PersistedProject | undefined, settings: ProjectSettings | null): {
+    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause;
+  } {
+    let global: AutomationSettings | undefined;
+    try { global = this.automationDefaults?.(); } catch { global = undefined; }
+    return {
+      // Project settings that could not be read say nothing, and nothing is not "on": the task's own
+      // overrides still apply, and whatever they leave open falls to everything off, not to the install.
+      automation: resolveAutomation({ global: settings ? global : undefined, project: settings?.automation, task: row?.automation }),
+      ...(row?.automationPaused ? { automationPaused: { ...row.automationPaused } } : {}),
+    };
+  }
+
+  private automationRow(projectKey: string, session: string): PersistedProject {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const row = this.draftRow(projectKey, session) ?? this.taskRow(projectKey, session);
+    if (this.closing.has(storeKey(projectKey, session))) throw new ProjectChatError(409, "This task is closing.");
+    return row;
+  }
+
+  private async automationAnswer(projectKey: string, row: PersistedProject): Promise<TaskAutomationResponse> {
+    const resolved = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null));
+    return {
+      ok: true,
+      overrides: { ...row.automation },
+      automation: resolved.automation,
+      automationPaused: resolved.automationPaused ?? null,
+    };
+  }
+
+  /** Sets or clears a task's own automation settings. A key left out is unchanged; null inherits again. */
+  async setTaskAutomation(projectKey: string, session: string, patch: unknown): Promise<TaskAutomationResponse> {
+    const error = automationInputError(patch, { allowNull: true });
+    if (error) throw new ProjectChatError(400, error);
+    const row = this.automationRow(projectKey, session);
+    const before = { automation: row.automation, updatedAt: row.updatedAt };
+    const next = Object.fromEntries(
+      Object.entries({ ...row.automation, ...(patch as AutomationPatch) }).filter(([, value]) => value !== null),
+    ) as AutomationOverrides;
+    if (Object.keys(next).length) row.automation = next; else delete row.automation;
+    this.saveAutomationRow(row, before);
+    return this.automationAnswer(projectKey, row);
+  }
+
+  /** Stops automation for one task (`pause` with an optional reason) or resumes it (`null`). Pausing a
+   *  task that is already paused keeps the first reason and time. */
+  async setTaskAutomationPaused(projectKey: string, session: string, pause: { reason?: unknown } | null): Promise<TaskAutomationResponse> {
+    const row = this.automationRow(projectKey, session);
+    const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
+    if (pause && !row.automationPaused) {
+      row.automationPaused = { reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString() };
+    } else if (!pause && row.automationPaused) {
+      delete row.automationPaused;
+    } else {
+      return this.automationAnswer(projectKey, row);
+    }
+    this.saveAutomationRow(row, before);
+    return this.automationAnswer(projectKey, row);
+  }
+
+  private saveAutomationRow(
+    row: PersistedProject,
+    before: { automation?: AutomationOverrides | undefined; automationPaused?: TaskAutomationPause | undefined; updatedAt: string | undefined },
+  ): void {
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      for (const field of ["automation", "automationPaused", "updatedAt"] as const) {
+        if (!(field in before)) continue;
+        if (before[field] === undefined) delete row[field]; else Object.assign(row, { [field]: before[field] });
+      }
+      throw error;
+    }
   }
 
   setLatestReviewProvider(
@@ -3882,6 +3971,7 @@ export class ProjectChat {
       const current = store.get(key);
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
+    for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
     if (counted) this.trySave();
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
@@ -4122,6 +4212,7 @@ export class ProjectChat {
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
+          ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
         };
       }
     }

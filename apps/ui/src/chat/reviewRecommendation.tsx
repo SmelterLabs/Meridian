@@ -35,6 +35,8 @@ export interface ReviewEvidence {
   issue?: string;
   decision?: RecommendationReviewState["decision"];
   sameCommitRereview?: boolean;
+  /** The latest round, on changed work, raises a finding the round before raised. */
+  repeated?: boolean;
   coder?: string;
   priorOnly?: boolean;
   unanswered?: boolean;
@@ -160,7 +162,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
         nitCount: review.nitCount ?? 0,
         stale: review.stale,
         sentBack: Boolean(review.sentBackAt),
-        repeatedFindings: Boolean(review.repeatedFindings),
+        repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
         ...(review.round ? { round: review.round } : {}),
         ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
         ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),

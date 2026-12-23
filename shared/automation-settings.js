@@ -1,0 +1,137 @@
+// @ts-check
+/**
+ * The settings that let Meridian finish a task a person started: what each may be, what it is when
+ * nothing is saved, and how the three places it can be saved (a task, its project, the install)
+ * resolve to one value. Imported by the Bridge and the cockpit alike; plain JavaScript with a
+ * hand-written `automation-settings.d.ts` beside it, like `review-recommendation.js`.
+ *
+ * Nothing here acts. This file only answers "what is this setting for this task, and who said so".
+ *
+ * Two rules hold everywhere:
+ * - Nothing saved means nothing is automated: the four actions are off, the two holds are on.
+ * - A saved value that cannot be read is the safe one, never an inherited one. A task whose
+ *   override is damaged must not pick up "on" from its project.
+ */
+
+/** Every setting, with its allowed values. The first value of each list is the safe one. */
+export const AUTOMATION_VALUES = Object.freeze({
+  autoReview: Object.freeze(["off", "on"]),
+  autoSendFindings: Object.freeze(["off", "blockers", "blockers_and_warnings"]),
+  autoResolveConflicts: Object.freeze(["off", "on"]),
+  autoMerge: Object.freeze(["off", "on"]),
+  // A hold stops an automatic merge, so the safe value of a hold is "on".
+  holdUiChanges: Object.freeze(["on", "off"]),
+  holdDeepLane: Object.freeze(["on", "off"]),
+});
+
+export const AUTOMATION_KEYS = Object.freeze(
+  /** @type {(keyof typeof AUTOMATION_VALUES)[]} */ (Object.keys(AUTOMATION_VALUES)),
+);
+
+/** What every setting is on an install that has saved nothing. Also the safe value of each. */
+export const AUTOMATION_DEFAULTS = Object.freeze({
+  autoReview: "off",
+  autoSendFindings: "off",
+  autoResolveConflicts: "off",
+  autoMerge: "off",
+  holdUiChanges: "on",
+  holdDeepLane: "on",
+});
+
+/** The choice offered first when a person turns sending findings on. It is never a default. */
+export const AUTO_SEND_FINDINGS_FIRST_CHOICE = "blockers_and_warnings";
+
+/** Longest reason kept for a paused task. */
+export const MAX_AUTOMATION_PAUSE_REASON = 200;
+
+/** @param {string} key @param {unknown} value */
+export function isAutomationValue(key, value) {
+  const allowed = /** @type {Record<string, readonly string[]>} */ (AUTOMATION_VALUES)[key];
+  return Boolean(allowed) && typeof value === "string" && allowed.includes(value);
+}
+
+/**
+ * Strict check of overrides sent by a client. `null` for a key means "inherit again" and is allowed
+ * only when `allowNull` is set. Returns an error sentence, or `null` when the input is acceptable.
+ * @param {unknown} raw @param {{ allowNull?: boolean }} [options]
+ * @returns {string | null}
+ */
+export function automationInputError(raw, options = {}) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "automation must be an object of settings.";
+  for (const [key, value] of Object.entries(raw)) {
+    const allowed = /** @type {Record<string, readonly string[]>} */ (AUTOMATION_VALUES)[key];
+    if (!allowed) return `Unknown automation setting "${key.slice(0, 64)}".`;
+    if (value === null && options.allowNull) continue;
+    if (!isAutomationValue(key, value)) return `${key} must be one of: ${allowed.join(", ")}.`;
+  }
+  return null;
+}
+
+/**
+ * Overrides as they were saved, read leniently. A key that is absent stays absent (inherit). A key
+ * whose value cannot be read becomes the safe value, and so does every key when the whole record
+ * is not an object. `undefined` and `null` mean nothing was saved.
+ * @param {unknown} raw
+ * @returns {Record<string, string>}
+ */
+export function readStoredAutomation(raw) {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return { ...AUTOMATION_DEFAULTS };
+  const source = /** @type {Record<string, unknown>} */ (raw);
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const key of AUTOMATION_KEYS) {
+    const value = source[key];
+    if (value === undefined || value === null) continue;
+    out[key] = isAutomationValue(key, value) ? /** @type {string} */ (value) : AUTOMATION_DEFAULTS[key];
+  }
+  return out;
+}
+
+/**
+ * The install-wide values: every key present, an absent or unreadable one at its default.
+ * @param {unknown} raw
+ */
+export function readGlobalAutomation(raw) {
+  return { ...AUTOMATION_DEFAULTS, ...(raw === undefined || raw === null ? {} : readStoredAutomation(raw)) };
+}
+
+/**
+ * One value per setting and where it came from. The task's override wins, then the project's, then
+ * the install's. Each level is read leniently first, so this never returns a value outside
+ * `AUTOMATION_VALUES` and never turns an unreadable value into "on".
+ * @param {{ global?: unknown, project?: unknown, task?: unknown }} levels
+ */
+export function resolveAutomation(levels) {
+  const task = readStoredAutomation(levels.task);
+  const project = readStoredAutomation(levels.project);
+  const global = readGlobalAutomation(levels.global);
+  /** @type {Record<string, string>} */
+  const values = {};
+  /** @type {Record<string, string>} */
+  const sources = {};
+  for (const key of AUTOMATION_KEYS) {
+    if (task[key] !== undefined) { values[key] = task[key]; sources[key] = "task"; }
+    else if (project[key] !== undefined) { values[key] = project[key]; sources[key] = "project"; }
+    else { values[key] = global[key]; sources[key] = "global"; }
+  }
+  return { values, sources };
+}
+
+/**
+ * A saved pause, or `undefined` when there is none or it cannot be read. The reason is one line.
+ * @param {unknown} raw
+ * @returns {{ reason: string, at: string } | undefined}
+ */
+export function readAutomationPause(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const { reason, at } = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof at !== "string" || !at || at.length > 64 || Number.isNaN(Date.parse(at))) return undefined;
+  return { reason: automationPauseReason(reason), at };
+}
+
+/** @param {unknown} raw */
+export function automationPauseReason(raw) {
+  const text = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, MAX_AUTOMATION_PAUSE_REASON) : "";
+  return text || "Paused.";
+}

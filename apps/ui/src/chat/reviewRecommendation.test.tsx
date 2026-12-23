@@ -631,7 +631,20 @@ describe("recommended next action in the task rail", () => {
     }
   });
 
-  it("enforces the 2-round cap with a 4-button Decision Card wired to fix, switch model, ship, and rethink", async () => {
+  it("sends a second round's findings back and keeps the Decision Card for the third", async () => {
+    const r1 = makeRun({ id: "r1", round: 1, commitSha: "1111111aaaaaaa", verdict: "changes_requested", sentBackAt: "2026-12-08T10:10:00Z", findings: [blocker] });
+    const r2 = makeRun({
+      id: "r2", round: 2, commitSha: HEAD, verdict: "changes_requested", coderReply: "Added empty-string check before parsing.",
+      findings: [{ severity: "blocker", file: "src/parser.ts", line: 42, title: "Still throws on null payload", detail: "Handle null before trimming." }],
+    });
+    await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot: makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] }) });
+    const advice = lines().map((node) => node.textContent).join("");
+    expect(advice).toContain("Recommended: Send findings to task.");
+    expect(advice).not.toContain("Decide in chat");
+    expect(findAll(container, (n) => n.getAttribute("data-testid") === "review-deadlock-callout")).toHaveLength(0);
+  });
+
+  it("enforces the 3-round cap with a 4-button Decision Card wired to fix, switch model, ship, and rethink", async () => {
     const inserted: Array<{ text: string; reviewId?: string }> = [];
     let shipped = 0;
     const switchSpy = vi.spyOn(chatClient, "setChatSessionModel").mockResolvedValue();
@@ -643,9 +656,11 @@ describe("recommended next action in the task rail", () => {
       sentBackAt: "2026-12-08T10:10:00Z",
       findings: [blocker],
     });
-    const r2 = makeRun({
-      id: "r2",
-      round: 2,
+    // Round 2 approved, so round 3 is at the cap without three requests for changes in a row.
+    const r2 = makeRun({ id: "r2", round: 2, commitSha: "2222222bbbbbbb", verdict: "approve", findings: [] });
+    const r3 = makeRun({
+      id: "r3",
+      round: 3,
       commitSha: HEAD,
       verdict: "changes_requested",
       coderReply: "Added empty-string check before parsing.",
@@ -654,7 +669,7 @@ describe("recommended next action in the task rail", () => {
     await mountRail({
       task: makeTask({ model: "claude:claude-opus-5-5" }),
       status: makeStatus({ headSha: HEAD }),
-      snapshot: makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] }),
+      snapshot: makeSnapshot(r3, { headSha: HEAD, history: [r3, r2, r1] }),
       models: [
         { id: "claude:claude-opus-5-5", label: "Claude · Opus 5.5" },
         { id: "codex:gpt-6.2-sol", label: "Codex · GPT-6.2 Sol" },
@@ -665,15 +680,15 @@ describe("recommended next action in the task rail", () => {
 
     const advice = lines().map((node) => node.textContent).join("");
     expect(advice).toContain("Decide in chat");
-    expect(advice).toContain("Still unresolved after 2 rounds");
+    expect(advice).toContain("Still unresolved after 3 rounds");
     expect(advice).toContain("Added empty-string check before parsing.");
-    expect(advice).toContain("Round 2 · 1 new blocker: src/parser.ts:42 Still throws on null payload");
+    expect(advice).toContain("Round 3 · 1 new blocker: src/parser.ts:42 Still throws on null payload");
 
     // 1. One more targeted fix inserts targeted blocker prompt with reviewId.
     click(byTestId(container, "decision-targeted-fix"));
     await flush();
     expect(inserted).toHaveLength(1);
-    expect(inserted[0]!.reviewId).toBe("r2");
+    expect(inserted[0]!.reviewId).toBe("r3");
     expect(inserted[0]!.text).toContain("Targeted fix only");
     expect(inserted[0]!.text).toContain("Still throws on null payload");
 
@@ -682,7 +697,7 @@ describe("recommended next action in the task rail", () => {
     await flush();
     expect(switchSpy).toHaveBeenCalledWith("proj", "sess-1", "codex:gpt-6.2-sol");
     expect(inserted).toHaveLength(2);
-    expect(inserted[1]!.reviewId).toBe("r2");
+    expect(inserted[1]!.reviewId).toBe("r3");
 
     // 3. Stop & rethink inserts a rethink prompt without reviewId.
     click(byTestId(container, "decision-stop-rethink"));
@@ -1025,23 +1040,24 @@ describe("review colour follows the worst open finding of the latest round", () 
     return { label: status.label, tone: chatClient.taskStatusTone(status) };
   };
 
-  it("draws a blocker found in round 2 red and leads with it, after a round 1 that approved with warnings", async () => {
+  it("draws a blocker found in round 3 red and leads with it, after a round 2 that approved with warnings", async () => {
+    const r0 = makeRun({ id: "r0", round: 1, commitSha: "0000000aaaaaaa", verdict: "approve", findings: [] });
     const r1 = makeRun({
-      id: "r1", round: 1, commitSha: "1111111aaaaaaa", verdict: "approve", sentBackAt: "2026-12-08T10:10:00Z",
+      id: "r1", round: 2, commitSha: "1111111aaaaaaa", verdict: "approve", sentBackAt: "2026-12-08T10:10:00Z",
       findings: [
         { severity: "warning", file: "src-tauri/src/microphone.rs", line: 40, title: "Reply channel is never closed on error", detail: "Close it." },
         { severity: "warning", file: "src/ui/Recorder.tsx", line: 12, title: "Recording state can go stale", detail: "Reset it." },
       ],
     });
     const r2 = makeRun({
-      id: "r2", round: 2, commitSha: HEAD, verdict: "changes_requested",
+      id: "r2", round: 3, commitSha: HEAD, verdict: "changes_requested",
       coderReply: "Both review findings are fixed and committed.",
       findings: [
         { severity: "nit", title: "Rename the helper", detail: "Prefer take_reply." },
         { severity: "blocker", file: "src-tauri/src/microphone.rs", line: 52, title: "reply.borrow_mut().take() drops the sender on success", detail: "The reply is never sent." },
       ],
     });
-    const snapshot = makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] });
+    const snapshot = makeSnapshot(r2, { headSha: HEAD, history: [r2, r1, r0] });
     await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot });
 
     // The card: red, newest round first, then the earlier round and the reply to it.
@@ -1050,15 +1066,16 @@ describe("review colour follows the worst open finding of the latest round", () 
     expect(card.getAttribute("data-severity")).toBe("blocker");
     const lead = byTestId(card, "review-round-lead");
     expect(lead.textContent).toBe(
-      "blocker Round 2 · 1 new blocker: src-tauri/src/microphone.rs:52 reply.borrow_mut().take() drops the sender on success",
+      "blocker Round 3 · 1 new blocker: src-tauri/src/microphone.rs:52 reply.borrow_mut().take() drops the sender on success",
     );
     expect(findOne(lead, (n) => (n.getAttribute("class") ?? "") === "task-review-severity").getAttribute("data-severity")).toBe("blocker");
     const text = card.textContent ?? "";
-    const order = ["Round 2 · 1 new blocker", "Round 1 · 2 warnings, fixed", "Coder on prior findings · Both review findings are fixed"]
+    const order = ["Round 3 · 1 new blocker", "Round 2 · 2 warnings, fixed", "Coder on prior findings · Both review findings are fixed"]
       .map((part) => text.indexOf(part));
     expect(order.every((at) => at >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(findAll(card, attr("data-testid", "review-round-earlier")).map((n) => n.textContent)).toEqual(["Round 1 · 2 warnings, fixed"]);
+    expect(findAll(card, attr("data-testid", "review-round-earlier")).map((n) => n.textContent))
+      .toEqual(["Round 2 · 2 warnings, fixed", "Round 1 · Approved"]);
 
     // The Review header badge, the pill beside the pull request and the round's status line.
     const badge = findOne(container, (n) => (n.getAttribute("class") ?? "") === "project-chat-section-review-indicator");
@@ -1080,13 +1097,15 @@ describe("review colour follows the worst open finding of the latest round", () 
   it("keeps amber when the worst open finding is a warning", async () => {
     const warning = { severity: "warning" as const, file: "src/retry.ts", line: 8, title: "Missing retry limit on upload", detail: "Requests can loop." };
     const r1 = makeRun({ id: "r1", round: 1, commitSha: "1111111aaaaaaa", verdict: "changes_requested", sentBackAt: "2026-12-08T10:10:00Z", findings: [warning] });
-    const r2 = makeRun({ id: "r2", round: 2, commitSha: HEAD, verdict: "changes_requested", coderReply: "Added a retry limit.", findings: [{ ...warning, line: 11 }] });
-    const snapshot = makeSnapshot(r2, { headSha: HEAD, history: [r2, r1] });
+    const r2 = makeRun({ id: "r2", round: 2, commitSha: "2222222bbbbbbb", verdict: "changes_requested", sentBackAt: "2026-12-08T10:40:00Z", findings: [{ ...warning, line: 9 }] });
+    const r3 = makeRun({ id: "r3", round: 3, commitSha: HEAD, verdict: "changes_requested", coderReply: "Added a retry limit.", findings: [{ ...warning, line: 11 }] });
+    const snapshot = makeSnapshot(r3, { headSha: HEAD, history: [r3, r2, r1] });
     await mountRail({ task: makeTask(), status: makeStatus({ headSha: HEAD }), snapshot });
 
     const card = byTestId(container, "review-deadlock-callout");
     expect(card.getAttribute("data-severity")).toBe("warning");
-    expect(byTestId(card, "review-round-lead").textContent).toBe("warning Round 2 · 1 warning still open: src/retry.ts:11 Missing retry limit on upload");
+    expect(byTestId(card, "review-round-lead").textContent).toBe("warning Round 3 · 1 warning still open: src/retry.ts:11 Missing retry limit on upload");
+    expect(card.textContent).toContain("Round 2 · 1 warning, still open");
     expect(card.textContent).toContain("Round 1 · 1 warning, still open");
     const badge = findOne(container, (n) => (n.getAttribute("class") ?? "") === "project-chat-section-review-indicator");
     expect(badge.getAttribute("data-severity")).toBe("warning");

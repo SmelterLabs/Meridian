@@ -109,7 +109,8 @@ in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not t
   has a verdict, `completed` with an error; `followUpRunning` is cleared with an error.
 * Legacy `task-reviews.json` migrates per task and is removed only when every task migrated.
 * `review-settings.json`: `rankedModels`, `excludeAuthorProvider` (default true), `verifyUiByDefault`
-  (false), `uiVerifyMode` (`visible`), `instructions`.
+  (false), `uiVerifyMode` (`visible`), `instructions`, and `automation` (the six install-wide
+  automation settings, §9.8).
 
 ### 3.3 Other files
 
@@ -636,10 +637,24 @@ On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-
 instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
 with zero new-scope fishing.
 
-In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (2) caps automated send-backs: if open
-blockers remain after Round 2 on distinct commits, `recommendNextAction` returns `action: "decide"`
-(`decision: "cap"`) and the Details rail shows a 4-action Decision Card (*One more targeted fix*, *Switch
-model & fix*, *Ship anyway*, *Stop & rethink*) instead of looping. Unreviewed Fast-lane tasks recommend
+In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (3) caps send-backs, for reviews a
+person asked for and automatic ones alike: if open findings remain after Round 3 on distinct commits,
+`recommendNextAction` returns `action: "decide"` (`decision: "cap"`) and the Details rail shows a 4-action
+Decision Card (*One more targeted fix*, *Switch model & fix*, *Ship anyway*, *Stop & rethink*) instead of
+looping. A re-review of the same commit is not a round. The other decisions:
+
+* `repeat`: the round, on changed work, raises a finding the round before raised (`repeatedFindings`, or
+  the cockpit's `detectReviewDeadlock`). Below the cap this is not a decision: the action is
+  `send_findings` with the reason that the reviewer still sees the problem after the fix, and the message
+  built by `formatFindingsForTask` marks each such finding `(still open after the last fix)` and adds
+  `REVIEW_REPEAT_NOTE`, so the task looks for a different cause. At the cap it is a decision.
+* `dispute`: the task's reply disputes a repeated finding. A decision at once, in any round, because
+  another round does not settle a disagreement.
+* `changed` and `verify`: three requests for changes in a row with no finding in common. Supplied by the
+  cockpit and shown as supplied; a single repeated finding never produces either.
+
+The rule that turns these into an action is in `recommendNextAction` only. A caller that names a round
+below the cap cannot get a `repeat` decision, whatever it passes. Unreviewed Fast-lane tasks recommend
 `ship_merge` directly while keeping `Run Review` one click away; users can override a task's lane from
 the Review controls or jump straight there via the lane badge pill.
 
@@ -708,6 +723,38 @@ interrupted, refused or steered prompts as unavailable or unanswered.
 Completed round, open PR, not already posted, nothing active: `formatReviewPrComment` (mentions
 neutralised) is written to a temp file and posted with `gh pr comment --body-file` (≤60 000 chars);
 `postedAt`/`postedUrl` are persisted; duplicates answer 409.
+
+### 9.8 Automation settings (storage and resolution only)
+
+Six settings say whether Meridian may finish a task a person started. Nothing reads them to act yet: this
+section covers where they are saved and how one value is resolved
+([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
+[contract](../shared/contracts/automation.d.ts)).
+
+| Setting | Values | With nothing saved |
+|---|---|---|
+| `autoReview`, `autoResolveConflicts`, `autoMerge` | `off`, `on` | `off` |
+| `autoSendFindings` | `off`, `blockers`, `blockers_and_warnings` | `off` |
+| `holdUiChanges`, `holdDeepLane` | `on`, `off` | `on` |
+
+| Level | Saved in | Read and write |
+|---|---|---|
+| Install | `automation` in `review-settings.json`, always all six keys | `GET` and `PUT /review/settings`. A `PUT` may name some keys; a body without `automation` keeps what is saved |
+| Project | `automation` in the row's `project_settings`, only the overrides | `GET` and `PATCH /projects/settings?project=KEY`; a key set to `null` inherits again, `automation: null` clears them all |
+| Task | `automation` on the task's row in the chat index, only the overrides | `POST /project-chat/automation {project, session, automation}`; `null` for a key inherits again. Tasks and drafts; a Project Chat tab answers 404 |
+
+`resolveAutomation` takes the task's value, then the project's, then the install's. Each task row in
+`GET /project-chat/sessions`, and `task` in `GET /project-chat/status`, carries
+`automation: { values, sources }`, where `sources` names the level each value came from (`task`,
+`project` or `global`). Every level is read with `readStoredAutomation`: an absent key inherits, and a key
+that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
+inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved.
+When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
+
+`POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
+`automationPaused: { reason, at }` on the row (`setTaskAutomationPaused`). Pausing a paused task keeps
+the first reason and time. A pause that cannot be read on load is kept as a pause. Both task routes answer
+`{ ok, overrides, automation, automationPaused }`.
 
 ## 10. Build-cache pruning, sweeping, disk
 
@@ -798,6 +845,8 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 |---|---|
 | Turns, steering, attachments, persistence, task sessions, commit, PR, Ship & Merge, landing, status, tabs, drafts, merge lock, auto-title, dispose | [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | A pull request made outside Meridian, a copy off its task branch, a blocked plan step | [`project-chat-task-truth.test.ts`](../apps/bridge/src/project-chat-task-truth.test.ts), [`project-chat/plan-run.test.ts`](../apps/bridge/src/project-chat/plan-run.test.ts) |
+| Automation settings: defaults, the three levels, damaged values, a task's overrides and pause | [`automation-settings.test.ts`](../apps/bridge/src/automation-settings.test.ts), [`project-chat-automation.test.ts`](../apps/bridge/src/project-chat-automation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts), [`project-settings.test.ts`](../apps/bridge/src/project-settings.test.ts) |
+| The round cap and the repeat, dispute, verify and changed decisions | [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`TaskReviewPanel.test.tsx`](../apps/ui/src/chat/TaskReviewPanel.test.tsx) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |
 | Sync with base before merge | [`project-chat-autosync.test.ts`](../apps/bridge/src/project-chat-autosync.test.ts) |

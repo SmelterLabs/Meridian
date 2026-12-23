@@ -144,9 +144,21 @@ function plan(state, titles, done = 0) {
   };
 }
 
-// Two rounds: the first approved with warnings, and the fix for them brought in a blocker.
+// Three rounds, the cap: a first that asked for a fix, a second that approved with warnings, and the fix for
+// those brought in a blocker. The decision card is shown after the third round.
+const REVIEW_ROUND_0 = {
+  id: "review-cart-0", revision: 1, round: 1, commitSha: "0b1d3f5a7c9e2ac4e6f81b3d5f7a9c0e2a4c6e8f",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
+  summary: "The cart write endpoint accepts a negative quantity.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "blocker", file: "api/cart/write.ts", line: 18, title: "A negative quantity is accepted", detail: "Reject a quantity below one." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(200), finishedAt: ago(196), sentBackAt: ago(190), error: null,
+};
+
 const REVIEW_ROUND_1 = {
-  id: "review-cart-1", revision: 1, round: 1, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
+  id: "review-cart-1", revision: 1, round: 2, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
   summary: "The cart endpoints work. Two things to tidy before this grows.",
   riskLevel: "medium", lane: "standard", effort: "standard",
@@ -158,7 +170,7 @@ const REVIEW_ROUND_1 = {
 };
 
 const REVIEW_RUN = {
-  id: "review-cart-2", revision: 1, round: 2, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  id: "review-cart-2", revision: 1, round: 3, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
   summary: "Both warnings are fixed, but the new settings read lets an empty cart through as free shipping eligible.",
   coderReply: "Both review findings are fixed: totals are rounded once on the order, and the threshold comes from the store settings.",
@@ -175,7 +187,7 @@ const REVIEW_RUN = {
 
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
-  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 2,
+  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 3,
   stale: false, finishedAt: REVIEW_RUN.finishedAt,
 };
 
@@ -397,7 +409,7 @@ function reviewSnapshot(id) {
   const ui = id === TASK_UI;
   return {
     latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,

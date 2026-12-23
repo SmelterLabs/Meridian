@@ -10,7 +10,7 @@ import type {
   TaskReviewStreamEvent,
   TaskReviewSummary,
 } from "../../../../shared/contracts/review";
-import { DEFAULT_MAX_REVIEW_ROUNDS, reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import { DEFAULT_MAX_REVIEW_ROUNDS, REVIEW_REPEAT_NOTE, REVIEW_REPEAT_TAG, reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
 export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
@@ -693,12 +693,14 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const sameCommitRereview = Boolean(detectNoNewCommits(snapshot.history));
   const round = runRoundNumber(run, snapshot.history, 0);
   const hasBlocker = open.some((item) => item.severity === "blocker") || run.verdict === "changes_requested";
-  const capped = !sameCommitRereview && round >= DEFAULT_MAX_REVIEW_ROUNDS && hasBlocker;
+  const capReached = !sameCommitRereview && round >= DEFAULT_MAX_REVIEW_ROUNDS;
+  const capped = capReached && hasBlocker;
   const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
   const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
   const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
   const rounds = describeReviewRounds(snapshot.history, finding) ?? {};
-  if (!deadlock && !capped) return { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}), ...rounds };
+  const plain = { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}), ...(repeated ? { repeated: true } : {}), ...rounds };
+  if (!deadlock && !capped) return plain;
   const tokens = normalizeFindingTokens(finding?.title ?? "");
   const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
     .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
@@ -713,8 +715,12 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const matched = dispute || matches.find(result) || matches[0];
   const details = sentences.filter((line) => !/^(?:summary|changes|result|done|fixed|verification|tests)[:.!]?$/i.test(line));
   const summary = matched || details.find(result) || details[0] || sentences[0];
+  // A finding repeated below the round cap is sent back once more (the shared rule words it); only a
+  // reply that disputes it needs the person at once. At the cap it is a decision like any other.
+  if (deadlock && repeated && !dispute && !capReached) return plain;
   return {
     issue,
+    ...(repeated ? { repeated: true } : {}),
     decision: deadlock
       ? (dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify")
       : "cap",
@@ -737,10 +743,11 @@ function findingLocation(finding: TaskReviewFinding): string {
   return finding.line ? `${finding.file}:${finding.line}` : finding.file;
 }
 
-function findingLines(findings: readonly TaskReviewFinding[]): string[] {
+function findingLines(findings: readonly TaskReviewFinding[], repeated: readonly TaskReviewFinding[] = []): string[] {
   return findings.flatMap((finding, index) => {
     const loc = findingLocation(finding);
-    const lines = [`${index + 1}. [${finding.severity.toUpperCase()}]${loc ? ` (${loc})` : ""} ${finding.title}`];
+    const tag = repeated.includes(finding) ? ` ${REVIEW_REPEAT_TAG}` : "";
+    const lines = [`${index + 1}. [${finding.severity.toUpperCase()}]${loc ? ` (${loc})` : ""} ${finding.title}${tag}`];
     if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) lines.push(`   ${finding.detail.trim()}`);
     if (finding.suggestedFix) lines.push(`   Suggested fix: ${finding.suggestedFix}`);
     return lines;
@@ -873,16 +880,25 @@ function ReviewFindings({ run, round, earlier, previous }: {
   );
 }
 
-export function formatFindingsForTask(run: TaskReviewRun): string {
+/**
+ * The message that hands a round's findings to the task. `previous` is the completed round before it:
+ * a finding that round also raised, on work that has changed since, is marked and the task is told to
+ * look for a different cause, because the fix it made did not work.
+ */
+export function formatFindingsForTask(run: TaskReviewRun, previous?: TaskReviewRun | null): string {
   const lines = [reviewSendBackHeader(run)];
   if (run.summary.trim()) {
     lines.push("", `Summary: ${run.summary.trim()}`);
   }
   const actionable = actionableFindings(run.findings);
+  const earlier = previous && previous.status === "completed" && !reviewedSameWork(run, previous)
+    ? actionableFindings(previous.findings) : [];
+  const repeated = actionable.filter((finding) => earlier.some((prior) => findingsOverlap(finding, prior)));
   if (actionable.length > 0) {
     lines.push("", "Findings:");
-    lines.push(...findingLines(actionable));
+    lines.push(...findingLines(actionable, repeated));
   }
+  if (repeated.length > 0) lines.push("", REVIEW_REPEAT_NOTE);
   return lines.join("\n");
 }
 
@@ -1716,7 +1732,7 @@ export function TaskReviewPanel({
   const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
     if (!isViewingLatest || sendUnavailable || !canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
         targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
-    onSendFindings?.(formatFindingsForTask(targetRun), targetRun.id);
+    onSendFindings?.(formatFindingsForTask(targetRun, previousCompletedRound(history, history.indexOf(targetRun))), targetRun.id);
   }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded, isViewingLatest, sendUnavailable]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);

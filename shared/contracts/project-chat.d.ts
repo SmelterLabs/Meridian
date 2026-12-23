@@ -1,3 +1,4 @@
+import type { ResolvedAutomation, TaskAutomationPause } from "./automation.js";
 import type { TaskReviewLane, TaskReviewSummary } from "./review.js";
 
 /** Same-origin, bearer-authenticated /project-chat API. Project is the registry key, never a client path. */
@@ -287,6 +288,11 @@ export interface ProjectChatSessionSummary {
   reviewLaneOverride?: TaskReviewLane | null;
   /** Suggested lane before the first review, when no override is set. */
   suggestedLane?: TaskReviewLane;
+  /** Tasks and drafts in GET /project-chat/sessions: each automation setting as it applies to this
+   *  task, and which level set it. */
+  automation?: ResolvedAutomation;
+  /** Automation is stopped for this task until it is resumed. */
+  automationPaused?: TaskAutomationPause;
   /** Current copy checks used by the task list. */
   workUnknown?: boolean;
   hasUncommitted?: boolean;
@@ -426,6 +432,10 @@ export interface ProjectChatStatus {
     offBranch?: TaskOffBranch | null;
     /** A pull request merged outside Meridian that left commits of this branch out. */
     outsideMerge?: TaskOutsideMerge | null;
+    /** Each automation setting as it applies to this task, and which level set it. */
+    automation?: ResolvedAutomation;
+    /** Automation is stopped for this task until it is resumed. */
+    automationPaused?: TaskAutomationPause | null;
   } | null;
 }
 /** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the

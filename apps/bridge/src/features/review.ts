@@ -35,6 +35,7 @@ export function createReviewFeature(
   chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
     runner.prepareHandoff(project, session, reviewId, text, head),
   );
+  chat.setAutomationDefaults(() => settingsStore.load().automation);
   chat.setLatestReviewProvider((projectKey, sessionId, headSha) =>
     runner.latestSummary(projectKey, sessionId, headSha),
     (project, session, head) => runner.prepareSession(project, session, head),
@@ -97,7 +98,7 @@ export function createReviewFeature(
         } catch {
           throw new ProjectChatError(400, "Invalid JSON body.");
         }
-        const validated = validateReviewSettingsInput(parsed);
+        const validated = validateReviewSettingsInput(parsed, settingsStore.load());
         if (!validated.ok) {
           throw new ProjectChatError(400, validated.error);
         }

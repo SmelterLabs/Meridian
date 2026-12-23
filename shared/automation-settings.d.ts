@@ -1,0 +1,24 @@
+import type {
+  AutomationOverrides,
+  AutomationSettings,
+  ResolvedAutomation,
+  TaskAutomationPause,
+} from "./contracts/automation.js";
+
+export declare const AUTOMATION_VALUES: { readonly [K in keyof AutomationSettings]: readonly AutomationSettings[K][] };
+export declare const AUTOMATION_KEYS: readonly (keyof AutomationSettings)[];
+export declare const AUTOMATION_DEFAULTS: Readonly<AutomationSettings>;
+export declare const AUTO_SEND_FINDINGS_FIRST_CHOICE: "blockers_and_warnings";
+export declare const MAX_AUTOMATION_PAUSE_REASON: number;
+
+export declare function isAutomationValue(key: string, value: unknown): boolean;
+/** An error sentence for overrides a client sent, or `null` when they are acceptable. */
+export declare function automationInputError(raw: unknown, options?: { allowNull?: boolean }): string | null;
+/** Saved overrides, read leniently: absent stays absent, unreadable becomes the safe value. */
+export declare function readStoredAutomation(raw: unknown): AutomationOverrides;
+/** The install-wide values with every key present. */
+export declare function readGlobalAutomation(raw: unknown): AutomationSettings;
+/** Task, then project, then install. */
+export declare function resolveAutomation(levels: { global?: unknown; project?: unknown; task?: unknown }): ResolvedAutomation;
+export declare function readAutomationPause(raw: unknown): TaskAutomationPause | undefined;
+export declare function automationPauseReason(raw: unknown): string;

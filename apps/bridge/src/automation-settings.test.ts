@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import {
+  AUTO_SEND_FINDINGS_FIRST_CHOICE,
+  AUTOMATION_DEFAULTS,
+  AUTOMATION_KEYS,
+  automationInputError,
+  readAutomationPause,
+  readGlobalAutomation,
+  readStoredAutomation,
+  resolveAutomation,
+} from "../../../shared/automation-settings.js";
+
+const allGlobal = Object.fromEntries(AUTOMATION_KEYS.map((key) => [key, "global"]));
+
+describe("automation settings: defaults", () => {
+  it("automates nothing and holds both kinds of merge when nothing is saved", () => {
+    expect(AUTOMATION_DEFAULTS).toEqual({
+      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off",
+      holdUiChanges: "on", holdDeepLane: "on",
+    });
+    expect(resolveAutomation({})).toEqual({ values: AUTOMATION_DEFAULTS, sources: allGlobal });
+    expect(resolveAutomation({ global: undefined, project: null, task: {} }).values).toEqual(AUTOMATION_DEFAULTS);
+  });
+
+  it("offers blockers and warnings first, without making it the default", () => {
+    expect(AUTO_SEND_FINDINGS_FIRST_CHOICE).toBe("blockers_and_warnings");
+    expect(AUTOMATION_DEFAULTS.autoSendFindings).toBe("off");
+  });
+});
+
+describe("automation settings: task, then project, then install", () => {
+  const global = { ...AUTOMATION_DEFAULTS, autoReview: "on", autoMerge: "on" };
+
+  it("takes the install's value when neither the project nor the task says", () => {
+    const resolved = resolveAutomation({ global });
+    expect(resolved.values).toMatchObject({ autoReview: "on", autoMerge: "on", autoSendFindings: "off" });
+    expect(resolved.sources).toEqual(allGlobal);
+  });
+
+  it("lets a project override one setting and inherit the rest", () => {
+    const resolved = resolveAutomation({ global, project: { autoMerge: "off", autoSendFindings: "blockers" } });
+    expect(resolved.values).toMatchObject({ autoReview: "on", autoMerge: "off", autoSendFindings: "blockers" });
+    expect(resolved.sources).toMatchObject({ autoReview: "global", autoMerge: "project", autoSendFindings: "project" });
+  });
+
+  it("lets a task override its project in either direction", () => {
+    const resolved = resolveAutomation({
+      global,
+      project: { autoMerge: "off", autoSendFindings: "blockers", holdUiChanges: "off" },
+      task: { autoMerge: "on", autoReview: "off", holdUiChanges: "on" },
+    });
+    expect(resolved.values).toEqual({
+      autoReview: "off", autoSendFindings: "blockers", autoResolveConflicts: "off", autoMerge: "on",
+      holdUiChanges: "on", holdDeepLane: "on",
+    });
+    expect(resolved.sources).toEqual({
+      autoReview: "task", autoSendFindings: "project", autoResolveConflicts: "global", autoMerge: "task",
+      holdUiChanges: "task", holdDeepLane: "global",
+    });
+  });
+});
+
+describe("automation settings: a value that cannot be read is never on", () => {
+  it("reads a damaged action as off and a damaged hold as on, at the level it was saved", () => {
+    expect(readStoredAutomation({ autoReview: true, autoMerge: "yes", autoSendFindings: "all", holdUiChanges: false, holdDeepLane: 0 }))
+      .toEqual({ autoReview: "off", autoMerge: "off", autoSendFindings: "off", holdUiChanges: "on", holdDeepLane: "on" });
+    // Absent and null inherit; an unknown key is dropped.
+    expect(readStoredAutomation({ autoReview: null, autoDeploy: "on" })).toEqual({});
+    expect(readStoredAutomation(undefined)).toEqual({});
+  });
+
+  it("does not let a damaged task or project value inherit on from above", () => {
+    const global = { ...AUTOMATION_DEFAULTS, autoMerge: "on", autoReview: "on", holdUiChanges: "off" };
+    const task = resolveAutomation({ global, task: { autoMerge: 1, holdUiChanges: "nope" } });
+    expect(task.values).toMatchObject({ autoMerge: "off", autoReview: "on", holdUiChanges: "on" });
+    expect(task.sources).toMatchObject({ autoMerge: "task", holdUiChanges: "task", autoReview: "global" });
+    const project = resolveAutomation({ global, project: { autoReview: [] } });
+    expect(project.values.autoReview).toBe("off");
+    expect(project.sources.autoReview).toBe("project");
+  });
+
+  it("turns everything off for a level whose whole record is damaged", () => {
+    const global = { ...AUTOMATION_DEFAULTS, autoMerge: "on", autoReview: "on", holdDeepLane: "off" };
+    for (const damaged of ["on", 7, ["autoMerge"], true]) {
+      expect(resolveAutomation({ global, task: damaged }).values).toEqual(AUTOMATION_DEFAULTS);
+      expect(resolveAutomation({ global, project: damaged }).values).toEqual(AUTOMATION_DEFAULTS);
+      expect(readGlobalAutomation(damaged)).toEqual(AUTOMATION_DEFAULTS);
+    }
+    expect(resolveAutomation({ global: { autoMerge: "ON", autoReview: "on" } }).values).toMatchObject({ autoMerge: "off", autoReview: "on" });
+  });
+});
+
+describe("automation settings: what a client may send", () => {
+  it("accepts known values, and null only where inheriting is possible", () => {
+    expect(automationInputError({ autoSendFindings: "blockers_and_warnings", holdDeepLane: "off" })).toBeNull();
+    expect(automationInputError({})).toBeNull();
+    expect(automationInputError({ autoMerge: null }, { allowNull: true })).toBeNull();
+    expect(automationInputError({ autoMerge: null })).toContain("autoMerge must be one of");
+  });
+
+  it("refuses an unknown key, a wrong type and a value that is not a choice", () => {
+    expect(automationInputError({ autoDeploy: "on" })).toContain("Unknown automation setting");
+    expect(automationInputError({ autoReview: true })).toContain("autoReview must be one of: off, on.");
+    expect(automationInputError({ autoSendFindings: "nits" })).toContain("blockers_and_warnings");
+    for (const raw of [null, undefined, "on", ["on"], 3]) expect(automationInputError(raw)).toContain("must be an object");
+  });
+});
+
+describe("automation settings: a saved pause", () => {
+  it("keeps a reason and a time, on one line", () => {
+    expect(readAutomationPause({ reason: "Review failed\ntwice.", at: "2026-12-01T10:00:00.000Z" }))
+      .toEqual({ reason: "Review failed twice.", at: "2026-12-01T10:00:00.000Z" });
+    expect(readAutomationPause({ reason: "", at: "2026-12-01T10:00:00.000Z" })?.reason).toBe("Paused.");
+    expect(readAutomationPause({ reason: "x".repeat(500), at: "2026-12-01T10:00:00.000Z" })?.reason).toHaveLength(200);
+  });
+
+  it("reads nothing from a record with no usable time", () => {
+    for (const raw of [undefined, null, true, "paused", { reason: "x" }, { reason: "x", at: "soon" }]) {
+      expect(readAutomationPause(raw)).toBeUndefined();
+    }
+  });
+});
