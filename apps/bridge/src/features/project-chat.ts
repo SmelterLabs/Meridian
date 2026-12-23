@@ -298,14 +298,19 @@ export function createProjectChatFeature(
               throw new ProjectChatError(400, "A task review id is required.");
             }
             await chat.sendReviewFindings(project, body.text, attachments, body.reviewId);
+            // Sending findings is one of the task's action buttons: the person is carrying it on.
+            void chat.resumeAutomationForAction(key, session);
           } else {
             chat.send(project, body.text, attachments);
+            // A message from the person takes the task out of automation's hands until they hand it back.
+            if (session !== MAIN_SESSION) void chat.pauseAutomationForPerson(key, session, "You sent the task a message.");
           }
           break;
         }
         case "/project-chat/cancel":
           if (!limitedString(body.turnId, 256)) throw new ProjectChatError(400, "A turn id is required.");
           chat.cancel(project, body.turnId);
+          if (session !== MAIN_SESSION) void chat.pauseAutomationForPerson(key, session, "You stopped the task.");
           break;
         case "/project-chat/permission":
           if (!limitedString(body.id, 256) || (body.optionId !== null && !limitedString(body.optionId, 256))) {
@@ -352,10 +357,22 @@ export function createProjectChatFeature(
         }
         case "/project-chat/pr":
           await chat.openPr(project, { merge: body.merge !== false, resolveConflicts: body.resolveConflicts === true });
+          void chat.resumeAutomationForAction(key, session);
           break;
         case "/project-chat/branch/return":
           await chat.returnToTaskBranch(project);
           break;
+        case "/project-chat/automation":
+          sendJson(res, 200, { ...await chat.setTaskAutomation(key, session, body.automation) });
+          return true;
+        case "/project-chat/automation/pause": {
+          if (typeof body.paused !== "boolean") throw new ProjectChatError(400, "A boolean paused flag is required.");
+          if (body.reason !== undefined && (typeof body.reason !== "string" || body.reason.length > 1000)) {
+            throw new ProjectChatError(400, "reason must be a short string.");
+          }
+          sendJson(res, 200, { ...await chat.setTaskAutomationPaused(key, session, body.paused ? { reason: body.reason } : null) });
+          return true;
+        }
         case "/project-chat/pr/revert": {
           const result = await chat.revertPr(project);
           sendJson(res, 200, { ...result });

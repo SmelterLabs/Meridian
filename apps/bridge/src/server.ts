@@ -88,6 +88,9 @@ export interface BridgeServerOptions {
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
   readonly projectChatSpawn?: import("./project-chat/cli-drivers.js").ChatSpawnFn;
+  /** How often a merge that waits for a pull request's checks is read again, and how long "no checks" must
+   *  hold before it means none are configured. For tests; the defaults are the product's. */
+  readonly automationTiming?: { recheckMs?: number; settleMs?: number } | undefined;
   /** Post-merge build tracker for `/deploy/*`; tests inject one with fake runners. */
   readonly postMergeDeploy?: import("./post-merge-deploy.js").PostMergeDeploy;
   /** Meridian self-updater for `/app-update/*`; tests inject one with fake runners. */
@@ -194,6 +197,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
+  // A project's automation overrides changed: its tasks are looked at again.
+  projects.onSettingsChanged((projectKey) => review.automation.notifyAll(projectKey));
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();

@@ -178,13 +178,78 @@ Once the task has a commit and is idle, open **Review** in Details. You can revi
 4. Use **Ask reviewer** to challenge a finding or clarify the evidence. A follow-up clarifies the review but does not replace the stored verdict. Request a new review for a new verdict. The question and reviewer response also appear in the conversation, distinct from the coding tool's reply.
 5. **Send findings to task** puts current blockers and warnings in the message box. An approval with advisory warnings offers **Send warnings to task**. Review it, add instructions and **send the message** to request fixes. Inserting it alone does not start work. Use the latest applicable round; an old or already sent round is not a fresh handoff.
 6. Meridian rechecks saved reviews when they load. A repeated decision or a matching confirmation after a denied tool can restore the original verdict. Questions never change it. If you still see **No verdict**, read the reason and the reviewer’s reply. Choose **Re-review** to try again, even on the same commit. A **Comment** is the reviewer’s own response without approval.
-7. After asking for fixes, check for a new commit or uncommitted changes before **Re-review**. **No new commits** means you may be checking the same work. If two rounds keep raising the same issue on changed work, make the trade-off explicit. For an eligible provider failure, **Retry with** offers another reviewer if available.
+7. After asking for fixes, check for a new commit or uncommitted changes before **Re-review**. **No new commits** means you may be checking the same work. When the second review still finds a problem the first one raised, **Send findings to task** is recommended once more, and the message tells the task that its last fix did not work and to look for a different cause. Findings still open after the third review bring up the decision card (**One more targeted fix**, **Switch model & fix**, **Ship anyway**, **Stop & rethink**): make the trade-off explicit there. The card appears earlier only when the task's reply disputes a finding, because another review does not settle a disagreement. For an eligible provider failure, **Retry with** offers another reviewer if available.
 
 Under **Settings → Review**, rank models on the **Reviewer model ladder**: drag a tile by its handle (the six dots) to its new place, with a mouse or a finger. The first tile is tried first, and the first available model reviews. From the keyboard, focus a handle, press **Space** to pick the tile up, **Arrow Up** or **Arrow Down** to move it, **Space** to drop it, or **Escape** to put it back. **Add model** and **Remove** change which models are ranked; with none ranked, Meridian picks from your available models in their default order.
 
 The ranking, **Prefer different provider than author** and the live UI settings save as soon as you change them. The bar at the bottom of the section says **Saved**, or says why a change could not be saved and puts the setting back. **Custom review instructions** are the exception: after you type, the bar shows **Save** and **Discard**, and nothing applies until you choose **Save**. Closing Settings or opening another section with unsaved instructions asks first. A different provider is a preference, not a guarantee. The repository can supply additional review rules.
 
 **Post to PR #…** publishes a completed review to the open GitHub pull request. Read it for sensitive information first. This is separate from asking the reviewer a question or sending feedback privately to the task.
+
+## Let Meridian finish a task for you
+
+You start every task. What happens after it has done its work can be automated, one step at a time, by four settings. All are **off** unless you turn them on, and with them off nothing here applies.
+
+| Setting | What Meridian does when it is on |
+| --- | --- |
+| **Review automatically** | Starts a review when the task finishes a reply that committed work, and again after each fix. A Fast-lane task is reviewed too. |
+| **Send findings automatically** | Sends a finished review's findings back to the task. **Blockers** sends when there is at least one blocker, and includes the warnings in the same message. **Blockers and warnings** also sends when only warnings are open, including on an approved review. Minor nits never send anything. |
+| **Resolve conflicts automatically** | When the task's open pull request conflicts with its base, asks the task to resolve it, then reviews the resolution with a conflict check. |
+| **Merge automatically** | Opens the task's pull request if it has none, waits for its checks, and merges it. Two holds, both on unless you turn them off, keep some merges for you: **Hold UI changes** (the task changed UI files) and **Hold Deep-lane tasks**. |
+
+**Where to set them.**
+
+- **For everything:** **Settings → Automation**. The four settings are listed in the order they happen to a task. Each saves the moment you change it. Turning **Send findings automatically** on offers **Blockers and warnings** first. The two holds appear under **Merge automatically** once it is on. If you turn Merge on while Review is off, the page says that nothing will merge without a review and offers to turn Review on.
+- **For one project:** **Settings → Projects**, select the project, then **Automation**. Each control starts at **Use default**, which names what the default is; choose a value to override it for this project, and **Save changes**.
+- **For one task:** the line at the top of the task's **Details**. **Change** opens the same controls for this task only, again with **Use default** first.
+
+Automation runs reviews and task replies on your own accounts, and they count against those accounts' limits. Merging to a public repository publishes the change.
+
+**Seeing what it is doing.** The line at the top of a task's Details says what is automatic for that task (`Automatic: review, send findings back`), or **Automation off**. While automation is acting or waiting it says which: **Reviewing automatically**, **Sending findings back**, **Resolving conflicts**, **Opening the pull request**, **Waiting for checks**, **Merging**. A task that is ready and kept for you reads **Ready to merge, held:** with the hold. In the task list, a small dot before a task's status words marks a task automation may act for; there is no banner.
+
+**Pausing it.** **Pause** on that line stops automation for the one task, and **Resume automation** starts it again. Sending the task a message or pressing **Stop** pauses it too (`Paused: you sent the task a message`), because that is you taking the task over. Pressing one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button) also resumes it. Every button stays available whether or not automation is on, and works as it always has.
+
+**When it stops and asks.** Automation then pauses for the task, the line reads **Stopped:** with the reason beside **Resume automation**, and the task moves to **Needs you** with the same reason on its row.
+
+| What happened | What you see |
+| --- | --- |
+| The third review still has an open finding, or the task disputes one | The decision card, as without automation. Automation does not pause; it waits for your choice. |
+| A review failed twice, was cancelled, or ended without a verdict | Stopped, with which. Run a review yourself or resume. |
+| The task ended its reply with a question, or you stopped it | Nothing is reviewed. Answer it; automation is paused because you sent a message. |
+| A pull request check failed or was cancelled | Stopped, naming the check. The failure is not sent to the task. |
+| Checks still running after 30 minutes, or unreadable | Stopped, saying so. |
+| GitHub refused the merge | Stopped, with GitHub's reason. That commit is not tried again. |
+| The pull request still conflicts after two automatic attempts | Stopped. Resolve it yourself or ask the task. |
+| An account reached its usage limit | Stopped, naming the account. |
+| Uncommitted files, a copy off its branch, a refused commit, a failed or blocked plan step | Nothing automatic happens. The task already says what is wrong. |
+
+**A good way to start.** Turn on **Review automatically** and **Send findings automatically** first, for one project, and watch a few tasks go through review and fixes on their own. When you trust that, add **Resolve conflicts automatically**. Turn on **Merge automatically** last, and leave both holds on until you have seen it merge the kind of change you are comfortable not looking at.
+
+Meridian only ever presses the button the task's **Recommended** line names, so what happens automatically is what you would have been told to do next.
+
+**How it behaves.**
+
+- **It says what it did.** Every automatic step adds a line to the task's conversation, such as `Automation: started a review of 4be1c07 (“Review automatically” is on for this project).`
+- **It waits for finished work.** A reply that ends by asking you something, or by saying it could not do the work, is not reviewed. A reply you stopped, or one that failed, is not reviewed either.
+- **It stops where you would be asked to decide.** The decision card after the third review, a finding the task disputes, uncommitted files, a copy off its branch and a refused commit are all left to you.
+- **Warnings do not go round for ever.** With **Blockers and warnings**, warnings are sent back after the first and second review. After the third, an approval with warnings stands as approved.
+- **A failed review is never a pass.** It is run again once, on your next ranked reviewer model when there is one. If that fails too, automation pauses for the task and says why.
+- **Conflicts get two attempts.** If the pull request still conflicts after two automatic attempts, automation pauses for the task.
+- **A usage limit pauses it.** The line names the account. Meridian does not switch account or model for you beyond the reviewer ranking you set.
+- **Sending a message or pressing Stop pauses it.** That is you taking the task over. Automation for that task stays paused, and says so, until you resume it or press one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button).
+- **Nothing happens twice.** A review, a send-back, a conflict attempt and a merge are each done once for a given commit or review, however many windows are open and whether or not Meridian restarted in between.
+
+**What an automatic merge needs.** All of it, checked again at the last moment before the merge:
+
+- A finished review that **approved the exact commit** being merged, with no blocker open. A Fast-lane task that nobody reviewed is not merged; turn **Review automatically** on if you want those reviewed and merged. An approval still counts after the base was merged in without a conflict, and after a conflict check approved a resolved conflict.
+- **Warnings** follow your send-back setting. With **Blockers**, an approval with advisory warnings merges. With **Blockers and warnings**, the warnings are sent back first, and an approval with warnings merges only after the third review.
+- Every plan step is done or skipped, the task's copy is on its branch, and nothing is uncommitted.
+- **The pull request's checks have all finished and none failed.** Meridian waits for them. If one fails or is cancelled, automation pauses for the task and names the check; the failure is shown to you, not sent to the task. If the checks are still running after 30 minutes, or cannot be read, it pauses and says so. A pull request with no checks at all is merged, and the line in the conversation says there were none. A merge you start yourself with **Merge PR** does not wait for checks, as before.
+- Neither hold applies. A held task stops at ready to merge, with one line saying which hold kept it.
+
+**What it never does.** It does not use an admin merge, skip a hook or a branch protection rule, or force-push. If GitHub refuses the merge, that is final for that commit: automation pauses for the task with GitHub's reason. It merges one task of a project at a time, and looks at the project's other tasks again after each merge, so a task that now conflicts is resolved and re-checked before it can merge. It does not start a draft that was waiting for the merged task (the draft turns **Ready to start**, and starting it is yours), and it does not tag or publish a release.
+
+With **Review automatically** on and **Merge automatically** off, a task that could have been merged gets one line: `Ready to merge. Automatic merge is off.`
 
 ## Publish, merge or close
 
@@ -193,6 +258,7 @@ In **Pull Request**, review the branch and uncommitted files first. Check the st
 - **Open PR** pushes the branch and opens a GitHub pull request without merging. **View PR** opens it on GitHub. Use this route when you need discussion, checks or approvals before landing.
 - **Ship & Merge** attempts to publish and squash-merge in one operation. **Merge PR** acts on an existing request. If another merge is in progress, a queue action may be offered. Queued does not mean merged. A running-review warning can be overridden; doing so skips waiting for the result, not repository protections.
 - If the branch is behind, Meridian attempts to bring in base changes. On a conflict, inspect the paths and choose **Resolve conflicts** where offered, or ask the task to resolve them. While it works the panel shows what the task is doing and the files still in conflict. It says the conflicts are resolved only once the merge is confirmed in the task’s copy, then shows the commit and push as they happen; a failed attempt brings the conflict notice back so you can retry. Verify the new changes and checks before merging.
+- After a resolved conflict an approved review is out of date, because nobody has looked at how the two sides were put together. **Re-review** then runs a **Conflict check**: the reviewer is shown only what was decided in the merge, with each side's change to the conflicted files, and asked whether either side's change was lost, duplicated or combined wrongly. It is quicker than a full review, it is labelled **Conflict check** in **Review** and in **Review runs**, and it does not count as one of the three review rounds. If it approves, the task is approved again for that commit. If it finds a blocker, send it to the task as usual. A merge that brought in the base without a conflict needs no review: the approval stays. If the task also committed other changes, or the earlier review had not approved, you get a normal review.
 - **A pull request made outside Meridian.** If you, a script or another session pushed the task's branch and opened or merged its pull request with `gh` or on GitHub, Meridian finds it by the branch name when you open or refresh the task, and before **Run Review**, **Open PR** and **Ship & Merge**. An open pull request becomes the task's own and shows as **PR #…**. A merged one finishes the task: it reads **Merged** with the pull request's number, and its copy and branch are cleaned up as after a merge made here. If the branch has commits that were not in the merged pull request, the task stays open, nothing is cleaned up, and **Pull Request** lists those commits so you can ship them in a new pull request or drop them. Meridian's background sweep makes the same check for tasks you do not have open. It needs GitHub's `gh` command signed in; without it nothing changes.
 - After merge, check the PR, local main folder and cleanup separately. A dirty checkout may not advance. When the project is Meridian itself, its folder is not advanced at all: the change is offered as **Update available** (see [Update Meridian itself](#update-meridian-itself)). If **Files retained for review** or an uncommitted-file warning appears, open Details to see the exact file paths and task copy location. Save anything you need (for example a `.impeccable/config.json` with deliberate suppressions) into your project or remove confirmed leftovers in the task copy; cleanup retries automatically every 30 minutes (or right away via **Sweep now**). Beyond built-in build caches and recognized tool caches, a repository can list extra ignored files or folders for post-merge cleanup only under `cleanup_extra_paths` in `meridian.yaml` (such as `out`, `.venv` or `debug.log`), kept separate from idle-pruning `prune_extra_dirs` so environments are not removed mid-task. **Worktree cleanup failed** shows the underlying error and signals an operational problem, not a rejected merge. The merged conversation and previous reviews remain readable.
 - **Mark done** moves a row out of the active list; **Mark not done** brings it back. **Clear all merged** checks off merged tasks; it does not delete the conversations. Use **All** and expand **Done** to find them.

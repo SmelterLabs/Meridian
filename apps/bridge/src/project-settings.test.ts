@@ -88,6 +88,39 @@ it.each([true, false])("pins the named local base before the remote cache (local
   expect(base).toBe(local ? "local-tip" : "cached-tip");
 });
 
+it("saves a project's automation overrides per key and inherits again on null", async () => {
+  const writer = new RegistryWriter(path);
+  const patch = (automation: unknown) => patchProjectSettings(writer, "sample", { automation }, accounts);
+  expect(await readProjectSettings(path, "sample")).toEqual({});
+  expect((await patch({ autoReview: "on", autoSendFindings: "blockers_and_warnings" })).automation)
+    .toEqual({ autoReview: "on", autoSendFindings: "blockers_and_warnings" });
+  expect((await patch({ autoReview: null, holdDeepLane: "off" })).automation)
+    .toEqual({ autoSendFindings: "blockers_and_warnings", holdDeepLane: "off" });
+  expect(await readProjectSettings(path, "sample")).toEqual({ automation: { autoSendFindings: "blockers_and_warnings", holdDeepLane: "off" } });
+  await expect(patch({ autoMerge: "yes" })).rejects.toThrow("autoMerge must be one of");
+  await expect(patch({ autoDeploy: "on" })).rejects.toThrow("Unknown automation setting");
+  await expect(patch("on")).rejects.toThrow("Expected a settings object");
+  expect((await patch({ autoSendFindings: null, holdDeepLane: null })).automation).toBeUndefined();
+  await patch({ autoMerge: "on" });
+  expect(await patchProjectSettings(writer, "sample", { automation: null }, accounts)).toEqual({});
+  expect(JSON.parse(await readFile(path, "utf8"))).toEqual([{ key: "sample", folder: dir, pinned: true, extension: { keep: true } }]);
+});
+
+it("reads a damaged automation override as its safe value, so it cannot inherit on from the install", async () => {
+  const write = (project_settings: unknown) => writeFile(path, JSON.stringify([{ key: "sample", folder: dir, project_settings }]));
+  await write({ reviewLane: "deep", automation: { autoMerge: true, autoReview: "on", holdUiChanges: "sometimes", extra: 1 } });
+  expect(await readProjectSettings(path, "sample")).toEqual({
+    reviewLane: "deep", automation: { autoMerge: "off", autoReview: "on", holdUiChanges: "on" },
+  });
+  await write({ automation: "on" });
+  expect((await readProjectSettings(path, "sample")).automation).toEqual({
+    autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on",
+  });
+  // The next write stores what was read.
+  expect((await patchProjectSettings(new RegistryWriter(path), "sample", { automation: { autoReview: "on" } }, accounts)).automation)
+    .toMatchObject({ autoReview: "on", autoMerge: "off", holdUiChanges: "on" });
+});
+
 it("recovers valid preferences independently and lets a patch repair malformed storage", async () => {
   const row = { key: "sample", folder: dir, project_settings: {
     unknown: 1, reviewLane: "deep", task: 123, projectChat: { cli: "bogus" }, gateCommand: ["invalid"],

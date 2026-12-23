@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
-  openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
+  openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestChecks, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
   removeSessionWorktree, runGit, syncBranchWithBase, taskStand, type GitRunner,
 } from "./worktree.js";
 
@@ -1170,4 +1170,40 @@ it("preserves the underlying git status error and handles Windows long paths via
   } finally {
     rmSync(winLong(outside), { recursive: true, force: true });
   }
+});
+
+it("reads a pull request's checks, and never reads something it does not know as passed", async () => {
+  const url = "https://example.test/o/r/pull/7";
+  const head = "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90";
+  const asked: string[][] = [];
+  const read = (rollup: unknown, extra: Record<string, unknown> = {}) => pullRequestChecks("/work/project", url, async (args) => {
+    asked.push(args);
+    return { code: 0, stdout: JSON.stringify({ headRefOid: head, statusCheckRollup: rollup, ...extra }), stderr: "" };
+  });
+  const run = (name: string, status: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status, conclusion });
+  const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
+
+  expect(await read([run("tests", "COMPLETED", "SUCCESS"), run("docs", "COMPLETED", "SKIPPED"), run("lint", "COMPLETED", "NEUTRAL"), status("deploy preview", "SUCCESS")]))
+    .toEqual({ state: "passed", headSha: head, total: 4, failed: [] });
+  expect(asked[0]).toEqual(["pr", "view", url, "--json", "headRefOid,statusCheckRollup"]);
+  // No check has reported for this commit.
+  expect(await read([])).toEqual({ state: "none", headSha: head, total: 0, failed: [] });
+  // One still running makes the whole pending, whatever else failed.
+  expect(await read([run("tests", "IN_PROGRESS", null), run("lint", "COMPLETED", "FAILURE")])).toMatchObject({ state: "pending" });
+  expect(await read([run("tests", "QUEUED", null)])).toMatchObject({ state: "pending" });
+  expect(await read([status("ci", "PENDING")])).toMatchObject({ state: "pending" });
+  expect(await read([status("required", "EXPECTED")])).toMatchObject({ state: "pending" });
+  // Failed, cancelled and timed out are all failures, and are named.
+  expect(await read([run("tests", "COMPLETED", "FAILURE"), run("build", "COMPLETED", "CANCELLED"), run("e2e", "COMPLETED", "TIMED_OUT"), status("ci", "ERROR"), run("lint", "COMPLETED", "SUCCESS")]))
+    .toEqual({ state: "failed", headSha: head, total: 5, failed: ["tests", "build", "e2e", "ci"] });
+  // Anything this does not know, and any answer that is not what was asked for, is unreadable.
+  expect(await read([run("tests", "COMPLETED", "SOMETHING_NEW")])).toEqual({ state: "unreadable" });
+  expect(await read([run("tests", "COMPLETED", null)])).toEqual({ state: "unreadable" });
+  expect(await read([status("ci", "SOMETHING_NEW")])).toEqual({ state: "unreadable" });
+  expect(await read([{ __typename: "Mystery", name: "x" }])).toEqual({ state: "unreadable" });
+  expect(await read(null)).toEqual({ state: "unreadable" });
+  expect(await read([], { headRefOid: "" })).toEqual({ state: "unreadable" });
+  expect(await pullRequestChecks("/work/project", url, async () => ({ code: 1, stdout: "", stderr: "gh: not signed in" }))).toEqual({ state: "unreadable" });
+  expect(await pullRequestChecks("/work/project", url, async () => ({ code: 0, stdout: "not json", stderr: "" }))).toEqual({ state: "unreadable" });
+  expect(await pullRequestChecks("/work/project", url, async () => { throw new Error("spawn failed"); })).toEqual({ state: "unreadable" });
 });

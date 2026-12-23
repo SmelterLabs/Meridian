@@ -468,6 +468,63 @@ export async function pullRequestState(
   }
 }
 
+/** What GitHub's checks say of a pull request's head commit. `unreadable` when gh could not answer or
+ *  answered something this does not know how to read: unknown is never "passed". */
+export type PullRequestChecks =
+  | { state: "unreadable" }
+  | {
+    /** `none`: no check has reported for this commit. `pending`: at least one has not finished.
+     *  `failed`: every check finished and at least one did not succeed (failed, cancelled, timed out). */
+    state: "none" | "passed" | "pending" | "failed";
+    /** The commit the checks are of: the pull request's head as GitHub has it. */
+    headSha: string;
+    total: number;
+    /** Names of the checks that did not succeed. */
+    failed: string[];
+  };
+
+const CHECK_PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const CHECK_FAILED = new Set(["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE", "ERROR"]);
+
+/** Reads the checks of a pull request's head commit (`gh pr view --json statusCheckRollup`): check runs
+ *  and commit statuses alike. A check that is not finished makes the whole `pending`, whatever else failed,
+ *  because a check still running can be re-run and the answer is not final. */
+export async function pullRequestChecks(root: string, url: string, gh: GitRunner = runGh): Promise<PullRequestChecks> {
+  const seen = await gh(["pr", "view", url, "--json", "headRefOid,statusCheckRollup"], root, 60_000).catch(() => null);
+  if (!seen || seen.code !== 0) return { state: "unreadable" };
+  try {
+    const data = JSON.parse(seen.stdout) as { headRefOid?: unknown; statusCheckRollup?: unknown };
+    const headSha = typeof data.headRefOid === "string" ? data.headRefOid.trim() : "";
+    if (!headSha || !Array.isArray(data.statusCheckRollup)) return { state: "unreadable" };
+    let pending = 0;
+    const failed: string[] = [];
+    for (const raw of data.statusCheckRollup) {
+      if (!raw || typeof raw !== "object") return { state: "unreadable" };
+      const item = raw as { __typename?: unknown; name?: unknown; context?: unknown; status?: unknown; conclusion?: unknown; state?: unknown };
+      const name = String(item.name ?? item.context ?? "a check").slice(0, 120);
+      if (item.__typename === "CheckRun") {
+        if (item.status !== "COMPLETED") { pending += 1; continue; }
+        const conclusion = typeof item.conclusion === "string" ? item.conclusion.toUpperCase() : "";
+        if (CHECK_PASSED.has(conclusion)) continue;
+        if (!CHECK_FAILED.has(conclusion)) return { state: "unreadable" };
+        failed.push(name);
+      } else if (item.__typename === "StatusContext") {
+        const state = typeof item.state === "string" ? item.state.toUpperCase() : "";
+        if (state === "SUCCESS") continue;
+        if (state === "PENDING" || state === "EXPECTED") { pending += 1; continue; }
+        if (!CHECK_FAILED.has(state)) return { state: "unreadable" };
+        failed.push(name);
+      } else {
+        return { state: "unreadable" };
+      }
+    }
+    const total = data.statusCheckRollup.length;
+    return { state: total === 0 ? "none" : pending > 0 ? "pending" : failed.length > 0 ? "failed" : "passed", headSha, total, failed };
+  } catch {
+    return { state: "unreadable" };
+  }
+}
+
 /** One pull request GitHub lists for a head branch name. */
 export interface BranchPullRequest {
   number: number; url: string; state: "open" | "merged" | "closed"; base: string;

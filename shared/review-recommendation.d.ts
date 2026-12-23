@@ -18,6 +18,8 @@ export declare const REVIEW_NEXT_ACTIONS: readonly ReviewNextAction[];
 export declare const MAX_RECOMMENDATION_REASON_LENGTH: number;
 export declare const DEFAULT_MAX_REVIEW_ROUNDS: number;
 export declare const REVIEW_SEND_BACK_PREFIX: string;
+export declare const REVIEW_REPEAT_NOTE: string;
+export declare const REVIEW_REPEAT_TAG: string;
 export declare function verdictLabel(verdict: string | null): string;
 export declare function reviewSendBackHeader(run: { verdict: string | null; commitSha: string }): string;
 export declare function sentReviewHeader(text: string): string | undefined;
@@ -51,10 +53,13 @@ export interface RecommendationReviewState {
   stale?: boolean;
   /** The findings of this round were sent back to the task. */
   sentBack?: boolean;
-  /** Consecutive rounds keep raising the same points. */
+  /** This round, on changed work, raises a point the round before raised. Below the round cap the
+   *  findings are sent back once more; at the cap it is a decision. */
   repeatedFindings?: boolean;
   round?: number;
   sameCommitRereview?: boolean;
+  /** This run checked a conflict resolution on approved work. It is not a round: it never reaches the cap. */
+  conflictCheck?: boolean;
   issue?: string;
   decision?: "repeat" | "changed" | "dispute" | "verify" | "cap";
   recommendation?: ReviewerRecommendation | null;
@@ -106,3 +111,50 @@ export declare function reviewerRecommendationAllowed(
   review: { verdict?: string | null; blockerCount?: number; warningCount?: number },
 ): boolean;
 export declare function recommendNextAction(state: RecommendationState): ReviewRecommendation | null;
+
+/** What the review rounds say when read together (`reviewDecisionEvidence` in `review-evidence.js`). */
+export interface ReviewDecisionEvidence {
+  issue?: string;
+  decision?: RecommendationReviewState["decision"];
+  sameCommitRereview?: boolean;
+  /** The latest round, on changed work, raises a finding the round before raised. */
+  repeated?: boolean;
+  coder?: string;
+  priorOnly?: boolean;
+  unanswered?: boolean;
+  reviewer?: string;
+  needsVerification?: boolean;
+}
+
+/** Everything known about a task that the rule needs, as the cockpit and the Bridge both hold it. */
+export interface TaskRecommendationInput {
+  readonly evidence?: ReviewDecisionEvidence | undefined;
+  readonly lane?: "fast" | "standard" | "deep" | null | undefined;
+  /** The task's current commit has screenshots to look at. */
+  readonly visualProof?: boolean | undefined;
+  readonly maxRounds?: number | undefined;
+  readonly sendAvailable?: boolean;
+  readonly workUnknown?: boolean;
+  /** The task's copy is not on the task's branch. */
+  readonly offBranch?: boolean | undefined;
+  readonly queued?: boolean;
+  readonly commits: number;
+  readonly taskRunning?: boolean | undefined;
+  readonly merging?: boolean | undefined;
+  readonly merged?: boolean | undefined;
+  readonly pr?: { state: "open" | "merged" | "closed"; conflicted?: boolean | undefined; base?: string | undefined } | null | undefined;
+  readonly hasLocalConflicts?: boolean | undefined;
+  readonly reviewerAvailable?: boolean | undefined;
+  readonly resolvingConflicts?: boolean | undefined;
+  readonly baseBranch?: string | null | undefined;
+  readonly behindCount?: number | undefined;
+  readonly hasUncommitted?: boolean | undefined;
+  readonly repliedAfterSendBack?: boolean | undefined;
+  readonly review?: import("./contracts/review.js").TaskReviewSummary | null | undefined;
+}
+
+export declare function reviewFindingCounts(
+  summary: { verdict?: string | null; findingCount: number; blockerCount?: number | undefined; warningCount?: number | undefined },
+): { blockerCount: number; warningCount: number };
+/** The rule's input for a task. One builder for the cockpit and the Bridge. */
+export declare function recommendationStateForTask(input: TaskRecommendationInput): RecommendationState;

@@ -10,7 +10,18 @@ import type {
   TaskReviewStreamEvent,
   TaskReviewSummary,
 } from "../../../../shared/contracts/review";
-import { DEFAULT_MAX_REVIEW_ROUNDS, reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import { reviewSendBackHeader, verdictLabel } from "../../../../shared/review-recommendation.js";
+import {
+  actionableFindings, countActionableFindings, detectNoNewCommits, excerpt, findingLines, findingLocation,
+  findingsOverlap, formatFindingsForTask, previousCompletedRound, reviewDecisionEvidence, reviewedSameWork, runRoundNumber,
+  summaryFromSnapshot,
+} from "../../../../shared/review-evidence.js";
+// The round comparisons and the findings message live in `shared`, where the Bridge reads them too.
+export {
+  actionableFindings, countActionableFindings, detectNoNewCommits, detectReviewDeadlock, formatFindingsForTask,
+  previousCompletedRound, reviewedSameWork, runRoundNumber, summaryFromSnapshot,
+  type ActionableFindingsCount, type ReviewDeadlockInfo, type ReviewNoNewCommitsInfo,
+} from "../../../../shared/review-evidence.js";
 export { REVIEW_SEND_BACK_PREFIX, verdictLabel } from "../../../../shared/review-recommendation.js";
 import { formatProviderModelLabel } from "../mc/modelDisplayName";
 import { flattenFleetModels } from "../settings/ReviewSettings";
@@ -63,32 +74,8 @@ import "./taskReviewPanel.css";
 /*  Pure helpers (exported for unit tests and TaskDetailsDrawer)       */
 /* ------------------------------------------------------------------ */
 
-import { countNoun, type ReviewSeverity } from "./reviewStatus";
+import { countNoun, reviewRoundName, type ReviewSeverity } from "./reviewStatus";
 export { describeReviewStatus, type ReviewStatusBadge, type ReviewStatusKind } from "./reviewStatus";
-
-export interface ActionableFindingsCount {
-  readonly blockerCount: number;
-  readonly warningCount: number;
-  readonly nitCount: number;
-  readonly actionableCount: number;
-}
-
-export function countActionableFindings(findings: readonly TaskReviewFinding[]): ActionableFindingsCount {
-  let blockerCount = 0;
-  let warningCount = 0;
-  let nitCount = 0;
-  for (const finding of findings) {
-    if (finding.severity === "blocker") blockerCount += 1;
-    else if (finding.severity === "warning") warningCount += 1;
-    else nitCount += 1;
-  }
-  return {
-    blockerCount,
-    warningCount,
-    nitCount,
-    actionableCount: blockerCount + warningCount,
-  };
-}
 
 export interface FindingsPillBadge {
   readonly tone: "danger" | "warn";
@@ -124,44 +111,6 @@ export function describeFindingsPill(findings: readonly TaskReviewFinding[]): Fi
     blockerCount: 0,
     warningCount,
     label: countNoun(warningCount, "warning"),
-  };
-}
-
-export function runRoundNumber(
-  run: TaskReviewRun,
-  history: readonly TaskReviewRun[],
-  indexInHistory: number,
-): number {
-  if (run.round && run.round > 0) return run.round;
-  return Math.max(1, history.length - indexInHistory);
-}
-
-export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskReviewSummary | null {
-  const latest = snapshot?.latest ?? snapshot?.history[0];
-  if (!snapshot || !latest) return null;
-  const counts = countActionableFindings(latest.findings);
-  return {
-    id: latest.id,
-    revision: latest.revision,
-    headSha: snapshot.headSha,
-    ...(detectNoNewCommits(snapshot.history) ? { sameCommitRereview: true } : {}),
-    ...(latest.sentBackAt ? { repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack) } : {}),
-    commitSha: latest.commitSha,
-    model: latest.model,
-    status: latest.status,
-    ...(snapshot.history.some((run) => run.followUpRunning) ? { followUpRunning: true } : {}),
-    verdict: latest.verdict,
-    findingCount: counts.actionableCount,
-    blockerCount: counts.blockerCount,
-    warningCount: counts.warningCount,
-    nitCount: counts.nitCount,
-    ...(latest.status === "completed" && !snapshot.stale && !latest.sentBackAt && latest.recommendation ? { recommendation: latest.recommendation } : {}),
-    round: runRoundNumber(latest, snapshot.history, 0),
-    stale: Boolean(snapshot.stale),
-    ...(snapshot.syncedWithBase ? { syncedWithBase: true } : {}),
-    finishedAt: latest.finishedAt,
-    ...(latest.sentBackAt ? { sentBackAt: latest.sentBackAt } : {}),
-    ...(latest.sentBackCommit ? { sentBackCommit: latest.sentBackCommit } : {}),
   };
 }
 
@@ -210,6 +159,8 @@ export function describeReviewLifecycle(
   const latest = snapshot?.latest ?? history[0] ?? null;
   if (!latest) return null;
   const round = runRoundNumber(latest, history, 0);
+  const roundName = reviewRoundName(latest.kind, round);
+  const sinceName = latest.kind === "conflict_check" ? "the conflict check" : roundName;
   const shortCommit = latest.commitSha.slice(0, 7);
   const shortHead = snapshot?.headSha ? snapshot.headSha.slice(0, 7) : null;
   const counts = countActionableFindings(latest.findings);
@@ -219,7 +170,7 @@ export function describeReviewLifecycle(
       stage: "running",
       tone: "accent",
       round,
-      title: round > 1 ? `Re-reviewing · Round ${round}` : "Reviewing · Round 1",
+      title: latest.kind === "conflict_check" ? "Checking the conflict resolution" : round > 1 ? `Re-reviewing · Round ${round}` : "Reviewing · Round 1",
       detail: `Reviewing commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: false,
@@ -238,7 +189,7 @@ export function describeReviewLifecycle(
         tone: "accent",
         round,
         title: "Sent back to task — working on fixes…",
-        detail: `Round ${round} findings sent back (${(latest.sentBackCommit ?? latest.commitSha).slice(0, 7)})`,
+        detail: `${roundName} findings sent back (${(latest.sentBackCommit ?? latest.commitSha).slice(0, 7)})`,
         commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
         showRerun: false,
         rerunLabel: "Re-review",
@@ -254,8 +205,8 @@ export function describeReviewLifecycle(
         round,
         title: "Fixes ready",
         detail: snapshot?.stale && shortHead
-          ? `Task committed fixes since Round ${round} (${shortCommit} → ${shortHead})`
-          : `Task updated files since Round ${round} (uncommitted changes in copy)`,
+          ? `Task committed fixes since ${sinceName} (${shortCommit} → ${shortHead})`
+          : `Task updated files since ${sinceName} (uncommitted changes in copy)`,
         commitSha: shortCommit,
         nextCommitSha: snapshot?.stale ? shortHead : null,
         showRerun: true,
@@ -299,7 +250,7 @@ export function describeReviewLifecycle(
       stage: "ready_to_rereview",
       tone: "warn",
       round,
-      title: `New commits since Round ${round}`,
+      title: `New commits since ${sinceName}`,
       detail: `${shortCommit} → ${shortHead}`,
       commitSha: shortCommit,
       nextCommitSha: shortHead,
@@ -315,7 +266,7 @@ export function describeReviewLifecycle(
       stage: "failed",
       tone: "danger",
       round,
-      title: `Review failed · Round ${round}`,
+      title: `Review failed · ${roundName}`,
       detail: latest.error || `Commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: !ctx.merged,
@@ -330,7 +281,7 @@ export function describeReviewLifecycle(
       stage: "canceled",
       tone: "warn",
       round,
-      title: `Review canceled · Round ${round}`,
+      title: `Review canceled · ${roundName}`,
       detail: `Commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: !ctx.merged,
@@ -346,7 +297,7 @@ export function describeReviewLifecycle(
       tone: "warn",
       round,
       title: `Approved with ${counts.warningCount} advisory ${counts.warningCount === 1 ? "warning" : "warnings"}`,
-      detail: `Round ${round}`,
+      detail: `${roundName}`,
       commitSha: shortCommit,
       showRerun: false,
       rerunLabel: "Re-review",
@@ -360,7 +311,7 @@ export function describeReviewLifecycle(
       stage: "approved",
       tone: "ok",
       round,
-      title: `Approved · Round ${round}`,
+      title: `Approved · ${roundName}`,
       detail: snapshot?.syncedWithBase && shortHead
         ? `Diff unchanged · HEAD ${shortHead}`
         : `up to date with ${shortCommit}`,
@@ -383,8 +334,8 @@ export function describeReviewLifecycle(
       tone,
       round,
       title: counts.blockerCount > 0 || latest.verdict === "changes_requested"
-        ? `Changes requested · Round ${round}`
-        : `Warnings · Round ${round}`,
+        ? `Changes requested · ${roundName}`
+        : `Warnings · ${roundName}`,
       detail: summaryParts.length > 0
         ? `${summaryParts.join(", ")} on ${shortCommit}`
         : `Review notes on ${shortCommit}`,
@@ -400,7 +351,7 @@ export function describeReviewLifecycle(
     stage: "comment",
     tone: "warn",
     round,
-    title: `${verdictLabel(latest.verdict)} · Round ${round}`,
+    title: `${verdictLabel(latest.verdict)} · ${roundName}`,
     detail: latest.resultIssue || (latest.verdict === "comment"
       ? "The reviewer left a comment without approving the changes."
       : "The review ended without a usable verdict."),
@@ -422,13 +373,14 @@ export function buildRoundTrail(history: readonly TaskReviewRun[]): string[] {
     const run = history[origIdx]!;
     const roundNumber = runRoundNumber(run, history, origIdx);
     const statusText = run.status === "running"
-      ? (roundNumber > 1 ? "Re-reviewing" : "Reviewing")
+      ? (run.kind === "conflict_check" ? "Running" : roundNumber > 1 ? "Re-reviewing" : "Reviewing")
       : run.status === "completed"
         ? verdictLabel(run.verdict)
         : run.status === "failed"
           ? "Failed"
           : "Canceled";
-    steps.push(`R${roundNumber} ${statusText}`);
+    // A conflict check has no round of its own, so it is named, not numbered.
+    steps.push(`${run.kind === "conflict_check" ? "Conflict check" : `R${roundNumber}`} ${statusText}`);
     if (run.sentBackAt) {
       steps.push("Sent back");
     }
@@ -438,57 +390,6 @@ export function buildRoundTrail(history: readonly TaskReviewRun[]): string[] {
 
 export function formatModelDisplay(modelId: string, modelLabelMap: ReadonlyMap<string, string>): string {
   return formatProviderModelLabel(modelId, { preferredLabel: modelLabelMap.get(modelId) });
-}
-
-export function actionableFindings(findings: readonly TaskReviewFinding[]): TaskReviewFinding[] {
-  return findings.filter((finding) => finding.severity === "blocker" || finding.severity === "warning");
-}
-
-export interface ReviewDeadlockInfo {
-  readonly round: number;
-  readonly consecutiveRounds: number;
-  readonly overlappingTitles: readonly string[];
-  readonly reason: "repeating_blockers" | "repeated_rounds";
-}
-
-const DEADLOCK_STOP_WORDS = new Set([
-  "the", "and", "for", "with", "that", "this", "from", "into", "when", "still",
-  "should", "must", "need", "needs", "does", "not", "are", "was", "were", "has",
-  "have", "had", "can", "could", "would", "will", "but", "all", "any",
-  "one", "two", "use", "used", "using", "file", "code", "line", "test", "tests",
-]);
-
-function normalizeFindingTokens(text: string): Set<string> {
-  return new Set(
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, " ")
-      .split(" ")
-      .filter((word) => word.length >= 3 && !DEADLOCK_STOP_WORDS.has(word)),
-  );
-}
-
-function normalizeFindingFile(file?: string): string {
-  return file ? file.replace(/\\/g, "/").trim().toLowerCase() : "";
-}
-
-function findingsOverlap(a: TaskReviewFinding, b: TaskReviewFinding): boolean {
-  const titleA = a.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  const titleB = b.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-  // Proximity alone is not evidence. Two defects can share a line, file and reproduction steps.
-  const fileA = normalizeFindingFile(a.file);
-  const fileB = normalizeFindingFile(b.file);
-  if (fileA && fileB && fileA !== fileB) return false;
-  if (titleA && titleA === titleB) return true;
-  const titleTokensA = normalizeFindingTokens(a.title);
-  const titleTokensB = normalizeFindingTokens(b.title);
-  let titleShared = 0;
-  for (const token of titleTokensA) {
-    if (titleTokensB.has(token)) titleShared += 1;
-  }
-  const unionSize = titleTokensA.size + titleTokensB.size - titleShared;
-  return titleShared >= 2 && unionSize > 0 && titleShared / unionSize >= 0.65;
 }
 
 export type FindingRoundStatus = "new" | "open" | "fixed";
@@ -525,12 +426,6 @@ export function compareRoundFindings(run: TaskReviewRun, previous: TaskReviewRun
   };
 }
 
-/** The completed round before the one at `index` (history is newest first). */
-export function previousCompletedRound(history: readonly TaskReviewRun[], index: number): TaskReviewRun | null {
-  if (index < 0) return null;
-  return history.slice(index + 1).find((run) => run.status === "completed") ?? null;
-}
-
 function findingCountPhrase(
   findings: RoundFindings["current"],
   severity: "blocker" | "warning",
@@ -563,7 +458,7 @@ export function describeReviewRounds(
   const severity: ReviewSeverity = finding?.severity === "blocker" ? "blocker" : finding?.severity === "warning" ? "warning" : "none";
   const latestOpen = actionableFindings(latest.findings);
   const earlierRounds = history.slice(1, 3).map((run, offset) => {
-    const label = `Round ${runRoundNumber(run, history, offset + 1)}`;
+    const label = reviewRoundName(run.kind, runRoundNumber(run, history, offset + 1));
     if (run.status !== "completed") return `${label} · ${run.status === "failed" ? "Failed" : "Canceled"}`;
     const { blockerCount, warningCount } = countActionableFindings(run.findings);
     const counts = [blockerCount ? countNoun(blockerCount, "blocker") : "", warningCount ? countNoun(warningCount, "warning") : ""]
@@ -577,174 +472,23 @@ export function describeReviewRounds(
     return `${label} · ${counts}, ${outcome}`;
   });
   return {
-    latestRound: { round: runRoundNumber(latest, history, 0), headline, severity, ...(location ? { location } : {}), ...(title ? { title } : {}) },
+    latestRound: { round: runRoundNumber(latest, history, 0), ...(latest.kind ? { kind: latest.kind } : {}), headline, severity, ...(location ? { location } : {}), ...(title ? { title } : {}) },
     earlierRounds,
   };
 }
 
-/** True when two review rounds looked at the same work: the same commit, or the same feature diff (a head
- *  that moved only by merging the base in). */
-export function reviewedSameWork(
-  a: Pick<TaskReviewRun, "commitSha" | "diffHash">,
-  b: Pick<TaskReviewRun, "commitSha" | "diffHash">,
-): boolean {
-  return a.commitSha === b.commitSha || Boolean(a.diffHash && a.diffHash === b.diffHash);
-}
-
-export interface ReviewNoNewCommitsInfo {
-  /** The newest completed round. */
-  readonly round: number;
-  /** The earliest completed round in a row that reviewed the same work as the newest one. */
-  readonly sinceRound: number;
-}
-
-/**
- * The newest review is a completed one that looked at work an earlier completed round had already
- * reviewed: nothing was committed in between (the task's turn failed, or it has not acted on the findings
- * yet). Its findings repeat the earlier round's because the code is the same, which is not a deadlock.
- */
-export function detectNoNewCommits(history: readonly TaskReviewRun[]): ReviewNoNewCommitsInfo | null {
-  const latest = history[0];
-  if (!latest || latest.status !== "completed") return null;
-  let since: TaskReviewRun | null = null;
-  for (let index = 1; index < history.length; index++) {
-    const run = history[index]!;
-    if (run.status !== "completed") continue;
-    if (!reviewedSameWork(run, latest)) break;
-    since = run;
-  }
-  if (!since) return null;
-  return {
-    round: runRoundNumber(latest, history, 0),
-    sinceRound: runRoundNumber(since, history, history.indexOf(since)),
-  };
-}
-
-/**
- * Detects when automated review rounds are deadlocked:
- * - 2+ consecutive completed `changes_requested` rounds with overlapping/repeating blockers, OR
- * - 3+ consecutive completed `changes_requested` rounds.
- *
- * Only a round on new work counts. A round that reviewed the same commit (or the same feature diff) as
- * the completed round before it repeats that round's findings because nothing changed, so it neither
- * opens a deadlock nor adds to the count: `detectNoNewCommits` reports that case instead.
- */
-export function detectReviewDeadlock(history: readonly TaskReviewRun[]): ReviewDeadlockInfo | null {
-  if (history.length === 0) return null;
-  const latest = history[0]!;
-  if (latest.status !== "completed" || latest.verdict !== "changes_requested") return null;
-
-  const everyCompleted = history.filter((run) => run.status === "completed");
-  if (everyCompleted.length === 0 || everyCompleted[0]!.id !== latest.id) return null;
-  if (everyCompleted.length > 1 && reviewedSameWork(latest, everyCompleted[1]!)) return null;
-  const completed = everyCompleted.filter((run, index) => index === 0 || !reviewedSameWork(run, everyCompleted[index - 1]!));
-
-  let consecutiveRounds = 0;
-  for (const run of completed) {
-    if (run.verdict === "changes_requested") consecutiveRounds += 1;
-    else break;
-  }
-
-  const round = runRoundNumber(latest, history, 0);
-  const overlappingTitles: string[] = [];
-
-  if (consecutiveRounds >= 2) {
-    const latestSet = actionableFindings(latest.findings);
-    const prevSet = actionableFindings(completed[1]!.findings);
-    for (const current of latestSet) {
-      if (prevSet.some((prev) => findingsOverlap(current, prev))) {
-        if (!overlappingTitles.includes(current.title)) {
-          overlappingTitles.push(current.title);
-        }
-      }
-    }
-  }
-
-  if (consecutiveRounds >= 2 && overlappingTitles.length > 0) {
-    return {
-      round,
-      consecutiveRounds,
-      overlappingTitles,
-      reason: "repeating_blockers",
-    };
-  }
-  if (consecutiveRounds >= 3) {
-    return {
-      round,
-      consecutiveRounds,
-      overlappingTitles,
-      reason: "repeated_rounds",
-    };
-  }
-  return null;
-}
-
-function excerpt(text: string | undefined, limit: number): string {
-  const clean = text?.replace(/\s+/g, " ").trim() ?? "";
-  return clean.length <= limit ? clean : clean.slice(0, limit - 1).trimEnd() + "…";
-}
-
-/** Quote the response to this handoff only. A different finding is not evidence of disagreement. */
+/** What the latest round means for the next step, with the rounds around it described for the card. */
 export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
-  const run = snapshot.latest;
-  if (!run || run.status !== "completed" || snapshot.stale || run.sentBackAt) return {};
-  const open = actionableFindings(run.findings);
-  const deadlock = detectReviewDeadlock(snapshot.history);
-  const sameCommitRereview = Boolean(detectNoNewCommits(snapshot.history));
-  const round = runRoundNumber(run, snapshot.history, 0);
-  const hasBlocker = open.some((item) => item.severity === "blocker") || run.verdict === "changes_requested";
-  const capped = !sameCommitRereview && round >= DEFAULT_MAX_REVIEW_ROUNDS && hasBlocker;
-  const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
-  const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
-  const issue = excerpt(finding?.title || finding?.detail || (run.verdict === "changes_requested" ? run.summary : ""), 80);
-  const rounds = describeReviewRounds(snapshot.history, finding) ?? {};
-  if (!deadlock && !capped) return { issue, ...(sameCommitRereview ? { sameCommitRereview: true } : {}), ...rounds };
-  const tokens = normalizeFindingTokens(finding?.title ?? "");
-  const sentences = (run.coderReply ?? "").split(/(?<=[.!?;])\s+|\n+|,\s+(?:but|while|although)\s+/i)
-    .map((line) => line.replace(/^[#>*\s-]+/, "").replace(/[`*]/g, "").trim())
-    .filter(Boolean);
-  const result = (line: string) => /\b(fixed|changed|added|updated|removed|resolved|prevented|implemented|now|already|kept|deferred|unable|cannot|failed|couldn't|didn't)\b/i.test(line);
-  const matches = repeated ? sentences.filter((line) => {
-    const words = normalizeFindingTokens(line);
-    return tokens.size >= 2 && [...tokens].every((word) => words.has(word));
-  }) : [];
-  const dispute = matches.find((line) =>
-    /\b(?:i disagree|false positive|by design|working as intended|not a (?:bug|defect)|cannot reproduce)\b/i.test(line));
-  const matched = dispute || matches.find(result) || matches[0];
-  const details = sentences.filter((line) => !/^(?:summary|changes|result|done|fixed|verification|tests)[:.!]?$/i.test(line));
-  const summary = matched || details.find(result) || details[0] || sentences[0];
-  return {
-    issue,
-    decision: deadlock
-      ? (dispute ? "dispute" : repeated ? "repeat" : finding ? "changed" : "verify")
-      : "cap",
-    coder: excerpt(summary, 160),
-    priorOnly: !matched,
-    unanswered: run.coderReplyStatus === "unanswered",
-    reviewer: excerpt(finding ? [finding.title, finding.detail].filter(Boolean).join(" — ") : run.summary, 160),
-    ...rounds,
-  };
+  const { evidence, finding } = reviewDecisionEvidence(snapshot);
+  // An empty result means there is nothing current to decide about: no rounds to describe either.
+  if (Object.keys(evidence).length === 0 && !finding) return evidence;
+  return { ...evidence, ...(describeReviewRounds(snapshot.history, finding) ?? {}) };
 }
 
 export function laneLabel(lane: TaskReviewLane): string {
   if (lane === "fast") return "Fast";
   if (lane === "deep") return "Deep";
   return "Standard";
-}
-
-function findingLocation(finding: TaskReviewFinding): string {
-  if (!finding.file) return finding.line ? `Line ${finding.line}` : "";
-  return finding.line ? `${finding.file}:${finding.line}` : finding.file;
-}
-
-function findingLines(findings: readonly TaskReviewFinding[]): string[] {
-  return findings.flatMap((finding, index) => {
-    const loc = findingLocation(finding);
-    const lines = [`${index + 1}. [${finding.severity.toUpperCase()}]${loc ? ` (${loc})` : ""} ${finding.title}`];
-    if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) lines.push(`   ${finding.detail.trim()}`);
-    if (finding.suggestedFix) lines.push(`   Suggested fix: ${finding.suggestedFix}`);
-    return lines;
-  });
 }
 
 export function formatTargetedFixForTask(run: TaskReviewRun): string {
@@ -822,7 +566,7 @@ function ReviewFindings({ run, round, earlier, previous }: {
   // Quote every line, including embedded newlines. Pasting this into a draft
   // must never match a send-back header, even for another round on the same SHA.
   const reference = [
-    `${earlier ? "Earlier review" : "Review"} · Round ${round} · ${run.commitSha.slice(0, 7)} · ${verdictLabel(run.verdict)}`,
+    `${earlier ? "Earlier review" : "Review"} · ${reviewRoundName(run.kind, round)} · ${run.commitSha.slice(0, 7)} · ${verdictLabel(run.verdict)}`,
     ...findingLines(run.findings),
   ].join("\n").replace(/^/gm, "> ");
   async function copy() {
@@ -844,7 +588,7 @@ function ReviewFindings({ run, round, earlier, previous }: {
   const fixed = compared.fixed.length > 0 && (
     <ul className="task-review-finding-list" data-testid="review-findings-fixed" aria-label="Fixed since the round before">
       {compared.fixed.map((finding, idx) => (
-        <FindingItem key={idx} finding={finding} status="fixed" title={`Raised in the round before, not raised again in Round ${round}`} />
+        <FindingItem key={idx} finding={finding} status="fixed" title={`Raised in the round before, not raised again in ${run.kind === "conflict_check" ? "the conflict check" : `Round ${round}`}`} />
       ))}
     </ul>
   );
@@ -871,19 +615,6 @@ function ReviewFindings({ run, round, earlier, previous }: {
       {fixed}
     </div>
   );
-}
-
-export function formatFindingsForTask(run: TaskReviewRun): string {
-  const lines = [reviewSendBackHeader(run)];
-  if (run.summary.trim()) {
-    lines.push("", `Summary: ${run.summary.trim()}`);
-  }
-  const actionable = actionableFindings(run.findings);
-  if (actionable.length > 0) {
-    lines.push("", "Findings:");
-    lines.push(...findingLines(actionable));
-  }
-  return lines.join("\n");
 }
 
 /**
@@ -1687,11 +1418,11 @@ export function TaskReviewPanel({
   }, [history]);
   const rerunUnchangedWarning = !isMerged && !isRunning && latestRun?.status === "completed" && latestRun.verdict && latestRun.verdict !== "comment" && lastCompleted && snapshot?.headSha &&
     snapshot.headSha === lastCompleted.run.commitSha && !hasUncommitted
-    ? `No new commits since Round ${lastCompleted.round} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
+    ? `No new commits since ${lastCompleted.run.kind === "conflict_check" ? "the conflict check" : `Round ${lastCompleted.round}`} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
     : null;
   const latestRound = latestRun ? runRoundNumber(latestRun, history, 0) : 1;
   const sendBlockedReason = !isViewingLatest
-    ? `Superseded by Round ${latestRound}`
+    ? `Superseded by ${latestRun?.kind === "conflict_check" ? "the conflict check" : `Round ${latestRound}`}`
     : (snapshot?.stale || lifecycle?.superseded)
       ? "Outdated commit — re-review first"
       : null;
@@ -1716,7 +1447,7 @@ export function TaskReviewPanel({
   const handleSendBack = useCallback((targetRun: TaskReviewRun) => {
     if (!isViewingLatest || sendUnavailable || !canSendRunFindings(targetRun) || targetRun.id !== latestRun?.id ||
         targetRun.sentBackAt || snapshot?.stale || lifecycle?.superseded) return;
-    onSendFindings?.(formatFindingsForTask(targetRun), targetRun.id);
+    onSendFindings?.(formatFindingsForTask(targetRun, previousCompletedRound(history, history.indexOf(targetRun))), targetRun.id);
   }, [canSendRunFindings, onSendFindings, latestRun, snapshot?.stale, lifecycle?.superseded, isViewingLatest, sendUnavailable]);
 
   const openImage = useCallback((image: ShownImage) => setLightbox(image), []);
@@ -1990,7 +1721,7 @@ export function TaskReviewPanel({
                     : "Canceled";
               return (
                 <option key={run.id} value={run.id}>
-                  {`#${runNumber} · ${statusText} · ${run.commitSha.slice(0, 7)} · ${shortModel(run.model)}`}
+                  {`${run.kind === "conflict_check" ? "Conflict check" : `#${runNumber}`} · ${statusText} · ${run.commitSha.slice(0, 7)} · ${shortModel(run.model)}`}
                 </option>
               );
             })}
@@ -2174,7 +1905,7 @@ export function TaskReviewPanel({
           <div className="task-review-live-head" role="status">
             <span className="project-chat-task-spinner" aria-hidden="true" />
             <span className="task-review-live-title">
-              {selectedRound > 1 ? `Re-reviewing (Round ${selectedRound})` : "Reviewing (Round 1)"} with {formatModelDisplay(selectedRun.model, modelLabelMap)}…
+              {selectedRun.kind === "conflict_check" ? "Checking the conflict resolution" : selectedRound > 1 ? `Re-reviewing (Round ${selectedRound})` : "Reviewing (Round 1)"} with {formatModelDisplay(selectedRun.model, modelLabelMap)}…
             </span>
             <span className="task-review-sha">{selectedRun.commitSha.slice(0, 7)}</span>
           </div>

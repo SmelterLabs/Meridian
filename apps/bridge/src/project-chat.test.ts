@@ -1832,7 +1832,7 @@ it("tells a task's CLI session where it is and what it is ahead of its first mes
     // A session told by an earlier Bridge, when the briefing read differently, is told once more.
     await chat.dispose();
     const rows = JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string }>;
-    expect(rows[`alpha\u0000${task.id}`]!.briefed).toBe("3:cli-session-1");
+    expect(rows[`alpha\u0000${task.id}`]!.briefed).toBe("4:cli-session-1");
     rows[`alpha\u0000${task.id}`]!.briefed = "cli-session-1";
     await writeFile(storePath(data), JSON.stringify(rows));
     chat = new ProjectChat(data, { spawnCli });
@@ -1977,7 +1977,7 @@ it("keeps a task told when its running CLI gives the session a new id, and refus
     // New session is for Project Chat: a task's reviews read its conversation, so it is kept whole.
     await expect(chat.edit(inTask)).rejects.toThrow(/New session is for Project Chat/);
     const row = (JSON.parse(await readFile(storePath(data), "utf8")) as Record<string, { briefed?: string; sessionId: string; earlier?: unknown }>)[`alpha\u0000${task.id}`]!;
-    expect(row.briefed).toBe("3:claude-session-2");
+    expect(row.briefed).toBe("4:claude-session-2");
     expect(row.earlier).toBeUndefined();
     expect((await readTranscript(data, `alpha\u0000${task.id}`)).filter(({ role }) => role === "user").map(({ text }) => text))
       .toEqual(["one", "two", "three"]);

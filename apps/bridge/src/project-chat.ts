@@ -15,6 +15,7 @@ import type {
 import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from "../../../shared/commit-failure.js";
 import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
+import { MAX_AUTOMATION_ACTED, type TaskLastTurn } from "./project-chat/store.js";
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
@@ -27,6 +28,11 @@ import { formatProviderModelLabel } from "../../../shared/model-display.js";
 import { REVIEW_SEND_BACK_PREFIX, sentReviewHeader } from "../../../shared/review-recommendation.js";
 import { taskPreview } from "../../../shared/task-preview.js";
 import type { ProjectSettings } from "../../../shared/contracts/project-settings.js";
+import { anyAutomationOn, automationInputError, automationPauseReason, resolveAutomation } from "../../../shared/automation-settings.js";
+import type {
+  AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
+  TaskAutomationStatus,
+} from "../../../shared/contracts/automation.js";
 import { offeredModel } from "./offered-model.js";
 import { projectEffort, projectModel } from "./project-settings.js";
 import { chatEffort } from "../../../shared/chat-effort.js";
@@ -42,7 +48,7 @@ import { draftDependency, refreshDraftWaits } from "./project-chat/draft-depende
 import {
   blockPlanStep, clearPlanStepOutcome, clonePlanRun, createPlanRun, firstFailedPlanStepIndex, formatPlanStepPrompt,
   isParallelPlan, isPlanAllFinished, MAX_PARALLEL_PLAN_STEPS, nextPendingStepIndex, onlyBlockedPlanSteps,
-  parsePlanStepBlocked, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
+  parsePlanStepBlocked, parseTaskWaiting, TASK_WAITING_INSTRUCTION, planStepCommitMessage, readyPlanStepIndices, runningPlanStepIndices, settlePlanAfterManualStep,
 } from "./project-chat/plan-run.js";
 import {
   composePlanStepLog, planStepClosingReply, planStepMergedNotice, PlanStepRecorder, readPersistedPlanStepLog,
@@ -68,7 +74,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
@@ -374,6 +380,7 @@ function taskBriefing(projectKey: string, { root, folder, branch }: TaskPlace, p
     proofDir
       ? `If this task changes the UI, capture 1–3 focused PNG screenshots of the actual change (the changed control, dialog, state or layout, not generic full-app views) and save them to ${proofDir} (also in ${VISUAL_PROOF_DIR_ENV}), not in your copy. Use plain file names such as 01-sidebar-hover.png (letters, digits, ".", "_", "-"); Meridian shows them in the task's Review section, captioned from the file name.`
       : "",
+    TASK_WAITING_INSTRUCTION,
     verificationInstruction(gateCommand),
     "The task follows.",
   ].filter(Boolean).join("\n") + "\n\n";
@@ -534,7 +541,7 @@ function recordModelSwitch(
 
 /** The mark that a CLI session has been given the briefing as it reads now. The number goes up when what a
  *  task is told changes in a way a session already at work must hear, so that it is told once more. */
-const told = (sessionId: string) => `3:${sessionId}`;
+const told = (sessionId: string) => `4:${sessionId}`;
 /** The same mark for a Project Chat: the number goes up when existing Project Chats must hear changed rules. */
 const toldProject = (sessionId: string) => `project-6:${sessionId}`;
 
@@ -1018,6 +1025,245 @@ export class ProjectChat {
     this.prepareHandoff = handler;
   }
 
+  private automationDefaults: (() => AutomationSettings) | undefined;
+
+  /** Where the install-wide automation values are read from (the review settings file). */
+  setAutomationDefaults(read: () => AutomationSettings): void {
+    this.automationDefaults = read;
+  }
+
+  /** A task's automation settings as they apply to it. With no settings source attached, or one that
+   *  cannot be read, the install's values are the defaults: everything off. */
+  private taskAutomation(row: PersistedProject | undefined, settings: ProjectSettings | null): {
+    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause; automationStatus?: TaskAutomationStatus;
+  } {
+    const status = row?.project && row.session && !row.automationPaused && !row.landed
+      ? this.automationActivity.get(storeKey(row.project, row.session)) : undefined;
+    let global: AutomationSettings | undefined;
+    try { global = this.automationDefaults?.(); } catch { global = undefined; }
+    return {
+      // Project settings that could not be read say nothing, and nothing is not "on": the task's own
+      // overrides still apply, and whatever they leave open falls to everything off, not to the install.
+      automation: resolveAutomation({ global: settings ? global : undefined, project: settings?.automation, task: row?.automation }),
+      ...(row?.automationPaused ? { automationPaused: { ...row.automationPaused } } : {}),
+      ...(status ? { automationStatus: { ...status } } : {}),
+    };
+  }
+
+  /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work. */
+  private readonly automationActivity = new Map<string, TaskAutomationStatus>();
+
+  /** Says, for the task's screen, what automation is doing or waiting for; null when it is doing nothing. */
+  setAutomationActivity(projectKey: string, session: string, status: TaskAutomationStatus | null): void {
+    const key = storeKey(projectKey, session);
+    if (status) this.automationActivity.set(key, status);
+    else this.automationActivity.delete(key);
+  }
+
+  private automationRow(projectKey: string, session: string): PersistedProject {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    const row = this.draftRow(projectKey, session) ?? this.taskRow(projectKey, session);
+    if (this.closing.has(storeKey(projectKey, session))) throw new ProjectChatError(409, "This task is closing.");
+    return row;
+  }
+
+  private async automationAnswer(projectKey: string, row: PersistedProject): Promise<TaskAutomationResponse> {
+    const resolved = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null));
+    return {
+      ok: true,
+      overrides: { ...row.automation },
+      automation: resolved.automation,
+      automationPaused: resolved.automationPaused ?? null,
+    };
+  }
+
+  /** Sets or clears a task's own automation settings. A key left out is unchanged; null inherits again. */
+  async setTaskAutomation(projectKey: string, session: string, patch: unknown): Promise<TaskAutomationResponse> {
+    const error = automationInputError(patch, { allowNull: true });
+    if (error) throw new ProjectChatError(400, error);
+    const row = this.automationRow(projectKey, session);
+    const before = { automation: row.automation, updatedAt: row.updatedAt };
+    const next = Object.fromEntries(
+      Object.entries({ ...row.automation, ...(patch as AutomationPatch) }).filter(([, value]) => value !== null),
+    ) as AutomationOverrides;
+    if (Object.keys(next).length) row.automation = next; else delete row.automation;
+    this.saveAutomationRow(row, before);
+    this.emitTaskSettled(projectKey, session);
+    return this.automationAnswer(projectKey, row);
+  }
+
+  /** Stops automation for one task (`pause` with an optional reason) or resumes it (`null`). Pausing a
+   *  task that is already paused keeps the first reason and time. */
+  async setTaskAutomationPaused(
+    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation" } | null,
+  ): Promise<TaskAutomationResponse> {
+    const row = this.automationRow(projectKey, session);
+    const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
+    if (pause && !row.automationPaused) {
+      row.automationPaused = {
+        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
+        ...(pause.by === "automation" ? { by: "automation" as const } : {}),
+      };
+      this.automationActivity.delete(storeKey(projectKey, session));
+    } else if (!pause && row.automationPaused) {
+      delete row.automationPaused;
+    } else {
+      return this.automationAnswer(projectKey, row);
+    }
+    this.saveAutomationRow(row, before);
+    if (!pause) {
+      this.automationNotice(projectKey, session, "Automation resumed for this task.");
+      this.emitTaskSettled(projectKey, session);
+    }
+    return this.automationAnswer(projectKey, row);
+  }
+
+  /** A person sent the task a message or pressed Stop: whatever automation was doing for the task waits
+   *  until they resume it. Does nothing for a task with every setting off, or one already paused. */
+  async pauseAutomationForPerson(projectKey: string, session: string, reason: string): Promise<void> {
+    try {
+      const key = storeKey(projectKey, session);
+      const row = this.loadStore().get(key);
+      if (this.disposed || !this.isTask(key, row, projectKey) || row.automationPaused || isTaskMerged(row)) return;
+      const settings = this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation.values;
+      if (!anyAutomationOn(settings)) return;
+      const current = this.loadStore().get(key);
+      if (!current || current.automationPaused || this.closing.has(key)) return;
+      await this.setTaskAutomationPaused(projectKey, session, { reason });
+      this.automationNotice(projectKey, session, `Automation paused for this task: ${reason} Resume it when you want it to carry on.`);
+    } catch (error) {
+      this.deps.log?.(`[project-chat] could not pause automation: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** A person pressed one of the task's own action buttons (review, send findings, pull request): that is
+   *  them carrying the task on, so a pause ends. */
+  async resumeAutomationForAction(projectKey: string, session: string): Promise<void> {
+    try {
+      const key = storeKey(projectKey, session);
+      const row = this.loadStore().get(key);
+      if (this.disposed || !row?.automationPaused || !this.isTask(key, row, projectKey) || this.closing.has(key)) return;
+      await this.setTaskAutomationPaused(projectKey, session, null);
+    } catch (error) {
+      this.deps.log?.(`[project-chat] could not resume automation: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** What the automation executor needs to know about a task before it reads anything slow. Null when the
+   *  session is not a task that can still be acted on. */
+  automationTask(projectKey: string, session: string): {
+    root: { key: string; folder: string };
+    summary: ChatSessionSummary;
+    overrides: AutomationOverrides | undefined;
+    paused: TaskAutomationPause | undefined;
+    lastTurn: TaskLastTurn | undefined;
+    acted: readonly string[];
+    resolves: number;
+    planUnfinished: boolean;
+  } | null {
+    if (this.disposed) return null;
+    const key = storeKey(projectKey, session);
+    const row = this.loadStore().get(key);
+    if (!this.isTask(key, row, projectKey) || row.landed || isTaskMerged(row) || this.closing.has(key)) return null;
+    return {
+      root: { key: projectKey, folder: row.root },
+      summary: this.summary(key, row, session, row.model),
+      overrides: row.automation,
+      paused: row.automationPaused,
+      lastTurn: row.lastTurn,
+      acted: row.automationActed ?? [],
+      resolves: row.automationResolves ?? 0,
+      // Read from the steps, like the cockpit's warning: a plan is finished when none is left to run or fix.
+      planUnfinished: Boolean(row.plan && row.plan.steps.some((step) => step.status !== "done" && step.status !== "skipped")),
+    };
+  }
+
+  /** Every task that could still be acted on, for a pass over all of them. */
+  automationTasks(): { project: string; session: string }[] {
+    const tasks: { project: string; session: string }[] = [];
+    if (this.disposed) return tasks;
+    for (const [key, row] of this.loadStore()) {
+      if (row.project && row.session && this.isTask(key, row, row.project) && !row.landed && !isTaskMerged(row)) {
+        tasks.push({ project: row.project, session: row.session });
+      }
+    }
+    return tasks;
+  }
+
+  /** A task's automation settings as they apply now. */
+  async automationFor(projectKey: string, session: string): Promise<ResolvedAutomation> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    return this.taskAutomation(row, await this.projectSettings(projectKey).catch(() => null)).automation;
+  }
+
+  /** Records that automation is taking `action` for the state named in the key, before it is taken. False
+   *  when it was already taken, or when the record could not be saved: either way the caller does not act. */
+  claimAutomationAction(projectKey: string, session: string, actionKey: string, extra: { resolve?: boolean } = {}): boolean {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row || this.disposed) return false;
+    const acted = row.automationActed ?? [];
+    if (acted.includes(actionKey)) return false;
+    const before = { acted: row.automationActed, resolves: row.automationResolves };
+    row.automationActed = [...acted, actionKey].slice(-MAX_AUTOMATION_ACTED);
+    if (extra.resolve) row.automationResolves = (row.automationResolves ?? 0) + 1;
+    if (this.trySave()) return true;
+    if (before.acted) row.automationActed = before.acted; else delete row.automationActed;
+    if (before.resolves) row.automationResolves = before.resolves; else delete row.automationResolves;
+    return false;
+  }
+
+  /** Takes back a claim for an action that was not attempted after all, so it may be taken later. */
+  releaseAutomationAction(projectKey: string, session: string, actionKey: string): void {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.automationActed?.includes(actionKey)) return;
+    row.automationActed = row.automationActed.filter((key) => key !== actionKey);
+    if (!row.automationActed.length) delete row.automationActed;
+    this.trySave();
+  }
+
+  /** Since when an automatic merge has been waiting for the checks of `head`. The first call for a commit
+   *  starts the wait; a new commit starts it again. Null when it could not be saved. */
+  automationWaitSince(projectKey: string, session: string, head: string, now = new Date()): string | null {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row) return null;
+    if (row.automationWait?.head === head) return row.automationWait.since;
+    const before = row.automationWait;
+    row.automationWait = { head, since: now.toISOString() };
+    if (this.trySave()) return row.automationWait.since;
+    if (before) row.automationWait = before; else delete row.automationWait;
+    return null;
+  }
+
+  /** The checks of a task's open pull request, as GitHub has them now. */
+  async taskPullRequestChecks(projectKey: string, session: string): Promise<PullRequestChecks> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.root || row.pr?.state !== "open") return { state: "unreadable" };
+    return pullRequestChecks(row.root, row.pr.url, this.deps.gh);
+  }
+
+  /** Adds Meridian's own line to a task's transcript, outside any turn. */
+  automationNotice(projectKey: string, session: string, text: string, status?: "failed"): void {
+    const key = storeKey(projectKey, session);
+    if (this.disposed || !this.loadStore().get(key)) return;
+    this.appendPlanNotice(key, text, status);
+  }
+
+  private saveAutomationRow(
+    row: PersistedProject,
+    before: { automation?: AutomationOverrides | undefined; automationPaused?: TaskAutomationPause | undefined; updatedAt: string | undefined },
+  ): void {
+    row.updatedAt = new Date().toISOString();
+    try {
+      this.saveStoreOrThrow();
+    } catch (error) {
+      for (const field of ["automation", "automationPaused", "updatedAt"] as const) {
+        if (!(field in before)) continue;
+        if (before[field] === undefined) delete row[field]; else Object.assign(row, { [field]: before[field] });
+      }
+      throw error;
+    }
+  }
+
   setLatestReviewProvider(
     provider: ((projectKey: string, sessionId: string, headSha?: string | null) => TaskReviewSummary | null) | undefined,
     prepare?: ProjectChat["prepareSessionReview"],
@@ -1103,6 +1349,27 @@ export class ProjectChat {
     handler: ((projectKey: string, sessionId: string) => void) | undefined,
   ): void {
     this.onTaskTurnSettled = handler;
+  }
+
+  private afterRestartPass: (() => void) | undefined;
+
+  /** Registers what runs once after the startup pass that resumes interrupted work. */
+  setAfterRestartPass(listener: (() => void) | undefined): void {
+    this.afterRestartPass = listener;
+  }
+
+  private readonly taskSettledListeners: ((projectKey: string, sessionId: string) => void)[] = [];
+
+  /** Adds something to run whenever a task comes to rest: a turn of its own ends, or its plan completes. */
+  addTaskSettledListener(listener: (projectKey: string, sessionId: string) => void): void {
+    this.taskSettledListeners.push(listener);
+  }
+
+  private emitTaskSettled(projectKey: string, sessionId: string): void {
+    if (this.disposed) return;
+    for (const listener of this.taskSettledListeners) {
+      try { listener(projectKey, sessionId); } catch { /* A listener never breaks what it listens to. */ }
+    }
   }
 
   private taskClosedCleanup(projectKey: string, sessionId: string): void {
@@ -1578,6 +1845,13 @@ export class ProjectChat {
     }
     for (const [key, workers] of this.parallelPlanWorkers) {
       if (workers.size > 0 && !this.restartMarkFor(key, store.get(key), null)) tasks += workers.size;
+    }
+    // A pull request being merged or landed without a turn of its own (Merge PR on an open pull request, by
+    // a person or by automation, and a landing found by a status read). Cut off, the merge could be done on
+    // GitHub and the task never landed; when the merge is of Meridian's own repository, the restart that
+    // would cut it off is the one the merge itself leads to.
+    for (const key of this.merging) {
+      if (!this.projects.get(key)?.turn) shipping++;
     }
     return { projectChats, shipping, tasks };
   }
@@ -2427,6 +2701,8 @@ export class ProjectChat {
     let commitShaAfter: string | undefined;
     /** The reason a plan step's own session gave for not completing it (its reply's closing blocked line). */
     let stepBlocked: string | undefined;
+    let taskWaiting: string | undefined;
+    let turnRecorded = false;
     let pendingHandoff = opts.handoff;
     let handoffError: unknown;
     let mergedPr: TaskPullRequest | undefined;
@@ -2652,6 +2928,21 @@ export class ProjectChat {
               }
             }
           }
+          // An ordinary task reply that ended without finishing the work says so with the same kind of line.
+          // It is read off a reply that ended by itself, and never off a turn that opens or merges a pull request.
+          if (before && turn.planStepIndex === undefined && !turn.merge && !turn.resolvingConflicts &&
+              terminal === "finished" && !cutShort && !turn.interrupting) {
+            const reply = [...turn.replies.values()].at(-1);
+            const shown = reply && conversation.messages.find((message) => message.id === reply.id);
+            const waiting = parseTaskWaiting(shown?.text ?? reply?.raw ?? "");
+            if (waiting) {
+              taskWaiting = waiting.reason;
+              if (shown) {
+                shown.text = waiting.text || `Waiting on you: ${waiting.reason}`;
+                publish(state, { type: "message", message: shown, mode: "replace" });
+              }
+            }
+          }
           // Saved however the turn ended, and before anything slow: what was asked, and what was answered
           // before a failure, outlive a restart, and a chat reopened meanwhile starts from this turn.
           this.persistConversation(key, conversation);
@@ -2864,6 +3155,19 @@ export class ProjectChat {
               delete row.lastCommitFailure;
               changed = true;
             }
+            // How this turn ended, for whatever decides what happens to the task next. A plan step's turn is
+            // judged by its plan, not here.
+            if (row && turn.planStepIndex === undefined) {
+              turnRecorded = true;
+              row.lastTurn = {
+                outcome: turn.interrupting || terminal === "interrupted" ? "stopped"
+                  : terminal === "finished" && !cutShort && !turn.failure && !commitFailed ? "finished" : "failed",
+                at: new Date().toISOString(),
+                ...(taskWaiting ? { waiting: taskWaiting } : {}),
+                ...(turn.accountCapNotice ? { usageLimit: turn.accountCapNotice.replace(/\s+/g, " ").slice(0, 1000) } : {}),
+              };
+              changed = true;
+            }
             if (row && opened) {
               row.pr = opened.state === "merged" ? withMergeTime(opened, row.pr) : opened;
               if (mergedPr) mergedPr = row.pr;
@@ -2897,6 +3201,12 @@ export class ProjectChat {
         if (ownedMerge) this.merging.add(key);
         turn.driver = null;
         state.turn = null;
+        // A turn that never got as far as its commit did not finish: the record of an earlier turn that did
+        // must not stand in for it.
+        const endRow = this.loadStore().get(key);
+        if (!turnRecorded && endRow?.lastTurn && turn.planStepIndex === undefined) {
+          endRow.lastTurn = { outcome: turn.interrupting ? "stopped" : "failed", at: new Date().toISOString() };
+        }
         // The turn is over, however it ended: the row settles once, here.
         this.clearRestartResume(key);
         this.stampTurn(key, new Date().toISOString());
@@ -2936,6 +3246,7 @@ export class ProjectChat {
           if (!mergedPr && before && project.session && !this.disposed && !state.turn) {
             this.scheduleIdlePrune(project.key, project.session, key);
             try { this.onTaskTurnSettled?.(project.key, project.session); } catch { /* Never break turn teardown. */ }
+            this.emitTaskSettled(project.key, project.session);
           }
           if (!mergedPr && !this.disposed && state.conversation && !state.turn && !state.editing && !this.closing.has(key)) {
             state.conversation.lastUsedAt = ++this.useSeq;
@@ -2953,7 +3264,13 @@ export class ProjectChat {
    *  without needing another model turn: nothing is added to the chat and its CLI is not woken.
    *  `resolveConflicts` starts a turn in which the task's CLI merges the base into its branch and resolves the
    *  conflicts; the end-of-turn commit and push then update the open pull request. */
-  async openPr(project: Project, opts: { merge?: boolean; resolveConflicts?: boolean } = {}): Promise<void> {
+  async openPr(project: Project, opts: {
+    merge?: boolean; resolveConflicts?: boolean;
+    /** Called inside the project's merge lock, after the branch was pushed and synced with its base and
+     *  immediately before an open pull request is merged. Throwing leaves the pull request unmerged.
+     *  `headMoved`: the sync added a merge commit, so what is about to merge is not the commit the caller saw. */
+    beforeMerge?: (seen: { headMoved: boolean }) => Promise<void>;
+  } = {}): Promise<void> {
     const merge = opts.merge ?? true;
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has a pull request.");
@@ -3044,6 +3361,7 @@ export class ProjectChat {
             const pushedSync = await pushTaskBranch(task, this.deps.git, { noVerify: true });
             if (pushedSync) throw new ProjectChatError(409, `Could not push the synced branch: ${pushedSync}`);
           }
+          await opts.beforeMerge?.({ headMoved: Boolean(synced.synced) });
           // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying once on
           // transient GitHub mergeability recomputation) and only mark conflicted if GitHub confirms CONFLICTING.
           const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"
@@ -3315,12 +3633,14 @@ export class ProjectChat {
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
     if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === seen.mergeableHead) return false;
+    const becameConflicted = seen.conflicted && !row.pr.conflicted;
     row.pr = { ...row.pr, conflicted: seen.conflicted };
     if (seen.mergeableHead) row.pr.mergeableHead = seen.mergeableHead;
     else delete row.pr.mergeableHead;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
     this.trySave();
+    if (becameConflicted && row.project && row.session) this.emitTaskSettled(row.project, row.session);
     return true;
   }
 
@@ -3911,6 +4231,7 @@ export class ProjectChat {
       const current = store.get(key);
       if (this.isTask(key, current, projectKey)) tasks.push(this.summary(key, current, row.session!, fallback));
     }
+    for (const task of tasks) Object.assign(task, this.taskAutomation(store.get(storeKey(projectKey, task.id)), settings));
     if (counted) this.trySave();
     // One read per actionable copy, bounded even for a long task list. Porcelain v2 gives the
     // exact HEAD and dirty/conflict state together, including commits made outside a turn.
@@ -4151,6 +4472,7 @@ export class ProjectChat {
           ...(now.lastCommitFailure && !isTaskMerged(now) ? { commitFailure: now.lastCommitFailure } : {}),
           ...(offBranch && !isTaskMerged(now) && seenOutside?.found !== "merged" ? { offBranch } : {}),
           ...(outsideMergeOf(now) ? { outsideMerge: outsideMergeOf(now)! } : {}),
+          ...this.taskAutomation(now, await this.projectSettings(project.key).catch(() => null)),
         };
       }
     }
@@ -5694,6 +6016,7 @@ export class ProjectChat {
         row.updatedAt = now;
         this.trySave();
         this.appendPlanNotice(key, `Plan complete (${plan.steps.length}/${plan.steps.length} steps finished). Ready to preview, review, and ship.`);
+        if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
       } else {
         const failedIdx = firstFailedPlanStepIndex(plan);
         plan.state = failedIdx !== -1 ? "failed" : "paused";
@@ -5973,6 +6296,7 @@ export class ProjectChat {
       row.updatedAt = now;
       this.trySave();
       this.appendPlanNotice(key, `Plan complete (${plan.steps.length}/${plan.steps.length} steps finished). Ready to preview, review, and ship.`);
+      if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
       return;
     }
     const failedIdx = firstFailedPlanStepIndex(plan);
@@ -6089,6 +6413,7 @@ export class ProjectChat {
       row.updatedAt = now;
       this.trySave();
       this.appendPlanNotice(key, `Plan complete (${total}/${total} steps finished). Ready to preview, review, and ship.`);
+      if (row.project && row.session) this.emitTaskSettled(row.project, row.session);
       return;
     }
     const failedIdx = firstFailedPlanStepIndex(plan);
@@ -6620,7 +6945,10 @@ export class ProjectChat {
       this.deps.log?.(`[project-chat] restart resume failed: ${error instanceof Error ? error.message : String(error)}`);
       return 0;
     });
-    const tracked: Promise<void> = pass.then(() => {}).finally(() => this.operations.delete(tracked));
+    const tracked: Promise<void> = pass.then(() => {
+      // Whatever was not resumed is looked at once from what was saved.
+      try { if (!this.disposed) this.afterRestartPass?.(); } catch { /* Never break the start. */ }
+    }).finally(() => this.operations.delete(tracked));
     this.operations.add(tracked);
     return pass;
   }
