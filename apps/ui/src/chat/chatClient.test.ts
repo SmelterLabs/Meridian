@@ -58,6 +58,7 @@ const permission: Extract<ProjectChatEvent, { type: "permission" }> = {
   permission: {
     id: "approval-7",
     title: "Create notes.txt?",
+    details: [{ label: "Files", text: "Add notes.txt" }, { label: "Command", text: "echo", omitted: 3 }],
     options: [
       { id: "allow_once", label: "Allow once", kind: "allow_once" },
       { id: "reject_once", label: "Deny", kind: "reject_once" },

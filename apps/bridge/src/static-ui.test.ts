@@ -116,6 +116,19 @@ describe("static-ui: SPA serving", () => {
     expect(asset.headers["cache-control"]).toMatch(/^public, max-age=\d+$/);
   });
 
+  it("forbids framing on every HTML response, the SPA fallback included", async () => {
+    await writeFile(join(uiDir, "assets", "page.html"), "<!doctype html>", "utf8");
+    const handler = createStaticUiHandler(uiDir);
+    for (const path of ["/", "/index.html", "/assets/page.html", "/some/deep/route", "/assets/missing.js"]) {
+      const res = new FakeRes();
+      await handler(res, path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers["content-type"], path).toBe("text/html; charset=utf-8");
+      expect(res.headers["content-security-policy"], path).toBe("frame-ancestors 'none'");
+      expect(res.headers["x-frame-options"], path).toBe("DENY");
+    }
+  });
+
   it("serves the service worker and the manifest so an installed app can use them", async () => {
     await writeFile(join(uiDir, "sw.js"), "self.addEventListener('fetch', () => {});", "utf8");
     await writeFile(join(uiDir, "manifest.json"), '{"name":"Meridian"}', "utf8");

@@ -1753,7 +1753,27 @@ a.project-chat-pill-btn { text-decoration: none; }
   color: var(--err-text);
 }
 
+/* The answers come after the whole request and scroll with it, so a long one is passed on the way to them. */
+.project-chat-approval { max-height: 45dvh; overflow-y: auto; }
 .project-chat-approval p { margin: 0 0 8px; font-weight: 500; }
+.project-chat-approval-detail { margin: 0 0 8px; }
+.project-chat-approval-detail > span { color: var(--text-dim); font-size: 11.5px; }
+.project-chat-approval-detail > strong { display: block; color: var(--err-text); }
+.project-chat-approval-detail pre {
+  max-height: 180px;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .project-chat-approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .project-chat-composer-card {

@@ -1,4 +1,5 @@
 import { generatedToolFile } from "./generated-files.js";
+import { programPath } from "../program-path.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -27,7 +28,7 @@ export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Pro
 /** Runs a command and answers with its exit code and what it wrote. A command that could not be started, or
  *  was stopped for taking too long, wrote nothing: the reason is put where its own would have been. */
 export const commandRunner = (command: string): GitRunner => (args, cwd, timeoutMs = 60_000) => new Promise((resolve) => {
-  execFile(command, args, { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+  execFile(programPath(command), args, { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const code = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
     const said = String(stderr) || (failure?.code === "ENOENT" ? `${command} was not found on this computer.`
@@ -546,9 +547,10 @@ export function parseUnmergedPaths(porcelain: string): string[] {
   return out;
 }
 
-/** Commits `origin/<base>` is ahead of `HEAD` (`git rev-list --count HEAD..origin/<base>`). Undefined when unknown. */
+/** Commits `origin/<base>` is ahead of `HEAD` (`git rev-list --count HEAD..refs/remotes/origin/<base>`), named in
+ *  full because git gives a tag called `origin/<base>` precedence over the branch. Undefined when unknown. */
 export async function branchBehindCount(folder: string, base: string, git: GitRunner = runGit): Promise<number | undefined> {
-  const res = await git(["rev-list", "--count", `HEAD..origin/${base}`], folder, 30_000);
+  const res = await git(["rev-list", "--count", `HEAD..refs/remotes/origin/${base}`], folder, 30_000);
   if (res.code !== 0) return undefined;
   const count = Number(res.stdout.trim());
   return Number.isInteger(count) && count >= 0 ? count : undefined;
@@ -556,7 +558,7 @@ export async function branchBehindCount(folder: string, base: string, git: GitRu
 
 /** Read-only list of exact conflicting file paths against `origin/<base>`. Uses live unmerged paths from
  *  `git status --porcelain` when a merge is already in progress in the worktree, and otherwise runs
- *  `git merge-tree --write-tree --name-only origin/<base> HEAD` without mutating the worktree. */
+ *  `git merge-tree --write-tree --name-only refs/remotes/origin/<base> HEAD` without mutating the worktree. */
 export async function detectConflictingFiles(
   folder: string,
   base: string,
@@ -567,7 +569,7 @@ export async function detectConflictingFiles(
     const active = parseUnmergedPaths(porcelainStatus);
     if (active.length > 0) return active;
   }
-  const tree = await git(["merge-tree", "--write-tree", "--name-only", `origin/${base}`, "HEAD"], folder, 30_000);
+  const tree = await git(["merge-tree", "--write-tree", "--name-only", `refs/remotes/origin/${base}`, "HEAD"], folder, 30_000);
   if (tree.code !== 1) return [];
   const lines = tree.stdout.split(/\r?\n/);
   if (!lines.length || !/^[0-9a-f]{40,}$/i.test(lines[0]!.trim())) return [];
@@ -591,7 +593,8 @@ export interface SyncBranchWithBaseResult {
 }
 
 /** Attempts a clean fast-sync of a task worktree with `origin/<baseBranch>` via
- *  `git fetch origin <baseBranch>` and `git -c core.hooksPath=/dev/null merge --no-edit FETCH_HEAD`.
+ *  `git fetch origin refs/heads/<baseBranch>` and `git -c core.hooksPath=/dev/null merge --no-edit FETCH_HEAD`.
+ *  The branch is named in full because git gives a tag of the same name precedence over it.
  *  Disables hooks on the sync merge so `post-merge` hooks (such as background auto-push / gate) cannot
  *  race against worktree removal, and merges `FETCH_HEAD` directly so single-branch or custom-refspec
  *  clones work reliably. Refuses when the worktree is not on `expectedBranch` (when provided) or has
@@ -618,7 +621,7 @@ export async function syncBranchWithBase(
   if (status.code !== 0) return { synced: false, error: lastLine(status.stderr) };
   if (status.stdout.trim().length > 0) return { synced: false, dirty: true };
 
-  const fetched = await git(["fetch", "origin", base], folder, 120_000);
+  const fetched = await git(["fetch", "origin", `refs/heads/${base}`], folder, 120_000);
   if (fetched.code !== 0) return { synced: false, error: lastLine(fetched.stderr) };
 
   const ancestor = await git(["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"], folder, 30_000);
@@ -674,7 +677,7 @@ export async function fastForwardFolder(root: string, base: string, git: GitRunn
   const status = await git(["status", "--porcelain", "--untracked-files=all"], root, 120_000);
   if (status.code !== 0) return { updated: false, said: "The project folder could not be read, so it was not updated." };
   if (status.stdout.trim()) return { updated: false, said: "The project folder has uncommitted changes, so it was not updated." };
-  const pulled = await git(["pull", "--ff-only", "--no-tags", "origin", base], root, 300_000);
+  const pulled = await git(["pull", "--ff-only", "--no-tags", "origin", `refs/heads/${base}`], root, 300_000);
   if (pulled.code !== 0) return { updated: false, said: `The project folder could not be updated: ${lastLine(pulled.stderr)}` };
   return { updated: true, said: "The project folder was updated." };
 }
@@ -721,11 +724,11 @@ export async function prepareRevertWorktree(
   mergeCommitSha: string,
   git: GitRunner = runGit,
 ): Promise<RevertWorktreeResult> {
-  const fetched = await git(["fetch", "--no-tags", "origin", baseBranch], place.root, 120_000);
+  const fetched = await git(["fetch", "--no-tags", "origin", `refs/heads/${baseBranch}`], place.root, 120_000);
   if (fetched.code !== 0) {
     return { ok: false, conflicted: false, error: `Could not fetch origin/${baseBranch}: ${lastLine(fetched.stderr)}` };
   }
-  const baseRef = await git(["rev-parse", "--verify", "--quiet", `origin/${baseBranch}^{commit}`], place.root);
+  const baseRef = await git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}^{commit}`], place.root);
   const baseSha = baseRef.code === 0 ? baseRef.stdout.trim() : "";
   if (!baseSha) {
     return { ok: false, conflicted: false, error: `Could not resolve origin/${baseBranch}.` };
@@ -737,7 +740,7 @@ export async function prepareRevertWorktree(
   const parentsRes = await git(["rev-list", "--parents", "-n", "1", mergeCommitSha], place.root);
   const parents = parentsRes.code === 0 ? parentsRes.stdout.trim().split(/\s+/).slice(1) : [];
   mkdirSync(dirname(place.folder), { recursive: true });
-  const added = await git(["worktree", "add", "-b", place.branch, place.folder, `origin/${baseBranch}`], place.root, 180_000);
+  const added = await git(["worktree", "add", "-b", place.branch, place.folder, `refs/remotes/origin/${baseBranch}`], place.root, 180_000);
   if (added.code !== 0) {
     return { ok: false, conflicted: false, error: `Could not create revert worktree: ${lastLine(added.stderr)}` };
   }

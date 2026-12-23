@@ -330,4 +330,39 @@ describe("GET and PUT /tools/settings, and what a chat does with them", () => {
     ]);
     expect(outcome).toBe("approved");
   }, 30_000);
+
+  it("sends the page what a Codex approval covers, not just a title", async () => {
+    const chat = await connect();
+    expect((await post("model", { model: "codex:gpt-6.2-sol" })).status).toBe(200);
+    await post("send", { text: "approval", attachments: [] });
+    const asked = await chat.until("permission", ({ permission }) => permission !== null);
+    expect(asked.permission).toMatchObject({
+      title: "Codex asks to run a command", details: [{ label: "Command", text: "echo approve" }],
+    });
+    expect((await post("permission", { id: asked.permission!.id, optionId: "decline" })).status).toBe(200);
+    expect(await chat.until("message", ({ message }) => message.text === "codex-perm:decline")).toBeTruthy();
+  }, 30_000);
+
+  it("a chat opened on automatic approval starts Claude asking once the person has chosen to be asked", async () => {
+    store.set({ approvals: { claude: "auto" } });
+    const chat = await connect();
+    // Opening the chat starts no process; the first message does, and by then the choice has changed.
+    expect(spawns).toHaveLength(0);
+    expect((await put({ approvals: { claude: "ask" } })).status).toBe(200);
+    await post("send", { text: "hello", attachments: [] });
+    await chat.until("turn", ({ state }) => state === "finished");
+    expect(spawns.map(({ autoApprove }) => autoApprove)).toEqual([false]);
+  }, 30_000);
+
+  it("a model change after the person has chosen to be asked starts Claude asking", async () => {
+    store.set({ approvals: { claude: "auto" } });
+    const chat = await connect();
+    await post("send", { text: "hello", attachments: [] });
+    await chat.until("turn", ({ state }) => state === "finished");
+    expect((await put({ approvals: { claude: "ask" } })).status).toBe(200);
+    expect((await post("model", { model: "claude:claude-sonnet-5-6" })).status).toBe(200);
+    await post("send", { text: "hello again", attachments: [] });
+    await chat.until("turn", ({ state }) => state === "finished");
+    expect(spawns.map(({ modelId, autoApprove }) => [modelId === "claude-sonnet-5-6", autoApprove])).toEqual([[false, true], [true, false]]);
+  }, 30_000);
 });

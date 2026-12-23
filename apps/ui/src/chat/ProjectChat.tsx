@@ -2407,8 +2407,20 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
           </div>
         )}
         {permission && (
-          <section className="project-chat-approval" aria-label="Approval requested">
+          // Keyed by request, so the next one never opens scrolled past its start.
+          <section key={permission.id} className="project-chat-approval" aria-label="Approval requested">
             <p>{permission.title}</p>
+            {permission.details?.map(({ label, text, omitted }, index) => {
+              const lines = text.split("\n").length;
+              return (
+                <div key={index} className="project-chat-approval-detail">
+                  {/* The size says there is more to read when the text is longer than its box. */}
+                  <span>{label}{lines > 1 || text.length > 200 ? ` · ${lines} ${lines === 1 ? "line" : "lines"}, ${text.length} characters` : ""}</span>
+                  {omitted ? <strong>{`Shortened: ${omitted} more characters are not shown here.`}</strong> : null}
+                  <pre tabIndex={0} aria-label={label}>{text}</pre>
+                </div>
+              );
+            })}
             <div className="project-chat-approval-actions">
               {permission.options.map((option) => (
                 <button

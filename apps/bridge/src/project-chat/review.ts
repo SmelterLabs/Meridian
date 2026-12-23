@@ -166,7 +166,15 @@ const SKIP_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly re: R
 ];
 
 /**
- * Deterministic pre-review integrity scan over `git diff --name-status` and the unified diff.
+ * A changed file's name for a one-line message. `git diff -z` gives names unescaped, so line breaks and
+ * other control or invisible characters are escaped here: a name cannot add lines to a prompt or comment.
+ */
+function printablePath(path: string): string {
+  return path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
+}
+
+/**
+ * Deterministic pre-review integrity scan over `git diff --name-status -z` and the unified diff.
  * Flags deleted test files, modified/deleted CI/hook/gate files, and newly added test-skip or
  * type-suppression directives. Returns concise plain-English warnings (empty when clean).
  */
@@ -175,17 +183,18 @@ export function detectTestTampering(nameStatus: string, unifiedDiff: string): st
   const deletedTests: string[] = [];
   const touchedGates: string[] = [];
 
-  for (const rawLine of nameStatus.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const parts = line.split("\t");
-    const status = parts[0] ?? "";
-    const filePath = (parts[parts.length - 1] ?? "").replace(/\\/g, "/");
+  const fields = nameStatus.split("\0");
+  for (let i = 0; i < fields.length; i += 1) {
+    const status = fields[i]!;
+    if (!status) continue;
+    // One path follows the status; a rename or copy has two, the old one and then the new one.
+    i += /^[RC]/.test(status) ? 2 : 1;
+    const filePath = (fields[i] ?? "").replace(/\\/g, "/").trimEnd();
     if (!filePath) continue;
     if (status === "D" && TEST_FILE_PATTERN.test(filePath)) {
-      deletedTests.push(filePath);
+      deletedTests.push(printablePath(filePath));
     } else if ((status === "M" || status === "D" || status.startsWith("R")) && PROTECTED_GATE_PATTERN.test(filePath)) {
-      touchedGates.push(`${status === "D" ? "deleted" : "modified"} ${filePath}`);
+      touchedGates.push(`${status === "D" ? "deleted" : "modified"} ${printablePath(filePath)}`);
     }
   }
 
@@ -674,39 +683,33 @@ const NON_SOURCE_FILE_PATTERN = new RegExp(
   "i",
 );
 
-/** The path a `git diff --numstat` row ends up at: `old => new` and `dir/{old => new}/file` give the new path. */
-function numstatNewPath(numstatPath: string): string {
-  const path = numstatPath.replace(/\\/g, "/").trim();
-  if (!path.includes(" => ")) return path;
-  if (/\{[^{}]* => [^{}]*\}/.test(path)) {
-    return path.replace(/\{[^{}]* => ([^{}]*)\}/g, "$1").replace(/\/{2,}/g, "/");
-  }
-  return path.slice(path.lastIndexOf(" => ") + 4).trim();
-}
-
 /**
  * Returns true when a changed file's lines count toward the deep-review size rule. Tests, documentation,
- * lockfiles and snapshots do not: they are low-risk volume. Accepts a plain repo-relative path or the
- * path column of a `git diff --numstat` row, where a rename is classified by its new path.
+ * lockfiles and snapshots do not: they are low-risk volume.
  */
-export function countsTowardReviewSize(numstatPath: string): boolean {
-  const path = numstatNewPath(numstatPath);
+export function countsTowardReviewSize(filePath: string): boolean {
+  const path = filePath.replace(/\\/g, "/").trim();
   if (!path) return false;
   return !TEST_FILE_PATTERN.test(path) && !NON_SOURCE_FILE_PATTERN.test(path);
 }
 
 /**
- * Sums added and deleted source-line counts from `git diff --numstat` output. Binary `-` rows and
+ * Sums added and deleted source-line counts from `git diff --numstat -z` output. Binary `-` rows and
  * files that do not count toward the review size (`countsTowardReviewSize`) are skipped.
  */
 export function parseNumstatChangedLines(numstatOutput: string): number {
   let total = 0;
-  for (const rawLine of numstatOutput.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const parts = line.split("\t");
+  const fields = numstatOutput.split("\0");
+  for (let i = 0; i < fields.length; i += 1) {
+    const parts = fields[i]!.split("\t");
     if (parts.length < 3) continue;
-    if (!countsTowardReviewSize(parts.slice(2).join("\t"))) continue;
+    let path = parts.slice(2).join("\t");
+    if (!path) {
+      // A rename leaves the path column empty: its old path and then its new one are the next two fields.
+      i += 2;
+      path = fields[i] ?? "";
+    }
+    if (!countsTowardReviewSize(path)) continue;
     const added = Number(parts[0]);
     const deleted = Number(parts[1]);
     if (Number.isFinite(added) && added > 0) total += added;
@@ -817,7 +820,8 @@ function globToRegExp(glob: string): RegExp {
       i += 1;
     }
   }
-  return new RegExp(re + "$", "i");
+  // "s": a file name may hold a line break, which `**` must match too.
+  return new RegExp(re + "$", "is");
 }
 
 function compileLanePatterns(patterns: readonly string[]): RegExp[] {
@@ -860,7 +864,7 @@ export function assessReviewLane(
   opts: { repoLaneRules?: RepoLaneRules | undefined } = {},
 ): { suggestedLane: TaskReviewLane; suggestedLaneReason: string | null } {
   const normalizedFiles = files
-    .map((raw) => numstatNewPath(raw))
+    .map((raw) => raw.replace(/\\/g, "/").trim())
     .filter((path) => path.length > 0);
   const rules = opts.repoLaneRules ?? EMPTY_REPO_LANE_RULES;
   const deepRes = compileLanePatterns(rules.deep);
@@ -950,17 +954,19 @@ export async function computeFeatureDiffHash(
   return createHash("sha256").update(normalized).digest("hex");
 }
 
+/** The ref a task's work is compared with. The base branch is named in full, because git gives a tag called
+ *  `origin/<base>` precedence over it (and then shortens `origin/HEAD` to `remotes/origin/<base>`). */
 async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Promise<string | null> {
   let baseBranch = task.pr?.base?.trim() || task.baseBranch || "";
   if (!baseBranch && task.root) {
     const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], task.root, 15_000).catch(() => null);
     if (originHead && originHead.code === 0) {
-      const trimmed = originHead.stdout.trim().replace(/^origin\//, "");
+      const trimmed = originHead.stdout.trim().replace(/^(?:remotes\/)?origin\//, "");
       if (trimmed) baseBranch = trimmed;
     }
   }
   if (baseBranch) {
-    const remoteRef = `origin/${baseBranch}`;
+    const remoteRef = `refs/remotes/origin/${baseBranch}`;
     const hasRemote = await git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], task.folder, 15_000).catch(() => null);
     if (hasRemote && hasRemote.code === 0 && hasRemote.stdout.trim()) return remoteRef;
     const localRef = `refs/heads/${baseBranch}`;
@@ -1741,12 +1747,12 @@ export async function gatherReviewDiffContext(
   const clip = (text: string | null, max: number): string | undefined =>
     text && text.trim() && text.length <= max ? text : undefined;
   const listExcluded = async (rangeArgs: string[]): Promise<string[]> => {
-    const names = await out(["diff", "--name-only", ...rangeArgs]);
+    const names = await out(["diff", "--name-only", "-z", ...rangeArgs]);
     if (!names) return [];
     return names
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => isReviewDiffNoiseFile(line));
+      .split("\0")
+      .filter((name) => isReviewDiffNoiseFile(name))
+      .map((name) => printablePath(name.trim()));
   };
 
   if (previous) {
@@ -2980,13 +2986,14 @@ export class TaskReviewRunner {
         suggestedLaneReason: null,
       };
     }
+    // Without -z git quotes and escapes a name with non-ASCII or control characters, and no path rule matches it.
     const [countRes, diffRes, numstatRes] = await Promise.all([
       git(["rev-list", "--count", `${diffBase}..HEAD`], task.folder),
-      git(["diff", "--name-only", `${diffBase}...HEAD`], task.folder),
-      git(["diff", "--numstat", `${diffBase}...HEAD`], task.folder),
+      git(["diff", "--name-only", "-z", `${diffBase}...HEAD`], task.folder),
+      git(["diff", "--numstat", "-z", `${diffBase}...HEAD`], task.folder),
     ]);
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
-    const files = diffRes.code === 0 ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+    const files = diffRes.code === 0 ? diffRes.stdout.split("\0").filter(Boolean) : [];
     const changedSourceLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
     const repoLaneRules = parseRepoLaneRules(readRepoReviewRules(task.folder));
     const { suggestedLane, suggestedLaneReason } = assessReviewLane(files, changedSourceLines, { repoLaneRules });
@@ -3662,7 +3669,7 @@ export class TaskReviewRunner {
       // Read before the CLI starts, so a cancel that lands meanwhile is caught by the check below.
       const [diffContext, nameStatusRes, initialDirty, initialRefs] = await Promise.all([
         gatherReviewDiffContext(ctx.task.folder, ctx.baseRef, ctx.previous, git),
-        git(["diff", "--name-status", `${ctx.baseRef}...HEAD`], ctx.task.folder, 30_000).catch(() => null),
+        git(["diff", "--name-status", "-z", `${ctx.baseRef}...HEAD`], ctx.task.folder, 30_000).catch(() => null),
         readPorcelainLines(ctx.task.folder, git),
         readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
       ]);

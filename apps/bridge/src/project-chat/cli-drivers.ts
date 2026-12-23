@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import type { ProjectChatPermission } from "../../../../shared/contracts/project-chat.js";
+import type { ProjectChatPermission, ProjectChatPermissionDetail } from "../../../../shared/contracts/project-chat.js";
 import type { TokenCounts } from "../../../../shared/contracts/diagnostics.js";
 import { CodexTurnUsage, turnCounts } from "../usage/cli-usage.js";
 import {
@@ -40,10 +40,14 @@ export interface ChatDriverCallbacks {
   onMessageDelta(replyKey: string, text: string, mode: "append" | "replace"): void;
   onToolCall(toolId: string, title: string, status: string, text: string, opts?: { append?: boolean | undefined; editPath?: string | undefined }): void;
   onPermission(req: {
+    /** A short label for logs and the review's checks. It can be cut, so a person never decides on it when
+     *  there is a `prompt`. */
     title: string;
     toolId?: string | undefined;
     toolKind?: string | undefined;
     command?: string | undefined;
+    /** What the person is shown before answering: the request itself, uncut. */
+    prompt?: { title: string; details: ProjectChatPermissionDetail[] } | undefined;
     options: ProjectChatPermission["options"];
     respond: (optionId: string | null) => void;
   }): void;
@@ -51,6 +55,9 @@ export interface ChatDriverCallbacks {
   /** The CLI is gone. `reason` says why when it ended on its own (see `describeCliExit`). `resumeRefused`:
    *  it would not resume the session it was started with, so that session id is of no further use. */
   onClose(reason?: string | undefined, info?: { resumeRefused?: boolean | undefined }): void;
+  /** Whether automatic approval is on for this CLI right now. A driver can start a process long after it was
+   *  made; `false` starts that one asking, whatever `ChatSpawnRequest.autoApprove` said when it was made. */
+  autoApproves?(): boolean;
 }
 
 export interface ChatDriver {
@@ -143,6 +150,28 @@ function cleanCodexShellCommand(command: string): string {
   return inner;
 }
 
+/** As long as the longest single argument Linux accepts (Windows accepts a quarter of it), so a command is
+ *  shown whole. The limit only keeps one request from outgrowing the chat's stream. */
+const MAX_PERMISSION_DETAIL = 128 * 1024;
+
+function permissionDetail(label: string, value: unknown): ProjectChatPermissionDetail {
+  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  const omitted = text.length - MAX_PERMISSION_DETAIL;
+  return omitted > 0 ? { label, text: text.slice(0, MAX_PERMISSION_DETAIL), omitted } : { label, text };
+}
+
+/** Every file a Codex `fileChange` item touches, one per line, with what happens to it. */
+function codexFileList(item: Fields | undefined): string {
+  const changes: unknown[] = Array.isArray(item?.changes) ? item.changes : [];
+  return changes.map((value) => {
+    const change = fields(value);
+    const kind = fields(change?.kind);
+    const verb = kind?.type === "add" ? "Add" : kind?.type === "delete" ? "Delete" : "Change";
+    const path = typeof change?.path === "string" ? change.path : "a file Codex did not name";
+    return `${verb} ${path}${typeof kind?.move_path === "string" ? ` and move it to ${kind.move_path}` : ""}`;
+  }).join("\n");
+}
+
 const CODEX_900K_WINDOW = 872_000;
 
 /** Meridian's `-900k` Codex suffix is a launch config flag, never a provider model id (see runtime/src/harness/codex.rs). */
@@ -209,6 +238,9 @@ export class ClaudeDriver implements ChatDriver {
   private ensureChild(): ChildProcessWithoutNullStreams {
     if (this.closed) throw new Error("Claude chat is closed.");
     if (this.child) return this.child;
+    // The first message and the one after a model change start a process: the person may have chosen to be
+    // asked since the chat was opened.
+    const autoApprove = this.cb.autoApproves?.() === false ? false : this.autoApprove;
     const child = this.spawnCli({
       provider: "claude",
       cwd: this.cwd,
@@ -217,7 +249,7 @@ export class ClaudeDriver implements ChatDriver {
       effort: this.effort,
       resumeId: this.sessionId,
       ...(this.readOnly !== undefined ? { readOnly: this.readOnly } : {}),
-      ...(this.autoApprove !== undefined ? { autoApprove: this.autoApprove } : {}),
+      ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
     this.child = child;
     const childClosed = new Promise<void>((resolve) => {
@@ -560,6 +592,9 @@ export class CodexDriver implements ChatDriver {
   private autoApprove = true;
   private activeTurn: { turnId: string; resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
   private streamedReplies = new Set<string>();
+  /** Commands and edits that started and have not finished. An approval request for an edit names only the
+   *  item; the files are in the item itself, which Codex announces first. */
+  private readonly openItems = new Map<string, Fields>();
 
   private constructor(
     child: ChildProcessWithoutNullStreams,
@@ -674,6 +709,8 @@ export class CodexDriver implements ChatDriver {
       const item = fields(params.item);
       if (!item || !limitedString(item.id, 256)) return;
       const done = method === "item/completed";
+      if (done) this.openItems.delete(item.id);
+      else if (item.type === "commandExecution" || item.type === "fileChange") this.openItems.set(item.id, item);
       if (item.type === "agentMessage" && done && typeof item.text === "string" && item.text && !this.streamedReplies.has(item.id)) {
         this.cb.onMessageDelta(item.id, item.text, "replace");
       } else if (item.type === "commandExecution") {
@@ -711,6 +748,7 @@ export class CodexDriver implements ChatDriver {
       const usage = this.usage.finish(turnObj?.id ?? turn.turnId) ?? turnCounts(turnObj?.usage);
       if (usage) this.cb.onUsage?.(usage);
       this.streamedReplies.clear();
+      this.openItems.clear();
       const status = turnObj?.status;
       if (status === "failed" && !turn.interrupted) {
         const errObj = fields(turnObj?.error);
@@ -720,6 +758,28 @@ export class CodexDriver implements ChatDriver {
       }
       turn.resolve(turn.interrupted || status === "interrupted" ? "interrupted" : "finished");
     }
+  }
+
+  /** Everything an approval would allow, as Codex sent it: the command with the shell it is wrapped in (which
+   *  `cleanCodexShellCommand` drops along with whatever precedes it), or every file, and any wider access.
+   *  What Codex left out is said, never passed over. */
+  private approvalPrompt(isCmd: boolean, params: Fields): { title: string; details: ProjectChatPermissionDetail[] } {
+    const item = typeof params.itemId === "string" ? this.openItems.get(params.itemId) : undefined;
+    const details: ProjectChatPermissionDetail[] = [];
+    const add = (label: string, value: unknown) => {
+      if (value !== undefined && value !== null && value !== "") details.push(permissionDetail(label, value));
+    };
+    if (isCmd) {
+      add("Command", params.command || item?.command || "Codex did not say which command.");
+      add("Folder", params.cwd || item?.cwd);
+    } else {
+      add("Files", codexFileList(item) || "Codex did not say which files.");
+    }
+    add("Also asks to write anywhere in", params.grantRoot);
+    add("Also asks for this access", params.additionalPermissions);
+    add("Network access", params.networkApprovalContext);
+    add("Codex's reason", params.reason);
+    return { title: isCmd ? "Codex asks to run a command" : "Codex asks to change files", details };
   }
 
   private onRequest(id: number | string, method: string, params: Fields): void {
@@ -735,6 +795,7 @@ export class CodexDriver implements ChatDriver {
         toolId,
         toolKind,
         command: isCmd && cmd ? cmd : undefined,
+        prompt: this.approvalPrompt(isCmd, params),
         options: [
           { id: "accept", label: "Allow once", kind: "allow_once" },
           { id: "acceptForSession", label: "Allow for session", kind: "allow_always" },

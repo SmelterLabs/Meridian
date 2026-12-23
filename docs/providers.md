@@ -418,6 +418,11 @@ never committed and never written into a project folder or a task's copy:
   generates, and its private home gets the local providers alone, without Meridian's own provider settings.
 - *A key is passed by reference.* An endpoint with an `apiKeyEnv` gets `"apiKey": "{env:NAME}"`, which
   OpenCode resolves itself. The key is not in the generated configuration.
+- *A server cannot use that reference.* OpenCode replaces `{env:NAME}` and `{file:path}` wherever they stand in
+  its configuration, a model id included, so an id could put a file of this computer into a request to the
+  server. A model whose id holds `{env:` or `{file:` is not listed, and one whose display name does goes by its
+  id (`withoutConfigPlaceholders`). Every OpenCode start applies the same rule to the generated models already
+  in the folder's private home (`cleanOpencodeTerminalConfig`); what a person wrote there is kept.
 - *The output limit is derived.* OpenCode's schema wants `limit.output` beside `limit.context`, and no server
   reports one: it is a quarter of the context, at most 8192 tokens. A model with no known context gets no
   `limit` at all.

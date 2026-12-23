@@ -186,6 +186,81 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
     await driver.exited;
   });
 
+  it("gives the person Codex's whole command, every file of an edit and any wider access asked for", async () => {
+    const dir = makeTempDir();
+    const scriptPath = join(dir, "fake-codex-prompt.mjs");
+    // The harmful part is after the 200 characters the title keeps, and before an inner shell the title unwraps.
+    const command = `zsh -lc "npm test ${"-- --quiet ".repeat(40)}; ./second-part.sh; bash -c 'npm test'"`;
+    const oversized = "x".repeat(128 * 1024 + 7);
+    const access = { fileSystem: { write: ["/srv/shared"] } };
+    const frames = [
+      { method: "item/started", params: { item: { type: "commandExecution", id: "cmd-1", command, cwd: "/work" } } },
+      { id: "p-1", method: "item/commandExecution/requestApproval", params: { itemId: "cmd-1", command, cwd: "/work", reason: "Run the tests", additionalPermissions: access } },
+      { method: "item/started", params: { item: { type: "fileChange", id: "fc-1", changes: [
+        { path: "src/a.ts", kind: { type: "update", move_path: "src/b.ts" }, diff: "" },
+        { path: ".git/hooks/pre-commit", kind: { type: "add" }, diff: "" },
+        { path: "src/old.ts", kind: { type: "delete" }, diff: "" },
+      ] } } },
+      { id: "p-2", method: "item/fileChange/requestApproval", params: { itemId: "fc-1", reason: "Tidy up", grantRoot: "/srv" } },
+      { id: "p-3", method: "item/fileChange/requestApproval", params: { itemId: "never-announced" } },
+      { id: "p-4", method: "item/commandExecution/requestApproval", params: { itemId: "cmd-2", command: oversized } },
+      { method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } },
+    ];
+    writeFileSync(join(dir, "frames.json"), JSON.stringify(frames));
+    writeFileSync(
+      scriptPath,
+      [
+        "import { createInterface } from 'node:readline';",
+        "import { readFileSync } from 'node:fs';",
+        "const send = (f) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...f }) + '\\n');",
+        "const frames = JSON.parse(readFileSync(new URL('./frames.json', import.meta.url), 'utf8'));",
+        "const play = () => { while (frames.length) { const f = frames.shift(); send(f); if (f.id) return; } };",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') { send({ id: msg.id, result: {} }); return; }",
+        "  if (msg.method === 'thread/start') { send({ id: msg.id, result: { thread: { id: 'thr-1' } } }); return; }",
+        "  if (msg.method === 'turn/start') { send({ id: msg.id, result: { turn: { id: 'turn-1' } } }); play(); return; }",
+        "  if (msg.result) play();",
+        "});",
+      ].join("\n"),
+    );
+
+    const prompts: unknown[] = [];
+    const driver = await createChatDriver(
+      { provider: "codex", cwd: dir, env: process.env, modelId: "gpt-5.4", autoApprove: false },
+      () => spawn(process.execPath, [scriptPath], { cwd: dir, stdio: ["pipe", "pipe", "pipe"] }),
+      {
+        onMessageDelta: () => {},
+        onToolCall: () => {},
+        onPermission: (req) => {
+          prompts.push(req.prompt);
+          req.respond("decline");
+        },
+        onSessionId: () => {},
+        onClose: () => {},
+      },
+    );
+    expect(await driver.send("go", [])).toBe("finished");
+    expect(prompts).toEqual([
+      { title: "Codex asks to run a command", details: [
+        { label: "Command", text: command },
+        { label: "Folder", text: "/work" },
+        { label: "Also asks for this access", text: JSON.stringify(access, null, 2) },
+        { label: "Codex's reason", text: "Run the tests" },
+      ] },
+      { title: "Codex asks to change files", details: [
+        { label: "Files", text: "Change src/a.ts and move it to src/b.ts\nAdd .git/hooks/pre-commit\nDelete src/old.ts" },
+        { label: "Also asks to write anywhere in", text: "/srv" },
+        { label: "Codex's reason", text: "Tidy up" },
+      ] },
+      { title: "Codex asks to change files", details: [{ label: "Files", text: "Codex did not say which files." }] },
+      { title: "Codex asks to run a command", details: [{ label: "Command", text: oversized.slice(0, 128 * 1024), omitted: 7 }] },
+    ]);
+
+    driver.close();
+    await driver.exited;
+  });
+
   it("propagates readOnly and forwards toolCall.kind in AcpDriver", async () => {
     const dir = makeTempDir();
     const scriptPath = join(dir, "fake-acp-perm.mjs");

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   branchBehindCount, checkSessionClose, clearRemnants, commandRunner, commitTaskWork, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, forgetTask, formatProcessesInFolder, isDisposableCachePath, isMergeConflict, matchProcessesInFolder,
-  openPullRequest, originRepo, parseUnmergedPaths, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
+  openPullRequest, originRepo, parseUnmergedPaths, prepareRevertWorktree, pullRequestState, pushTaskBranch, recordSeeded, relinkShared,
   removeSessionWorktree, runGit, syncBranchWithBase, taskStand, type GitRunner,
 } from "./worktree.js";
 
@@ -852,6 +852,64 @@ it("syncBranchWithBase handles up-to-date, dirty, clean origin/main merge, and r
     conflicted: false,
     error: "merge refused",
   });
+});
+
+it("takes the base branch, never a tag that has its name, to fast-forward, compare, sync and revert", async () => {
+  const origin = join(root, "origin-tags.git");
+  const project = join(root, "project");
+  const other = join(root, "other");
+  git(["init", "-q", "--bare", "-b", "main", origin]);
+  for (const folder of [project, other]) {
+    git(["init", "-q", "-b", "main", folder]);
+    git(["remote", "add", "origin", origin], folder);
+    git(["config", "user.name", "t"], folder);
+    git(["config", "user.email", "t@t"], folder);
+    git(["config", "core.autocrlf", "false"], folder);
+  }
+  const commit = (folder: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(folder, name), text);
+    git(["add", "-A"], folder);
+    git(["commit", "-q", "-m", Object.keys(files).join(" ")], folder);
+    return git(["rev-parse", "HEAD"], folder).trim();
+  };
+  commit(project, { "shared.txt": "base\n" });
+  git(["push", "-q", "origin", "HEAD:refs/heads/main"], project);
+  const task = join(root, "home", "t-tag");
+  git(["worktree", "add", "-q", "-b", "task/t-tag", task, "HEAD"], project);
+  commit(task, { "feature.txt": "task\n" });
+
+  // One commit lands on the branch. Two more, on a branch nobody merged, carry both tags.
+  git(["fetch", "-q", "origin"], other);
+  git(["checkout", "-q", "-B", "main", "refs/remotes/origin/main"], other);
+  const landed = commit(other, { "landed.txt": "landed\n" });
+  git(["push", "-q", "origin", "refs/heads/main:refs/heads/main"], other);
+  git(["checkout", "-q", "-b", "side"], other);
+  commit(other, { "unreviewed.txt": "unreviewed\n" });
+  const tagged = commit(other, { "feature.txt": "unreviewed\n" });
+  git(["tag", "main"], other);
+  git(["tag", "origin/main"], other);
+  git(["push", "-q", "origin", "refs/heads/side", "refs/tags/main", "refs/tags/origin/main"], other);
+
+  // The project's folder is pulled to the branch.
+  expect(await fastForwardFolder(project, "main")).toEqual({ updated: true, said: "The project folder was updated." });
+  expect(git(["rev-parse", "HEAD"], project).trim()).toBe(landed);
+
+  // A plain fetch brings the unmerged branch in, and with it a local tag named like the remote-tracking branch.
+  git(["fetch", "-q", "origin"], project);
+  expect(git(["rev-parse", "refs/tags/origin/main"], project).trim()).toBe(tagged);
+  expect(await branchBehindCount(task, "main")).toBe(1);
+  expect(await detectConflictingFiles(task, "main")).toEqual([]);
+
+  expect(await syncBranchWithBase(task, "main", runGit, "task/t-tag")).toMatchObject({ synced: true, conflicted: false });
+  expect(git(["rev-parse", "HEAD^2"], task).trim()).toBe(landed);
+  expect(existsSync(join(task, "unreviewed.txt"))).toBe(false);
+  expect(await branchBehindCount(task, "main")).toBe(0);
+
+  const revert = { root: project, folder: join(root, "home", "r-tag"), branch: "revert/r-tag" };
+  expect(await prepareRevertWorktree(revert, "main", landed)).toEqual({ ok: true, baseSha: landed });
+  expect(git(["rev-parse", "HEAD~1"], revert.folder).trim()).toBe(landed);
+  expect(existsSync(join(revert.folder, "landed.txt"))).toBe(false);
+  expect(existsSync(join(revert.folder, "unreviewed.txt"))).toBe(false);
 });
 
 it("recognizes expanded disposable build/test caches and pre-clears them before git worktree remove", async () => {

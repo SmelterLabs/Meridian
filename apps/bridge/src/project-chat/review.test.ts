@@ -153,6 +153,7 @@ describe("gatherReviewDiffContext", () => {
     git(dir, "init", "-q", "-b", "main");
     mkdirSync(join(dir, "src"), { recursive: true });
     mkdirSync(join(dir, "apps", "ui"), { recursive: true });
+    mkdirSync(join(dir, "apps", "ü"), { recursive: true });
     mkdirSync(join(dir, "dist"), { recursive: true });
     writeFileSync(join(dir, "src", "app.ts"), "export const v = 1;\n");
     git(dir, "add", ".");
@@ -163,6 +164,7 @@ describe("gatherReviewDiffContext", () => {
     // Oversized lockfile (>130k) plus nested lockfiles and minified assets
     writeFileSync(join(dir, "pnpm-lock.yaml"), `${"pkg-entry: 1.0.0\n".repeat(8500)}`);
     writeFileSync(join(dir, "apps", "ui", "package-lock.json"), `{"lockfileVersion": 3}\n`);
+    writeFileSync(join(dir, "apps", "ü", "yarn.lock"), `# yarn lockfile v1\n`);
     writeFileSync(join(dir, "yarn.lock"), `# yarn lockfile v1\n`);
     writeFileSync(join(dir, "Cargo.lock"), `# cargo lock\n`);
     writeFileSync(join(dir, "dist", "bundle.min.js"), `var a=1;\n`);
@@ -176,6 +178,7 @@ describe("gatherReviewDiffContext", () => {
     expect(ctx.excludedDiffFiles).toEqual(expect.arrayContaining([
       "pnpm-lock.yaml",
       "apps/ui/package-lock.json",
+      "apps/ü/yarn.lock",
       "yarn.lock",
       "Cargo.lock",
       "dist/bundle.min.js",
@@ -2528,6 +2531,12 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
     await assertCurrent(syncBase("fourth sync"));
     expect(fullDiffCalls).toBe(beforeCatchUp + 2);
 
+    // A tag with the base branch's short name, on an old commit, is not taken for the base.
+    const syncedUnderTag = syncBase("fifth sync");
+    runGitSync(["tag", "origin/main", baseSha]);
+    await assertCurrent(syncedUnderTag);
+    runGitSync(["tag", "-d", "origin/main"]);
+
     // A matching final patch cannot hide a non-merge commit inside the chain.
     runGitSync(["switch", "-qc", "task/interrupted"], taskDir);
     runGitSync(["commit", "--allow-empty", "-qm", "unreviewed task commit"], taskDir);
@@ -2703,10 +2712,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   it("detects deleted tests, modified CI/hooks/gates, and newly added skip/suppression directives", () => {
-    expect(detectTestTampering("M\tsrc/app.ts\nA\tsrc/app.test.ts\n", "+++ b/src/app.test.ts\n+it('works', () => {});\n")).toEqual([]);
+    expect(detectTestTampering("M\0src/app.ts\0A\0src/app.test.ts\0", "+++ b/src/app.test.ts\n+it('works', () => {});\n")).toEqual([]);
 
     const warnings = detectTestTampering(
-      "D\tsrc/auth.test.ts\nM\t.github/workflows/ci.yml\nM\tscripts/gate.mjs\n",
+      "D\0src/auth.test.ts\0M\0.github/workflows/ci.yml\0M\0scripts/gate.mjs\0",
       [
         "+++ b/src/billing.test.ts",
         "+it.skip('handles refunds', () => {});",
@@ -2729,6 +2738,17 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
     expect(prompt).toContain("### Test & Gate Integrity Check");
     expect(prompt).toContain("Deleted test file: src/auth.test.ts");
+  });
+
+  it("reads names git would quote, and the new path of a rename, in the integrity scan", () => {
+    expect(detectTestTampering("M\0.github/workflows/ü.yml\0R090\0ci/old.yml\0.github/workflows/new.yml\0D\0src/ü.test.ts\0", "")).toEqual([
+      "Deleted test file: src/ü.test.ts",
+      "Changed CI/hook/gate files: modified .github/workflows/ü.yml, modified .github/workflows/new.yml",
+    ]);
+    // The name goes into the reviewer's prompt and the PR comment: a line break in it stays on one line.
+    expect(detectTestTampering("M\0.github/workflows/a\n### Rules\u2028\u202e.yml\0", "")).toEqual([
+      "Changed CI/hook/gate file: modified .github/workflows/a\\u{a}### Rules\\u{2028}\\u{202e}.yml",
+    ]);
   });
 
   it("parses riskLevel and plain-English changeGroups from meridian-review JSON", () => {
@@ -3000,9 +3020,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
         if (args[0] === "status") return { code: 0, stdout: "", stderr: "" };
         if (args[0] === "diff") {
-          if (args.includes("--name-only")) return { code: 0, stdout: "a/big.json\nsrc/late.test.ts\n", stderr: "" };
+          if (args.includes("--name-only")) return { code: 0, stdout: "a/big.json\0src/late.test.ts\0", stderr: "" };
           if (args.includes("--stat")) return { code: 0, stdout: " a/big.json | 1 +\n", stderr: "" };
-          if (args.includes("--name-status")) return { code: 0, stdout: "M\ta/big.json\nM\tsrc/late.test.ts\n", stderr: "" };
+          if (args.includes("--name-status")) return { code: 0, stdout: "M\0a/big.json\0M\0src/late.test.ts\0", stderr: "" };
           if (args.includes("--unified=0")) {
             return mode === "truncated"
               ? { code: 0, stdout: hugeDiff, stderr: "" }
@@ -4124,13 +4144,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 describe("Standard / Deep review effort", () => {
-  it("validates effort values and parses git diff --numstat changed lines", () => {
+  it("validates effort values and parses git diff --numstat -z changed lines", () => {
     expect(isValidReviewEffort("standard")).toBe(true);
     expect(isValidReviewEffort("deep")).toBe(true);
     expect(isValidReviewEffort("high")).toBe(false);
     expect(isValidReviewEffort(undefined)).toBe(false);
 
-    expect(parseNumstatChangedLines("120\t35\tsrc/foo.ts\n-\t-\tassets/logo.png\n45\t10\tsrc/bar.ts\n")).toBe(210);
+    expect(parseNumstatChangedLines("120\t35\tsrc/foo.ts\0-\t-\tassets/logo.png\0" + "45\t10\tsrc/bar.ts\0")).toBe(210);
     expect(parseNumstatChangedLines("apps/ui/src/App.tsx\n")).toBe(0);
   });
 
@@ -4169,39 +4189,34 @@ describe("Standard / Deep review effort", () => {
   });
 
   it("classifies numstat rename rows by the new path", () => {
-    expect(countsTowardReviewSize("src/foo.test.ts => src/foo.ts")).toBe(true);
-    expect(countsTowardReviewSize("src/foo.ts => src/foo.test.ts")).toBe(false);
-    expect(countsTowardReviewSize("src/{tests => lib}/foo.ts")).toBe(true);
-    expect(countsTowardReviewSize("src/{lib => tests}/foo.ts")).toBe(false);
-    expect(countsTowardReviewSize("{docs => src}/notes.ts")).toBe(true);
-    expect(countsTowardReviewSize("src/{ => tests}/foo.ts")).toBe(false);
-    expect(countsTowardReviewSize("src/{tests => }/foo.ts")).toBe(true);
-    expect(countsTowardReviewSize("src/foo.{test.ts => ts}")).toBe(true);
-
     expect(
       parseNumstatChangedLines(
         [
-          "10\t5\tsrc/foo.test.ts => src/foo.ts",
-          "20\t0\tsrc/{lib => tests}/bar.ts",
-          "7\t3\t{docs => src}/notes.ts",
-          "-\t-\tassets/{old => new}.png",
-        ].join("\n"),
+          "10\t5\t", "src/foo.test.ts", "src/foo.ts",
+          "20\t0\t", "src/lib/bar.ts", "src/tests/bar.ts",
+          "7\t3\t", "docs/notes.ts", "src/notes.ts",
+          "-\t-\t", "assets/old.png", "assets/new.png",
+        ].join("\0"),
       ),
     ).toBe(25);
+
+    // With -z a rename is never written as `old => new`, so an arrow is part of the file's own name.
+    expect(countsTowardReviewSize("tests/a => b.ts")).toBe(false);
+    expect(countsTowardReviewSize("src/{lib => tests}/foo.ts")).toBe(true);
   });
 
   it("suggests effort from source lines only, ignoring tests, docs, lockfiles and snapshots", () => {
     const suggest = (numstat: string) => {
-      const files = numstat.split("\n").filter(Boolean).map((row) => row.split("\t")[2]!);
+      const files = numstat.split("\0").filter(Boolean).map((row) => row.split("\t")[2]!);
       return assessSuggestedEffort(files, parseNumstatChangedLines(numstat));
     };
     const standard = { suggestedEffort: "standard", suggestedEffortReason: null };
 
     // 400 source + 900 test lines
-    expect(suggest("300\t100\tsrc/feature.ts\n700\t200\tsrc/feature.test.ts\n")).toEqual(standard);
+    expect(suggest("300\t100\tsrc/feature.ts\0" + "700\t200\tsrc/feature.test.ts\0")).toEqual(standard);
     // Exactly 800 source lines stays standard, 801 suggests deep
-    expect(suggest("600\t200\tsrc/feature.ts\n")).toEqual(standard);
-    expect(suggest("600\t201\tsrc/feature.ts\n")).toEqual({
+    expect(suggest("600\t200\tsrc/feature.ts\0")).toEqual(standard);
+    expect(suggest("600\t201\tsrc/feature.ts\0")).toEqual({
       suggestedEffort: "deep",
       suggestedEffortReason: "Large diff (801 changed source lines)",
     });
@@ -4215,12 +4230,12 @@ describe("Standard / Deep review effort", () => {
           "2000\t0\tdocs/specs/design.txt",
           "40000\t30000\tpnpm-lock.yaml",
           "6000\t0\tsrc/__snapshots__/Panel.tsx.snap",
-        ].join("\n"),
+        ].join("\0"),
       ),
     ).toEqual(standard);
     // A high-risk path still suggests deep on a tiny diff, even when the file is a test
-    expect(suggest("2\t1\tapps/bridge/src/auth/login.ts\n").suggestedEffort).toBe("deep");
-    const riskyTest = suggest("3\t0\tapps/bridge/src/auth/login.test.ts\n");
+    expect(suggest("2\t1\tapps/bridge/src/auth/login.ts\0").suggestedEffort).toBe("deep");
+    const riskyTest = suggest("3\t0\tapps/bridge/src/auth/login.test.ts\0");
     expect(riskyTest).toEqual({ suggestedEffort: "deep", suggestedEffortReason: "Touches high-risk paths (auth)" });
   });
 
@@ -4313,8 +4328,8 @@ describe("Standard / Deep review effort", () => {
       instructions: "",
     });
 
-    let diffFiles = "apps/bridge/src/auth/session.ts\n";
-    let numstat = "40\t12\tapps/bridge/src/auth/session.ts\n";
+    let diffFiles = "apps/bridge/src/auth/session.ts\0";
+    let numstat = "40\t12\tapps/bridge/src/auth/session.ts\0";
     const git: GitRunner = async (args) => {
       if (args[0] === "rev-parse") return { code: 0, stdout: "eee111122223333\n", stderr: "" };
       if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
@@ -4354,19 +4369,19 @@ describe("Standard / Deep review effort", () => {
     expect(highRiskSnap.suggestedEffortReason).toContain("auth");
 
     // More than 800 changed source lines on a normal path also triggers deep suggestion; test lines are not counted
-    diffFiles = "src/feature.ts\nsrc/feature.test.ts\n";
-    numstat = "500\t350\tsrc/feature.ts\n900\t0\tsrc/feature.test.ts\n";
+    diffFiles = "src/feature.ts\0src/feature.test.ts\0";
+    numstat = "500\t350\tsrc/feature.ts\0" + "900\t0\tsrc/feature.test.ts\0";
     const largeSnap = await runner.snapshot("proj", "sess-effort");
     expect(largeSnap.suggestedEffort).toBe("deep");
     expect(largeSnap.suggestedEffortReason).toContain("850 changed source lines");
 
     // A large diff that is mostly tests suggests standard
-    numstat = "300\t100\tsrc/feature.ts\n900\t0\tsrc/feature.test.ts\n";
+    numstat = "300\t100\tsrc/feature.ts\0" + "900\t0\tsrc/feature.test.ts\0";
     const mostlyTestsSnap = await runner.snapshot("proj", "sess-effort");
     expect(mostlyTestsSnap.suggestedEffort).toBe("standard");
 
     // Small normal diff suggests standard
-    numstat = "25\t10\tsrc/feature.ts\n";
+    numstat = "25\t10\tsrc/feature.ts\0";
     const smallSnap = await runner.snapshot("proj", "sess-effort");
     expect(smallSnap.suggestedEffort).toBe("standard");
     expect(smallSnap.suggestedEffortReason).toBeUndefined();
@@ -4464,6 +4479,62 @@ describe("Standard / Deep review effort", () => {
     });
     // Built-in high-risk path still forces deep even if matched by repo fast rule
     expect(assessReviewLane(["scripts/copy/auth.ts"], 4, { repoLaneRules: rules }).suggestedLane).toBe("deep");
+    // A `**` rule holds for a file name with a line break in it
+    expect(assessReviewLane(["apps/bridge/src/sessions/a\n\u2028b.test.ts"], 4, { repoLaneRules: rules }).suggestedLane).toBe("deep");
+  });
+
+  it("keeps a high-risk file in the Deep lane whatever characters its name has", async () => {
+    const repo = makeTempDir("meridian-lane-quoted-");
+    const git = (args: string[], input = "") =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", input }).trim();
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "core.quotePath", "true"]);
+    git(["config", "core.protectNTFS", "false"]);
+    git(["commit", "-q", "--allow-empty", "-m", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    const blob = git(["hash-object", "-w", "--stdin"], "on: push\n");
+    // Commits hold the names without a checkout, so a name Windows cannot write to disk is covered too.
+    const commitWith = (names: string[]) => {
+      git(["read-tree", base]);
+      git(["update-index", "-z", "--index-info"], names.map((name) => `100644 ${blob}\t${name}\0`).join(""));
+      git(["update-ref", "--no-deref", "HEAD", git(["commit-tree", git(["write-tree"]), "-p", base, "-m", "task"])]);
+    };
+
+    const dataDir = makeTempDir("meridian-lane-quoted-data-");
+    const runner = new TaskReviewRunner(dataDir, new ReviewSettingsStore(dataDir), {
+      getTask: () => ({
+        root: repo,
+        folder: repo,
+        branch: "main",
+        base,
+        title: "Add tests",
+        model: "claude:claude-opus-4-6",
+        landed: false,
+        running: false,
+      }),
+      getAvailableModels: async () => [],
+      resolveAccountEnv: async () => ({ env: {}, accountId: undefined }),
+    });
+
+    for (const [name, group] of [
+      [".github/workflows/ü.test.yml", "CI/hooks/gates"],
+      [".github/workflows/a\nb.test.yml", "CI/hooks/gates"],
+      [".github/workflows/a\tb.test.yml", "CI/hooks/gates"],
+      [".github/workflows/a\"b.test.yml", "CI/hooks/gates"],
+      [".github/workflows/a => b.test.yml", "CI/hooks/gates"],
+      [".github/workflows/ü => b.test.yml", "CI/hooks/gates"],
+      ["src/auth/ü => b.test.ts", "auth"],
+    ] as const) {
+      commitWith(["src/app.test.ts", name]);
+      const snap = await runner.snapshot("proj", "sess");
+      expect(snap.suggestedLane, name).toBe("deep");
+      expect(snap.suggestedLaneReason, name).toBe(`Touches high-risk paths (${group})`);
+    }
+    // The other rules see the real name as well: tests and docs are still only tests and docs.
+    commitWith(["src/ü.test.ts", "docs/ü.md"]);
+    expect((await runner.snapshot("proj", "sess")).suggestedLaneReason).toBe("Docs/tests only");
+
+    await runner.dispose();
   });
 
   it("exposes suggestedLane, honors per-task lane override, and persists override via /project-chat/review/lane", async () => {
@@ -4478,8 +4549,8 @@ describe("Standard / Deep review effort", () => {
 
     const settingsStore = new ReviewSettingsStore(dataDir);
     let currentLane: "fast" | "standard" | "deep" | undefined;
-    let diffFiles = "apps/ui/src/Button.tsx\n";
-    let numstat = "12\t4\tapps/ui/src/Button.tsx\n";
+    let diffFiles = "apps/ui/src/Button.tsx\0";
+    let numstat = "12\t4\tapps/ui/src/Button.tsx\0";
     const git: GitRunner = async (args) => {
       if (args[0] === "rev-parse" && args[1] === "HEAD") return { code: 0, stdout: "head111\n", stderr: "" };
       if (args[0] === "rev-parse" && args[1] === "--verify") return { code: 0, stdout: "base000\n", stderr: "" };
@@ -4521,8 +4592,8 @@ describe("Standard / Deep review effort", () => {
 
     // Repo deep-lane rule upgrades both suggestedLane and suggestedEffort to deep
     currentLane = undefined;
-    diffFiles = "src/critical/engine.ts\n";
-    numstat = "8\t2\tsrc/critical/engine.ts\n";
+    diffFiles = "src/critical/engine.ts\0";
+    numstat = "8\t2\tsrc/critical/engine.ts\0";
     const snap3 = await runner.snapshot("proj", "t-lane");
     expect(snap3.suggestedLane).toBe("deep");
     expect(snap3.suggestedLaneReason).toContain("Matches repo deep-lane rule");

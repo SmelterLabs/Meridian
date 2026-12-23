@@ -3,6 +3,7 @@ import { appendFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "nod
 import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaultServedRepo } from "./post-merge-deploy.js";
+import { programPath } from "./program-path.js";
 import { PREVIEW_COMMAND_FIELD } from "./project-registry.js";
 import type { StarterDocument } from "./starter-docs.js";
 
@@ -30,7 +31,7 @@ export type ScaffoldProjectResult = ProjectEntry & {
 };
 
 const runGhCommand: ProjectCommand = (args, cwd) => new Promise((resolveCommand) => {
-  execFile("gh", args, { cwd, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+  execFile(programPath("gh"), args, { cwd, timeout: 60_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const exitCode = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
     const errText = String(stderr) || (failure?.code === "ENOENT" ? "gh was not found on this computer."

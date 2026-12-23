@@ -134,6 +134,20 @@ it("shows the selected project, renders safe GFM, and keeps Send with a Stop bes
   expect(html).toContain('aria-label="Stop"');
   expect(html).toContain(">Stop</span></button>");
 
+  // An approval shows the whole request above its answers, and says so when a part was shortened.
+  const command = `npm test ${"-- --quiet ".repeat(40)}; ./last-part.sh`;
+  fixture.session.permission = {
+    id: "p2", title: "Codex asks to run a command",
+    details: [{ label: "Command", text: command }, { label: "Files", text: "Change a.ts\nDelete b.ts", omitted: 12 }],
+    options: [{ id: "accept", label: "Allow once", kind: "allow_once" }],
+  };
+  const approval = renderConversation().match(/<section[^>]*aria-label="Approval requested".*?<\/section>/s)![0];
+  expect(approval).toContain(`>${command}</pre>`);
+  expect(approval).toContain(`Command · 1 line, ${command.length} characters`);
+  expect(approval).toContain(">Change a.ts\nDelete b.ts</pre>");
+  expect(approval).toContain("Shortened: 12 more characters are not shown here.");
+  expect(approval.indexOf("./last-part.sh")).toBeLessThan(approval.indexOf(">Allow once</button>"));
+
   fixture.session.interrupting = true;
   expect(renderConversation()).toMatch(/<button[^>]*disabled=""[^>]*aria-busy="true"[^>]*>.*Stopping…<\/span><\/button>/);
 });

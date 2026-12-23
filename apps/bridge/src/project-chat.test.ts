@@ -25,6 +25,7 @@ import { ReviewSettingsStore } from "./review-settings.js";
 import { ARCHIVE_TRIM_SUFFIX, EARLIER_DIR_NAME, MAX_ARCHIVED_TOOL_TEXT, TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
 import { visualProofDropDir } from "./project-chat/visual-proof.js";
+import { prepareTask } from "./sessions/prepare-task.js";
 import { runGit, type GitRunner } from "./sessions/worktree.js";
 import { UsageRosterService } from "./usage/roster.js";
 
@@ -675,6 +676,19 @@ it("emits a Claude tool row on content_block_start and updates it in place from 
   } finally {
     await chat.dispose();
   }
+});
+
+it("diffs an edit made through a shared-directory link into the project's main folder", async () => {
+  await mkdir(join(beta, "shared"));
+  await writeFile(join(beta, "shared", "notes.txt"), "one\ntwo\nthree\n");
+  await writeFile(join(beta, "meridian.yaml"), "task:\n  sharedDirectories: [shared]\n");
+  expect((await prepareTask({ projectFolder: beta, taskFolder: alpha })).linked).toEqual(["shared"]);
+  const edited = join(alpha, "shared", "notes.txt");
+  const stream = await connect();
+  await post("send", { text: `tools ${edited}`, attachments: [] });
+  await stream.until("turn", ({ state }) => state === "finished");
+  const row = (await connect()).first.messages.find(({ title }) => title === `Edit: ${edited}`);
+  expect(row).toMatchObject({ status: "completed", text: "@@ line 2\n  one\n- two\n+ TWO\n  three\n  " });
 });
 
 it("records one turn through the authenticated usage route and keeps it after restart", async () => {
@@ -3173,7 +3187,7 @@ it("ships and merges a task in one click or from chat, cleans up its copy and br
     work = async () => {};
     const asked = prompts.at(-1)!;
     expect(asked).toContain("git fetch origin");
-    expect(asked).toContain("git merge origin/main");
+    expect(asked).toContain("git merge refs/remotes/origin/main");
     const sixMessages = await readTranscript(data, `alpha\u0000${six.id}`);
     expect(sixMessages.find(({ text }) => text === "Resolving merge conflicts with main…")).toMatchObject({ role: "notice" });
     expect(sixMessages.at(-1)!.text).toContain(`Pushed to pull request #${sixPr.number}.`);
@@ -4305,6 +4319,8 @@ it("reports behindCount, conflictingFiles, and each conflict-resolution stage on
     await runGit(["add", "-A"], repo);
     await runGit(["commit", "-q", "-m", "main change 3"], repo);
     await runGit(["push", "-q", "origin", "main"], repo);
+    // From here a tag has the base's short name. It sits on an old commit and must not be read as the base.
+    expect((await runGit(["tag", "origin/main", "HEAD~3"], repo)).code).toBe(0);
     await chat.openPr(target, { resolveConflicts: true });
     await turnArrived(4);
     expect(await progress()).toEqual({ active: true, phase: "starting", step: "Starting the task’s session…", remainingFiles: [] });
@@ -4314,8 +4330,8 @@ it("reports behindCount, conflictingFiles, and each conflict-resolution stage on
     expect(await progress()).toEqual({ active: true, phase: "merging", step: "Fetching origin…", remainingFiles: [] });
 
     // A clean merge is confirmed without a conflicted file ever being listed.
-    await runGit(["merge", "-q", "--no-edit", "origin/main"], task.folder!);
-    await tool("merge-2", "Bash", { command: "git merge origin/main" });
+    await runGit(["merge", "-q", "--no-edit", "refs/remotes/origin/main"], task.folder!);
+    await tool("merge-2", "Bash", { command: "git merge refs/remotes/origin/main" });
     expect(await progress()).toEqual({ active: true, phase: "resolved", step: "Merging origin/main…", remainingFiles: [] });
 
     // Work the session left uncommitted is committed, then pushed, each named as it happens.
