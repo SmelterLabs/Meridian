@@ -1,3 +1,5 @@
+import { automationActive } from "../automation/automationText";
+import "../automation/automation.css";
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { groupTaskSeries, indexTaskSeries, type SeriesMember } from "./taskSeries";
@@ -919,7 +921,7 @@ export function ProjectSidebar({
                         {standText && (
                           <>
                             {(showProjectBadge || row.model) && <span className="project-chat-row-sep" aria-hidden="true">·</span>}
-                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{standText}</span>
+                            <span className="project-chat-task-stand" title={status.detail ?? standText} data-kind={status.kind} data-review={isMain ? undefined : status.review}>{!isMain && !checked && automationActive(row) && <span className="project-chat-auto-mark" data-testid="task-auto-mark" role="img" aria-label="Automation is on for this task" title="Automation is on for this task" />}{standText}</span>
                           </>
                         )}
                       </span>

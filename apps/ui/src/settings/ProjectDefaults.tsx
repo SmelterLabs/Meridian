@@ -7,6 +7,9 @@ import { getModelFleet, MODEL_FLEET_HARNESSES, type ModelFleetSnapshot } from ".
 import { getProjectSettings, patchProjectSettings } from "../transport/projectSettings";
 import { browserEndpoints } from "../transport/http";
 import { getReviewSettings } from "../transport/review";
+import { AUTOMATION_DEFAULTS, readGlobalAutomation } from "../../../../shared/automation-settings.js";
+import type { AutomationSettings } from "../../../../shared/contracts/automation";
+import { AutomationCautions, AutomationControls } from "../automation/AutomationControls";
 import { loadAccountServiceTruth, type AccountServiceTruth } from "./accountClient";
 import { effortLabel, supportsChatEffortPicker } from "./effortOptions";
 import { harnessDisplayName } from "./harnessDisplayName";
@@ -14,11 +17,11 @@ import { setSettingsLeaveGuard, type SettingsLeaveGuard } from "./settingsStore"
 import { SHELL_LABELS } from "../mc/projectModel";
 import "./projectDefaults.css";
 
-const sections = ["Review", "Models", "Accounts", "Workspace"] as const;
+const sections = ["Review", "Automation", "Models", "Accounts", "Workspace"] as const;
 type Section = typeof sections[number];
 
 const resetAll: ProjectSettingsPatch = {
-  task: null, projectChat: null, accounts: null, reviewInstructions: null, reviewLane: null,
+  task: null, projectChat: null, accounts: null, automation: null, reviewInstructions: null, reviewLane: null,
   baseBranch: null, gateCommand: null, previewCommand: null, terminalShell: null,
 };
 
@@ -29,7 +32,7 @@ function projectChanges(saved: ProjectSettings, draft: ProjectSettings): Project
     const next = key === "gateCommand" || key === "previewCommand" ? draft[key]?.trim() || undefined : draft[key];
     if (JSON.stringify(saved[key]) !== JSON.stringify(next)) Object.assign(patch, { [key]: next ?? null });
   }
-  for (const key of ["task", "projectChat", "accounts"] as const) {
+  for (const key of ["task", "projectChat", "accounts", "automation"] as const) {
     const before: Record<string, string | undefined> = { ...saved[key] };
     const after: Record<string, string | undefined> = { ...draft[key] };
     const fields = Object.keys({ ...before, ...after }).filter(name => before[name] !== after[name]);
@@ -118,6 +121,7 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
   const [saved, setSaved] = useState<ProjectSettings>();
   const [draft, setDraft] = useState<ProjectSettings>({});
   const [globalText, setGlobalText] = useState<string>();
+  const [globalAutomation, setGlobalAutomation] = useState<AutomationSettings>();
   const [fleet, setFleet] = useState<ModelFleetSnapshot>();
   const [accounts, setAccounts] = useState<AccountServiceTruth>();
   const [attempt, setAttempt] = useState(0);
@@ -140,8 +144,10 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
     // Read inherited choices from the same Bridge and mount as the project itself.
     const baseUrl = globalThis.location && globalThis.location.origin + browserEndpoints().httpBase;
     void getReviewSettings({ signal }).then(data => {
-      if (!signal.aborted) setGlobalText(data.instructions);
-    }).catch(() => { if (!signal.aborted) setGlobalText(undefined); });
+      if (signal.aborted) return;
+      setGlobalText(data.instructions);
+      setGlobalAutomation(readGlobalAutomation(data.automation) as AutomationSettings);
+    }).catch(() => { if (!signal.aborted) { setGlobalText(undefined); setGlobalAutomation(undefined); } });
     void getModelFleet({ signal, baseUrl }).then(data => {
       if (!signal.aborted) setFleet(data);
     }).catch(() => { if (!signal.aborted) setFleet(undefined); });
@@ -222,6 +228,23 @@ export function ProjectDefaults({ projectKey, hasStoredOverrides, leaveGuard, on
             onChange={event => edit({ reviewInstructions: { ...instructions, text: event.currentTarget.value } })} />
           <details><summary>Global instructions</summary><p className="pd-global">{global}</p></details>
         </> : <p className="pd-global">{global}</p>}
+      </>}
+      {section === "Automation" && <>
+        <p className="settings-note">
+          What Meridian may do unasked to finish this project’s tasks. <strong>Use default</strong> follows Settings → Automation;
+          a task can still say otherwise in its Details.
+        </p>
+        <AutomationControls
+          values={{ ...(globalAutomation ?? AUTOMATION_DEFAULTS), ...draft.automation } as AutomationSettings}
+          overrides={draft.automation ?? {}}
+          defaults={globalAutomation}
+          onChange={(key, value) => {
+            const next: Record<string, string> = { ...draft.automation };
+            if (value) next[key] = value; else delete next[key];
+            edit({ automation: Object.keys(next).length ? next as ProjectSettings["automation"] : undefined });
+          }} />
+        {!globalAutomation && <p className="settings-note">The defaults could not be read, so “Use default” cannot say what it is. Saved choices still apply.</p>}
+        <AutomationCautions />
       </>}
       {section === "Models" && <>
         <LaunchFields target="task" value={draft.task} fleet={fleet} onChange={task => edit({ task })} />

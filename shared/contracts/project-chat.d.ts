@@ -1,4 +1,4 @@
-import type { ResolvedAutomation, TaskAutomationPause } from "./automation.js";
+import type { ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus } from "./automation.js";
 import type { TaskReviewLane, TaskReviewSummary } from "./review.js";
 
 /** Same-origin, bearer-authenticated /project-chat API. Project is the registry key, never a client path. */
@@ -293,6 +293,8 @@ export interface ProjectChatSessionSummary {
   automation?: ResolvedAutomation;
   /** Automation is stopped for this task until it is resumed. */
   automationPaused?: TaskAutomationPause;
+  /** What automation is doing or waiting for, when it is. */
+  automationStatus?: TaskAutomationStatus;
   /** Current copy checks used by the task list. */
   workUnknown?: boolean;
   hasUncommitted?: boolean;
@@ -436,6 +438,8 @@ export interface ProjectChatStatus {
     automation?: ResolvedAutomation;
     /** Automation is stopped for this task until it is resumed. */
     automationPaused?: TaskAutomationPause | null;
+    /** What automation is doing or waiting for, when it is. */
+    automationStatus?: TaskAutomationStatus;
   } | null;
 }
 /** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the

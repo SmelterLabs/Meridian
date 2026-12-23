@@ -1,4 +1,4 @@
-import { anyAutomationOn } from "../../../../shared/automation-settings.js";
+import { anyAutomationOn, AUTOMATION_SETTING_NAMES } from "../../../../shared/automation-settings.js";
 import type { AutomationSettings } from "../../../../shared/contracts/automation.js";
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
@@ -43,12 +43,7 @@ export const CHECKS_RECHECK_MS = 60 * 1000;
  *  counts as "none configured" only once the commit has been seen that long. */
 export const CHECKS_SETTLE_MS = 60 * 1000;
 
-export const AUTOMATION_SETTING_NAMES = {
-  autoReview: "Review automatically",
-  autoSendFindings: "Send findings automatically",
-  autoResolveConflicts: "Resolve conflicts automatically",
-  autoMerge: "Merge automatically",
-} as const;
+export { AUTOMATION_SETTING_NAMES };
 
 
 export type AutomaticAction =
@@ -60,7 +55,7 @@ export type AutomaticAction =
    *  request and its checks are looked at next, by the executor. */
   | { kind: "merge"; key: string }
   /** The task is ready to merge and automation leaves the merge to a person: said once, quietly. */
-  | { kind: "ready"; key: string; text: string }
+  | { kind: "ready"; key: string; text: string; /** Which hold kept it, for the task's screen. */ held?: string }
   /** Nothing can be done unasked and a person has to look: automation pauses with this one line. */
   | { kind: "stop"; reason: string };
 
@@ -168,10 +163,10 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
           : null;
       }
       if (settings.holdUiChanges === "on" && snapshot.uiFilesTouched) {
-        return { kind: "ready", key: `ready:${head}:ui`, text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." };
+        return { kind: "ready", key: `ready:${head}:ui`, held: "UI files changed", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." };
       }
       if (settings.holdDeepLane === "on" && state.lane === "deep") {
-        return { kind: "ready", key: `ready:${head}:deep`, text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." };
+        return { kind: "ready", key: `ready:${head}:deep`, held: "Deep review lane", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." };
       }
       return { kind: "merge", key: `merge:${head}` };
     }
@@ -265,7 +260,8 @@ class MergeHold extends Error {
 
 type Chat = Pick<ProjectChat,
   "automationTask" | "automationTasks" | "automationFor" | "claimAutomationAction" | "releaseAutomationAction" |
-  "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "projectStatus" |
+  "automationNotice" | "automationWaitSince" | "taskPullRequestChecks" | "setTaskAutomationPaused" | "setAutomationActivity" |
+  "projectStatus" |
   "sessionFolder" | "sendReviewFindings" | "openPr">;
 type Reviews = Pick<TaskReviewRunner, "snapshot" | "start" | "activeRuns">;
 
@@ -404,6 +400,10 @@ export class TaskAutomation {
 
   private async evaluate(projectKey: string, session: string): Promise<void> {
     const seen = await this.read(projectKey, session);
+    // A task that was read at rest is doing nothing until something below says otherwise. One that is
+    // busy (a turn, a review, a merge) keeps what was said when that work was started.
+    const say = (status: Parameters<Chat["setAutomationActivity"]>[2]) => this.chat.setAutomationActivity(projectKey, session, status);
+    if (seen && seen.snapshot.latest?.status !== "running") say(seen.choice?.kind === "ready" && seen.choice.held ? { state: "held", detail: seen.choice.held } : null);
     if (!seen?.choice) return;
     const { task, resolved, settings, detail, snapshot, choice } = seen;
     if (choice.kind === "stop") {
@@ -434,6 +434,7 @@ export class TaskAutomation {
       this.chat.automationNotice(projectKey, session, choice.retry
         ? `Automation: the review of ${short} failed, so it is being run once more${choice.model ? ` on ${choice.model}` : ""} (${sourceOf("autoReview")}).`
         : `Automation: started a review of ${short} (${sourceOf("autoReview")}).`);
+      say({ state: "reviewing" });
       await this.act(projectKey, session, "start the review", () =>
         this.reviews.start(projectKey, session, choice.model ? { model: choice.model } : {}));
       return;
@@ -449,6 +450,7 @@ export class TaskAutomation {
       const what = [blockers ? `${blockers} blocker${blockers === 1 ? "" : "s"}` : "", warnings ? `${warnings} warning${warnings === 1 ? "" : "s"}` : ""]
         .filter(Boolean).join(" and ") || "the review's findings";
       this.chat.automationNotice(projectKey, session, `Automation: sent ${what} back to the task (${sourceOf("autoSendFindings")}).`);
+      say({ state: "sending" });
       await this.act(projectKey, session, "send the findings to the task", async () => {
         const folder = await this.chat.sessionFolder(task.root, session);
         await this.chat.sendReviewFindings({ key: projectKey, folder, session }, text, [], run.id);
@@ -464,6 +466,7 @@ export class TaskAutomation {
     if (!this.chat.claimAutomationAction(projectKey, session, choice.key, { resolve: true })) return;
     this.chat.automationNotice(projectKey, session,
       `Automation: asked the task to resolve the pull request's conflicts (${sourceOf("autoResolveConflicts")}; attempt ${task.resolves + 1} of ${MAX_AUTOMATIC_RESOLVES}).`);
+    say({ state: "resolving" });
     await this.act(projectKey, session, "start resolving the conflicts", async () => {
       const folder = await this.chat.sessionFolder(task.root, session);
       // The same call as the Resolve conflicts button.
@@ -489,6 +492,7 @@ export class TaskAutomation {
       if (!this.chat.claimAutomationAction(projectKey, session, `open-pr:${head}`)) return;
       this.chat.automationNotice(projectKey, session,
         `Automation: opening a pull request for ${short}. It is merged once its checks have passed (${source}).`);
+      this.chat.setAutomationActivity(projectKey, session, { state: "opening_pr" });
       // The same call as the Open PR button.
       await this.act(projectKey, session, "open the pull request", async () => this.chat.openPr(await project(), { merge: false }));
       return;
@@ -499,7 +503,10 @@ export class TaskAutomation {
     const waited = () => this.now() - Date.parse(since);
     const verdict = judgeChecks(await this.chat.taskPullRequestChecks(projectKey, session), head, waited(), pr, this.settleMs);
     if (!verdict.go) {
-      if (verdict.wait) this.recheckLater(projectKey, session);
+      if (verdict.wait) {
+        this.chat.setAutomationActivity(projectKey, session, { state: "waiting_checks", detail: verdict.why });
+        this.recheckLater(projectKey, session);
+      }
       // Failed checks are reported, here and in the pause. They are not sent to the task.
       else await this.stopOnce(projectKey, session, head, verdict.reason);
       return;
@@ -509,6 +516,7 @@ export class TaskAutomation {
     this.chat.automationNotice(projectKey, session, verdict.none
       ? `Automation: merging pull request #${pr} at ${short}. The review approved it and no checks are configured for it (${source}).`
       : `Automation: merging pull request #${pr} at ${short}. The review approved it and its checks passed (${source}).`);
+    this.chat.setAutomationActivity(projectKey, session, { state: "merging" });
     try {
       // The same call as the Merge PR button. It pushes, syncs with the base and merges under the
       // project's merge lock; the guard runs inside that lock, immediately before the merge.
@@ -536,6 +544,8 @@ export class TaskAutomation {
         this.chat.automationNotice(projectKey, session, error.why === "synced"
           ? `Automation: brought the base into the task's branch before merging. Pull request #${pr} is merged once the checks of the new commit have passed.`
           : `Automation: did not merge pull request #${pr}: something changed while the merge was waiting its turn.`);
+        this.chat.setAutomationActivity(projectKey, session,
+          error.why === "synced" ? { state: "waiting_checks", detail: "the checks of the new commit" } : null);
         this.recheckLater(projectKey, session, error.why === "synced" ? this.recheckMs : 0);
         return;
       }
@@ -574,7 +584,7 @@ export class TaskAutomation {
   private async pause(projectKey: string, session: string, reason: string): Promise<void> {
     const line = oneLine(reason);
     try {
-      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line });
+      const answer = await this.chat.setTaskAutomationPaused(projectKey, session, { reason: line, by: "automation" });
       // Said once: a task that was already paused keeps its first reason.
       if (answer.automationPaused?.reason === line) {
         this.chat.automationNotice(projectKey, session, `Automation paused for this task: ${line} Resume it when you have looked.`, "failed");

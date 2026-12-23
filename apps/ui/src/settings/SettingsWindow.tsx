@@ -4,6 +4,7 @@ import { AccountSettingsBody } from "./AccountSettings";
 import { LocalModelsSection } from "./LocalModelsSettings";
 import { PermissionsSection } from "./PermissionsSettings";
 import { ReviewSection } from "./ReviewSettings";
+import { AutomationSection } from "./AutomationSettings";
 import {
   closeSettings,
   getSettingsState,
@@ -94,6 +95,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
   permissions: "Permissions",
   "local-models": "Local models",
   review: "Review",
+  automation: "Automation",
   appearance: "Appearance",
   updates: "Updates",
   diagnostics: "Diagnostics",
@@ -105,6 +107,7 @@ const SECTION_ORDER: readonly SettingsSectionId[] = [
   "permissions",
   "local-models",
   "review",
+  "automation",
   "appearance",
   "updates",
   "diagnostics",
@@ -134,6 +137,8 @@ function SectionIcon({ id }: { id: SettingsSectionId }) {
       return <svg {...common}><rect x="4" y="5" width="16" height="6" rx="1.5" /><rect x="4" y="13" width="16" height="6" rx="1.5" /><path d="M7.5 8h.01M7.5 16h.01" /></svg>;
     case "review":
       return <svg {...common}><path d="M9 11l3 3 8-8" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    case "automation":
+      return <svg {...common}><path d="M5 12a7 7 0 0 1 12-4.9L19 9" /><path d="M19 5v4h-4" /><path d="M19 12a7 7 0 0 1-12 4.9L5 15" /><path d="M5 19v-4h4" /></svg>;
     case "appearance":
       return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" /></svg>;
     case "updates":
@@ -245,6 +250,7 @@ export function SettingsWindow({ projects }: { projects?: ReactNode } = {}) {
             {section === "permissions" ? <PermissionsSection /> : null}
             {section === "local-models" ? <LocalModelsSection /> : null}
             {section === "review" ? <ReviewSection /> : null}
+            {section === "automation" ? <AutomationSection /> : null}
             {section === "appearance" ? <AppearanceSection /> : null}
             {section === "updates" ? (
               <>

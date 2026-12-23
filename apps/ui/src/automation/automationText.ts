@@ -1,0 +1,120 @@
+import { AUTOMATION_DEFAULTS, AUTOMATION_KEYS, AUTOMATION_SETTING_NAMES, anyAutomationOn, isAutomationValue } from "../../../../shared/automation-settings.js";
+import type {
+  AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationStatus,
+} from "../../../../shared/contracts/automation";
+
+/* What a task's automation is, in words. One place, read by the task's Details line, the sidebar row and
+ * their tests, so the two can never say different things about the same task. No React here. */
+
+export { AUTOMATION_SETTING_NAMES };
+
+/** The four things automation can do, in the order they happen to a task. */
+export const AUTOMATION_ACTIONS = ["autoReview", "autoSendFindings", "autoResolveConflicts", "autoMerge"] as const;
+export const AUTOMATION_HOLDS = ["holdUiChanges", "holdDeepLane"] as const;
+
+/** One plain sentence per setting. */
+export const AUTOMATION_SENTENCES: Record<keyof AutomationSettings, string> = {
+  autoReview: "Starts a review when a task finishes a reply that committed work, and again after each fix.",
+  autoSendFindings: "Sends a finished review’s findings back to the task. Blockers and warnings also sends warnings, until the third review; Blockers only sends when a blocker is open, with its warnings.",
+  autoResolveConflicts: "When a task’s pull request conflicts with its base, asks the task to resolve it, then reviews how it was resolved.",
+  autoMerge: "Opens the pull request, waits for its checks, and merges a commit that a review approved.",
+  holdUiChanges: "Leaves a task that changed UI files for you to merge.",
+  holdDeepLane: "Leaves a task on the Deep review lane for you to merge.",
+};
+
+const VALUE_LABELS: Record<string, string> = {
+  off: "Off", on: "On", blockers: "Blockers only", blockers_and_warnings: "Blockers and warnings",
+};
+
+export function automationValueLabel(value: string): string {
+  return VALUE_LABELS[value] ?? value;
+}
+
+/** The choices of one setting, in the order they are offered. Turning sending on offers blockers and
+ *  warnings first; a hold offers On first, because On is what it is unless someone changes it. */
+export function automationChoices(key: keyof AutomationSettings): readonly string[] {
+  if (key === "autoSendFindings") return ["off", "blockers_and_warnings", "blockers"];
+  return key === "holdUiChanges" || key === "holdDeepLane" ? ["on", "off"] : ["off", "on"];
+}
+
+/** The settings as a task row carries them, or null when the row has none or they cannot be read.
+ *  The list is polled from a Bridge that may be older or newer than this page. */
+export function readResolvedAutomation(raw: unknown): ResolvedAutomation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { values, sources } = raw as { values?: unknown; sources?: unknown };
+  if (!values || typeof values !== "object" || !sources || typeof sources !== "object") return null;
+  for (const key of AUTOMATION_KEYS) {
+    if (!isAutomationValue(key, (values as Record<string, unknown>)[key])) return null;
+  }
+  return raw as ResolvedAutomation;
+}
+
+export type AutomationTone = "off" | "on" | "busy" | "waiting" | "paused" | "stopped" | "held";
+
+export interface AutomationLine {
+  readonly tone: AutomationTone;
+  /** The one compact line. */
+  readonly text: string;
+  /** A stop's or a pause's reason, in full. */
+  readonly reason?: string;
+}
+
+interface AutomationFacts {
+  automation?: unknown;
+  automationPaused?: TaskAutomationPause | null | undefined;
+  automationStatus?: TaskAutomationStatus | undefined;
+}
+
+const STATUS_WORDS: Record<TaskAutomationStatus["state"], string> = {
+  reviewing: "Reviewing automatically",
+  sending: "Sending findings back",
+  resolving: "Resolving conflicts",
+  opening_pr: "Opening the pull request",
+  waiting_checks: "Waiting for checks",
+  merging: "Merging",
+  held: "Ready to merge, held",
+};
+
+const SHORT_NAMES: Record<(typeof AUTOMATION_ACTIONS)[number], string> = {
+  autoReview: "review", autoSendFindings: "send findings back", autoResolveConflicts: "resolve conflicts", autoMerge: "merge",
+};
+
+/** “You sent the task a message.” → “you sent the task a message”, to follow “Paused:”. */
+function afterColon(reason: string): string {
+  const text = reason.trim().replace(/\.$/, "");
+  return /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+/** What is automatic for a task, said in one line: off, what is on, what it is doing or waiting for, or
+ *  why it is not going on. */
+export function automationLine(task: AutomationFacts): AutomationLine {
+  const resolved = readResolvedAutomation(task.automation);
+  const values = resolved?.values ?? AUTOMATION_DEFAULTS;
+  const paused = task.automationPaused;
+  if (paused && paused.by === "automation") return { tone: "stopped", text: `Stopped: ${paused.reason}`, reason: paused.reason };
+  if (!anyAutomationOn(values)) return { tone: "off", text: "Automation off" };
+  if (paused) return { tone: "paused", text: `Paused: ${afterColon(paused.reason)}`, reason: paused.reason };
+  const status = task.automationStatus;
+  if (status && STATUS_WORDS[status.state]) {
+    if (status.state === "held") {
+      return { tone: "held", text: `Ready to merge, held: ${status.detail ?? "a hold is on"}`, ...(status.detail ? { reason: status.detail } : {}) };
+    }
+    if (status.state === "waiting_checks") {
+      return { tone: "waiting", text: STATUS_WORDS.waiting_checks, ...(status.detail ? { reason: status.detail } : {}) };
+    }
+    return { tone: "busy", text: STATUS_WORDS[status.state] };
+  }
+  const on = AUTOMATION_ACTIONS.filter((key) => values[key] !== "off").map((key) => SHORT_NAMES[key]);
+  return { tone: "on", text: `Automatic: ${on.join(", ")}` };
+}
+
+/** Whether automation may act for the task: something is on and nothing has paused or stopped it. */
+export function automationActive(task: AutomationFacts): boolean {
+  const resolved = readResolvedAutomation(task.automation);
+  return Boolean(resolved && anyAutomationOn(resolved.values) && !task.automationPaused);
+}
+
+/** The reason automation stopped itself for a task, when it did. A pause the person made is not a stop. */
+export function automationStopReason(task: AutomationFacts): string | null {
+  return task.automationPaused?.by === "automation" ? task.automationPaused.reason : null;
+}

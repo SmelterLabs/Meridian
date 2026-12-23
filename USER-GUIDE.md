@@ -197,9 +197,37 @@ You start every task. What happens after it has done its work can be automated, 
 | **Resolve conflicts automatically** | When the task's open pull request conflicts with its base, asks the task to resolve it, then reviews the resolution with a conflict check. |
 | **Merge automatically** | Opens the task's pull request if it has none, waits for its checks, and merges it. Two holds, both on unless you turn them off, keep some merges for you: **Hold UI changes** (the task changed UI files) and **Hold Deep-lane tasks**. |
 
-Each setting has a value for the whole install, can be overridden for one project, and again for one task. There is no settings screen for them yet: until there is, they are saved through the Bridge's settings routes, described in the [technical guide](TECHNICAL-GUIDE.md#automation-settings).
+**Where to set them.**
+
+- **For everything:** **Settings → Automation**. The four settings are listed in the order they happen to a task. Each saves the moment you change it. Turning **Send findings automatically** on offers **Blockers and warnings** first. The two holds appear under **Merge automatically** once it is on. If you turn Merge on while Review is off, the page says that nothing will merge without a review and offers to turn Review on.
+- **For one project:** **Settings → Projects**, select the project, then **Automation**. Each control starts at **Use default**, which names what the default is; choose a value to override it for this project, and **Save changes**.
+- **For one task:** the line at the top of the task's **Details**. **Change** opens the same controls for this task only, again with **Use default** first.
+
+Automation runs reviews and task replies on your own accounts, and they count against those accounts' limits. Merging to a public repository publishes the change.
+
+**Seeing what it is doing.** The line at the top of a task's Details says what is automatic for that task (`Automatic: review, send findings back`), or **Automation off**. While automation is acting or waiting it says which: **Reviewing automatically**, **Sending findings back**, **Resolving conflicts**, **Opening the pull request**, **Waiting for checks**, **Merging**. A task that is ready and kept for you reads **Ready to merge, held:** with the hold. In the task list, a small dot before a task's status words marks a task automation may act for; there is no banner.
+
+**Pausing it.** **Pause** on that line stops automation for the one task, and **Resume automation** starts it again. Sending the task a message or pressing **Stop** pauses it too (`Paused: you sent the task a message`), because that is you taking the task over. Pressing one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button) also resumes it. Every button stays available whether or not automation is on, and works as it always has.
+
+**When it stops and asks.** Automation then pauses for the task, the line reads **Stopped:** with the reason beside **Resume automation**, and the task moves to **Needs you** with the same reason on its row.
+
+| What happened | What you see |
+| --- | --- |
+| The third review still has an open finding, or the task disputes one | The decision card, as without automation. Automation does not pause; it waits for your choice. |
+| A review failed twice, was cancelled, or ended without a verdict | Stopped, with which. Run a review yourself or resume. |
+| The task ended its reply with a question, or you stopped it | Nothing is reviewed. Answer it; automation is paused because you sent a message. |
+| A pull request check failed or was cancelled | Stopped, naming the check. The failure is not sent to the task. |
+| Checks still running after 30 minutes, or unreadable | Stopped, saying so. |
+| GitHub refused the merge | Stopped, with GitHub's reason. That commit is not tried again. |
+| The pull request still conflicts after two automatic attempts | Stopped. Resolve it yourself or ask the task. |
+| An account reached its usage limit | Stopped, naming the account. |
+| Uncommitted files, a copy off its branch, a refused commit, a failed or blocked plan step | Nothing automatic happens. The task already says what is wrong. |
+
+**A good way to start.** Turn on **Review automatically** and **Send findings automatically** first, for one project, and watch a few tasks go through review and fixes on their own. When you trust that, add **Resolve conflicts automatically**. Turn on **Merge automatically** last, and leave both holds on until you have seen it merge the kind of change you are comfortable not looking at.
 
 Meridian only ever presses the button the task's **Recommended** line names, so what happens automatically is what you would have been told to do next.
+
+**How it behaves.**
 
 - **It says what it did.** Every automatic step adds a line to the task's conversation, such as `Automation: started a review of 4be1c07 (“Review automatically” is on for this project).`
 - **It waits for finished work.** A reply that ends by asking you something, or by saying it could not do the work, is not reviewed. A reply you stopped, or one that failed, is not reviewed either.

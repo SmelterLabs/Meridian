@@ -30,6 +30,7 @@ import type { ProjectSettings } from "../../../shared/contracts/project-settings
 import { anyAutomationOn, automationInputError, automationPauseReason, resolveAutomation } from "../../../shared/automation-settings.js";
 import type {
   AutomationOverrides, AutomationPatch, AutomationSettings, ResolvedAutomation, TaskAutomationPause, TaskAutomationResponse,
+  TaskAutomationStatus,
 } from "../../../shared/contracts/automation.js";
 import { offeredModel } from "./offered-model.js";
 import { projectEffort, projectModel } from "./project-settings.js";
@@ -1013,8 +1014,10 @@ export class ProjectChat {
   /** A task's automation settings as they apply to it. With no settings source attached, or one that
    *  cannot be read, the install's values are the defaults: everything off. */
   private taskAutomation(row: PersistedProject | undefined, settings: ProjectSettings | null): {
-    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause;
+    automation: ResolvedAutomation; automationPaused?: TaskAutomationPause; automationStatus?: TaskAutomationStatus;
   } {
+    const status = row?.project && row.session && !row.automationPaused && !row.landed
+      ? this.automationActivity.get(storeKey(row.project, row.session)) : undefined;
     let global: AutomationSettings | undefined;
     try { global = this.automationDefaults?.(); } catch { global = undefined; }
     return {
@@ -1022,7 +1025,18 @@ export class ProjectChat {
       // overrides still apply, and whatever they leave open falls to everything off, not to the install.
       automation: resolveAutomation({ global: settings ? global : undefined, project: settings?.automation, task: row?.automation }),
       ...(row?.automationPaused ? { automationPaused: { ...row.automationPaused } } : {}),
+      ...(status ? { automationStatus: { ...status } } : {}),
     };
+  }
+
+  /** What automation is doing for each task right now. In memory only: it describes this Bridge's own work. */
+  private readonly automationActivity = new Map<string, TaskAutomationStatus>();
+
+  /** Says, for the task's screen, what automation is doing or waiting for; null when it is doing nothing. */
+  setAutomationActivity(projectKey: string, session: string, status: TaskAutomationStatus | null): void {
+    const key = storeKey(projectKey, session);
+    if (status) this.automationActivity.set(key, status);
+    else this.automationActivity.delete(key);
   }
 
   private automationRow(projectKey: string, session: string): PersistedProject {
@@ -1059,11 +1073,17 @@ export class ProjectChat {
 
   /** Stops automation for one task (`pause` with an optional reason) or resumes it (`null`). Pausing a
    *  task that is already paused keeps the first reason and time. */
-  async setTaskAutomationPaused(projectKey: string, session: string, pause: { reason?: unknown } | null): Promise<TaskAutomationResponse> {
+  async setTaskAutomationPaused(
+    projectKey: string, session: string, pause: { reason?: unknown; by?: "person" | "automation" } | null,
+  ): Promise<TaskAutomationResponse> {
     const row = this.automationRow(projectKey, session);
     const before = { automationPaused: row.automationPaused, updatedAt: row.updatedAt };
     if (pause && !row.automationPaused) {
-      row.automationPaused = { reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString() };
+      row.automationPaused = {
+        reason: automationPauseReason(pause.reason ?? "Paused by you."), at: new Date().toISOString(),
+        ...(pause.by === "automation" ? { by: "automation" as const } : {}),
+      };
+      this.automationActivity.delete(storeKey(projectKey, session));
     } else if (!pause && row.automationPaused) {
       delete row.automationPaused;
     } else {

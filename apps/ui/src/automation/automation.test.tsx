@@ -1,0 +1,271 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
+import type { AutomationSettings, ResolvedAutomation, TaskAutomationResponse } from "../../../../shared/contracts/automation";
+import type { ReviewSettings } from "../../../../shared/contracts/review";
+import * as chatClient from "../chat/chatClient";
+import { taskStatus, taskStatusTone } from "../chat/chatClient";
+import { sidebarState } from "../chat/needsYou";
+import { TaskAutomation } from "../chat/TaskAutomation";
+import { TestDocument, TestNode, findAll, findOne, findOptional, installTestDom } from "../chat/testDom";
+import { AutomationSection } from "../settings/AutomationSettings";
+import * as reviewTransport from "../transport/review";
+import { AutomationControls } from "./AutomationControls";
+import { automationActive, automationChoices, automationLine, readResolvedAutomation } from "./automationText";
+
+/** The automation settings as a person meets them: in Settings, in a task's Details and on a task's row. */
+
+let doc: TestDocument;
+let container: TestNode;
+let root: Root | null = null;
+
+const on = (values: Partial<AutomationSettings>): AutomationSettings => ({ ...AUTOMATION_DEFAULTS, ...values });
+function resolved(values: Partial<AutomationSettings> = {}, sources: Partial<ResolvedAutomation["sources"]> = {}): ResolvedAutomation {
+  return {
+    values: on(values),
+    sources: {
+      autoReview: "global", autoSendFindings: "global", autoResolveConflicts: "global", autoMerge: "global",
+      holdUiChanges: "global", holdDeepLane: "global", ...sources,
+    },
+  };
+}
+const ALL = resolved({ autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" });
+
+const byTestId = (id: string) => findOne(doc.body, (node) => node.getAttribute("data-testid") === id);
+const maybe = (id: string) => findOptional(doc.body, (node) => node.getAttribute("data-testid") === id);
+const options = (id: string) => findAll(byTestId(id), (node) => node.tagName === "OPTION").map((node) => node.textContent);
+const names = () => findAll(doc.body, (node) => node.getAttribute("class") === "automation-row-name").map((node) => node.textContent);
+
+type Handlers = { onChange?: (event: Record<string, unknown>) => void; onClick?: () => void };
+function reactProps(node: TestNode): Handlers {
+  const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"))!;
+  return (node as unknown as Record<string, Handlers>)[key]!;
+}
+async function flush(ticks = 12) {
+  for (let i = 0; i < ticks; i++) await act(async () => { await Promise.resolve(); });
+}
+async function choose(id: string, value: string) {
+  const node = byTestId(id);
+  node.value = value;
+  act(() => reactProps(node).onChange!({ target: node, currentTarget: node }));
+  await flush();
+}
+async function press(id: string) {
+  act(() => reactProps(byTestId(id)).onClick!());
+  await flush();
+}
+
+beforeEach(() => {
+  ({ doc, container } = installTestDom(new Map()));
+  root = createRoot(container as unknown as Element);
+});
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  vi.restoreAllMocks();
+});
+
+describe("what a task's automation says in one line", () => {
+  it("is off for a task with nothing on, and says what is on in the order it happens", () => {
+    expect(automationLine({ automation: resolved() })).toEqual({ tone: "off", text: "Automation off" });
+    expect(automationLine({ automation: ALL })).toEqual({ tone: "on", text: "Automatic: review, send findings back, resolve conflicts, merge" });
+    expect(automationLine({ automation: resolved({ autoMerge: "on", autoReview: "on" }) }).text).toBe("Automatic: review, merge");
+    // The holds do nothing by themselves.
+    expect(automationLine({ automation: resolved({ holdUiChanges: "off" }) }).tone).toBe("off");
+  });
+
+  it("says what automation is doing or waiting for", () => {
+    const say = (state: string, detail?: string) => automationLine({ automation: ALL, automationStatus: { state, ...(detail ? { detail } : {}) } as never });
+    expect(say("reviewing")).toEqual({ tone: "busy", text: "Reviewing automatically" });
+    expect(say("sending").text).toBe("Sending findings back");
+    expect(say("resolving").text).toBe("Resolving conflicts");
+    expect(say("opening_pr").text).toBe("Opening the pull request");
+    expect(say("merging").text).toBe("Merging");
+    expect(say("waiting_checks", "its checks are still running")).toEqual({ tone: "waiting", text: "Waiting for checks", reason: "its checks are still running" });
+    expect(say("held", "UI files changed")).toEqual({ tone: "held", text: "Ready to merge, held: UI files changed", reason: "UI files changed" });
+    // A state this page does not know is not shown as something else.
+    expect(say("something_new").tone).toBe("on");
+  });
+
+  it("tells a pause the person made from a stop automation made, and keeps the reason", () => {
+    expect(automationLine({ automation: ALL, automationPaused: { reason: "You sent the task a message.", at: "t" } }))
+      .toEqual({ tone: "paused", text: "Paused: you sent the task a message", reason: "You sent the task a message." });
+    expect(automationLine({ automation: ALL, automationPaused: { reason: "Checks failed on pull request #7: unit tests.", at: "t", by: "automation" } }))
+      .toEqual({ tone: "stopped", text: "Stopped: Checks failed on pull request #7: unit tests.", reason: "Checks failed on pull request #7: unit tests." });
+    // A pause outlasts whatever automation was doing when it was made.
+    expect(automationLine({ automation: ALL, automationPaused: { reason: "Paused by you.", at: "t" }, automationStatus: { state: "reviewing" } }).tone).toBe("paused");
+    expect(automationActive({ automation: ALL })).toBe(true);
+    expect(automationActive({ automation: ALL, automationPaused: { reason: "x", at: "t" } })).toBe(false);
+    expect(automationActive({ automation: resolved() })).toBe(false);
+  });
+
+  it("shows nothing for a row whose settings are missing or cannot be read", () => {
+    expect(readResolvedAutomation(undefined)).toBeNull();
+    expect(readResolvedAutomation({ values: { ...AUTOMATION_DEFAULTS, autoMerge: "yes" }, sources: {} })).toBeNull();
+    expect(readResolvedAutomation({ values: AUTOMATION_DEFAULTS })).toBeNull();
+    expect(automationActive({})).toBe(false);
+    expect(automationLine({}).tone).toBe("off");
+  });
+
+  it("offers blockers and warnings first when sending is turned on", () => {
+    expect(automationChoices("autoSendFindings")).toEqual(["off", "blockers_and_warnings", "blockers"]);
+    expect(automationChoices("autoMerge")).toEqual(["off", "on"]);
+    expect(automationChoices("holdUiChanges")).toEqual(["on", "off"]);
+  });
+});
+
+describe("the sidebar row", () => {
+  const row = { id: "task-1", kind: "task" as const, running: false, landed: false, pr: null, commits: 2 };
+
+  it("puts a task automation stopped for in Needs you, with the reason", () => {
+    const stopped = { ...row, automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" as const } };
+    const status = taskStatus(stopped);
+    expect(status).toMatchObject({ kind: "waiting", label: "Automation stopped: The review failed twice" });
+    expect(status.detail).toContain("The review failed twice.");
+    expect(taskStatusTone(status)).toBe("attention");
+    expect(sidebarState(stopped as never)).toBe("Needs you");
+  });
+
+  it("leaves a paused task, and one automation is working for, with the words they had", () => {
+    const paused = { ...row, automation: ALL, automationPaused: { reason: "You sent the task a message.", at: "t" } };
+    expect(taskStatus(paused).label).toBe(taskStatus(row).label);
+    // Work in flight, and trouble that is named more exactly, come first.
+    expect(taskStatus({ ...row, running: true, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Working");
+    expect(taskStatus({ ...row, commitFailure: {} as never, automationPaused: { reason: "x", at: "t", by: "automation" } }).label).toBe("Commit blocked");
+  });
+});
+
+describe("the controls", () => {
+  it("lists the four settings in the order they happen, with the holds only while Merge is on", async () => {
+    const changes: [string, string | null][] = [];
+    const render = (values: AutomationSettings) => act(async () => {
+      root!.render(<AutomationControls values={values} onChange={(key, value) => changes.push([key, value])} />);
+    });
+    await render(on({}));
+    expect(names()).toEqual(["Review automatically", "Send findings automatically", "Resolve conflicts automatically", "Merge automatically"]);
+    expect(options("automation-autoSendFindings")).toEqual(["Off", "Blockers and warnings", "Blockers only"]);
+    expect(options("automation-autoReview")).toEqual(["Off", "On"]);
+    expect(maybe("automation-holdUiChanges")).toBeUndefined();
+    expect(maybe("automation-merge-needs-review")).toBeUndefined();
+
+    await render(on({ autoMerge: "on" }));
+    expect(names().slice(4)).toEqual(["Hold UI changes", "Hold Deep-lane tasks"]);
+    expect(options("automation-holdUiChanges")).toEqual(["On", "Off"]);
+    // Merge with no review: it says nothing will merge, and offers the review.
+    expect(byTestId("automation-merge-needs-review").textContent).toContain("Nothing merges without a review that approved the commit");
+    await press("automation-turn-review-on");
+    await choose("automation-autoResolveConflicts", "on");
+    expect(changes).toEqual([["autoReview", "on"], ["autoResolveConflicts", "on"]]);
+
+    await render(on({ autoMerge: "on", autoReview: "on" }));
+    expect(maybe("automation-merge-needs-review")).toBeUndefined();
+  });
+
+  it("offers Use default first for a project or a task, saying what the default is", async () => {
+    const changes: [string, string | null][] = [];
+    await act(async () => {
+      root!.render(<AutomationControls values={on({ autoReview: "on", autoMerge: "off" })} overrides={{ autoMerge: "off" }}
+        defaults={on({ autoReview: "on", autoMerge: "on" })} onChange={(key, value) => changes.push([key, value])} />);
+    });
+    expect(options("automation-autoReview")).toEqual(["Use default · On", "Off", "On"]);
+    expect(options("automation-autoSendFindings")).toEqual(["Use default · Off", "Off", "Blockers and warnings", "Blockers only"]);
+    expect(byTestId("automation-autoReview").value).toBe("");
+    expect(byTestId("automation-autoMerge").value).toBe("off");
+    await choose("automation-autoMerge", "");
+    await choose("automation-autoReview", "off");
+    expect(changes).toEqual([["autoMerge", null], ["autoReview", "off"]]);
+  });
+});
+
+describe("Settings → Automation", () => {
+  const saved: ReviewSettings = { rankedModels: ["codex:reviewer"], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "Be strict.", automation: on({}) };
+
+  it("saves one setting at a time beside the review settings as they are, and shows what the Bridge saved", async () => {
+    let stored = saved;
+    vi.spyOn(reviewTransport, "getReviewSettings").mockImplementation(async () => stored);
+    const put = vi.spyOn(reviewTransport, "putReviewSettings").mockImplementation(async (next) => {
+      stored = { ...stored, automation: { ...stored.automation!, ...next.automation } };
+      return stored;
+    });
+    await act(async () => { root!.render(<AutomationSection />); });
+    await flush();
+    expect(byTestId("automation-autoReview").value).toBe("off");
+    expect(byTestId("automation-cautions").textContent).toContain("count against those accounts’ limits");
+    expect(byTestId("automation-cautions").textContent).toContain("Merging to a public repository publishes the change.");
+
+    await choose("automation-autoSendFindings", "blockers_and_warnings");
+    expect(put).toHaveBeenCalledWith({ ...saved, automation: { autoSendFindings: "blockers_and_warnings" } });
+    expect(byTestId("automation-autoSendFindings").value).toBe("blockers_and_warnings");
+    expect(byTestId("settings-automation-status").textContent).toBe("Saved. Send findings automatically: blockers and warnings.");
+  });
+
+  it("puts a control back and says so when the save is refused", async () => {
+    vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(saved);
+    vi.spyOn(reviewTransport, "putReviewSettings").mockRejectedValue(new Error("autoMerge must be one of: off, on."));
+    await act(async () => { root!.render(<AutomationSection />); });
+    await flush();
+    await choose("automation-autoMerge", "on");
+    expect(byTestId("automation-autoMerge").value).toBe("off");
+    expect(byTestId("settings-automation-status").textContent).toBe("Not saved: autoMerge must be one of: off, on.");
+    expect(byTestId("settings-automation-status").getAttribute("role")).toBe("alert");
+  });
+});
+
+describe("a task's automation line in Details", () => {
+  const answer = (automation: ResolvedAutomation, paused: TaskAutomationResponse["automationPaused"] = null): TaskAutomationResponse =>
+    ({ ok: true, overrides: {}, automation, automationPaused: paused });
+  const render = (props: Partial<Parameters<typeof TaskAutomation>[0]> = {}) => act(async () => {
+    root!.render(<TaskAutomation project="alpha" session="task-1" automation={resolved()} {...props} />);
+  });
+  const line = () => byTestId("task-automation-line").textContent;
+
+  it("changes a setting for this task only, and pauses and resumes", async () => {
+    const set = vi.spyOn(chatClient, "setTaskAutomation").mockResolvedValue(answer(resolved({ autoReview: "on" }, { autoReview: "task" })));
+    const pause = vi.spyOn(chatClient, "setTaskAutomationPaused")
+      .mockResolvedValueOnce(answer(resolved({ autoReview: "on" }, { autoReview: "task" }), { reason: "Paused by you.", at: "t" }))
+      .mockResolvedValueOnce(answer(resolved({ autoReview: "on" }, { autoReview: "task" })));
+    let changed = 0;
+    await render({ onChanged: () => { changed += 1; } });
+    expect(line()).toBe("Automation off");
+    // Nothing to pause while nothing is on.
+    expect(maybe("task-automation-pause")).toBeUndefined();
+    expect(maybe("automation-autoReview")).toBeUndefined();
+
+    await press("task-automation-menu");
+    expect(byTestId("task-automation-menu").getAttribute("aria-expanded")).toBe("true");
+    expect(options("automation-autoReview")).toEqual(["Use default · Off", "Off", "On"]);
+    await choose("automation-autoReview", "on");
+    expect(set).toHaveBeenCalledWith("alpha", "task-1", { autoReview: "on" });
+    expect(line()).toBe("Automatic: review");
+    expect(byTestId("automation-autoReview").value).toBe("on");
+
+    await press("task-automation-pause");
+    expect(pause).toHaveBeenLastCalledWith("alpha", "task-1", true);
+    expect(line()).toBe("Paused: paused by you");
+    await press("task-automation-resume");
+    expect(pause).toHaveBeenLastCalledWith("alpha", "task-1", false);
+    expect(line()).toBe("Automatic: review");
+    expect(changed).toBe(3);
+  });
+
+  it("shows a stop's reason beside the button that continues, and a refused change beside the line", async () => {
+    vi.spyOn(chatClient, "setTaskAutomationPaused").mockRejectedValue(new Error("This task is closing."));
+    await render({ automation: ALL, automationPaused: { reason: "The review failed twice.", at: "t", by: "automation" } });
+    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("stopped");
+    expect(line()).toBe("Stopped: The review failed twice.");
+    expect(byTestId("task-automation-resume").textContent).toBe("Resume automation");
+    await press("task-automation-resume");
+    expect(line()).toBe("Stopped: The review failed twice.");
+    expect(findOne(doc.body, (node) => node.getAttribute("role") === "alert").textContent).toBe("This task is closing.");
+  });
+
+  it("says what it is waiting for, and is not drawn for a row with no settings", async () => {
+    await render({ automation: ALL, automationStatus: { state: "waiting_checks", detail: "its checks are still running" } });
+    expect(line()).toBe("Waiting for checks");
+    expect(byTestId("task-automation").getAttribute("data-tone")).toBe("waiting");
+    expect(byTestId("task-automation").textContent).toContain("Merges once its checks have passed.");
+    await render({ automation: undefined });
+    expect(maybe("task-automation")).toBeUndefined();
+  });
+});

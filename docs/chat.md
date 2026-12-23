@@ -780,7 +780,8 @@ inherit `on` from the level above. Writes are strict: an unknown key or value is
 When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
 
 `POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
-`automationPaused: { reason, at }` on the row (`setTaskAutomationPaused`). Pausing a paused task keeps
+`automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
+pause automation made itself when it could not go on; a pause from the route, a message or Stop has none. Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
 
@@ -859,6 +860,20 @@ a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat
 `resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
 adds a line to the transcript. Automation's own calls go to the service, not through these routes, so
 they neither pause nor resume anything.
+
+**What it is doing.** `setAutomationActivity` keeps, in memory, one `TaskAutomationStatus` per task
+(`state`: `reviewing`, `sending`, `resolving`, `opening_pr`, `waiting_checks`, `merging` or `held`, and a
+`detail` for the last two). The executor sets it when it acts or waits and replaces it the next time it
+reads the task at rest; a pause clears it. The session list and the task's status carry it as
+`automationStatus`. It is for the screen only: nothing is decided from it and it is not saved.
+
+**On screen.** Settings → Automation reads and writes `/review/settings`; a project's Automation
+category is part of `PATCH /projects/settings`; the line at the top of a task's Details
+([`TaskAutomation.tsx`](../apps/ui/src/chat/TaskAutomation.tsx)) calls the two task routes. All three
+draw [`AutomationControls`](../apps/ui/src/automation/AutomationControls.tsx), and the words for a task's
+state come from `automationLine` in
+[`automationText.ts`](../apps/ui/src/automation/automationText.ts)
+([rules](../TECHNICAL-GUIDE.md#automation)).
 
 ## 10. Build-cache pruning, sweeping, disk
 

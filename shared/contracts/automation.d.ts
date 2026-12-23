@@ -39,6 +39,17 @@ export interface TaskAutomationPause {
   reason: string;
   /** ISO time the pause was set. */
   at: string;
+  /** `automation`: it stopped itself because it could not go on, and the reason says why. Absent or
+   *  `person`: the person paused it, by a message, Stop or the Pause button. */
+  by?: "person" | "automation";
+}
+
+/** What automation is doing for a task right now, for the task's own screen. Not saved: it is what the
+ *  running Bridge last did or is waiting for, and is gone after a restart until the task is looked at again. */
+export interface TaskAutomationStatus {
+  state: "reviewing" | "sending" | "resolving" | "opening_pr" | "waiting_checks" | "merging" | "held";
+  /** One short line for `waiting_checks` (what it waits for) and `held` (which hold). */
+  detail?: string;
 }
 
 /** `POST /project-chat/automation`. */
@@ -55,6 +66,9 @@ export interface TaskAutomationPauseRequest {
   paused: boolean;
   reason?: string;
 }
+
+/** The names the settings go by wherever a person reads them: Settings, a task's screen, the transcript. */
+export type AutomationSettingName = Record<keyof AutomationSettings, string>;
 
 /** Answer of both task routes. */
 export interface TaskAutomationResponse {

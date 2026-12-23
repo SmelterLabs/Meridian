@@ -140,7 +140,7 @@ it("resets every category immediately and shows the inherited result", async () 
   ui.patch.mockResolvedValueOnce({});
   await ui.click("Reset to global");
   expect(ui.patch).toHaveBeenCalledWith({
-    accounts: null, task: null, projectChat: null, reviewLane: null, reviewInstructions: null,
+    accounts: null, automation: null, task: null, projectChat: null, reviewLane: null, reviewInstructions: null,
     baseBranch: null, gateCommand: null, previewCommand: null, terminalShell: null,
   });
   expect(ui.container.textContent).toContain("Check migrations.");

@@ -38,6 +38,17 @@ export const AUTOMATION_DEFAULTS = Object.freeze({
   holdDeepLane: "on",
 });
 
+/** What each setting is called wherever a person reads it: Settings, a task's screen and the line the
+ *  Bridge adds to a transcript when it acts. One list, so the three cannot drift apart. */
+export const AUTOMATION_SETTING_NAMES = Object.freeze({
+  autoReview: "Review automatically",
+  autoSendFindings: "Send findings automatically",
+  autoResolveConflicts: "Resolve conflicts automatically",
+  autoMerge: "Merge automatically",
+  holdUiChanges: "Hold UI changes",
+  holdDeepLane: "Hold Deep-lane tasks",
+});
+
 /** The choice offered first when a person turns sending findings on. It is never a default. */
 export const AUTO_SEND_FINDINGS_FIRST_CHOICE = "blockers_and_warnings";
 
@@ -127,7 +138,8 @@ export function readAutomationPause(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const { reason, at } = /** @type {Record<string, unknown>} */ (raw);
   if (typeof at !== "string" || !at || at.length > 64 || Number.isNaN(Date.parse(at))) return undefined;
-  return { reason: automationPauseReason(reason), at };
+  const by = /** @type {Record<string, unknown>} */ (raw).by;
+  return { reason: automationPauseReason(reason), at, ...(by === "automation" ? { by: /** @type {const} */ ("automation") } : {}) };
 }
 
 /** @param {unknown} raw */

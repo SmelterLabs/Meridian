@@ -260,6 +260,10 @@ function world(settings: AutomationSettings) {
     inLock: undefined as (() => void) | undefined,
     uiFilesTouched: false,
     lane: "standard" as "fast" | "standard" | "deep",
+    /** What the task’s screen is told automation is doing. */
+    activity: null as { state: string; detail?: string } | null,
+    /** Every state it was told, in order. */
+    said: [] as string[],
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
@@ -286,8 +290,9 @@ function world(settings: AutomationSettings) {
     },
     taskPullRequestChecks: async () => task.checks,
     automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
-    setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown } | null) => {
-      if (pause && !task.paused) task.paused = { reason: String(pause.reason), at: "now" };
+    setAutomationActivity: (_p: string, _s: string, status: { state: string; detail?: string } | null) => { task.activity = status; if (status) task.said.push(status.state); },
+    setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown; by?: "person" | "automation" } | null) => {
+      if (pause && !task.paused) task.paused = { reason: String(pause.reason), at: "now", ...(pause.by === "automation" ? { by: pause.by } : {}) };
       if (!pause) task.paused = undefined;
       return { ok: true as const, overrides: {}, automation: resolved(), automationPaused: task.paused ?? null };
     },
@@ -358,6 +363,7 @@ describe("TaskAutomation: acting once per state", () => {
     await w.settle();
     expect(w.calls).toEqual(["review aaaaaaa"]);
     expect(w.notices).toEqual(["Automation: started a review of aaaaaaa (“Review automatically” is on)."]);
+    expect(w.task.said).toEqual(["reviewing"]);
     // A second executor over the same saved keys, as after a restart, does not start it again.
     const again = new TaskAutomation({ ...(w.automation as unknown as { chat: object }).chat } as never, (w.automation as unknown as { reviews: object }).reviews as never);
     again.notifyAll();
@@ -393,7 +399,7 @@ describe("TaskAutomation: acting once per state", () => {
     expect(w.notices.at(-1)).toContain("failed, so it is being run once more");
     await w.settle();
     expect(w.calls).toHaveLength(2);
-    expect(w.task.paused?.reason).toBe("The review failed twice.");
+    expect(w.task.paused).toMatchObject({ reason: "The review failed twice.", by: "automation" });
     expect(w.notices.at(-1)).toBe("Automation paused for this task: The review failed twice. Resume it when you have looked.");
     const said = w.notices.length;
     w.task.paused = undefined;
@@ -541,9 +547,9 @@ describe("chooseAutomaticAction: automatic merge", () => {
 
   it("stops at ready to merge for UI changes and the Deep lane while their holds are on", () => {
     expect(choose({ settings: merge, history: [run()], snapshot: { uiFilesTouched: true } }).choice)
-      .toEqual({ kind: "ready", key: `ready:${HEAD}:ui`, text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." });
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:ui`, held: "UI files changed", text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." });
     expect(choose({ settings: merge, history: [run()], snapshot: { lane: "deep" } }).choice)
-      .toEqual({ kind: "ready", key: `ready:${HEAD}:deep`, text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." });
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:deep`, held: "Deep review lane", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." });
     expect(choose({ settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run()], snapshot: { uiFilesTouched: true } }).choice).toEqual(yes);
     expect(choose({ settings: on({ autoMerge: "on", holdDeepLane: "off" }), history: [run()], snapshot: { lane: "deep" } }).choice).toEqual(yes);
     // The other hold still applies.
@@ -605,9 +611,12 @@ describe("TaskAutomation: merging", () => {
     await w.settle();
     expect(w.calls).toEqual(["open pull request"]);
     expect(w.notices).toEqual(["Automation: opening a pull request for aaaaaaa. It is merged once its checks have passed (“Merge automatically” is on)."]);
+    expect(w.task.activity).toEqual({ state: "opening_pr" });
     w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
     await w.settle();
     expect(merges(w)).toEqual([]);
+    // The task’s screen is told what it is waiting for.
+    expect(w.task.activity).toEqual({ state: "waiting_checks", detail: "its checks are still running" });
     w.task.checks = { state: "passed", headSha: HEAD, total: 2, failed: [] };
     await w.settle();
     expect(merges(w)).toEqual(["merge aaaaaaa"]);
@@ -783,6 +792,7 @@ describe("TaskAutomation: merging", () => {
     await held.settle();
     expect(held.calls).toEqual([]);
     expect(held.notices).toEqual(["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."]);
+    expect(held.task.activity).toEqual({ state: "held", detail: "UI files changed" });
     expect(held.paused()).toBeUndefined();
 
     const off = world(on({ autoReview: "on" }));

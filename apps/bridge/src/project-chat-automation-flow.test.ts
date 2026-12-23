@@ -374,6 +374,8 @@ describe("automation, end to end", () => {
       await s.settle(id);
       expect((await s.row(id)).commits).toBe(2);
       expect((await s.row(id)).automationPaused?.reason).toBe("You sent the task a message.");
+      // The person paused it: that is not automation stopping itself.
+      expect((await s.row(id)).automationPaused?.by).toBeUndefined();
       expect(s.transcript(id).some((message) => message.text.startsWith("Automation paused for this task: You sent the task a message."))).toBe(true);
       expect(s.reviewsRun()).toBe(0);
 
@@ -427,7 +429,7 @@ describe("automation, end to end", () => {
       expect(second.reviewsRun()).toBe(2);
       expect(await second.history(id)).toHaveLength(1);
       expect(second.notices(id)).toHaveLength(1);
-      expect((await second.row(other)).automationPaused?.reason).toBe("Account “Work” reached its usage limit.");
+      expect((await second.row(other)).automationPaused).toMatchObject({ reason: "Account “Work” reached its usage limit.", by: "automation" });
       expect(second.transcript(other).filter((message) => message.text.startsWith("Automation paused for this task: Account “Work” reached its usage limit.")))
         .toHaveLength(1);
     } finally {

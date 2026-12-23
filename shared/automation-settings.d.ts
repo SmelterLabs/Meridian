@@ -9,6 +9,7 @@ export declare const AUTOMATION_VALUES: { readonly [K in keyof AutomationSetting
 export declare const AUTOMATION_KEYS: readonly (keyof AutomationSettings)[];
 export declare const AUTOMATION_DEFAULTS: Readonly<AutomationSettings>;
 export declare const AUTO_SEND_FINDINGS_FIRST_CHOICE: "blockers_and_warnings";
+export declare const AUTOMATION_SETTING_NAMES: Readonly<Record<keyof AutomationSettings, string>>;
 export declare const MAX_AUTOMATION_PAUSE_REASON: number;
 
 export declare function isAutomationValue(key: string, value: unknown): boolean;
