@@ -71,7 +71,7 @@ import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
   fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
-  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestState, pushTaskBranch, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
+  openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
@@ -1171,6 +1171,35 @@ export class ProjectChat {
     return false;
   }
 
+  /** Takes back a claim for an action that was not attempted after all, so it may be taken later. */
+  releaseAutomationAction(projectKey: string, session: string, actionKey: string): void {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.automationActed?.includes(actionKey)) return;
+    row.automationActed = row.automationActed.filter((key) => key !== actionKey);
+    if (!row.automationActed.length) delete row.automationActed;
+    this.trySave();
+  }
+
+  /** Since when an automatic merge has been waiting for the checks of `head`. The first call for a commit
+   *  starts the wait; a new commit starts it again. Null when it could not be saved. */
+  automationWaitSince(projectKey: string, session: string, head: string, now = new Date()): string | null {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row) return null;
+    if (row.automationWait?.head === head) return row.automationWait.since;
+    const before = row.automationWait;
+    row.automationWait = { head, since: now.toISOString() };
+    if (this.trySave()) return row.automationWait.since;
+    if (before) row.automationWait = before; else delete row.automationWait;
+    return null;
+  }
+
+  /** The checks of a task's open pull request, as GitHub has them now. */
+  async taskPullRequestChecks(projectKey: string, session: string): Promise<PullRequestChecks> {
+    const row = this.loadStore().get(storeKey(projectKey, session));
+    if (!row?.root || row.pr?.state !== "open") return { state: "unreadable" };
+    return pullRequestChecks(row.root, row.pr.url, this.deps.gh);
+  }
+
   /** Adds Meridian's own line to a task's transcript, outside any turn. */
   automationNotice(projectKey: string, session: string, text: string, status?: "failed"): void {
     const key = storeKey(projectKey, session);
@@ -1775,6 +1804,13 @@ export class ProjectChat {
     }
     for (const [key, workers] of this.parallelPlanWorkers) {
       if (workers.size > 0 && !this.restartMarkFor(key, store.get(key), null)) tasks += workers.size;
+    }
+    // A pull request being merged or landed without a turn of its own (Merge PR on an open pull request, by
+    // a person or by automation, and a landing found by a status read). Cut off, the merge could be done on
+    // GitHub and the task never landed; when the merge is of Meridian's own repository, the restart that
+    // would cut it off is the one the merge itself leads to.
+    for (const key of this.merging) {
+      if (!this.projects.get(key)?.turn) shipping++;
     }
     return { projectChats, shipping, tasks };
   }
@@ -3186,7 +3222,13 @@ export class ProjectChat {
    *  without needing another model turn: nothing is added to the chat and its CLI is not woken.
    *  `resolveConflicts` starts a turn in which the task's CLI merges the base into its branch and resolves the
    *  conflicts; the end-of-turn commit and push then update the open pull request. */
-  async openPr(project: Project, opts: { merge?: boolean; resolveConflicts?: boolean } = {}): Promise<void> {
+  async openPr(project: Project, opts: {
+    merge?: boolean; resolveConflicts?: boolean;
+    /** Called inside the project's merge lock, after the branch was pushed and synced with its base and
+     *  immediately before an open pull request is merged. Throwing leaves the pull request unmerged.
+     *  `headMoved`: the sync added a merge commit, so what is about to merge is not the commit the caller saw. */
+    beforeMerge?: (seen: { headMoved: boolean }) => Promise<void>;
+  } = {}): Promise<void> {
     const merge = opts.merge ?? true;
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has a pull request.");
@@ -3277,6 +3319,7 @@ export class ProjectChat {
             const pushedSync = await pushTaskBranch(task, this.deps.git, { noVerify: true });
             if (pushedSync) throw new ProjectChatError(409, `Could not push the synced branch: ${pushedSync}`);
           }
+          await opts.beforeMerge?.({ headMoved: Boolean(synced.synced) });
           // If we just synced cleanly with origin/<base>, attempt the merge directly (retrying once on
           // transient GitHub mergeability recomputation) and only mark conflicted if GitHub confirms CONFLICTING.
           const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"

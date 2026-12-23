@@ -116,6 +116,8 @@ export interface PersistedSessionMeta {
   automationActed?: string[];
   /** Conflict-resolution turns automation has started for this task. */
   automationResolves?: number;
+  /** The commit whose pull request checks an automatic merge is waiting for, and since when. */
+  automationWait?: { head: string; since: string };
   /** How the task's last turn of its own ended. Absent on a row from before it was recorded. */
   lastTurn?: TaskLastTurn;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
@@ -533,6 +535,10 @@ export class ProjectChatStore {
               }
               if (typeof obj.automationResolves === "number" && Number.isInteger(obj.automationResolves) && obj.automationResolves > 0) {
                 row.automationResolves = obj.automationResolves;
+              }
+              const wait = fields(obj.automationWait);
+              if (wait && limitedString(wait.head, 64) && limitedString(wait.since, 64) && !Number.isNaN(Date.parse(wait.since))) {
+                row.automationWait = { head: wait.head, since: wait.since };
               }
               const lastTurn = fields(obj.lastTurn);
               if (lastTurn && limitedString(lastTurn.at, 64) &&

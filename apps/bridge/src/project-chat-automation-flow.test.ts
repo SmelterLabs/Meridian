@@ -8,6 +8,7 @@ import type { AutomationSettings } from "../../../shared/contracts/automation.js
 import { createReviewFeature } from "./features/review.js";
 import { ProjectChat } from "./project-chat.js";
 import type { ChatSpawnFn } from "./project-chat/cli-drivers.js";
+import type { GitRunner } from "./sessions/worktree.js";
 import { TASK_WAITING_MARKER } from "./project-chat/plan-run.js";
 import { TRANSCRIPTS_DIR_NAME, transcriptFileName } from "./project-chat/store.js";
 
@@ -22,7 +23,7 @@ function tempDir(): string {
   return dir;
 }
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /** The task's CLI: `[[write:NAME]]` writes a file, `[[ask]]` ends the reply with the waiting line, and a
@@ -30,7 +31,8 @@ afterEach(() => {
 function taskCli(dir: string): string {
   const path = join(dir, "fake-task-cli.mjs");
   writeFileSync(path, `
-import { appendFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -43,7 +45,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   appendFileSync(process.env.FAKE_TASK_PROMPTS, JSON.stringify(text) + "\\n");
   const write = /\\[\\[write:([a-z0-9.-]+)\\]\\]/.exec(text);
   if (write) writeFileSync(join(process.cwd(), write[1]), "made by the task\\n");
+  // [[two:TEXT]] rewrites line two of shared.txt, which is where two tasks collide.
+  const two = /\\[\\[two:([a-zA-Z ]+)\\]\\]/.exec(text);
+  if (two) writeFileSync(join(process.cwd(), "shared.txt"), "one\\n" + two[1] + "\\nthree\\n");
   let reply = "Done.";
+  if (text.includes("pull request has merge conflicts with")) {
+    const git = (...args) => execFileSync("git", args, { cwd: process.cwd(), stdio: "pipe" });
+    git("fetch", "-q", "origin");
+    try { git("merge", "--no-edit", "origin/main"); } catch {
+      // Keep both sides: drop the three marker lines and nothing else.
+      const file = join(process.cwd(), "shared.txt");
+      writeFileSync(file, readFileSync(file, "utf8").split("\\n").filter((line) => !/^(<<<<<<<|=======|>>>>>>>)/.test(line)).join("\\n"));
+      git("add", "-A");
+      git("commit", "-q", "--no-edit");
+    }
+    reply = "Resolved the conflict in shared.txt, keeping both changes.";
+  }
   if (text.includes("Please address the findings from the automated PR review")) {
     writeFileSync(join(process.cwd(), "fix-" + Date.now() + "-" + (n++) + ".txt"), "a fix\\n");
     reply = "Fixed what the review found.";
@@ -83,7 +100,71 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 const blocker = (title: string, file: string) => ({ severity: "blocker", file, line: 3, title, detail: `${title}.` });
 const warning = (title: string, file: string) => ({ severity: "warning", file, line: 8, title, detail: `${title}.` });
 
-interface World { dataDir: string; repo: string; taskHome: string; scripts: string }
+interface World { dataDir: string; repo: string; taskHome: string; scripts: string; origin?: string }
+
+/** GitHub for a project with a remote: pull requests by branch, their checks, and a real squash merge onto
+ *  the remote's main, so a second task's branch really is behind, or really conflicts, afterwards. */
+function fakeGitHub(world: World) {
+  const origin = world.origin!;
+  const scratch = join(world.scripts, "merge-clone");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const prs: { number: number; url: string; branch: string; state: "OPEN" | "MERGED"; mergeCommit?: string; mergedAt?: string }[] = [];
+  const seen = { merges: [] as string[], duringMerge: [] as unknown[] };
+  /** What the checks of a pull request say; a test replaces it. */
+  const control = { rollup: (_branch: string): unknown[] => [], onMerge: (): unknown => undefined };
+  const tip = (branch: string) => { try { return git(origin, "rev-parse", `refs/heads/${branch}`); } catch { return ""; } };
+  const view = (pr: (typeof prs)[number]) => {
+    let mergeable = "UNKNOWN";
+    if (pr.state === "OPEN" && tip(pr.branch)) {
+      try { git(origin, "merge-tree", "--write-tree", "refs/heads/main", `refs/heads/${pr.branch}`); mergeable = "MERGEABLE"; } catch { mergeable = "CONFLICTING"; }
+    }
+    return {
+      number: pr.number, url: pr.url, state: pr.state, baseRefName: "main", headRefName: pr.branch, mergeable,
+      headRefOid: tip(pr.branch) || pr.mergeCommit || "", isCrossRepository: false,
+      mergedAt: pr.mergedAt ?? null, mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+      statusCheckRollup: control.rollup(pr.branch),
+    };
+  };
+  const gh: GitRunner = async (args) => {
+    const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+    if (args[0] === "pr" && args[1] === "create") {
+      const branch = args[args.indexOf("--head") + 1]!;
+      const number = 100 + prs.length + 1;
+      const pr = { number, url: `https://example.test/o/r/pull/${number}`, branch, state: "OPEN" as const };
+      prs.push(pr);
+      return ok(`${pr.url}\n`);
+    }
+    if (args[0] === "pr" && args[1] === "list") {
+      const branch = args[args.indexOf("--head") + 1];
+      return ok(JSON.stringify(prs.filter((pr) => pr.branch === branch).map(view)));
+    }
+    const pr = prs.find((item) => item.url === args[2] || item.branch === args[2]);
+    if (args[0] === "pr" && args[1] === "view") {
+      return pr ? ok(JSON.stringify(view(pr))) : { code: 1, stdout: "", stderr: "no pull requests found" };
+    }
+    if (args[0] === "pr" && args[1] === "merge" && pr) {
+      seen.duringMerge.push(control.onMerge());
+      if (!existsSync(scratch)) git(world.scripts, "clone", "-q", origin, scratch);
+      git(scratch, "fetch", "-q", "origin");
+      git(scratch, "checkout", "-q", "-B", "main", "origin/main");
+      try {
+        git(scratch, "merge", "--squash", `origin/${pr.branch}`);
+      } catch {
+        git(scratch, "reset", "-q", "--hard", "origin/main");
+        return { code: 1, stdout: "", stderr: `Pull request #${pr.number} is not mergeable: the merge commit cannot be cleanly created.` };
+      }
+      git(scratch, "-c", "user.name=gh", "-c", "user.email=gh@example.test", "commit", "-q", "-m", `Squash #${pr.number}`);
+      git(scratch, "push", "-q", "origin", "main");
+      pr.state = "MERGED";
+      pr.mergeCommit = git(scratch, "rev-parse", "HEAD");
+      pr.mergedAt = new Date().toISOString();
+      seen.merges.push(pr.branch);
+      return ok("");
+    }
+    return { code: 1, stdout: "", stderr: `unexpected gh ${args.join(" ")}` };
+  };
+  return { gh, prs, seen, control, mainFile: (name: string) => git(origin, "show", `refs/heads/main:${name}`) };
+}
 
 function start(world: World, automation: Partial<AutomationSettings>) {
   const { dataDir, repo, taskHome, scripts } = world;
@@ -97,12 +178,15 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const spawnReviewer: ChatSpawnFn = (req) => spawn(process.execPath, [join(scripts, "fake-reviewer-cli.mjs")], {
     stdio: "pipe", cwd: req.cwd, env: { ...req.env, FAKE_VERDICTS: verdicts },
   });
+  const github = world.origin ? fakeGitHub(world) : null;
   const chat = new ProjectChat(dataDir, {
     taskHome, spawnCli: spawnTask, findProcessesInFolder: async () => ({ status: "ok", processes: [] }),
+    ...(github ? { gh: github.gh, closeRetryDelayMs: 0 } : {}),
   });
   const feature = createReviewFeature({
     config: { appDataDir: dataDir, maxBodyBytes: 1_000_000 },
-    options: { projectChatSpawn: spawnReviewer, registryPath: join(scripts, "projects.json") },
+    // A waiting merge is read again at once, and "no checks" needs no time to settle.
+    options: { projectChatSpawn: spawnReviewer, registryPath: join(scripts, "projects.json"), automationTiming: { recheckMs: 40, settleMs: 0 } },
     requireAuth: () => true, isClosing: () => false, log: () => {},
   } as never, chat);
   const project = { key: "alpha", folder: repo };
@@ -146,18 +230,39 @@ function start(world: World, automation: Partial<AutomationSettings>) {
   const saved = (id: string) =>
     (JSON.parse(readFileSync(join(dataDir, "project-chat.json"), "utf8")) as Record<string, Record<string, unknown>>)[`alpha\u0000${id}`]!;
   const stop = async () => { await feature.stop(); await chat.dispose(); };
-  return { chat, feature, project, configure, row, settle, task, queue, reviewsRun, taskPrompts, transcript, notices, history, saved, stop };
+  /** Waits until a task's pull request is merged and the task is landed. */
+  const merged = async (id: string) => {
+    for (let i = 0; i < 2400; i++) {
+      const task = await row(id);
+      if (task?.pr?.state === "merged" && task.landed && !task.merging) return task;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`the task was not merged: ${JSON.stringify(notices(id))}`);
+  };
+  const begin = async (prompt: string) =>
+    (await chat.createSession(project, { title: "Cart totals", model: author, prompt, start: true })).id;
+  return {
+    chat, feature, project, configure, row, settle, task, begin, merged, queue, reviewsRun, taskPrompts, transcript, notices, history,
+    saved, stop, github: github!,
+  };
 }
 
-function newWorld(): World {
-  const world = { dataDir: tempDir(), repo: tempDir(), taskHome: tempDir(), scripts: tempDir() };
+function newWorld(opts: { remote?: boolean } = {}): World {
+  const world: World = { dataDir: tempDir(), repo: tempDir(), taskHome: tempDir(), scripts: tempDir() };
   const git = (...args: string[]) => execFileSync("git", args, { cwd: world.repo, stdio: ["ignore", "pipe", "pipe"] });
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.com");
   writeFileSync(join(world.repo, "README.md"), "v1\n", "utf8");
-  git("add", "README.md");
+  writeFileSync(join(world.repo, "shared.txt"), "one\ntwo\nthree\n", "utf8");
+  git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  if (opts.remote) {
+    world.origin = join(tempDir(), "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", world.origin], { stdio: "pipe" });
+    git("remote", "add", "origin", world.origin);
+    git("push", "-q", "origin", "main");
+  }
   taskCli(world.scripts);
   reviewerCli(world.scripts);
   writeFileSync(join(world.scripts, "projects.json"), JSON.stringify([{ key: "alpha", folder: world.repo }]));
@@ -303,7 +408,8 @@ describe("automation, end to end", () => {
     const id = await first.task("Add the totals. [[write:totals.txt]]");
     const other = await first.task("Add shipping. [[write:shipping.txt]]");
     expect(first.reviewsRun()).toBe(2);
-    expect(first.saved(id).automationActed).toEqual([expect.stringMatching(/^review:[0-9a-f]{40}$/)]);
+    // The review, and the one line that says the task is ready and the merge is not automatic.
+    expect(first.saved(id).automationActed).toEqual([expect.stringMatching(/^review:[0-9a-f]{40}$/), expect.stringMatching(/^ready:[0-9a-f]{40}:off$/)]);
     await first.stop();
 
     // The second task's last turn is rewritten as one that ran into its account's limit, with new work unreviewed.
@@ -328,4 +434,91 @@ describe("automation, end to end", () => {
       await second.stop();
     }
   }, 120_000);
+});
+
+describe("automatic merge, end to end", () => {
+  const ALL = { autoReview: "on", autoResolveConflicts: "on", autoMerge: "on" } as const;
+
+  it("waits for the pull request's checks, merges once, and counts the merge as work a restart waits for", async () => {
+    const world = newWorld({ remote: true });
+    // First with the review automated and the merge not: the task stops at ready to merge.
+    const first = start(world, { autoReview: "on" });
+    await first.configure();
+    const id = await first.task("Change line two. [[two:two from the task]]");
+    expect(first.reviewsRun()).toBe(1);
+    expect(first.transcript(id).filter((message) => message.role === "notice").at(-1)?.text).toBe("Ready to merge. Automatic merge is off.");
+    expect(first.github.prs).toHaveLength(0);
+    await first.stop();
+
+    // The Bridge restarts between the approval and the merge, and the merge is switched on.
+    const second = start(world, ALL);
+    try {
+      await second.configure();
+      // The pull request made by this Bridge keeps its checks running for a while.
+      let checks: "IN_PROGRESS" | "COMPLETED" = "IN_PROGRESS";
+      second.github.control.rollup = () => [{ __typename: "CheckRun", name: "tests", status: checks, conclusion: checks === "COMPLETED" ? "SUCCESS" : null }];
+      second.github.control.onMerge = () => second.chat.restartBlockers;
+      await second.chat.resumeInterruptedTasks();
+      for (let i = 0; i < 400 && !second.notices(id).some((text) => text.includes("opening a pull request")); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await second.settle(id);
+      // Several re-reads later the checks are still running, and nothing has merged.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(second.github.seen.merges).toEqual([]);
+      expect((await second.row(id)).pr?.state).toBe("open");
+      checks = "COMPLETED";
+      const landed = await second.merged(id);
+      expect(landed.pr).toMatchObject({ state: "merged", number: 101 });
+      expect(second.github.seen.merges).toHaveLength(1);
+      expect(second.github.mainFile("shared.txt")).toBe("one\ntwo from the task\nthree");
+      // While GitHub was merging, the merge held a restart back.
+      expect(second.github.seen.duringMerge).toEqual([expect.objectContaining({ shipping: 1 })]);
+      expect(second.chat.restartBlockers.shipping).toBe(0);
+      expect(second.notices(id).filter((text) => text.startsWith("Automation:"))).toEqual([
+        expect.stringMatching(/^Automation: started a review of /),
+        expect.stringMatching(/^Automation: opening a pull request for [0-9a-f]{7}\. It is merged once its checks have passed \(“Merge automatically” is on\)\.$/),
+        expect.stringMatching(/^Automation: merging pull request #101 at [0-9a-f]{7}\. The review approved it and its checks passed /),
+      ]);
+      // Told again, from two places: nothing merges twice and no second review runs.
+      second.feature.automation.notifyAll();
+      second.feature.automation.notify("alpha", id);
+      await second.feature.automation.idle();
+      expect(second.github.seen.merges).toHaveLength(1);
+      expect(second.reviewsRun()).toBe(1);
+    } finally {
+      await second.stop();
+    }
+  }, 180_000);
+
+  it("merges two approved tasks of one project one at a time: the second conflicts, is resolved, checked and then merged", async () => {
+    const s = start(newWorld({ remote: true }), ALL);
+    try {
+      await s.configure();
+      // Both start from the same commit and change the same line.
+      const a = await s.begin("Change line two. [[two:two from A]]");
+      const b = await s.begin("Change line two. [[two:two from B]]");
+      const [landedA, landedB] = await Promise.all([s.merged(a), s.merged(b)]);
+      expect(landedA.pr?.state).toBe("merged");
+      expect(landedB.pr?.state).toBe("merged");
+      expect(s.github.seen.merges).toHaveLength(2);
+      // Whichever merged second went through resolution: both changes are on main.
+      const main = s.github.mainFile("shared.txt").split("\n");
+      expect(main).toContain("two from A");
+      expect(main).toContain("two from B");
+      expect(main).toHaveLength(4);
+      const [, second] = s.github.seen.merges.map((branch) => [a, b].find((id) => branch.endsWith(id.split("-").pop()!)) ?? "");
+      const later = s.notices(second || b);
+      expect(later.some((text) => text.includes("asked the task to resolve the pull request's conflicts"))).toBe(true);
+      // The resolution was reviewed, as a conflict check, before the merge.
+      const order = ["asked the task to resolve", "started a review of", "merging pull request"].map((part) => later.map((text) => text.includes(part)).lastIndexOf(true));
+      expect(order.every((at) => at >= 0)).toBe(true);
+      expect([...order].sort((x, y) => x - y)).toEqual(order);
+      // Two first reviews and one conflict check.
+      expect(s.reviewsRun()).toBe(3);
+      expect(s.taskPrompts().filter((text) => text.includes("pull request has merge conflicts with"))).toHaveLength(1);
+    } finally {
+      await s.stop();
+    }
+  }, 240_000);
 });

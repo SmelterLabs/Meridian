@@ -788,7 +788,7 @@ the first reason and time. A pause that cannot be read on load is kept as a paus
 
 `TaskAutomation` ([`project-chat/automation.ts`](../apps/bridge/src/project-chat/automation.ts)) is created with
 the review feature and presses a task's recommended button when its setting is on
-([rules](../TECHNICAL-GUIDE.md#automation)). `autoMerge` and the two holds are not acted on yet.
+([rules](../TECHNICAL-GUIDE.md#automation)).
 
 **What tells it about a task** (`notify(project, session)`; never a timer):
 
@@ -812,11 +812,37 @@ for a reason other than a conflict, are skipped as the cockpit skips them.
 | `run_review`, `re_review`; `ship_merge` on an unreviewed Fast-lane task | `autoReview` | `runner.start(project, session)` | `review:<head>`; the one retry of a failed review is `review-retry:<head>`, with `nextFallbackModel` when offered |
 | `send_findings`; `ship_merge` on an approval with warnings below round 3 (`blockers_and_warnings` only) | `autoSendFindings` (`blockers` needs a blocker or `changes_requested`) | `sendReviewFindings` with `formatFindingsForTask(run, previous)` | `send:<review id>` |
 | `resolve_conflicts` for an open, conflicted pull request | `autoResolveConflicts` | `openPr({ merge: true, resolveConflicts: true })` | `resolve:<head>`, counted in `automationResolves` (at most 2) |
+| `ship_merge` with a completed approval of this commit, no blocker, and no hold | `autoMerge` | no pull request: `openPr({ merge: false })`; open pull request with checks passed: `openPr({ merge: true, beforeMerge })` | `open-pr:<head>`, `merge:<head>` |
 
 `claimAutomationAction` appends the key to `automationActed` on the row (the newest 60) and saves before
 the call is made; a key already there, or a failed save, is no action. A `stop` (review failed twice or
 cancelled, no verdict, an answer without a commit, a usage limit, a refused call) sets
 `automationPaused` with one line and is itself keyed `stop:<head>:<reason>`.
+
+**The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
+warnings still open under `blockers_and_warnings`, or `autoMerge` off with `autoReview` on), `ready`
+with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
+
+1. With no open pull request, claims `open-pr:<head>` and calls `openPr({ merge: false })`. The turn's end
+   brings it back.
+2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
+   how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
+   first look). `go`: every check finished and passed for this head, or there are none and the head has
+   been waited on for `CHECKS_SETTLE_MS`. `wait`: pending, unreadable, or GitHub's head is another
+   commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
+   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`.
+3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
+   merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
+   added a commit, or when a fresh `read` of the task no longer answers `merge` for the same head, or the
+   checks no longer say go. A throw leaves the pull request open; the claim is released, because nothing
+   was attempted, and the task is read again.
+4. On any other failure: when the pull request is now marked conflicted, a line says so and the task is
+   read again (the rule recommends resolving); otherwise the task is paused with the reason and the claim
+   stays, so that commit is not tried again.
+5. On success, `notifyAll(project)`.
+
+`restartBlockers.shipping` counts every key in `merging` that has no turn, so a merge or a landing in
+flight holds a restart whoever started it.
 
 **A turn's outcome.** At the end of a task turn that is not a plan step, the row gets
 `lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`

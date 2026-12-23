@@ -188,15 +188,16 @@ The ranking, **Prefer different provider than author** and the live UI settings 
 
 ## Let Meridian finish a task for you
 
-You start every task. What happens after it has done its work can be automated, one step at a time, by three settings. All are **off** unless you turn them on, and with them off nothing here applies.
+You start every task. What happens after it has done its work can be automated, one step at a time, by four settings. All are **off** unless you turn them on, and with them off nothing here applies.
 
 | Setting | What Meridian does when it is on |
 | --- | --- |
 | **Review automatically** | Starts a review when the task finishes a reply that committed work, and again after each fix. A Fast-lane task is reviewed too. |
 | **Send findings automatically** | Sends a finished review's findings back to the task. **Blockers** sends when there is at least one blocker, and includes the warnings in the same message. **Blockers and warnings** also sends when only warnings are open, including on an approved review. Minor nits never send anything. |
 | **Resolve conflicts automatically** | When the task's open pull request conflicts with its base, asks the task to resolve it, then reviews the resolution with a conflict check. |
+| **Merge automatically** | Opens the task's pull request if it has none, waits for its checks, and merges it. Two holds, both on unless you turn them off, keep some merges for you: **Hold UI changes** (the task changed UI files) and **Hold Deep-lane tasks**. |
 
-Each setting has a value for the whole install, can be overridden for one project, and again for one task. There is no settings screen for them yet: until there is, they are saved through the Bridge's settings routes, described in the [technical guide](TECHNICAL-GUIDE.md#automation-settings). Merging is not automated; **Ship & Merge** stays your click.
+Each setting has a value for the whole install, can be overridden for one project, and again for one task. There is no settings screen for them yet: until there is, they are saved through the Bridge's settings routes, described in the [technical guide](TECHNICAL-GUIDE.md#automation-settings).
 
 Meridian only ever presses the button the task's **Recommended** line names, so what happens automatically is what you would have been told to do next.
 
@@ -208,7 +209,19 @@ Meridian only ever presses the button the task's **Recommended** line names, so 
 - **Conflicts get two attempts.** If the pull request still conflicts after two automatic attempts, automation pauses for the task.
 - **A usage limit pauses it.** The line names the account. Meridian does not switch account or model for you beyond the reviewer ranking you set.
 - **Sending a message or pressing Stop pauses it.** That is you taking the task over. Automation for that task stays paused, and says so, until you resume it or press one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button).
-- **Nothing happens twice.** A review, a send-back and a conflict attempt are each done once for a given commit or review, however many windows are open and whether or not Meridian restarted in between.
+- **Nothing happens twice.** A review, a send-back, a conflict attempt and a merge are each done once for a given commit or review, however many windows are open and whether or not Meridian restarted in between.
+
+**What an automatic merge needs.** All of it, checked again at the last moment before the merge:
+
+- A finished review that **approved the exact commit** being merged, with no blocker open. A Fast-lane task that nobody reviewed is not merged; turn **Review automatically** on if you want those reviewed and merged. An approval still counts after the base was merged in without a conflict, and after a conflict check approved a resolved conflict.
+- **Warnings** follow your send-back setting. With **Blockers**, an approval with advisory warnings merges. With **Blockers and warnings**, the warnings are sent back first, and an approval with warnings merges only after the third review.
+- Every plan step is done or skipped, the task's copy is on its branch, and nothing is uncommitted.
+- **The pull request's checks have all finished and none failed.** Meridian waits for them. If one fails or is cancelled, automation pauses for the task and names the check; the failure is shown to you, not sent to the task. If the checks are still running after 30 minutes, or cannot be read, it pauses and says so. A pull request with no checks at all is merged, and the line in the conversation says there were none. A merge you start yourself with **Merge PR** does not wait for checks, as before.
+- Neither hold applies. A held task stops at ready to merge, with one line saying which hold kept it.
+
+**What it never does.** It does not use an admin merge, skip a hook or a branch protection rule, or force-push. If GitHub refuses the merge, that is final for that commit: automation pauses for the task with GitHub's reason. It merges one task of a project at a time, and looks at the project's other tasks again after each merge, so a task that now conflicts is resolved and re-checked before it can merge. It does not start a draft that was waiting for the merged task (the draft turns **Ready to start**, and starting it is yours), and it does not tag or publish a release.
+
+With **Review automatically** on and **Merge automatically** off, a task that could have been merged gets one line: `Ready to merge. Automatic merge is off.`
 
 ## Publish, merge or close
 

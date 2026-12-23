@@ -4,8 +4,10 @@ import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from
 import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
 import { recommendationStateForTask, recommendNextAction } from "../../../../shared/review-recommendation.js";
+import type { PullRequestChecks } from "../sessions/worktree.js";
 import {
-  automationRecommendationInput, chooseAutomaticAction, MAX_AUTOMATIC_RESOLVES, MAX_AUTOMATIC_REVIEWS, TaskAutomation,
+  automationRecommendationInput, CHECKS_TIMEOUT_MS, chooseAutomaticAction, judgeChecks, MAX_AUTOMATIC_RESOLVES,
+  MAX_AUTOMATIC_REVIEWS, TaskAutomation,
 } from "./automation.js";
 import type { TaskLastTurn } from "./store.js";
 
@@ -76,8 +78,11 @@ describe("chooseAutomaticAction: every setting off", () => {
       { settings: AUTOMATION_DEFAULTS, history: [run({ commitSha: OLD })] },
       { settings: AUTOMATION_DEFAULTS, history: [run({ status: "failed", verdict: null, error: "Timed out" })] },
       { settings: AUTOMATION_DEFAULTS, history: [run()], detail: { pr: { number: 7, url: "https://example.test/pull/7", state: "open", conflicted: true } } },
-      // The holds and automatic merging do not review, send or resolve anything.
+      // Automatic merging alone does not review, send or resolve anything.
       { settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run({ verdict: "changes_requested", findings: [blocker] })] },
+      { settings: on({ autoMerge: "on" }) },
+      // An approval, with every setting off: no notice either.
+      { settings: AUTOMATION_DEFAULTS, history: [run()] },
     ];
     for (const state of states) expect(choose(state).choice).toBeNull();
   });
@@ -241,15 +246,29 @@ function world(settings: AutomationSettings) {
     settings, history: [] as TaskReviewRun[], detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
     resolves: 0, paused: undefined as TaskAutomationPause | undefined, running: false, activeRuns: 0, startFails: "" as string,
     planUnfinished: false,
+    checks: { state: "passed", headSha: HEAD, total: 2, failed: [] } as PullRequestChecks,
+    wait: undefined as { head: string; since: string } | undefined,
+    clock: Date.parse("2026-12-01T12:00:00.000Z"),
+    /** Heads whose approval a clean sync carried over. */
+    synced: [] as string[],
+    /** The commit the merge's own sync with the base produces, when the branch is behind. */
+    syncTo: "",
+    conflictOnMerge: false,
+    mergeRefused: "",
+    merged: false,
+    /** Runs inside the merge lock, before the guard: something changing while the merge waited its turn. */
+    inLock: undefined as (() => void) | undefined,
+    uiFilesTouched: false,
+    lane: "standard" as "fast" | "standard" | "deep",
   };
   const resolved = (): ResolvedAutomation => ({
     values: task.settings,
     sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
   });
   const chat = {
-    automationTask: () => ({
+    automationTask: () => task.merged ? null : ({
       root: { key: "proj", folder: "/work/proj" },
-      summary: { id: "task-1", commits: 2, running: task.running, latestReview: task.history[0] ?? null } as never,
+      summary: { id: "task-1", commits: 2, running: task.running, latestReview: task.history[0] ?? null, pr: task.detail.pr } as never,
       overrides: undefined, paused: task.paused, lastTurn: task.lastTurn, acted: task.acted, resolves: task.resolves, planUnfinished: task.planUnfinished,
     }),
     automationTasks: () => [{ project: "proj", session: "task-1" }],
@@ -260,6 +279,12 @@ function world(settings: AutomationSettings) {
       if (extra.resolve) task.resolves += 1;
       return true;
     },
+    releaseAutomationAction: (_p: string, _s: string, key: string) => { task.acted = task.acted.filter((item) => item !== key); },
+    automationWaitSince: (_p: string, _s: string, head: string, now: Date) => {
+      if (task.wait?.head !== head) task.wait = { head, since: now.toISOString() };
+      return task.wait.since;
+    },
+    taskPullRequestChecks: async () => task.checks,
     automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
     setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown } | null) => {
       if (pause && !task.paused) task.paused = { reason: String(pause.reason), at: "now" };
@@ -269,10 +294,38 @@ function world(settings: AutomationSettings) {
     projectStatus: async () => ({ project: {} as never, task: task.detail }),
     sessionFolder: async () => "/copies/cart",
     sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
-    openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean }) => { calls.push(`resolve ${JSON.stringify(opts)}`); },
+    openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
+      if (opts.resolveConflicts) { calls.push(`resolve ${JSON.stringify(opts)}`); return; }
+      if (!opts.merge) {
+        calls.push("open pull request");
+        task.detail = { ...task.detail, pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main" } };
+        return;
+      }
+      // What Merge PR does under the project's merge lock: sync with the base, then merge.
+      let headMoved = false;
+      if (task.conflictOnMerge) {
+        task.detail = { ...task.detail, pr: { ...task.detail.pr!, conflicted: true } };
+        throw new Error("Pull request #7 has merge conflicts. Use Resolve conflicts to fix them.");
+      }
+      if (task.syncTo) {
+        task.synced.push(task.syncTo);
+        task.detail = { ...task.detail, headSha: task.syncTo, behindCount: 0 };
+        task.checks = { state: "pending", headSha: task.syncTo, total: 2, failed: [] };
+        task.syncTo = "";
+        headMoved = true;
+      }
+      task.inLock?.();
+      await opts.beforeMerge?.({ headMoved });
+      if (task.mergeRefused) throw new Error(task.mergeRefused);
+      calls.push(`merge ${task.detail.headSha?.slice(0, 7)}`);
+      task.merged = true;
+    },
   };
   const reviews = {
-    snapshot: async () => snapshotOf(task.history, { headSha: task.detail.headSha ?? null }),
+    snapshot: async () => snapshotOf(task.history, {
+      headSha: task.detail.headSha ?? null, uiFilesTouched: task.uiFilesTouched, lane: task.lane,
+      ...(task.synced.includes(task.detail.headSha ?? "") ? { stale: false, syncedWithBase: true } : {}),
+    }),
     start: async (_p: string, _s: string, opts: { model?: string } = {}) => {
       if (task.startFails) throw new Error(task.startFails);
       calls.push(`review ${task.detail.headSha?.slice(0, 7)}${opts.model ? ` on ${opts.model}` : ""}`);
@@ -280,7 +333,8 @@ function world(settings: AutomationSettings) {
     },
     get activeRuns() { return task.activeRuns; },
   };
-  const automation = new TaskAutomation(chat as never, reviews as never);
+  // The re-read a waiting merge asks for is made by the test, when it moves the clock.
+  const automation = new TaskAutomation(chat as never, reviews as never, { now: () => task.clock, recheckMs: 3_600_000, settleMs: 60_000 });
   const settle = async () => { automation.notify("proj", "task-1"); await automation.idle(); };
   return { task, calls, notices, automation, settle, paused: () => task.paused };
 }
@@ -429,5 +483,313 @@ describe("TaskAutomation: acting once per state", () => {
     await w.settle();
     await w.settle();
     expect(w.calls).toHaveLength(1);
+  });
+});
+
+describe("chooseAutomaticAction: automatic merge", () => {
+  const merge = on({ autoMerge: "on" });
+  const yes = { kind: "merge", key: `merge:${HEAD}` };
+
+  it("merges a commit that a finished review approved", () => {
+    expect(choose({ settings: merge, history: [run()] })).toEqual({ recommendation: "ship_merge", choice: yes });
+    // Nits never matter, and an approval with advisory warnings merges unless warnings are being sent back.
+    expect(choose({ settings: merge, history: [run({ findings: [nit] })] }).choice).toEqual(yes);
+    expect(choose({ settings: merge, history: [run({ findings: [warning] })] }).choice).toEqual(yes);
+    expect(choose({ settings: on({ autoMerge: "on", autoSendFindings: "blockers" }), history: [run({ findings: [warning] })] }).choice).toEqual(yes);
+    // A conflict check that approved this commit, and a clean sync that carried the approval over.
+    expect(choose({ settings: merge, history: [run({ id: "cc", kind: "conflict_check" }), run({ commitSha: OLD })] }).choice).toEqual(yes);
+    expect(choose({ settings: merge, history: [run({ commitSha: OLD })], snapshot: { stale: false, syncedWithBase: true } }).choice).toEqual(yes);
+  });
+
+  it("does not merge when any one condition fails", () => {
+    const blocked: [string, Parameters<typeof choose>[0]][] = [
+      ["no review at all", { settings: merge }],
+      ["the Fast lane's review optional", { settings: merge, snapshot: { lane: "fast" } }],
+      ["an approval for an older commit", { settings: merge, history: [run({ commitSha: OLD })] }],
+      ["a review that asked for changes", { settings: merge, history: [run({ verdict: "changes_requested", findings: [blocker] })] }],
+      ["a blocker under an approval", { settings: merge, history: [run({ findings: [blocker] })] }],
+      ["a review with no verdict", { settings: merge, history: [run({ verdict: null })] }],
+      ["a comment", { settings: merge, history: [run({ verdict: "comment" })] }],
+      ["a failed review", { settings: merge, history: [run({ status: "failed", verdict: null })] }],
+      ["a cancelled review", { settings: merge, history: [run({ status: "canceled", verdict: null })] }],
+      ["a review still running", { settings: merge, history: [run({ status: "running", verdict: null, finishedAt: null })] }],
+      ["uncommitted files", { settings: merge, history: [run()], detail: { uncommitted: [" M src/cart.ts"] } }],
+      ["a copy off its branch", { settings: merge, history: [run()], detail: { offBranch: { on: "main" } } }],
+      ["a copy that could not be read", { settings: merge, history: [run()], detail: { headSha: null } }],
+      ["a conflicted pull request", { settings: merge, history: [run()], detail: { pr: { number: 7, url: "u", state: "open", conflicted: true } } }],
+      ["conflicts in the copy", { settings: merge, history: [run()], detail: { conflictingFiles: ["src/cart.ts"] } }],
+      ["automatic merge off", { settings: on({ autoResolveConflicts: "on" }), history: [run()] }],
+    ];
+    for (const [name, state] of blocked) {
+      const head = state.detail && "headSha" in state.detail ? null : HEAD;
+      const result = head ? choose(state) : { choice: null };
+      expect(result.choice?.kind === "merge", name).toBe(false);
+    }
+  });
+
+  it("holds an approval with warnings for the send-back setting", () => {
+    const both = on({ autoMerge: "on", autoSendFindings: "blockers_and_warnings" });
+    const warned = (round: number, extra: Partial<TaskReviewRun> = {}) => run({ id: `r${round}`, round, findings: [warning], ...extra });
+    // Below the cap the warnings are sent back first.
+    expect(choose({ settings: both, history: [warned(1)] }).choice).toMatchObject({ kind: "send" });
+    // Sent and still open, with no new commit: not merged, and said once.
+    expect(choose({ settings: both, history: [warned(2, { sentBackAt: "2026-12-01T10:03:00.000Z" })] }).choice)
+      .toMatchObject({ kind: "ready", text: expect.stringContaining("the review's warnings were sent back and are still open") });
+    // At the cap the approval stands with its warnings.
+    expect(choose({ settings: both, history: [warned(3)] }).choice).toEqual(yes);
+  });
+
+  it("stops at ready to merge for UI changes and the Deep lane while their holds are on", () => {
+    expect(choose({ settings: merge, history: [run()], snapshot: { uiFilesTouched: true } }).choice)
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:ui`, text: "Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)." });
+    expect(choose({ settings: merge, history: [run()], snapshot: { lane: "deep" } }).choice)
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:deep`, text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." });
+    expect(choose({ settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run()], snapshot: { uiFilesTouched: true } }).choice).toEqual(yes);
+    expect(choose({ settings: on({ autoMerge: "on", holdDeepLane: "off" }), history: [run()], snapshot: { lane: "deep" } }).choice).toEqual(yes);
+    // The other hold still applies.
+    expect(choose({ settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run()], snapshot: { uiFilesTouched: true, lane: "deep" } }).choice)
+      .toMatchObject({ kind: "ready", key: `ready:${HEAD}:deep` });
+  });
+
+  it("says what it would have done when the review is automatic and the merge is not", () => {
+    expect(choose({ settings: on({ autoReview: "on" }), history: [run()] }).choice)
+      .toEqual({ kind: "ready", key: `ready:${HEAD}:off`, text: "Ready to merge. Automatic merge is off." });
+    // Not for an approval that could not have merged anyway.
+    expect(choose({ settings: on({ autoReview: "on" }), history: [run({ commitSha: OLD })] }).choice).toMatchObject({ kind: "review" });
+    expect(choose({ settings: on({ autoSendFindings: "blockers" }), history: [run()] }).choice).toBeNull();
+  });
+});
+
+describe("judgeChecks", () => {
+  const checks = (state: "none" | "passed" | "pending" | "failed", extra: Partial<{ headSha: string; failed: string[] }> = {}): PullRequestChecks =>
+    ({ state, headSha: HEAD, total: state === "none" ? 0 : 2, failed: [], ...extra });
+
+  it("goes only on checks that all finished and passed, on exactly this commit", () => {
+    expect(judgeChecks(checks("passed"), HEAD, 0, 7)).toEqual({ go: true, none: false });
+    expect(judgeChecks(checks("passed", { headSha: OLD }), HEAD, 0, 7)).toMatchObject({ go: false, wait: true });
+    expect(judgeChecks(checks("pending"), HEAD, 0, 7)).toEqual({ go: false, wait: true, why: "its checks are still running" });
+    expect(judgeChecks({ state: "unreadable" }, HEAD, 0, 7)).toMatchObject({ go: false, wait: true });
+  });
+
+  it("stops on a failed or cancelled check at once, naming it", () => {
+    expect(judgeChecks(checks("failed", { failed: ["unit tests", "lint"] }), HEAD, 0, 7))
+      .toEqual({ go: false, wait: false, reason: "Checks failed on pull request #7: unit tests, lint." });
+  });
+
+  it("allows no checks at all once the commit has been on GitHub long enough for them to appear", () => {
+    expect(judgeChecks(checks("none"), HEAD, 5_000, 7)).toMatchObject({ go: false, wait: true });
+    expect(judgeChecks(checks("none"), HEAD, 61_000, 7)).toEqual({ go: true, none: true });
+  });
+
+  it("gives up after thirty minutes of checks that are running, unreadable or of another commit", () => {
+    const late = CHECKS_TIMEOUT_MS + 1;
+    expect(judgeChecks(checks("pending"), HEAD, late, 7)).toEqual({ go: false, wait: false, reason: "The checks of pull request #7 had not finished after 30 minutes." });
+    expect(judgeChecks({ state: "unreadable" }, HEAD, late, 7)).toEqual({ go: false, wait: false, reason: "The checks of pull request #7 could not be read." });
+    expect(judgeChecks(checks("passed", { headSha: OLD }), HEAD, late, 7)).toMatchObject({ go: false, wait: false });
+    // Checks that passed are still a yes however long they took.
+    expect(judgeChecks(checks("passed"), HEAD, late, 7)).toEqual({ go: true, none: false });
+  });
+});
+
+describe("TaskAutomation: merging", () => {
+  const settings = on({ autoMerge: "on" });
+  const approved = (w: ReturnType<typeof world>, pr = true) => {
+    w.task.history = [run()];
+    if (pr) w.task.detail = detailOf({ pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main" } });
+  };
+  const merges = (w: ReturnType<typeof world>) => w.calls.filter((call) => call.startsWith("merge"));
+
+  it("opens the pull request first, then merges once its checks have passed, and says both", async () => {
+    const w = world(settings);
+    approved(w, false);
+    await w.settle();
+    expect(w.calls).toEqual(["open pull request"]);
+    expect(w.notices).toEqual(["Automation: opening a pull request for aaaaaaa. It is merged once its checks have passed (“Merge automatically” is on)."]);
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    w.task.checks = { state: "passed", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+    expect(w.notices.at(-1)).toBe("Automation: merging pull request #7 at aaaaaaa. The review approved it and its checks passed (“Merge automatically” is on).");
+  });
+
+  it("merges once however many times it is told, and never again for that commit after a refusal", async () => {
+    const w = world(settings);
+    approved(w);
+    w.automation.notify("proj", "task-1");
+    w.automation.notify("proj", "task-1");
+    w.automation.notifyAll();
+    await w.automation.idle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+
+    const refused = world(settings);
+    approved(refused);
+    refused.task.mergeRefused = "Could not merge pull request #7: the base branch requires a review approval.";
+    await refused.settle();
+    expect(merges(refused)).toEqual([]);
+    expect(refused.paused()?.reason).toContain("Could not merge pull request #7");
+    // Resumed, with the protection lifted: the refusal was final for this commit.
+    refused.task.paused = undefined;
+    refused.task.mergeRefused = "";
+    await refused.settle();
+    expect(merges(refused)).toEqual([]);
+    expect(refused.paused()).toBeUndefined();
+  });
+
+  it("waits for checks, stops on a failed one, and stops after thirty minutes of waiting", async () => {
+    const w = world(settings);
+    approved(w);
+    w.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] };
+    await w.settle();
+    w.task.clock += 10 * 60_000;
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    w.task.clock += 21 * 60_000;
+    await w.settle();
+    expect(w.paused()?.reason).toBe("The checks of pull request #7 had not finished after 30 minutes.");
+
+    const failed = world(settings);
+    approved(failed);
+    failed.task.checks = { state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"] };
+    await failed.settle();
+    expect(merges(failed)).toEqual([]);
+    expect(failed.calls).toEqual([]);
+    expect(failed.paused()?.reason).toBe("Checks failed on pull request #7: unit tests.");
+  });
+
+  it("does not merge on checks it cannot read, or on checks of another commit", async () => {
+    const w = world(settings);
+    approved(w);
+    w.task.checks = { state: "unreadable" };
+    await w.settle();
+    w.task.checks = { state: "passed", headSha: OLD, total: 2, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    w.task.clock += 31 * 60_000;
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()?.reason).toBe("Pull request #7 on GitHub is not at the task's latest commit.");
+  });
+
+  it("merges a pull request with no checks once that is settled, and says there are none", async () => {
+    const w = world(settings);
+    approved(w);
+    w.task.checks = { state: "none", headSha: HEAD, total: 0, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    w.task.clock += 61_000;
+    await w.settle();
+    expect(merges(w)).toEqual(["merge aaaaaaa"]);
+    expect(w.notices.at(-1)).toBe("Automation: merging pull request #7 at aaaaaaa. The review approved it and no checks are configured for it (“Merge automatically” is on).");
+  });
+
+  it("waits for the checks of the new head when the merge's sync brought the base in", async () => {
+    const w = world(settings);
+    approved(w);
+    const synced = "fffffff6666666666666666666666666666666666";
+    w.task.detail = { ...w.task.detail, behindCount: 2 };
+    w.task.syncTo = synced;
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.notices.at(-1)).toBe("Automation: brought the base into the task's branch before merging. Pull request #7 is merged once the checks of the new commit have passed.");
+    expect(w.task.acted).not.toContain(`merge:${HEAD}`);
+    // The checks of the new commit are still running.
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    w.task.checks = { state: "passed", headSha: synced, total: 2, failed: [] };
+    await w.settle();
+    expect(merges(w)).toEqual(["merge fffffff"]);
+  });
+
+  it("checks everything again inside the merge lock, and does not merge what changed while it waited its turn", async () => {
+    const paused = world(settings);
+    approved(paused);
+    paused.task.inLock = () => { paused.task.paused = { reason: "You sent the task a message.", at: "now" }; };
+    await paused.settle();
+    expect(merges(paused)).toEqual([]);
+
+    const checks = world(settings);
+    approved(checks);
+    checks.task.inLock = () => { checks.task.checks = { state: "failed", headSha: HEAD, total: 2, failed: ["unit tests"] }; };
+    await checks.settle();
+    expect(merges(checks)).toEqual([]);
+    expect(checks.notices.some((text) => text.includes("something changed while the merge was waiting its turn"))).toBe(true);
+    // Read again outside the lock, the failed check is what the person is told.
+    checks.task.inLock = undefined;
+    await checks.settle();
+    expect(checks.paused()?.reason).toBe("Checks failed on pull request #7: unit tests.");
+
+    // Held back a second time on the same commit, it stops going round and asks a person.
+    const loop = world(settings);
+    approved(loop);
+    let flips = 0;
+    loop.task.inLock = () => { loop.task.checks = { state: "pending", headSha: HEAD, total: 2, failed: [] }; flips += 1; };
+    await loop.settle();
+    loop.task.checks = { state: "passed", headSha: HEAD, total: 2, failed: [] };
+    await loop.settle();
+    expect(flips).toBe(2);
+    expect(merges(loop)).toEqual([]);
+    expect(loop.paused()?.reason).toBe("Pull request #7 was not merged: the task kept changing while the merge waited its turn.");
+
+    const review = world(settings);
+    approved(review);
+    review.task.inLock = () => { review.task.history = [run({ id: "r2", round: 2, verdict: "changes_requested", findings: [blocker] }), ...review.task.history]; };
+    await review.settle();
+    expect(merges(review)).toEqual([]);
+  });
+
+  it("sends a merge that turns out to conflict through resolution and a conflict check, not around them", async () => {
+    const w = world(on({ autoMerge: "on", autoReview: "on", autoResolveConflicts: "on" }));
+    approved(w);
+    w.task.conflictOnMerge = true;
+    await w.settle();
+    expect(merges(w)).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    expect(w.notices).toContain("Automation: pull request #7 now conflicts with its base and was not merged.");
+    expect(w.calls.at(-1)).toBe('resolve {"merge":true,"resolveConflicts":true}');
+    // Resolved: a new commit, the approval out of date, and the conflict check before any merge.
+    const resolved = "ddddddd4444444444444444444444444444444444";
+    w.task.conflictOnMerge = false;
+    w.task.detail = detailOf({ pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main" }, headSha: resolved });
+    w.task.checks = { state: "passed", headSha: resolved, total: 2, failed: [] };
+    await w.settle();
+    expect(w.calls.at(-1)).toBe("review ddddddd");
+    expect(merges(w)).toEqual([]);
+    w.task.history = [run({ id: "cc", kind: "conflict_check", commitSha: resolved }), ...w.task.history];
+    await w.settle();
+    expect(merges(w)).toEqual(["merge ddddddd"]);
+  });
+
+  it("looks at the project's other tasks again after a merge", async () => {
+    const w = world(settings);
+    approved(w);
+    let all = 0;
+    const chat = (w.automation as unknown as { chat: { automationTasks: () => unknown[] } }).chat;
+    const tasks = chat.automationTasks;
+    chat.automationTasks = () => { all += 1; return tasks(); };
+    await w.settle();
+    expect(merges(w)).toHaveLength(1);
+    expect(all).toBe(1);
+  });
+
+  it("leaves the merge to a person for a held task, saying so once, and with the merge switched off", async () => {
+    const held = world(settings);
+    approved(held);
+    held.task.uiFilesTouched = true;
+    await held.settle();
+    await held.settle();
+    expect(held.calls).toEqual([]);
+    expect(held.notices).toEqual(["Ready to merge. Not merged automatically: this task changes UI files (“Hold UI changes” is on)."]);
+    expect(held.paused()).toBeUndefined();
+
+    const off = world(on({ autoReview: "on" }));
+    approved(off);
+    await off.settle();
+    await off.settle();
+    expect(off.calls).toEqual([]);
+    expect(off.notices).toEqual(["Ready to merge. Automatic merge is off."]);
   });
 });

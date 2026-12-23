@@ -88,6 +88,9 @@ export interface BridgeServerOptions {
   readonly quickPlanRunner?: import("./bounded-spawn.js").ProcessRunner;
   readonly quickPlanAcpSpawn?: import("./project-chat/quick-planner.js").QuickPlanAcpSpawn;
   readonly projectChatSpawn?: import("./project-chat/cli-drivers.js").ChatSpawnFn;
+  /** How often a merge that waits for a pull request's checks is read again, and how long "no checks" must
+   *  hold before it means none are configured. For tests; the defaults are the product's. */
+  readonly automationTiming?: { recheckMs?: number; settleMs?: number } | undefined;
   /** Post-merge build tracker for `/deploy/*`; tests inject one with fake runners. */
   readonly postMergeDeploy?: import("./post-merge-deploy.js").PostMergeDeploy;
   /** Meridian self-updater for `/app-update/*`; tests inject one with fake runners. */

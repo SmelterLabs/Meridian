@@ -39,7 +39,7 @@ export function createReviewFeature(
   // Presses a task's recommended button when its setting is on. It hears about a task when a turn of the
   // task ends, its plan completes, its pull request becomes conflicted, a review ends, a setting changes
   // and once after the Bridge starts; it never runs on a timer.
-  const automation = new TaskAutomation(chat, runner, log);
+  const automation = new TaskAutomation(chat, runner, { log, ...options.automationTiming });
   chat.addTaskSettledListener((projectKey, sessionId) => automation.notify(projectKey, sessionId));
   chat.setAfterRestartPass(() => automation.notifyAll());
   chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
