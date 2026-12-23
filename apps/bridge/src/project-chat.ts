@@ -3270,6 +3270,8 @@ export class ProjectChat {
      *  immediately before an open pull request is merged. Throwing leaves the pull request unmerged.
      *  `headMoved`: the sync added a merge commit, so what is about to merge is not the commit the caller saw. */
     beforeMerge?: (seen: { headMoved: boolean }) => Promise<void>;
+    /** The only commit the open pull request may be merged at. */
+    expectedHead?: string;
   } = {}): Promise<void> {
     const merge = opts.merge ?? true;
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
@@ -3335,6 +3337,7 @@ export class ProjectChat {
             await this.landMergedTask(project.key, key, mergedPr);
             return;
           }
+          this.assertSameTarget(key, pr, existing?.base);
           const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
           if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
           const git = this.deps.git ?? runGit;
@@ -3366,7 +3369,7 @@ export class ProjectChat {
           // transient GitHub mergeability recomputation) and only mark conflicted if GitHub confirms CONFLICTING.
           const mergeResult = !synced.synced && existing?.mergeable === "CONFLICTING"
             ? { refused: "The pull request has merge conflicts with its base.", conflicted: true }
-            : await this.mergePullRequestWithSyncRetry(task.root, pr.url, Boolean(synced.synced));
+            : await this.mergePullRequestWithSyncRetry(task.root, pr.url, Boolean(synced.synced), opts.expectedHead);
           if (mergeResult.refused) {
             this.markPullRequest(key, { conflicted: mergeResult.conflicted, mergeError: mergeResult.refused });
             throw new ProjectChatError(409, mergeResult.conflicted
@@ -3604,6 +3607,19 @@ export class ProjectChat {
     }
   }
 
+  /** Refuses a merge once when the pull request has been pointed at another branch since Meridian last saw
+   *  it. A review covers the task against the branch it was going into, and so did whoever pressed Merge. */
+  private assertSameTarget(key: string, pr: TaskPullRequest, base: string | undefined): void {
+    if (!base || base === pr.base) return;
+    const row = this.loadStore().get(key);
+    if (row?.pr?.state !== "open") return;
+    const before = pr.base ?? row.baseBranch;
+    row.pr = { ...row.pr, base };
+    this.trySave();
+    if (!before || before === base) return;
+    throw new ProjectChatError(409, `Pull request #${pr.number} now goes into ${base}, not ${before}, so it was not merged. Check the review again before merging it there.`);
+  }
+
   /** Runs `gh pr merge --squash`, retrying once after a short wait when a clean base-branch sync was
    *  just pushed and GitHub temporarily answers "not mergeable" while recomputing mergeability.
    *  After a clean sync push, only reports `conflicted: true` if GitHub explicitly confirms `CONFLICTING`
@@ -3612,13 +3628,14 @@ export class ProjectChat {
     root: string,
     url: string,
     synced: boolean,
+    head?: string,
   ): Promise<{ refused: string | null; conflicted: boolean }> {
-    let refused = await mergePullRequest(root, url, this.deps.gh);
+    let refused = await mergePullRequest(root, url, this.deps.gh, head);
     if (!refused) return { refused: null, conflicted: false };
     if (synced && isMergeConflict(refused)) {
       const delayMs = this.deps.mergeRetryDelayMs ?? 1500;
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      refused = await mergePullRequest(root, url, this.deps.gh);
+      refused = await mergePullRequest(root, url, this.deps.gh, head);
       if (!refused) return { refused: null, conflicted: false };
       const afterRetry = await pullRequestState(root, url, this.deps.gh);
       return { refused, conflicted: afterRetry?.mergeable === "CONFLICTING" };

@@ -1,5 +1,5 @@
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
-import { reviewFindingCounts } from "../../../../shared/review-recommendation.js";
+import { reviewComparedElsewhere, reviewFindingCounts } from "../../../../shared/review-recommendation.js";
 
 /* Where a task's latest review stands, worked out from the compact summary every task row carries. One
  * decision, read by the Details pane's review chip and by the sidebar row's status (`taskStatus` in
@@ -42,7 +42,7 @@ export function countNoun(count: number, noun: "blocker" | "warning"): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-export { reviewFindingCounts };
+export { reviewComparedElsewhere, reviewFindingCounts };
 
 export function reviewSeverity(summary: TaskReviewSummary | null | undefined): ReviewSeverity {
   if (!summary || summary.status !== "completed") return "none";
@@ -71,8 +71,11 @@ export function describeReviewStatus(
     if (summary.sentBackAt && opts.taskRunning) {
       return { kind: "sent_back", pillLabel: "Sent back · working on fixes…", shortLabel: "Sent back" };
     }
-    if (summary.sentBackAt && (summary.stale || (opts.hasUncommitted && opts.repliedAfterSendBack))) {
+    if (summary.sentBackAt && ((summary.stale && !reviewComparedElsewhere(summary)) || (opts.hasUncommitted && opts.repliedAfterSendBack))) {
       return { kind: "fixes_ready", pillLabel: "Fixes ready", shortLabel: "Fixes ready" };
+    }
+    if (reviewComparedElsewhere(summary)) {
+      return { kind: "stale", pillLabel: "The review no longer covers this task", shortLabel: "Review again" };
     }
     if (summary.stale) {
       return {

@@ -166,7 +166,7 @@ describe("conflict check: a re-review of only the resolution", () => {
       // Each side's own change to the conflicted path.
       expect(prompt).toContain("What the task had changed in the conflicted paths before the merge:");
       expect(prompt).toContain("+two from the task");
-      expect(prompt).toContain("What `refs/heads/main` had changed in the same paths:");
+      expect(prompt).toContain("What `main` had changed in the same paths:");
       expect(prompt).toContain("+two from the base");
       // Not the whole task again, and not what the base changed in a file that did not conflict.
       expect(prompt).not.toContain("### Diff");

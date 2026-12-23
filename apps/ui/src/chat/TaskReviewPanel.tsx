@@ -182,6 +182,8 @@ export function describeReviewLifecycle(
 
   // Post-send-back outcomes: (a) working, (b) fixes ready (new commit, or uncommitted changes after a finished task turn), (c) replied with no changes, (d) waiting
   const approved = latest.verdict === "approve" && !counts.blockerCount;
+  // Out of date at the commit it covered: what changed is what the review has to be compared with.
+  const elsewhere = Boolean(snapshot?.stale && snapshot.headSha === latest.commitSha);
   if (!ctx.merged && latest.sentBackAt && (!approved || ctx.taskRunning || snapshot?.stale || ctx.hasUncommitted)) {
     if (ctx.taskRunning) {
       return {
@@ -198,7 +200,7 @@ export function describeReviewLifecycle(
       };
     }
 
-    if ((snapshot?.stale && shortHead) || (ctx.hasUncommitted && ctx.repliedAfterSendBack)) {
+    if ((snapshot?.stale && shortHead && !elsewhere) || (ctx.hasUncommitted && ctx.repliedAfterSendBack)) {
       return {
         stage: "fixes_ready",
         tone: "warn",
@@ -250,12 +252,14 @@ export function describeReviewLifecycle(
       stage: "ready_to_rereview",
       tone: "warn",
       round,
-      title: `New commits since ${sinceName}`,
-      detail: `${shortCommit} → ${shortHead}`,
+      title: elsewhere ? "The review no longer covers this task" : `New commits since ${sinceName}`,
+      detail: elsewhere
+        ? "It was compared with something other than what this task merges into. Review it again before merging."
+        : `${shortCommit} → ${shortHead}`,
       commitSha: shortCommit,
-      nextCommitSha: shortHead,
+      nextCommitSha: elsewhere ? null : shortHead,
       showRerun: true,
-      rerunLabel: "Review updates",
+      rerunLabel: elsewhere ? "Review again" : "Review updates",
       showSendBack: false,
       superseded: true,
     };
@@ -767,11 +771,9 @@ export function applyReviewStreamEvent(
       const newRound = latest.id !== snapshot.latest?.id;
       const headSha = newRound && latest.status === "running" ? latest.commitSha : snapshot.headSha;
       const sameCommit = Boolean(headSha && latest.commitSha === headSha);
-      const stale = sameCommit
-        ? false
-        : latest.id === snapshot.latest?.id
-          ? Boolean(snapshot.stale)
-          : Boolean(headSha && latest.commitSha !== headSha);
+      const stale = latest.id === snapshot.latest?.id
+        ? Boolean(snapshot.stale)
+        : Boolean(headSha && !sameCommit);
       const syncedWithBase = !stale && !sameCommit && latest.id === snapshot.latest?.id
         ? Boolean(snapshot.syncedWithBase)
         : false;

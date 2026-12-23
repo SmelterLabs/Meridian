@@ -34,7 +34,7 @@ function snapshotOf(history: TaskReviewRun[], overrides: Partial<TaskReviewSnaps
   const head = overrides.headSha === undefined ? HEAD : overrides.headSha;
   return {
     latest, history, suggestedModel: "claude:reviewer", authorModel: "codex:author", headSha: HEAD, uiFilesTouched: false,
-    stale: Boolean(latest && latest.commitSha !== head), lane: "standard", ...overrides,
+    stale: Boolean(latest && latest.commitSha !== head), comparisonConfirmed: true, lane: "standard", ...overrides,
   };
 }
 
@@ -301,7 +301,7 @@ function world(settings: AutomationSettings) {
     projectStatus: async () => ({ project: {} as never, task: task.detail }),
     sessionFolder: async () => "/copies/cart",
     sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
-    openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
+    openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean; expectedHead?: string; beforeMerge?: (seen: { headMoved: boolean }) => Promise<void> }) => {
       if (opts.resolveConflicts) { calls.push(`resolve ${JSON.stringify(opts)}`); return; }
       if (!opts.merge) {
         calls.push("open pull request");
@@ -326,6 +326,8 @@ function world(settings: AutomationSettings) {
       task.inLock?.();
       await opts.beforeMerge?.({ headMoved });
       if (task.mergeRefused) throw new Error(task.mergeRefused);
+      // An automatic merge always names the commit that was approved, so nothing pushed since can ride along.
+      if (opts.expectedHead !== task.detail.headSha) throw new Error("merged without naming the approved commit");
       calls.push(`merge ${task.detail.headSha?.slice(0, 7)}`);
       task.merged = true;
     },
@@ -535,6 +537,21 @@ describe("chooseAutomaticAction: automatic merge", () => {
       const result = head ? choose(state) : { choice: null };
       expect(result.choice?.kind === "merge", name).toBe(false);
     }
+  });
+
+  it("leaves the merge to a person when origin did not confirm what the review was compared with", () => {
+    for (const comparisonConfirmed of [false, undefined]) {
+      expect(choose({ settings: merge, history: [run()], snapshot: { comparisonConfirmed } as never }).choice)
+        .toMatchObject({ kind: "ready", key: `ready:${HEAD}:base`, held: "Comparison not confirmed" });
+    }
+  });
+
+  it("reviews the same commit once more when its review was compared with something else", () => {
+    const wrong = { history: [run()], snapshot: { stale: true, comparisonConfirmed: false } };
+    expect(choose({ settings: merge, ...wrong })).toEqual({ recommendation: "re_review", choice: null });
+    // Not the key of the commit's first review, which is used up.
+    expect(choose({ settings: on({ autoReview: "on", autoMerge: "on" }), ...wrong }).choice)
+      .toEqual({ kind: "review", key: `review-compared:${HEAD}`, retry: false });
   });
 
   it("holds an approval with warnings for the send-back setting", () => {

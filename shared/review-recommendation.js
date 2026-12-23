@@ -317,7 +317,7 @@ export function recommendNextAction(state) {
   }
 
   if (sentBack) {
-    if (review.stale) {
+    if (review.stale && !review.comparedElsewhere) {
       return reviewRec("re_review", "The task changed its work after the findings were sent back, and the new version has not been checked.");
     }
     if (state.repliedAfterSendBack) {
@@ -325,6 +325,10 @@ export function recommendNextAction(state) {
     }
     // Sent, and the task has not answered yet: the next move is the task's, not a button's.
     return null;
+  }
+
+  if (review.comparedElsewhere) {
+    return reviewRec("re_review", "The last review was compared with something other than what this task merges into, so it does not cover the task.");
   }
 
   if (review.stale) {
@@ -362,6 +366,16 @@ export function recommendNextAction(state) {
     return rec("ship_merge", `${outcome} and the branch is up to date with ${base}.`);
   }
   return rec("ship_merge", `${outcome}.`);
+}
+
+/**
+ * Whether a review is out of date although the task is still on the commit it covered: it was compared
+ * with something other than what the task merges into (the pull request was pointed at another branch, or
+ * the local copy of the base was wrong).
+ * @param {{ stale?: boolean, headSha?: string | null, commitSha?: string }} summary
+ */
+export function reviewComparedElsewhere(summary) {
+  return Boolean(summary.stale && summary.headSha && summary.headSha === summary.commitSha);
 }
 
 /**
@@ -418,6 +432,7 @@ export function recommendationStateForTask(input) {
         warningCount: counts.warningCount,
         nitCount: review.nitCount ?? 0,
         stale: review.stale,
+        ...(reviewComparedElsewhere(review) ? { comparedElsewhere: true } : {}),
         sentBack: Boolean(review.sentBackAt),
         repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
         ...(review.round ? { round: review.round } : {}),
