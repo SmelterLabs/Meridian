@@ -1103,7 +1103,11 @@ describe("TaskReviewRunner lifecycle", () => {
     const open = async (target: ProjectChat) => {
       const events: ProjectChatEvent[] = [];
       const stream = Object.assign(new PassThrough(), { writeHead: () => {}, flushHeaders: () => {} });
-      stream.on("data", (chunk) => events.push(JSON.parse(chunk.toString())));
+      stream.on("data", (chunk) => {
+        const line = chunk.toString().trim();
+        // The keep-alive of a stream open for longer than STREAM_HEARTBEAT_MS is an empty line.
+        if (line) events.push(JSON.parse(line));
+      });
       await target.stream(project, stream as never);
       return events;
     };

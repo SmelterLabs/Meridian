@@ -807,11 +807,12 @@ function globToRegExp(glob: string): RegExp {
   while (i < glob.length) {
     const ch = glob[i]!;
     if (ch === "*" && glob[i + 1] === "*") {
+      // `[^]`, not `.`: a file name may hold a line break, which `**` must match too.
       if (glob[i + 2] === "/") {
-        re += "(?:.*/)?";
+        re += "(?:[^]*/)?";
         i += 3;
       } else {
-        re += ".*";
+        re += "[^]*";
         i += 2;
       }
     } else if (ch === "*") {
@@ -825,8 +826,7 @@ function globToRegExp(glob: string): RegExp {
       i += 1;
     }
   }
-  // "s": a file name may hold a line break, which `**` must match too.
-  return new RegExp(re + "$", "is");
+  return new RegExp(re + "$", "i");
 }
 
 function compileLanePatterns(patterns: readonly string[]): RegExp[] {
