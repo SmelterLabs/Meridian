@@ -363,3 +363,70 @@ export function recommendNextAction(state) {
   }
   return rec("ship_merge", `${outcome}.`);
 }
+
+/**
+ * Blockers and warnings of a review summary. A summary from an older Bridge has one count only: it is
+ * read as the review's verdict says.
+ * @param {{ verdict?: string | null, findingCount: number, blockerCount?: number, warningCount?: number }} summary
+ */
+export function reviewFindingCounts(summary) {
+  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
+  return {
+    blockerCount: hasBreakdown
+      ? (summary.blockerCount ?? 0)
+      : (summary.verdict === "changes_requested" ? summary.findingCount : 0),
+    warningCount: hasBreakdown
+      ? (summary.warningCount ?? 0)
+      : (summary.verdict === "changes_requested" ? 0 : summary.findingCount),
+  };
+}
+
+/**
+ * The rule's input, built from what is known about a task: its row, its status read, its latest review
+ * summary and what the rounds say together (`evidence`). The cockpit and the Bridge both build the state
+ * here, so a button the cockpit recommends is the button automation presses.
+ * @param {import("./review-recommendation.js").TaskRecommendationInput} input
+ * @returns {import("./review-recommendation.js").RecommendationState}
+ */
+export function recommendationStateForTask(input) {
+  const review = input.review ?? null;
+  const counts = review ? reviewFindingCounts(review) : { blockerCount: 0, warningCount: 0 };
+  return {
+    commits: input.commits,
+    ...(input.lane ? { lane: input.lane } : {}),
+    ...(input.visualProof ? { visualProof: true } : {}),
+    ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
+    workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
+    offBranch: Boolean(input.offBranch),
+    sendAvailable: input.sendAvailable !== false,
+    merged: Boolean(input.merged),
+    taskRunning: Boolean(input.taskRunning),
+    merging: Boolean(input.merging),
+    resolvingConflicts: Boolean(input.resolvingConflicts),
+    pr: input.pr ? { state: input.pr.state, conflicted: Boolean(input.pr.conflicted) } : null,
+    hasLocalConflicts: Boolean(input.hasLocalConflicts),
+    ...(input.reviewerAvailable !== undefined ? { reviewerAvailable: input.reviewerAvailable } : {}),
+    baseBranch: input.baseBranch ?? input.pr?.base ?? null,
+    behindCount: input.behindCount,
+    hasUncommitted: Boolean(input.hasUncommitted),
+    repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
+    review: review
+      ? {
+        status: review.status,
+        verdict: review.verdict,
+        blockerCount: counts.blockerCount,
+        warningCount: counts.warningCount,
+        nitCount: review.nitCount ?? 0,
+        stale: review.stale,
+        sentBack: Boolean(review.sentBackAt),
+        repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
+        ...(review.round ? { round: review.round } : {}),
+        ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
+        ...(review.kind === "conflict_check" ? { conflictCheck: true } : {}),
+        ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
+        ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
+        recommendation: normalizeReviewerRecommendation(review.recommendation),
+      }
+      : null,
+  };
+}

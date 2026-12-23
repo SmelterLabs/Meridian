@@ -186,6 +186,30 @@ The ranking, **Prefer different provider than author** and the live UI settings 
 
 **Post to PR #…** publishes a completed review to the open GitHub pull request. Read it for sensitive information first. This is separate from asking the reviewer a question or sending feedback privately to the task.
 
+## Let Meridian finish a task for you
+
+You start every task. What happens after it has done its work can be automated, one step at a time, by three settings. All are **off** unless you turn them on, and with them off nothing here applies.
+
+| Setting | What Meridian does when it is on |
+| --- | --- |
+| **Review automatically** | Starts a review when the task finishes a reply that committed work, and again after each fix. A Fast-lane task is reviewed too. |
+| **Send findings automatically** | Sends a finished review's findings back to the task. **Blockers** sends when there is at least one blocker, and includes the warnings in the same message. **Blockers and warnings** also sends when only warnings are open, including on an approved review. Minor nits never send anything. |
+| **Resolve conflicts automatically** | When the task's open pull request conflicts with its base, asks the task to resolve it, then reviews the resolution with a conflict check. |
+
+Each setting has a value for the whole install, can be overridden for one project, and again for one task. There is no settings screen for them yet: until there is, they are saved through the Bridge's settings routes, described in the [technical guide](TECHNICAL-GUIDE.md#automation-settings). Merging is not automated; **Ship & Merge** stays your click.
+
+Meridian only ever presses the button the task's **Recommended** line names, so what happens automatically is what you would have been told to do next.
+
+- **It says what it did.** Every automatic step adds a line to the task's conversation, such as `Automation: started a review of 4be1c07 (“Review automatically” is on for this project).`
+- **It waits for finished work.** A reply that ends by asking you something, or by saying it could not do the work, is not reviewed. A reply you stopped, or one that failed, is not reviewed either.
+- **It stops where you would be asked to decide.** The decision card after the third review, a finding the task disputes, uncommitted files, a copy off its branch and a refused commit are all left to you.
+- **Warnings do not go round for ever.** With **Blockers and warnings**, warnings are sent back after the first and second review. After the third, an approval with warnings stands as approved.
+- **A failed review is never a pass.** It is run again once, on your next ranked reviewer model when there is one. If that fails too, automation pauses for the task and says why.
+- **Conflicts get two attempts.** If the pull request still conflicts after two automatic attempts, automation pauses for the task.
+- **A usage limit pauses it.** The line names the account. Meridian does not switch account or model for you beyond the reviewer ranking you set.
+- **Sending a message or pressing Stop pauses it.** That is you taking the task over. Automation for that task stays paused, and says so, until you resume it or press one of the task's own buttons yourself (**Run Review**, **Send findings to task**, a pull request button).
+- **Nothing happens twice.** A review, a send-back and a conflict attempt are each done once for a given commit or review, however many windows are open and whether or not Meridian restarted in between.
+
 ## Publish, merge or close
 
 In **Pull Request**, review the branch and uncommitted files first. Check the status of the latest commit, not just an earlier approval.

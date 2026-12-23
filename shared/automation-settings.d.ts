@@ -22,3 +22,5 @@ export declare function readGlobalAutomation(raw: unknown): AutomationSettings;
 export declare function resolveAutomation(levels: { global?: unknown; project?: unknown; task?: unknown }): ResolvedAutomation;
 export declare function readAutomationPause(raw: unknown): TaskAutomationPause | undefined;
 export declare function automationPauseReason(raw: unknown): string;
+/** Whether any setting is on that could make Meridian act for a task. */
+export declare function anyAutomationOn(settings: AutomationSettings): boolean;

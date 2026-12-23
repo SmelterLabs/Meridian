@@ -1,0 +1,433 @@
+import { describe, expect, it } from "vitest";
+import { AUTOMATION_DEFAULTS } from "../../../../shared/automation-settings.js";
+import type { AutomationSettings, ResolvedAutomation, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
+import type { ProjectChatStatus } from "../../../../shared/contracts/project-chat.js";
+import type { TaskReviewFinding, TaskReviewRun, TaskReviewSnapshot } from "../../../../shared/contracts/review.js";
+import { recommendationStateForTask, recommendNextAction } from "../../../../shared/review-recommendation.js";
+import {
+  automationRecommendationInput, chooseAutomaticAction, MAX_AUTOMATIC_RESOLVES, MAX_AUTOMATIC_REVIEWS, TaskAutomation,
+} from "./automation.js";
+import type { TaskLastTurn } from "./store.js";
+
+/** The rule for what automation may do, and the executor that does it, against a task whose state the
+ *  test sets by hand. Every commit, review and reply here is invented. */
+
+const HEAD = "aaaaaaa1111111111111111111111111111111111";
+const OLD = "bbbbbbb2222222222222222222222222222222222";
+const finished: TaskLastTurn = { outcome: "finished", at: "2026-12-01T10:00:00.000Z" };
+const blocker: TaskReviewFinding = { severity: "blocker", file: "src/cart.ts", line: 4, title: "Totals are wrong for an empty cart", detail: "Returns NaN." };
+const warning: TaskReviewFinding = { severity: "warning", file: "src/cart.ts", line: 9, title: "The threshold is a magic number", detail: "Read it from settings." };
+const nit: TaskReviewFinding = { severity: "nit", title: "Rename the helper", detail: "Prefer total." };
+
+function run(overrides: Partial<TaskReviewRun> = {}): TaskReviewRun {
+  return {
+    id: "r1", round: 1, commitSha: HEAD, model: "claude:reviewer", authorModel: "codex:author", status: "completed",
+    verdict: "approve", summary: "Looked at it.", findings: [], screenshots: [], messages: [],
+    startedAt: "2026-12-01T10:01:00.000Z", finishedAt: "2026-12-01T10:02:00.000Z", ...overrides,
+  };
+}
+
+function snapshotOf(history: TaskReviewRun[], overrides: Partial<TaskReviewSnapshot> = {}): TaskReviewSnapshot {
+  const latest = history[0] ?? null;
+  const head = overrides.headSha === undefined ? HEAD : overrides.headSha;
+  return {
+    latest, history, suggestedModel: "claude:reviewer", authorModel: "codex:author", headSha: HEAD, uiFilesTouched: false,
+    stale: Boolean(latest && latest.commitSha !== head), lane: "standard", ...overrides,
+  };
+}
+
+type Detail = NonNullable<ProjectChatStatus["task"]>;
+function detailOf(overrides: Partial<Detail> = {}): Detail {
+  return {
+    id: "task-1", title: "Cart totals", branch: "task/cart", folder: "/copies/cart", landed: false, pr: null, headSha: HEAD,
+    commits: [], changedFiles: [], uncommitted: [], behindCount: 0, ...overrides,
+  };
+}
+
+const on = (overrides: Partial<AutomationSettings>): AutomationSettings => ({ ...AUTOMATION_DEFAULTS, ...overrides });
+const ALL_ON = on({ autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on" });
+
+/** What automation would do for a task in this state. */
+function choose(opts: {
+  settings: AutomationSettings; history?: TaskReviewRun[]; snapshot?: Partial<TaskReviewSnapshot>; detail?: Partial<Detail>;
+  lastTurn?: TaskLastTurn | undefined; hasPlan?: boolean; resolves?: number; commits?: number;
+}) {
+  const snapshot = snapshotOf(opts.history ?? [], opts.snapshot);
+  const detail = detailOf(opts.detail);
+  const state = recommendationStateForTask(automationRecommendationInput(
+    { commits: opts.commits ?? 2, running: false, latestReview: snapshot.latest }, detail, snapshot,
+  ));
+  const recommendation = recommendNextAction(state);
+  return {
+    recommendation: recommendation?.action ?? null,
+    choice: chooseAutomaticAction({
+      settings: opts.settings, recommendation, state, snapshot, head: detail.headSha!,
+      lastTurn: "lastTurn" in opts ? opts.lastTurn : finished, hasPlan: Boolean(opts.hasPlan), resolves: opts.resolves ?? 0,
+    }),
+  };
+}
+
+describe("chooseAutomaticAction: every setting off", () => {
+  it("does nothing in any state", () => {
+    const states: Parameters<typeof choose>[0][] = [
+      { settings: AUTOMATION_DEFAULTS },
+      { settings: AUTOMATION_DEFAULTS, history: [run({ verdict: "changes_requested", findings: [blocker] })] },
+      { settings: AUTOMATION_DEFAULTS, history: [run({ findings: [warning] })] },
+      { settings: AUTOMATION_DEFAULTS, history: [run({ commitSha: OLD })] },
+      { settings: AUTOMATION_DEFAULTS, history: [run({ status: "failed", verdict: null, error: "Timed out" })] },
+      { settings: AUTOMATION_DEFAULTS, history: [run()], detail: { pr: { number: 7, url: "https://example.test/pull/7", state: "open", conflicted: true } } },
+      // The holds and automatic merging do not review, send or resolve anything.
+      { settings: on({ autoMerge: "on", holdUiChanges: "off" }), history: [run({ verdict: "changes_requested", findings: [blocker] })] },
+    ];
+    for (const state of states) expect(choose(state).choice).toBeNull();
+  });
+});
+
+describe("chooseAutomaticAction: automatic review", () => {
+  const settings = on({ autoReview: "on" });
+
+  it("reviews work whose turn ended by itself, and again after new commits", () => {
+    expect(choose({ settings })).toEqual({ recommendation: "run_review", choice: { kind: "review", key: `review:${HEAD}`, retry: false } });
+    expect(choose({ settings, history: [run({ commitSha: OLD })] }))
+      .toEqual({ recommendation: "re_review", choice: { kind: "review", key: `review:${HEAD}`, retry: false } });
+  });
+
+  it("does not review a reply that asked a question, said it was blocked, was stopped or failed", () => {
+    expect(choose({ settings, lastTurn: { ...finished, waiting: "Which currency should totals use?" } }).choice).toBeNull();
+    expect(choose({ settings, lastTurn: { ...finished, outcome: "stopped" } }).choice).toBeNull();
+    expect(choose({ settings, lastTurn: { ...finished, outcome: "failed" } }).choice).toBeNull();
+    // A row from before turns were recorded says nothing about how its last turn ended.
+    expect(choose({ settings, lastTurn: undefined }).choice).toBeNull();
+  });
+
+  it("reviews a completed plan, whose steps have no turn record of their own", () => {
+    expect(choose({ settings, lastTurn: undefined, hasPlan: true }).choice).toMatchObject({ kind: "review" });
+  });
+
+  it("reviews a Fast-lane task too, although a person would be told to ship it", () => {
+    const fast = { settings, snapshot: { lane: "fast" as const } };
+    expect(choose(fast)).toEqual({ recommendation: "ship_merge", choice: { kind: "review", key: `review:${HEAD}`, retry: false } });
+    expect(choose({ ...fast, lastTurn: { ...finished, waiting: "A question." } }).choice).toBeNull();
+    expect(choose({ settings: on({ autoSendFindings: "blockers_and_warnings" }), snapshot: { lane: "fast" } }).choice).toBeNull();
+  });
+
+  it("runs a failed review once more, on the fallback model when one is offered, and never treats it as a pass", () => {
+    const failed = run({ status: "failed", verdict: null, error: "The reviewer process exited with code 1" });
+    expect(choose({ settings, history: [failed] }))
+      .toEqual({ recommendation: "re_review", choice: { kind: "review", key: `review-retry:${HEAD}`, retry: true } });
+    expect(choose({ settings, history: [failed], snapshot: { nextFallbackModel: "codex:fallback" } }).choice)
+      .toEqual({ kind: "review", key: `review-retry:${HEAD}`, retry: true, model: "codex:fallback" });
+    // A usage limit with nothing to fall back to is a person's, with the reason.
+    const capped = run({ status: "failed", verdict: null, error: "You've hit your usage limit for this account." });
+    expect(choose({ settings, history: [capped] }).choice).toMatchObject({ kind: "stop", reason: expect.stringContaining("usage limit") });
+    expect(choose({ settings, history: [capped], snapshot: { nextFallbackModel: "codex:fallback" } }).choice).toMatchObject({ kind: "review", model: "codex:fallback" });
+  });
+
+  it("stops on a cancelled review, a review with no verdict and a reply without a commit", () => {
+    expect(choose({ settings, history: [run({ status: "canceled", verdict: null })] }).choice)
+      .toEqual({ kind: "stop", reason: "The review was cancelled before it finished." });
+    expect(choose({ settings, history: [run({ verdict: null, resultIssue: "No verdict block." })] }).choice)
+      .toEqual({ kind: "stop", reason: "The review ended without a verdict." });
+    expect(choose({ settings, history: [run({ verdict: "comment" })] }).choice).toMatchObject({ kind: "stop" });
+    const sent = run({ verdict: "changes_requested", findings: [blocker], sentBackAt: "2026-12-01T10:03:00.000Z" });
+    expect(choose({ settings, history: [sent], snapshot: { repliedAfterSendBack: true } }))
+      .toEqual({ recommendation: "re_review", choice: { kind: "stop", reason: "The task answered the findings without a new commit." } });
+    // Sent and not answered yet: the task's move, and nothing to do.
+    expect(choose({ settings, history: [sent] })).toEqual({ recommendation: null, choice: null });
+  });
+
+  it("leaves a task with uncommitted files, a copy off its branch or no reviewer to a person", () => {
+    expect(choose({ settings, detail: { uncommitted: [" M src/cart.ts"] } })).toEqual({ recommendation: "check_work", choice: null });
+    expect(choose({ settings, detail: { offBranch: { on: "main" } } })).toEqual({ recommendation: "check_work", choice: null });
+    expect(choose({ settings, snapshot: { suggestedModel: null } })).toEqual({ recommendation: "run_review", choice: null });
+  });
+
+  it("pauses with the account named when the task's turn ran into a usage limit", () => {
+    const capped: TaskLastTurn = { outcome: "failed", at: finished.at, usageLimit: "Account “Work” reached its usage limit." };
+    expect(choose({ settings, lastTurn: capped }).choice).toEqual({ kind: "stop", reason: "Account “Work” reached its usage limit." });
+  });
+});
+
+describe("chooseAutomaticAction: automatic send-back", () => {
+  const blockersOnly = on({ autoSendFindings: "blockers" });
+  const both = on({ autoSendFindings: "blockers_and_warnings" });
+  const withBlocker = run({ verdict: "changes_requested", findings: [blocker, warning, nit] });
+  const approvedWithWarnings = (round: number) => run({ id: `r${round}`, round, verdict: "approve", findings: [warning, nit] });
+
+  it("sends a review with a blocker under either mode, once per review", () => {
+    expect(choose({ settings: blockersOnly, history: [withBlocker] }))
+      .toEqual({ recommendation: "send_findings", choice: { kind: "send", key: "send:r1", reviewId: "r1" } });
+    expect(choose({ settings: both, history: [withBlocker] }).choice).toEqual({ kind: "send", key: "send:r1", reviewId: "r1" });
+    expect(choose({ settings: on({ autoReview: "on" }), history: [withBlocker] }).choice).toBeNull();
+  });
+
+  it("sends warnings alone only under blockers and warnings, including on an approved review", () => {
+    for (const round of [1, 2]) {
+      expect(choose({ settings: blockersOnly, history: [approvedWithWarnings(round)] }))
+        .toEqual({ recommendation: "ship_merge", choice: null });
+      expect(choose({ settings: both, history: [approvedWithWarnings(round)] }))
+        .toEqual({ recommendation: "ship_merge", choice: { kind: "send", key: `send:r${round}`, reviewId: `r${round}` } });
+    }
+    // A review that did not approve and lists only warnings.
+    const comment = run({ verdict: "comment", findings: [warning] });
+    expect(choose({ settings: blockersOnly, history: [comment] })).toEqual({ recommendation: "send_findings", choice: null });
+    expect(choose({ settings: both, history: [comment] }).choice).toMatchObject({ kind: "send" });
+    // Nits never send anything.
+    expect(choose({ settings: both, history: [run({ findings: [nit] })] }).choice).toBeNull();
+  });
+
+  it("stops sending warnings at the third review: approved with warnings stands", () => {
+    expect(choose({ settings: both, history: [approvedWithWarnings(3)] })).toEqual({ recommendation: "ship_merge", choice: null });
+    expect(choose({ settings: both, history: [approvedWithWarnings(4)] }).choice).toBeNull();
+  });
+
+  it("does not send the same warnings twice", () => {
+    const sent = { ...approvedWithWarnings(1), sentBackAt: "2026-12-01T10:03:00.000Z" };
+    expect(choose({ settings: both, history: [sent] })).toEqual({ recommendation: "ship_merge", choice: null });
+  });
+
+  it("stops at the round cap, and on a repeat at the cap, a dispute, with the decision card", () => {
+    const r1 = run({ id: "r1", round: 1, commitSha: "c1", verdict: "changes_requested", findings: [blocker], sentBackAt: "t" });
+    const r2 = run({ id: "r2", round: 2, commitSha: "c2", verdict: "changes_requested", findings: [blocker], sentBackAt: "t" });
+    const r3 = run({ id: "r3", round: 3, commitSha: HEAD, verdict: "changes_requested", findings: [blocker] });
+    expect(choose({ settings: ALL_ON, history: [r3, r2, r1] })).toEqual({ recommendation: "decide", choice: null });
+    // A different blocker at the third review is still the cap.
+    const other = { ...blocker, title: "Shipping is charged twice", file: "src/shipping.ts" };
+    expect(choose({ settings: ALL_ON, history: [{ ...r3, findings: [other] }, { ...r2, verdict: "approve", findings: [] }, r1] }))
+      .toEqual({ recommendation: "decide", choice: null });
+    // Repeated at the second review: sent once more, as a person would be told to.
+    const { sentBackAt: _sent, ...unsent } = r2;
+    const second: TaskReviewRun = { ...unsent, commitSha: HEAD };
+    expect(choose({ settings: ALL_ON, history: [second, r1] })).toMatchObject({ recommendation: "send_findings", choice: { kind: "send", key: "send:r2" } });
+    // Disputed at the second review: a person decides, at once.
+    const disputed = { ...second, coderReply: "I disagree: totals are wrong for an empty cart is by design." };
+    expect(choose({ settings: ALL_ON, history: [disputed, r1] })).toEqual({ recommendation: "decide", choice: null });
+  });
+});
+
+describe("chooseAutomaticAction: automatic conflict resolution", () => {
+  const settings = on({ autoResolveConflicts: "on" });
+  const conflicted = { pr: { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main", conflicted: true } };
+
+  it("starts the resolve turn for an open, conflicted pull request", () => {
+    expect(choose({ settings, history: [run()], detail: conflicted }))
+      .toEqual({ recommendation: "resolve_conflicts", choice: { kind: "resolve", key: `resolve:${HEAD}` } });
+    expect(choose({ settings: on({ autoReview: "on" }), history: [run()], detail: conflicted }).choice).toBeNull();
+  });
+
+  it("sends open findings before resolving, as the recommendation orders them", () => {
+    const withBlocker = run({ verdict: "changes_requested", findings: [blocker] });
+    expect(choose({ settings: ALL_ON, history: [withBlocker], detail: conflicted }))
+      .toEqual({ recommendation: "send_findings", choice: { kind: "send", key: "send:r1", reviewId: "r1" } });
+  });
+
+  it("leaves conflicts in the task's own copy, with no pull request, to the task and a person", () => {
+    expect(choose({ settings, history: [run()], detail: { conflictingFiles: ["src/cart.ts"] } }))
+      .toEqual({ recommendation: "resolve_conflicts", choice: null });
+  });
+
+  it("stops after two attempts", () => {
+    expect(choose({ settings, history: [run()], detail: conflicted, resolves: MAX_AUTOMATIC_RESOLVES - 1 }).choice).toMatchObject({ kind: "resolve" });
+    expect(choose({ settings, history: [run()], detail: conflicted, resolves: MAX_AUTOMATIC_RESOLVES }).choice)
+      .toEqual({ kind: "stop", reason: "The pull request still conflicts after 2 automatic attempts to resolve it." });
+  });
+});
+
+/** A task whose state the test moves by hand, behind the calls the executor makes. */
+function world(settings: AutomationSettings) {
+  const calls: string[] = [];
+  const notices: string[] = [];
+  const task = {
+    settings, history: [] as TaskReviewRun[], detail: detailOf(), lastTurn: finished as TaskLastTurn | undefined, acted: [] as string[],
+    resolves: 0, paused: undefined as TaskAutomationPause | undefined, running: false, activeRuns: 0, startFails: "" as string,
+    planUnfinished: false,
+  };
+  const resolved = (): ResolvedAutomation => ({
+    values: task.settings,
+    sources: { autoReview: "global", autoSendFindings: "project", autoResolveConflicts: "task", autoMerge: "global", holdUiChanges: "global", holdDeepLane: "global" },
+  });
+  const chat = {
+    automationTask: () => ({
+      root: { key: "proj", folder: "/work/proj" },
+      summary: { id: "task-1", commits: 2, running: task.running, latestReview: task.history[0] ?? null } as never,
+      overrides: undefined, paused: task.paused, lastTurn: task.lastTurn, acted: task.acted, resolves: task.resolves, planUnfinished: task.planUnfinished,
+    }),
+    automationTasks: () => [{ project: "proj", session: "task-1" }],
+    automationFor: async () => resolved(),
+    claimAutomationAction: (_p: string, _s: string, key: string, extra: { resolve?: boolean } = {}) => {
+      if (task.acted.includes(key)) return false;
+      task.acted.push(key);
+      if (extra.resolve) task.resolves += 1;
+      return true;
+    },
+    automationNotice: (_p: string, _s: string, text: string) => { notices.push(text); },
+    setTaskAutomationPaused: async (_p: string, _s: string, pause: { reason?: unknown } | null) => {
+      if (pause && !task.paused) task.paused = { reason: String(pause.reason), at: "now" };
+      if (!pause) task.paused = undefined;
+      return { ok: true as const, overrides: {}, automation: resolved(), automationPaused: task.paused ?? null };
+    },
+    projectStatus: async () => ({ project: {} as never, task: task.detail }),
+    sessionFolder: async () => "/copies/cart",
+    sendReviewFindings: async (_project: unknown, text: string, _files: unknown, reviewId: string) => { calls.push(`send ${reviewId}: ${text.split("\n")[0]}`); },
+    openPr: async (_project: unknown, opts: { merge?: boolean; resolveConflicts?: boolean }) => { calls.push(`resolve ${JSON.stringify(opts)}`); },
+  };
+  const reviews = {
+    snapshot: async () => snapshotOf(task.history, { headSha: task.detail.headSha ?? null }),
+    start: async (_p: string, _s: string, opts: { model?: string } = {}) => {
+      if (task.startFails) throw new Error(task.startFails);
+      calls.push(`review ${task.detail.headSha?.slice(0, 7)}${opts.model ? ` on ${opts.model}` : ""}`);
+      return { ok: true as const, reviewId: "x", model: opts.model ?? "claude:reviewer" };
+    },
+    get activeRuns() { return task.activeRuns; },
+  };
+  const automation = new TaskAutomation(chat as never, reviews as never);
+  const settle = async () => { automation.notify("proj", "task-1"); await automation.idle(); };
+  return { task, calls, notices, automation, settle, paused: () => task.paused };
+}
+
+describe("TaskAutomation: acting once per state", () => {
+  it("reads nothing and does nothing with every setting off", async () => {
+    const w = world(AUTOMATION_DEFAULTS);
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.notices).toEqual([]);
+    expect(w.task.acted).toEqual([]);
+  });
+
+  it("starts one review however many times it is told about the task, and says which setting did it", async () => {
+    const w = world(on({ autoReview: "on" }));
+    // Two windows and a poll all report the same turn ending.
+    w.automation.notify("proj", "task-1");
+    w.automation.notify("proj", "task-1");
+    w.automation.notifyAll();
+    await w.automation.idle();
+    await w.settle();
+    expect(w.calls).toEqual(["review aaaaaaa"]);
+    expect(w.notices).toEqual(["Automation: started a review of aaaaaaa (“Review automatically” is on)."]);
+    // A second executor over the same saved keys, as after a restart, does not start it again.
+    const again = new TaskAutomation({ ...(w.automation as unknown as { chat: object }).chat } as never, (w.automation as unknown as { reviews: object }).reviews as never);
+    again.notifyAll();
+    await again.idle();
+    expect(w.calls).toEqual(["review aaaaaaa"]);
+  });
+
+  it("walks a task from review to findings to the fix to a second review, each once", async () => {
+    const w = world(on({ autoReview: "on", autoSendFindings: "blockers" }));
+    await w.settle();
+    w.task.history = [run({ verdict: "changes_requested", findings: [blocker, warning] })];
+    await w.settle();
+    await w.settle();
+    expect(w.calls).toEqual(["review aaaaaaa", "send r1: Please address the findings from the automated PR review (Changes requested, commit aaaaaaa):"]);
+    expect(w.notices.at(-1)).toBe("Automation: sent 1 blocker and 1 warning back to the task (“Send findings automatically: blockers” is on for this project).");
+    // The findings are out, and the task commits a fix.
+    const next = "ccccccc3333333333333333333333333333333333";
+    w.task.history = [{ ...w.task.history[0]!, sentBackAt: "2026-12-01T10:05:00.000Z" }];
+    w.task.detail = detailOf({ headSha: next });
+    await w.settle();
+    expect(w.calls.at(-1)).toBe("review ccccccc");
+    w.task.history = [run({ id: "r2", round: 2, commitSha: next, verdict: "approve" }), ...w.task.history];
+    await w.settle();
+    expect(w.calls).toHaveLength(3);
+  });
+
+  it("retries a failed review once, then pauses with the reason, and stays quiet when resumed with nothing changed", async () => {
+    const w = world(on({ autoReview: "on" }));
+    await w.settle();
+    w.task.history = [run({ status: "failed", verdict: null, error: "The reviewer process exited with code 1" })];
+    await w.settle();
+    expect(w.calls).toEqual(["review aaaaaaa", "review aaaaaaa"]);
+    expect(w.notices.at(-1)).toContain("failed, so it is being run once more");
+    await w.settle();
+    expect(w.calls).toHaveLength(2);
+    expect(w.task.paused?.reason).toBe("The review failed twice.");
+    expect(w.notices.at(-1)).toBe("Automation paused for this task: The review failed twice. Resume it when you have looked.");
+    const said = w.notices.length;
+    w.task.paused = undefined;
+    await w.settle();
+    expect(w.calls).toHaveLength(2);
+    expect(w.task.paused).toBeUndefined();
+    expect(w.notices).toHaveLength(said);
+  });
+
+  it("does nothing while paused, while the task is working, or when a review could not be started", async () => {
+    const w = world(on({ autoReview: "on" }));
+    w.task.paused = { reason: "You sent the task a message.", at: "now" };
+    await w.settle();
+    w.task.paused = undefined;
+    w.task.running = true;
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    w.task.running = false;
+    w.task.startFails = "No reviewer model is available.";
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.paused()?.reason).toBe("Could not start the review: No reviewer model is available.");
+  });
+
+  it("leaves a plan with a failed or blocked step, and a merge that was refused, to a person", async () => {
+    const w = world(ALL_ON);
+    // A step its own session declared blocked leaves the plan unfinished: nothing is reviewed.
+    w.task.planUnfinished = true;
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.paused()).toBeUndefined();
+    w.task.planUnfinished = false;
+    w.task.detail = detailOf({ pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main", mergeError: "A required check is failing." } });
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    // The plan settled and the pull request is fine again: the review starts.
+    w.task.detail = detailOf();
+    await w.settle();
+    expect(w.calls).toEqual(["review aaaaaaa"]);
+  });
+
+  it("holds a review back while two are running and looks again when one ends", async () => {
+    const w = world(on({ autoReview: "on" }));
+    w.task.activeRuns = MAX_AUTOMATIC_REVIEWS;
+    await w.settle();
+    expect(w.calls).toEqual([]);
+    expect(w.task.acted).toEqual([]);
+    w.task.activeRuns = MAX_AUTOMATIC_REVIEWS - 1;
+    w.automation.reviewFinished("proj", "another-task");
+    await w.automation.idle();
+    expect(w.calls).toEqual(["review aaaaaaa"]);
+  });
+
+  it("resolves a conflict, then reviews the result, and stops when two attempts leave it conflicted", async () => {
+    const w = world(on({ autoReview: "on", autoResolveConflicts: "on" }));
+    const pr = { number: 7, url: "https://example.test/pull/7", state: "open" as const, base: "main" };
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr: { ...pr, conflicted: true } });
+    await w.settle();
+    expect(w.calls).toEqual(['resolve {"merge":true,"resolveConflicts":true}']);
+    expect(w.notices.at(-1)).toBe("Automation: asked the task to resolve the pull request's conflicts (“Resolve conflicts automatically” is on for this task; attempt 1 of 2).");
+    // Resolved: a merge commit, the approval is out of date, and the conflict check follows.
+    const merged = "ddddddd4444444444444444444444444444444444";
+    w.task.detail = detailOf({ pr, headSha: merged });
+    await w.settle();
+    expect(w.calls.at(-1)).toBe("review ddddddd");
+    w.task.history = [run({ id: "cc", kind: "conflict_check", commitSha: merged }), ...w.task.history];
+    await w.settle();
+    expect(w.calls).toHaveLength(2);
+
+    // The base moves again and the next attempt leaves the pull request conflicted.
+    w.task.detail = detailOf({ pr: { ...pr, conflicted: true }, headSha: merged });
+    await w.settle();
+    expect(w.calls.filter((call) => call.startsWith("resolve"))).toHaveLength(2);
+    const still = "eeeeeee5555555555555555555555555555555555";
+    w.task.history = [run({ id: "cc2", kind: "conflict_check", commitSha: still }), ...w.task.history];
+    w.task.detail = detailOf({ pr: { ...pr, conflicted: true }, headSha: still });
+    await w.settle();
+    expect(w.calls.filter((call) => call.startsWith("resolve"))).toHaveLength(2);
+    expect(w.task.paused?.reason).toBe("The pull request still conflicts after 2 automatic attempts to resolve it.");
+  });
+
+  it("does not start a second resolve turn for a conflict the first one left on the same commit", async () => {
+    const w = world(on({ autoResolveConflicts: "on" }));
+    w.task.history = [run()];
+    w.task.detail = detailOf({ pr: { number: 7, url: "https://example.test/pull/7", state: "open", base: "main", conflicted: true } });
+    await w.settle();
+    await w.settle();
+    expect(w.calls).toHaveLength(1);
+  });
+});

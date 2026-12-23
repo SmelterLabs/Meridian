@@ -754,8 +754,8 @@ neutralised) is written to a temp file and posted with `gh pr comment --body-fil
 
 ### 9.8 Automation settings (storage and resolution only)
 
-Six settings say whether Meridian may finish a task a person started. Nothing reads them to act yet: this
-section covers where they are saved and how one value is resolved
+Six settings say whether Meridian may finish a task a person started. This section covers where they
+are saved and how one value is resolved; §9.9 is what acts on them
 ([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
 [contract](../shared/contracts/automation.d.ts)).
 
@@ -783,6 +783,56 @@ When a project's settings cannot be read, a task resolves against the defaults, 
 `automationPaused: { reason, at }` on the row (`setTaskAutomationPaused`). Pausing a paused task keeps
 the first reason and time. A pause that cannot be read on load is kept as a pause. Both task routes answer
 `{ ok, overrides, automation, automationPaused }`.
+
+### 9.9 Automation executor
+
+`TaskAutomation` ([`project-chat/automation.ts`](../apps/bridge/src/project-chat/automation.ts)) is created with
+the review feature and presses a task's recommended button when its setting is on
+([rules](../TECHNICAL-GUIDE.md#automation)). `autoMerge` and the two holds are not acted on yet.
+
+**What tells it about a task** (`notify(project, session)`; never a timer):
+
+| Event | Where |
+|---|---|
+| A turn of the task ends; its plan completes; its pull request is first seen conflicted; its automation overrides or pause change | `ProjectChat.emitTaskSettled` → `addTaskSettledListener` |
+| A review or reviewer question ends | the runner's `onReviewFinished`, which also re-reads every task that was waiting for a review slot |
+| The install's settings are saved (`PUT /review/settings`); a project's are (`PATCH /projects/settings`) | `notifyAll()`, `notifyAll(project)` |
+| The Bridge started | once, after `resumeInterruptedTasks` (`setAfterRestartPass`) |
+
+**One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
+setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
+read the row again; build the rule's input (`automationRecommendationInput` →
+`recommendationStateForTask`, with `reviewDecisionEvidence` and `summaryFromSnapshot` from
+`shared/review-evidence.js`); ask `recommendNextAction`; pass the answer through
+`chooseAutomaticAction`. A plan with a step left, and an open pull request whose last merge was refused
+for a reason other than a conflict, are skipped as the cockpit skips them.
+
+| Recommendation | Setting | Call | Key |
+|---|---|---|---|
+| `run_review`, `re_review`; `ship_merge` on an unreviewed Fast-lane task | `autoReview` | `runner.start(project, session)` | `review:<head>`; the one retry of a failed review is `review-retry:<head>`, with `nextFallbackModel` when offered |
+| `send_findings`; `ship_merge` on an approval with warnings below round 3 (`blockers_and_warnings` only) | `autoSendFindings` (`blockers` needs a blocker or `changes_requested`) | `sendReviewFindings` with `formatFindingsForTask(run, previous)` | `send:<review id>` |
+| `resolve_conflicts` for an open, conflicted pull request | `autoResolveConflicts` | `openPr({ merge: true, resolveConflicts: true })` | `resolve:<head>`, counted in `automationResolves` (at most 2) |
+
+`claimAutomationAction` appends the key to `automationActed` on the row (the newest 60) and saves before
+the call is made; a key already there, or a failed save, is no action. A `stop` (review failed twice or
+cancelled, no verdict, an answer without a commit, a usage limit, a refused call) sets
+`automationPaused` with one line and is itself keyed `stop:<head>:<reason>`.
+
+**A turn's outcome.** At the end of a task turn that is not a plan step, the row gets
+`lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`
+(the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
+(`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
+conflict-resolution turn). `usageLimit` is the account notice of a turn that hit a usage limit. A turn
+that never reached its commit overwrites an earlier `finished` with `failed`. The task briefing carries
+the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
+sessions already at work are told once.
+
+**Pause and resume.** `POST /project-chat/send` without a `reviewId` and `POST /project-chat/cancel`, for
+a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat/review/start`,
+`POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call
+`resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
+adds a line to the transcript. Automation's own calls go to the service, not through these routes, so
+they neither pause nor resume anything.
 
 ## 10. Build-cache pruning, sweeping, disk
 
@@ -875,6 +925,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | A pull request made outside Meridian, a copy off its task branch, a blocked plan step | [`project-chat-task-truth.test.ts`](../apps/bridge/src/project-chat-task-truth.test.ts), [`project-chat/plan-run.test.ts`](../apps/bridge/src/project-chat/plan-run.test.ts) |
 | Automation settings: defaults, the three levels, damaged values, a task's overrides and pause | [`automation-settings.test.ts`](../apps/bridge/src/automation-settings.test.ts), [`project-chat-automation.test.ts`](../apps/bridge/src/project-chat-automation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts), [`project-settings.test.ts`](../apps/bridge/src/project-settings.test.ts) |
 | Conflict check: a correct resolution, a dropped side, an edit hidden in a merge commit, two merges, a merge with ordinary commits, a clean sync, a Git without `--remerge-diff`, the round cap (real temporary repositories) | [`project-chat/review-resolution.test.ts`](../apps/bridge/src/project-chat/review-resolution.test.ts) |
+| Automation: the rule for what may be done unasked, the executor, once per state; and end to end on a real repository | [`project-chat/automation.test.ts`](../apps/bridge/src/project-chat/automation.test.ts), [`project-chat-automation-flow.test.ts`](../apps/bridge/src/project-chat-automation-flow.test.ts) |
 | The round cap and the repeat, dispute, verify and changed decisions | [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`TaskReviewPanel.test.tsx`](../apps/ui/src/chat/TaskReviewPanel.test.tsx) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |

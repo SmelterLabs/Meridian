@@ -1,4 +1,5 @@
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
+import { reviewFindingCounts } from "../../../../shared/review-recommendation.js";
 
 /* Where a task's latest review stands, worked out from the compact summary every task row carries. One
  * decision, read by the Details pane's review chip and by the sidebar row's status (`taskStatus` in
@@ -41,21 +42,7 @@ export function countNoun(count: number, noun: "blocker" | "warning"): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** Blockers and warnings of a review summary. A summary from an older Bridge has one count only: it is
- *  read as the review's verdict says. */
-export function reviewFindingCounts(
-  summary: Pick<TaskReviewSummary, "verdict" | "findingCount" | "blockerCount" | "warningCount">,
-): { blockerCount: number; warningCount: number } {
-  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
-  return {
-    blockerCount: hasBreakdown
-      ? (summary.blockerCount ?? 0)
-      : (summary.verdict === "changes_requested" ? summary.findingCount : 0),
-    warningCount: hasBreakdown
-      ? (summary.warningCount ?? 0)
-      : (summary.verdict === "changes_requested" ? 0 : summary.findingCount),
-  };
-}
+export { reviewFindingCounts };
 
 export function reviewSeverity(summary: TaskReviewSummary | null | undefined): ReviewSeverity {
   if (!summary || summary.status !== "completed") return "none";

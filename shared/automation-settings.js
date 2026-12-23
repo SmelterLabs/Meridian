@@ -135,3 +135,10 @@ export function automationPauseReason(raw) {
   const text = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, MAX_AUTOMATION_PAUSE_REASON) : "";
   return text || "Paused.";
 }
+
+/** Whether any setting is on that could make Meridian act for a task. The holds do nothing by themselves.
+ *  @param {{ autoReview?: string, autoSendFindings?: string, autoResolveConflicts?: string, autoMerge?: string }} settings */
+export function anyAutomationOn(settings) {
+  return settings.autoReview === "on" || (settings.autoSendFindings !== undefined && settings.autoSendFindings !== "off") ||
+    settings.autoResolveConflicts === "on" || settings.autoMerge === "on";
+}

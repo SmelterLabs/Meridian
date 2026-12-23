@@ -3,6 +3,7 @@ import { readBodyBuffer, sendJson } from "../http-util.js";
 import { defaultProjectRegistryPath, readProjectRegistryRows } from "../project-registry.js";
 import { MAIN_SESSION, ProjectChatError, type ProjectChat } from "../project-chat.js";
 import { fields, limitedString } from "../project-chat/acp.js";
+import { TaskAutomation } from "../project-chat/automation.js";
 import { isValidReviewEffort, isValidReviewLane, TaskReviewRunner } from "../project-chat/review.js";
 import { isValidUiVerifyMode, ReviewSettingsStore, validateReviewSettingsInput } from "../review-settings.js";
 import { allowedMethodsFor } from "../routes-table.js";
@@ -30,8 +31,17 @@ export function createReviewFeature(
     onFollowUpMessages: (project, session, messages) => chat.recordReviewerMessages(project, session, messages),
     beforeStart: (projectKey, sessionId) => chat.waitForTaskPrune(projectKey, sessionId),
     beforeReview: (projectKey, sessionId) => chat.beforeTaskReview(projectKey, sessionId),
-    onReviewFinished: (projectKey, sessionId) => chat.scheduleTaskIdlePrune(projectKey, sessionId),
+    onReviewFinished: (projectKey, sessionId) => {
+      chat.scheduleTaskIdlePrune(projectKey, sessionId);
+      automation.reviewFinished(projectKey, sessionId);
+    },
   });
+  // Presses a task's recommended button when its setting is on. It hears about a task when a turn of the
+  // task ends, its plan completes, its pull request becomes conflicted, a review ends, a setting changes
+  // and once after the Bridge starts; it never runs on a timer.
+  const automation = new TaskAutomation(chat, runner, log);
+  chat.addTaskSettledListener((projectKey, sessionId) => automation.notify(projectKey, sessionId));
+  chat.setAfterRestartPass(() => automation.notifyAll());
   chat.setReviewHandoffHandler((project, session, reviewId, text, head) =>
     runner.prepareHandoff(project, session, reviewId, text, head),
   );
@@ -104,6 +114,7 @@ export function createReviewFeature(
         }
         const saved = settingsStore.save(validated.settings);
         sendJson(res, 200, { ...saved });
+        automation.notifyAll();
         return true;
       }
 
@@ -162,6 +173,8 @@ export function createReviewFeature(
           lane: body.lane,
         });
         sendJson(res, 200, started);
+        // A person asking for a review is carrying the task on themselves.
+        void chat.resumeAutomationForAction(key, session);
         return true;
       }
 
@@ -236,7 +249,8 @@ export function createReviewFeature(
     handle,
     settingsStore,
     runner,
+    automation,
     get activeRuns() { return runner.activeRuns; },
-    stop: () => runner.dispose(),
+    stop: async () => { await automation.stop(); await runner.dispose(); },
   };
 }

@@ -39,7 +39,10 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
     sendJson(res, 200, shaped);
   }
 
+  /** Told after a project's settings are saved, so whatever reads them can look again. */
+  let settingsChanged: ((projectKey: string) => void) | undefined;
   return {
+    onSettingsChanged(listener: (projectKey: string) => void): void { settingsChanged = listener; },
     async handle(req: IncomingMessage, res: ServerResponse, { method, path, url }: FeatureRoute): Promise<boolean> {
       if (path === "/projects/settings") {
         if (!requireAuth(req, res)) return true;
@@ -58,6 +61,7 @@ export function createProjects({ options, config, requireAuth, log }: FeatureCon
             try { body = JSON.parse(raw.toString("utf8")); }
             catch { throw new ProjectSettingsError("Invalid JSON body."); }
             sendJson(res, 200, { ...await patchProjectSettings(writer, key, body, options.accountManager, options.modelFleet) });
+            try { settingsChanged?.(key); } catch { /* A listener never fails the save. */ }
           } else {
             res.setHeader("Allow", "GET, PATCH");
             sendJson(res, 405, { error: "Method not allowed." });

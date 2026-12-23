@@ -194,6 +194,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   // Each phase of a model being loaded, swapped or unloaded goes to the chat streams that asked for it.
   localModels.lifecycle.subscribe((progress) => projectChat.chat.broadcastLocalModel(progress));
   const review = createReviewFeature(context, projectChat.chat, deploy.onChatIdle, localModels.gate);
+  // A project's automation overrides changed: its tasks are looked at again.
+  projects.onSettingsChanged((projectKey) => review.automation.notifyAll(projectKey));
   const preview = createPreviewFeature(context, projectChat.chat);
   const visualProof = createVisualProofFeature(context, projectChat.chat, review);
   const sweepRegistryPath = options.registryPath ?? defaultProjectRegistryPath();
