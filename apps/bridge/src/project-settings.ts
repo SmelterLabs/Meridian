@@ -1,3 +1,5 @@
+import { automationInputError, readStoredAutomation } from "../../../shared/automation-settings.js";
+import type { AutomationOverrides } from "../../../shared/contracts/automation.js";
 import type { ProjectLaunchDefaults, ProjectSettings } from "../../../shared/contracts/project-settings.js";
 import type { ProjectChatModel } from "../../../shared/contracts/project-chat.js";
 import type { AccountManager } from "./account-types.js";
@@ -93,7 +95,7 @@ function launch(value: unknown, fleet?: ModelFleetSnapshot, validateSelection = 
 }
 
 const keys = ["reviewInstructions", "reviewLane", "task", "projectChat", "accounts", "baseBranch",
-  "gateCommand", "previewCommand", "terminalShell"];
+  "gateCommand", "previewCommand", "terminalShell", "automation"];
 
 function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {}, fleet?: ModelFleetSnapshot): ProjectSettings {
   const values = merge(raw, patch);
@@ -111,6 +113,13 @@ function decode(raw: Record<string, unknown>, patch: Record<string, unknown> = {
     } else {
       result[field] = launch(nested, fleet, patch[field] !== undefined);
     }
+  }
+  if (values.automation !== undefined) {
+    // Per key, like the launch defaults: a patch changes the keys it names and null inherits again.
+    const nested = merge(object(raw.automation ?? {}), object(patch.automation ?? {}));
+    const error = automationInputError(nested);
+    check(!error, error ?? "");
+    if (Object.keys(nested).length) result.automation = nested as AutomationOverrides;
   }
   const { reviewInstructions, reviewLane, baseBranch, terminalShell } = values;
   if (reviewInstructions !== undefined) {
@@ -149,7 +158,10 @@ function overrides(row: ProjectRegistryRow): ProjectSettings {
   const raw = row.project_settings;
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   const previewCommand = projectPreviewCommand(row);
-  const fields = previewCommand ? { ...source, previewCommand } : source;
+  const fields: Record<string, unknown> = previewCommand ? { ...source, previewCommand } : { ...source };
+  // Unlike the other fields, a damaged automation value is not dropped: dropping it would inherit,
+  // and the install's value may be "on". Each unreadable key becomes its safe value instead.
+  if (source.automation != null) fields.automation = readStoredAutomation(source.automation);
   try {
     return decode(fields);
   } catch (error) {

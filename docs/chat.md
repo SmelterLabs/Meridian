@@ -109,7 +109,8 @@ in `evictedTranscripts` (bounded by `MAX_PROJECTS` = 48) so reopening does not t
   has a verdict, `completed` with an error; `followUpRunning` is cleared with an error.
 * Legacy `task-reviews.json` migrates per task and is removed only when every task migrated.
 * `review-settings.json`: `rankedModels`, `excludeAuthorProvider` (default true), `verifyUiByDefault`
-  (false), `uiVerifyMode` (`visible`), `instructions`.
+  (false), `uiVerifyMode` (`visible`), `instructions`, and `automation` (the six install-wide
+  automation settings, §9.8).
 
 ### 3.3 Other files
 
@@ -636,10 +637,52 @@ On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-
 instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
 with zero new-scope fishing.
 
-In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (2) caps automated send-backs: if open
-blockers remain after Round 2 on distinct commits, `recommendNextAction` returns `action: "decide"`
-(`decision: "cap"`) and the Details rail shows a 4-action Decision Card (*One more targeted fix*, *Switch
-model & fix*, *Ship anyway*, *Stop & rethink*) instead of looping. Unreviewed Fast-lane tasks recommend
+**After a merge of the base.** `start` reads the first-parent history from the newest review with a
+decision to `HEAD` (`readChangesSinceReview` in
+[`review-resolution.ts`](../apps/bridge/src/project-chat/review-resolution.ts)) and sorts every commit
+on it into one of three kinds: the task's own commits (kept as runs with no merge between them), a clean
+sync (`git merge-tree --write-tree` of the two parents gives exactly the merge commit's tree), and a
+resolution (it does not: Git stopped on a conflict, or the merge commit carries edits of its own). The
+reader answers `null`, and the whole task is reviewed as before, when the reviewed commit is not on the
+first-parent line (a rebase), a merge has more than two parents or a second parent outside the base's
+history, more than 300 commits or 6 resolutions lie in between, or Git cannot answer. That includes
+`git show --remerge-diff`, which needs Git 2.36 (`merge-tree --write-tree` needs 2.38).
+
+| Since the earlier review | Earlier verdict | This run |
+|---|---|---|
+| Only resolutions (and clean syncs) | `approve` | **Conflict check**: `kind: "conflict_check"`, the round number of the review it follows, `incrementalFrom` set. The prompt's `### Conflict check scope (locked)` holds, per resolution, the remerge diff, the conflicted paths, and `git diff <merge base> <side> -- <paths>` for the task's side and the base's side. No task diff, no earlier findings, no integrity scan |
+| Only resolutions | anything else | A normal round on the whole task diff |
+| The task's commits and at least one merge | `approve` or `changes_requested` | A normal round, `### Re-review scope (locked)`: the earlier findings, the task's own commits one run at a time (never a diff across the merge, which would show the base's work as the task's), and each resolution under "Conflict resolutions since" |
+| Only clean syncs | any | Nothing is stale (§9.5). A review asked for anyway is a normal round on the whole task diff |
+| No merge | `approve` or `changes_requested` | The ordinary re-review above |
+
+Another reviewer model than the earlier review's always reviews the whole task. A conflict check that
+ends without a decision (`comment` or no verdict) is skipped when the next run looks for the review to
+build on (`lastDecidedReview`), so a retry is a conflict check again. The remerge diff is read in
+`start`, before the run exists, because whether it can be read decides whether the run is a round. A
+remerge diff over 60 000 characters, or a side over 20 000, is left out and the reviewer is given the
+command to read it.
+
+In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (3) caps send-backs, for reviews a
+person asked for and automatic ones alike: if open findings remain after Round 3 on distinct commits,
+`recommendNextAction` returns `action: "decide"` (`decision: "cap"`) and the Details rail shows a 4-action
+Decision Card (*One more targeted fix*, *Switch model & fix*, *Ship anyway*, *Stop & rethink*) instead of
+looping. A re-review of the same commit is not a round, and neither is a conflict check
+(`conflictCheck` in the rule's input): a blocker it finds is sent back like a first finding. The other
+decisions:
+
+* `repeat`: the round, on changed work, raises a finding the round before raised (`repeatedFindings`, or
+  the cockpit's `detectReviewDeadlock`). Below the cap this is not a decision: the action is
+  `send_findings` with the reason that the reviewer still sees the problem after the fix, and the message
+  built by `formatFindingsForTask` marks each such finding `(still open after the last fix)` and adds
+  `REVIEW_REPEAT_NOTE`, so the task looks for a different cause. At the cap it is a decision.
+* `dispute`: the task's reply disputes a repeated finding. A decision at once, in any round, because
+  another round does not settle a disagreement.
+* `changed` and `verify`: three requests for changes in a row with no finding in common. Supplied by the
+  cockpit and shown as supplied; a single repeated finding never produces either.
+
+The rule that turns these into an action is in `recommendNextAction` only. A caller that names a round
+below the cap cannot get a `repeat` decision, whatever it passes. Unreviewed Fast-lane tasks recommend
 `ship_merge` directly while keeping `Run Review` one click away; users can override a task's lane from
 the Review controls or jump straight there via the lane badge pill.
 
@@ -708,6 +751,131 @@ interrupted, refused or steered prompts as unavailable or unanswered.
 Completed round, open PR, not already posted, nothing active: `formatReviewPrComment` (mentions
 neutralised) is written to a temp file and posted with `gh pr comment --body-file` (≤60 000 chars);
 `postedAt`/`postedUrl` are persisted; duplicates answer 409.
+
+### 9.8 Automation settings (storage and resolution only)
+
+Six settings say whether Meridian may finish a task a person started. This section covers where they
+are saved and how one value is resolved; §9.9 is what acts on them
+([rules](../TECHNICAL-GUIDE.md#automation-settings), `shared/automation-settings.js`,
+[contract](../shared/contracts/automation.d.ts)).
+
+| Setting | Values | With nothing saved |
+|---|---|---|
+| `autoReview`, `autoResolveConflicts`, `autoMerge` | `off`, `on` | `off` |
+| `autoSendFindings` | `off`, `blockers`, `blockers_and_warnings` | `off` |
+| `holdUiChanges`, `holdDeepLane` | `on`, `off` | `on` |
+
+| Level | Saved in | Read and write |
+|---|---|---|
+| Install | `automation` in `review-settings.json`, always all six keys | `GET` and `PUT /review/settings`. A `PUT` may name some keys; a body without `automation` keeps what is saved |
+| Project | `automation` in the row's `project_settings`, only the overrides | `GET` and `PATCH /projects/settings?project=KEY`; a key set to `null` inherits again, `automation: null` clears them all |
+| Task | `automation` on the task's row in the chat index, only the overrides | `POST /project-chat/automation {project, session, automation}`; `null` for a key inherits again. Tasks and drafts; a Project Chat tab answers 404 |
+
+`resolveAutomation` takes the task's value, then the project's, then the install's. Each task row in
+`GET /project-chat/sessions`, and `task` in `GET /project-chat/status`, carries
+`automation: { values, sources }`, where `sources` names the level each value came from (`task`,
+`project` or `global`). Every level is read with `readStoredAutomation`: an absent key inherits, and a key
+that cannot be read becomes its safe value (`off`, or `on` for a hold) at that level, so it cannot
+inherit `on` from the level above. Writes are strict: an unknown key or value is a 400 and nothing is saved. Only the settings' own names
+count: a name every object has, such as `toString`, is an unknown key.
+When a project's settings cannot be read, a task resolves against the defaults, not the install's values.
+
+`POST /project-chat/automation/pause {project, session, paused, reason?}` sets or clears
+`automationPaused: { reason, at, by? }` on the row (`setTaskAutomationPaused`). `by: "automation"` marks a
+pause automation made itself when it could not go on; a pause from the route, a message or Stop has none. Pausing a paused task keeps
+the first reason and time. A pause that cannot be read on load is kept as a pause. Both task routes answer
+`{ ok, overrides, automation, automationPaused }`.
+
+### 9.9 Automation executor
+
+`TaskAutomation` ([`project-chat/automation.ts`](../apps/bridge/src/project-chat/automation.ts)) is created with
+the review feature and presses a task's recommended button when its setting is on
+([rules](../TECHNICAL-GUIDE.md#automation)).
+
+**What tells it about a task** (`notify(project, session)`; never a timer):
+
+| Event | Where |
+|---|---|
+| A turn of the task ends; its plan completes; its pull request is first seen conflicted; its automation overrides or pause change | `ProjectChat.emitTaskSettled` → `addTaskSettledListener` |
+| A review or reviewer question ends | the runner's `onReviewFinished`, which also re-reads every task that was waiting for a review slot |
+| The install's settings are saved (`PUT /review/settings`); a project's are (`PATCH /projects/settings`) | `notifyAll()`, `notifyAll(project)` |
+| The Bridge started | once, after `resumeInterruptedTasks` (`setAfterRestartPass`) |
+
+**One evaluation** (`evaluate`), one at a time per task: read the row (`automationTask`); stop if every
+setting is off, the task is paused, running or merging; read `projectStatus` and the review `snapshot`;
+read the row again; build the rule's input (`automationRecommendationInput` →
+`recommendationStateForTask`, with `reviewDecisionEvidence` and `summaryFromSnapshot` from
+`shared/review-evidence.js`); ask `recommendNextAction`; pass the answer through
+`chooseAutomaticAction`. A plan with a step left, and an open pull request whose last merge was refused
+for a reason other than a conflict, are skipped as the cockpit skips them.
+
+| Recommendation | Setting | Call | Key |
+|---|---|---|---|
+| `run_review`, `re_review`; `ship_merge` on an unreviewed Fast-lane task | `autoReview` | `runner.start(project, session)` | `review:<head>`; the one retry of a failed review is `review-retry:<head>`, with `nextFallbackModel` when offered |
+| `send_findings`; `ship_merge` on an approval with warnings below round 3 (`blockers_and_warnings` only) | `autoSendFindings` (`blockers` needs a blocker or `changes_requested`) | `sendReviewFindings` with `formatFindingsForTask(run, previous)` | `send:<review id>` |
+| `resolve_conflicts` for an open, conflicted pull request | `autoResolveConflicts` | `openPr({ merge: true, resolveConflicts: true })` | `resolve:<head>`, counted in `automationResolves` (at most 2) |
+| `ship_merge` with a completed approval of this commit, no blocker, and no hold | `autoMerge` | no pull request: `openPr({ merge: false })`; open pull request with checks passed: `openPr({ merge: true, beforeMerge })` | `open-pr:<head>`, `merge:<head>` |
+
+`claimAutomationAction` appends the key to `automationActed` on the row (the newest 60) and saves before
+the call is made; a key already there, or a failed save, is no action. A `stop` (review failed twice or
+cancelled, no verdict, an answer without a commit, a usage limit, a refused call) sets
+`automationPaused` with one line and is itself keyed `stop:<head>:<reason>`.
+
+**The merge.** `chooseAutomaticAction` answers `merge` or, when the merge is left to a person (a hold,
+warnings still open under `blockers_and_warnings`, or `autoMerge` off with `autoReview` on), `ready`
+with one line that is added to the transcript once (`ready:<head>:<why>`). For `merge`, the executor:
+
+1. With no open pull request, claims `open-pr:<head>` and calls `openPr({ merge: false })`. The turn's end
+   brings it back. When the branch already had a pull request made outside Meridian, `openPr` only
+   adopts it and starts no turn, so the executor notifies itself and goes on to the checks at once.
+2. Reads the checks (`taskPullRequestChecks` → `pullRequestChecks`) and passes them to `judgeChecks` with
+   how long this head has been waited for (`automationWait: { head, since }` on the row, started at the
+   first look). `go`: every check finished and passed for this head, or there are none and the head has
+   been waited on for `CHECKS_SETTLE_MS`. `wait`: pending, unreadable, or GitHub's head is another
+   commit; the task is read again after `CHECKS_RECHECK_MS` (`recheckLater`, one timer per task). `stop`:
+   a failed check, or a wait longer than `CHECKS_TIMEOUT_MS`.
+3. Claims `merge:<head>`, adds its line, and calls `openPr({ merge: true, beforeMerge })`. Inside the
+   merge lock, after the push and the sync with the base, `beforeMerge({ headMoved })` throws when the sync
+   added a commit, or when a fresh `read` of the task no longer answers `merge` for the same head, or the
+   checks no longer say go. A throw leaves the pull request open; the claim is released, because nothing
+   was attempted, and the task is read again.
+4. On any other failure: when the pull request is now marked conflicted, a line says so and the task is
+   read again (the rule recommends resolving); otherwise the task is paused with the reason and the claim
+   stays, so that commit is not tried again.
+5. On success, `notifyAll(project)`.
+
+`restartBlockers.shipping` counts every key in `merging` that has no turn, so a merge or a landing in
+flight holds a restart whoever started it.
+
+**A turn's outcome.** At the end of a task turn that is not a plan step, the row gets
+`lastTurn: { outcome, at, waiting?, usageLimit? }`: `finished` (ended by itself, committed), `stopped`
+(the person's Stop) or `failed`. `waiting` is the reason from a closing `MERIDIAN-TASK-WAITING:` line
+(`parseTaskWaiting`; the line is removed from the reply; never read from a pull request or
+conflict-resolution turn). `usageLimit` is the account notice of a turn that hit a usage limit. A turn
+that never reached its commit overwrites an earlier `finished` with `failed`. The task briefing carries
+the instruction for the line (`TASK_WAITING_INSTRUCTION`), and its wording version was raised so
+sessions already at work are told once.
+
+**Pause and resume.** `POST /project-chat/send` without a `reviewId` and `POST /project-chat/cancel`, for
+a task with any setting on, call `pauseAutomationForPerson`. `POST /project-chat/review/start`,
+`POST /project-chat/send` with a `reviewId`, and `POST /project-chat/pr` call
+`resumeAutomationForAction`; so does `POST /project-chat/automation/pause` with `paused: false`. Each
+adds a line to the transcript. Automation's own calls go to the service, not through these routes, so
+they neither pause nor resume anything.
+
+**What it is doing.** `setAutomationActivity` keeps, in memory, one `TaskAutomationStatus` per task
+(`state`: `reviewing`, `sending`, `resolving`, `opening_pr`, `waiting_checks`, `merging` or `held`, and a
+`detail` for the last two). The executor sets it when it acts or waits and replaces it the next time it
+reads the task at rest; a pause clears it. The session list and the task's status carry it as
+`automationStatus`. It is for the screen only: nothing is decided from it and it is not saved.
+
+**On screen.** Settings → Automation reads and writes `/review/settings`; a project's Automation
+category is part of `PATCH /projects/settings`; the line at the top of a task's Details
+([`TaskAutomation.tsx`](../apps/ui/src/chat/TaskAutomation.tsx)) calls the two task routes. All three
+draw [`AutomationControls`](../apps/ui/src/automation/AutomationControls.tsx), and the words for a task's
+state come from `automationLine` in
+[`automationText.ts`](../apps/ui/src/automation/automationText.ts)
+([rules](../TECHNICAL-GUIDE.md#automation)).
 
 ## 10. Build-cache pruning, sweeping, disk
 
@@ -798,6 +966,10 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 |---|---|
 | Turns, steering, attachments, persistence, task sessions, commit, PR, Ship & Merge, landing, status, tabs, drafts, merge lock, auto-title, dispose | [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | A pull request made outside Meridian, a copy off its task branch, a blocked plan step | [`project-chat-task-truth.test.ts`](../apps/bridge/src/project-chat-task-truth.test.ts), [`project-chat/plan-run.test.ts`](../apps/bridge/src/project-chat/plan-run.test.ts) |
+| Automation settings: defaults, the three levels, damaged values, a task's overrides and pause | [`automation-settings.test.ts`](../apps/bridge/src/automation-settings.test.ts), [`project-chat-automation.test.ts`](../apps/bridge/src/project-chat-automation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts), [`project-settings.test.ts`](../apps/bridge/src/project-settings.test.ts) |
+| Conflict check: a correct resolution, a dropped side, an edit hidden in a merge commit, two merges, a merge with ordinary commits, a clean sync, a Git without `--remerge-diff`, the round cap (real temporary repositories) | [`project-chat/review-resolution.test.ts`](../apps/bridge/src/project-chat/review-resolution.test.ts) |
+| Automation: the rule for what may be done unasked, the executor, once per state; and end to end on a real repository | [`project-chat/automation.test.ts`](../apps/bridge/src/project-chat/automation.test.ts), [`project-chat-automation-flow.test.ts`](../apps/bridge/src/project-chat-automation-flow.test.ts) |
+| The round cap and the repeat, dispute, verify and changed decisions | [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`TaskReviewPanel.test.tsx`](../apps/ui/src/chat/TaskReviewPanel.test.tsx) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |
 | Sync with base before merge | [`project-chat-autosync.test.ts`](../apps/bridge/src/project-chat-autosync.test.ts) |

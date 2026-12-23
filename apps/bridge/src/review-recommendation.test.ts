@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_MAX_REVIEW_ROUNDS,
   REVIEW_NEXT_ACTIONS,
   recommendNextAction,
   type RecommendationReviewState,
@@ -130,6 +131,72 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     // "Changes requested" with no listed finding still has something to send.
     expect(recommendNextAction(state({ review: review({ verdict: "changes_requested" }) })))
       .toMatchObject({ action: "send_findings", reason: "The reviewer asked for changes before this merges." });
+  });
+
+  it("asks for a decision after the third round, not the second", () => {
+    const open = (round: number, extra: Partial<RecommendationReviewState> = {}) =>
+      review({ verdict: "changes_requested", blockerCount: 1, issue: "Missing fallback", round, ...extra });
+    expect(DEFAULT_MAX_REVIEW_ROUNDS).toBe(3);
+    expect(recommendNextAction(state({ review: open(1) }))?.action).toBe("send_findings");
+    expect(recommendNextAction(state({ review: open(2) }))).toMatchObject({
+      action: "send_findings", reason: "Round 2 flags “Missing fallback” for correction.",
+    });
+    expect(recommendNextAction(state({ review: open(3) }))).toMatchObject({
+      action: "decide", reason: "Still unresolved after 3 rounds (“Missing fallback”). Choose the next step below.",
+    });
+    expect(recommendNextAction(state({ review: open(4) }))?.action).toBe("decide");
+    // A second look at the same commit is not a round.
+    expect(recommendNextAction(state({ review: open(3, { sameCommitRereview: true }) }))?.action).toBe("send_findings");
+    // Nor is a conflict check: it carries the number of the round it follows and never reaches the cap.
+    expect(recommendNextAction(state({ review: open(3, { conflictCheck: true }) }))).toMatchObject({
+      action: "send_findings", reason: "The conflict check flags “Missing fallback” for correction.",
+    });
+    expect(recommendNextAction(state({ review: open(5, { conflictCheck: true, repeatedFindings: true }) }))?.action).toBe("send_findings");
+    // A caller's own cap still applies.
+    expect(recommendNextAction(state({ maxRounds: 2, review: open(2) }))?.action).toBe("decide");
+  });
+
+  it("sends a finding repeated in round 2 back once more, and asks at round 3", () => {
+    const repeat = (round: number, extra: Partial<RecommendationReviewState> = {}) =>
+      review({ verdict: "changes_requested", blockerCount: 1, issue: "Missing fallback", round, repeatedFindings: true, ...extra });
+    const second = recommendNextAction(state({ review: repeat(2) }));
+    expect(second).toEqual({
+      action: "send_findings",
+      reason: "Round 2: the reviewer still sees “Missing fallback” after the fix. Send it back so the task looks for a different cause.",
+      source: "rule",
+    });
+    // The same when the cockpit names the decision itself, and whatever the reviewer suggested.
+    expect(recommendNextAction(state({ review: repeat(2, { repeatedFindings: false, decision: "repeat" }) }))).toEqual(second);
+    expect(recommendNextAction(state({
+      review: repeat(2, { recommendation: { action: "send_findings", reason: "Resend the list." } }),
+    }))).toEqual(second);
+    expect(recommendNextAction(state({
+      review: review({ verdict: "changes_requested", blockerCount: 1, round: 2, repeatedFindings: true }),
+    }))?.reason)
+      .toBe("Round 2: the reviewer still sees the same problem after the fix. Send it back so the task looks for a different cause.");
+    // With nowhere to send, it is still not a decision.
+    expect(recommendNextAction(state({ sendAvailable: false, review: repeat(2) }))?.action).toBe("check_work");
+
+    expect(recommendNextAction(state({ review: repeat(3) }))).toMatchObject({
+      action: "decide", reason: expect.stringContaining("Round 3 still flags “Missing fallback”"),
+    });
+    expect(recommendNextAction(state({ review: repeat(3, { repeatedFindings: false, decision: "repeat" }) }))?.action).toBe("decide");
+    // A re-review of the same commit repeats its findings because nothing changed: not a round, not a decision.
+    expect(recommendNextAction(state({ review: repeat(3, { sameCommitRereview: true }) }))?.action).toBe("send_findings");
+  });
+
+  it("asks at once when the task disputes a finding, and keeps verify and changed as supplied", () => {
+    const at = (round: number, decision: RecommendationReviewState["decision"], extra: Partial<RecommendationReviewState> = {}) =>
+      review({ verdict: "changes_requested", blockerCount: 1, issue: "Missing fallback", round, ...(decision ? { decision } : {}), ...extra });
+    expect(recommendNextAction(state({ review: at(2, "dispute", { repeatedFindings: true }) }))).toMatchObject({
+      action: "decide", reason: expect.stringContaining("Check the disputed behavior"),
+    });
+    expect(recommendNextAction(state({ review: at(2, "verify") }))?.reason).toContain("Verify the exact trigger");
+    expect(recommendNextAction(state({ review: at(2, "changed") }))?.reason).toContain("raised a different issue");
+    // Neither fires just because a finding came back once.
+    const repeated = recommendNextAction(state({ review: at(2, undefined, { repeatedFindings: true }) }));
+    expect(repeated?.action).toBe("send_findings");
+    expect(repeated?.reason).not.toContain("Verify");
   });
 
   it("puts a decision ahead of another send-back and drops it when superseded", () => {

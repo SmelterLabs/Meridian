@@ -1,14 +1,15 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
-import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
+import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contracts/review";
 import {
-  normalizeReviewerRecommendation,
   recommendNextAction,
+  recommendationStateForTask,
   type RecommendationReviewState,
   type ReviewNextAction,
   type ReviewRecommendation,
+  type TaskRecommendationInput as SharedRecommendationInput,
 } from "../../../../shared/review-recommendation.js";
 import { RETURN_TO_BRANCH_LABEL } from "../../../../shared/task-branch.js";
-import { reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
+import { reviewRoundName, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 
 /** A recommendation with the wording of the real button it points at. */
 export interface ShownRecommendation extends ReviewRecommendation {
@@ -23,6 +24,8 @@ export interface ShownRecommendation extends ReviewRecommendation {
 /** The latest round in one line: what it found, and its top finding. */
 export interface ReviewRoundLead {
   readonly round: number;
+  /** Set when the latest run is not an ordinary round, so it is named instead of numbered. */
+  readonly kind?: TaskReviewKind;
   /** `1 new blocker`, `2 warnings still open`, or the verdict when nothing is listed. */
   readonly headline: string;
   readonly severity: ReviewSeverity;
@@ -35,6 +38,8 @@ export interface ReviewEvidence {
   issue?: string;
   decision?: RecommendationReviewState["decision"];
   sameCommitRereview?: boolean;
+  /** The latest round, on changed work, raises a finding the round before raised. */
+  repeated?: boolean;
   coder?: string;
   priorOnly?: boolean;
   unanswered?: boolean;
@@ -58,30 +63,10 @@ export interface DecisionCardActions {
   readonly error?: string | null | undefined;
 }
 
-export interface TaskRecommendationInput {
+export interface TaskRecommendationInput extends Omit<SharedRecommendationInput, "evidence" | "lane" | "pr"> {
   readonly evidence?: ReviewEvidence | undefined;
   readonly lane?: TaskReviewLane | null | undefined;
-  /** The task's current commit has screenshots to look at. */
-  readonly visualProof?: boolean | undefined;
-  readonly maxRounds?: number | undefined;
-  readonly sendAvailable?: boolean;
-  readonly workUnknown?: boolean;
-  /** The task's copy is not on the task's branch. */
-  readonly offBranch?: boolean | undefined;
-  readonly queued?: boolean;
-  readonly commits: number;
-  readonly taskRunning?: boolean | undefined;
-  readonly merging?: boolean | undefined;
-  readonly merged?: boolean | undefined;
   readonly pr?: Pick<ProjectChatPullRequest, "state" | "conflicted" | "base"> | null | undefined;
-  readonly hasLocalConflicts?: boolean | undefined;
-  readonly reviewerAvailable?: boolean | undefined;
-  readonly resolvingConflicts?: boolean | undefined;
-  readonly baseBranch?: string | null | undefined;
-  readonly behindCount?: number | undefined;
-  readonly hasUncommitted?: boolean | undefined;
-  readonly repliedAfterSendBack?: boolean | undefined;
-  readonly review?: TaskReviewSummary | null | undefined;
 }
 
 /** Which right-rail section owns the button an action points at. */
@@ -131,44 +116,7 @@ export function recommendedButtonLabel(
  *  that arrived with its finished review, and the shared rule decides whether that may stand. */
 export function recommendForTask(input: TaskRecommendationInput): ShownRecommendation | null {
   const review = input.review ?? null;
-  const counts = review ? reviewFindingCounts(review) : { blockerCount: 0, warningCount: 0 };
-  const recommendation = recommendNextAction({
-    commits: input.commits,
-    ...(input.lane ? { lane: input.lane } : {}),
-    ...(input.visualProof ? { visualProof: true } : {}),
-    ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
-    workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
-    offBranch: Boolean(input.offBranch),
-    sendAvailable: input.sendAvailable !== false,
-    merged: Boolean(input.merged),
-    taskRunning: Boolean(input.taskRunning),
-    merging: Boolean(input.merging),
-    resolvingConflicts: Boolean(input.resolvingConflicts),
-    pr: input.pr ? { state: input.pr.state, conflicted: Boolean(input.pr.conflicted) } : null,
-    hasLocalConflicts: Boolean(input.hasLocalConflicts),
-    ...(input.reviewerAvailable !== undefined ? { reviewerAvailable: input.reviewerAvailable } : {}),
-    baseBranch: input.baseBranch ?? input.pr?.base ?? null,
-    behindCount: input.behindCount,
-    hasUncommitted: Boolean(input.hasUncommitted),
-    repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
-    review: review
-      ? {
-        status: review.status,
-        verdict: review.verdict,
-        blockerCount: counts.blockerCount,
-        warningCount: counts.warningCount,
-        nitCount: review.nitCount ?? 0,
-        stale: review.stale,
-        sentBack: Boolean(review.sentBackAt),
-        repeatedFindings: Boolean(review.repeatedFindings),
-        ...(review.round ? { round: review.round } : {}),
-        ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
-        ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
-        ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
-        recommendation: normalizeReviewerRecommendation(review.recommendation),
-      }
-      : null,
-  });
+  const recommendation = recommendNextAction(recommendationStateForTask(input));
   if (!recommendation) return null;
   const label = recommendedButtonLabel(recommendation.action, input, Boolean(recommendation.blocked));
   const severity = recommendation.action === "decide" || recommendation.action === "send_findings"
@@ -215,7 +163,7 @@ export function RecommendationLine({
               {lead.severity !== "none" && (
                 <><span className="task-review-severity" data-severity={lead.severity}>{lead.severity}</span>{" "}</>
               )}
-              <strong>Round {lead.round} · {lead.headline}</strong>
+              <strong>{reviewRoundName(lead.kind, lead.round)} · {lead.headline}</strong>
               {(lead.location || lead.title) && ": "}
               {lead.location && <><span className="task-review-finding-loc">{lead.location}</span>{" "}</>}
               {lead.title}

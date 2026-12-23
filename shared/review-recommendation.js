@@ -27,8 +27,9 @@ export const REVIEW_NEXT_ACTIONS = Object.freeze([
 /** Longest reviewer-written reason that is kept. */
 export const MAX_RECOMMENDATION_REASON_LENGTH = 200;
 
-/** Default cap on automated review rounds before escalating open blockers to the user. */
-export const DEFAULT_MAX_REVIEW_ROUNDS = 2;
+/** How many review rounds findings may be sent back before open ones go to the user to decide: the
+ *  decision card appears after this round, for reviews a person asked for and automatic ones alike. */
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 
 export const REVIEW_SEND_BACK_PREFIX = "Please address the findings from the automated PR review";
 
@@ -43,6 +44,19 @@ export function verdictLabel(verdict) {
 
 export function reviewSendBackHeader(run) {
   return `${REVIEW_SEND_BACK_PREFIX} (${verdictLabel(run.verdict)}, commit ${run.commitSha.slice(0, 7)}):`;
+}
+
+/** The line added to findings sent back when the reviewer raised some of them in the round before
+ *  too, so the task does not make the same fix again. */
+export const REVIEW_REPEAT_NOTE =
+  "Findings marked \"still open\" were raised in the round before too, and the last fix did not resolve them. Look for a different cause instead of repeating that fix.";
+/** What a repeated finding's line ends with in that message. */
+export const REVIEW_REPEAT_TAG = "(still open after the last fix)";
+
+/** @param {string} round @param {string | undefined} issue */
+function repeatedFindingReason(round, issue) {
+  const point = issue ? "“" + issue + "”" : "the same problem";
+  return `${round}: the reviewer still sees ${point} after the fix. Send it back so the task looks for a different cause.`;
 }
 
 /** A single whole header line. The composer can contain user notes on either side. */
@@ -180,8 +194,20 @@ export function recommendNextAction(state) {
   if (fresh && !sentBack && hasFindingsToSend) {
     const roundNum = review?.round ?? 0;
     const maxRounds = typeof state.maxRounds === "number" && state.maxRounds > 0 ? state.maxRounds : DEFAULT_MAX_REVIEW_ROUNDS;
-    const decision = review?.decision ?? (review?.repeatedFindings ? "repeat" : (!review?.sameCommitRereview && roundNum >= maxRounds ? "cap" : null));
-    const round = review?.round ? "Round " + review.round : "This review";
+    // A re-review of the same commit is not a round: it neither reaches the cap nor counts as a repeat.
+    // Nor is a conflict check: it looked at how a merge was resolved, on work that was already approved,
+    // so a blocker it finds is sent back like a first finding however many rounds came before it.
+    const capReached = !review?.sameCommitRereview && !review?.conflictCheck && roundNum >= maxRounds;
+    const repeated = review?.decision === "repeat" || Boolean(review?.repeatedFindings);
+    // A finding the reviewer repeats is sent back once more before anyone has to decide: the first fix
+    // may have missed the cause. It becomes a decision at the cap, like any finding still open there.
+    // A dispute is a decision at once (another round does not settle a disagreement), and "verify" and
+    // "changed" keep the triggers of whoever supplied them. A caller that did not say which round this
+    // is gets the decision it asked for.
+    const repeatedEarly = repeated && roundNum > 0 && !capReached;
+    const supplied = review?.decision ?? (repeated ? "repeat" : null);
+    const decision = (supplied === "repeat" && repeatedEarly ? null : supplied) ?? (capReached ? "cap" : null);
+    const round = review?.conflictCheck ? "The conflict check" : review?.round ? "Round " + review.round : "This review";
     const issue = review?.issue;
     if (decision) {
       const point = issue ? "“" + issue + "”" : "the requested change";
@@ -202,6 +228,8 @@ export function recommendNextAction(state) {
     if (state.sendAvailable === false) {
       return rec("check_work", "Check the open findings in Review. Sending them to the task is unavailable.");
     }
+    // Ahead of the reviewer's own wording: what matters now is that the last fix did not work.
+    if (repeatedEarly) return rec("send_findings", repeatedFindingReason(round, issue));
     const suggested = review?.recommendation ?? null;
     // On later rounds the current finding is more specific than generic resend wording.
     const preferFinding = issue && (review?.round ?? 0) > 1;
@@ -334,4 +362,71 @@ export function recommendNextAction(state) {
     return rec("ship_merge", `${outcome} and the branch is up to date with ${base}.`);
   }
   return rec("ship_merge", `${outcome}.`);
+}
+
+/**
+ * Blockers and warnings of a review summary. A summary from an older Bridge has one count only: it is
+ * read as the review's verdict says.
+ * @param {{ verdict?: string | null, findingCount: number, blockerCount?: number, warningCount?: number }} summary
+ */
+export function reviewFindingCounts(summary) {
+  const hasBreakdown = summary.blockerCount !== undefined || summary.warningCount !== undefined;
+  return {
+    blockerCount: hasBreakdown
+      ? (summary.blockerCount ?? 0)
+      : (summary.verdict === "changes_requested" ? summary.findingCount : 0),
+    warningCount: hasBreakdown
+      ? (summary.warningCount ?? 0)
+      : (summary.verdict === "changes_requested" ? 0 : summary.findingCount),
+  };
+}
+
+/**
+ * The rule's input, built from what is known about a task: its row, its status read, its latest review
+ * summary and what the rounds say together (`evidence`). The cockpit and the Bridge both build the state
+ * here, so a button the cockpit recommends is the button automation presses.
+ * @param {import("./review-recommendation.js").TaskRecommendationInput} input
+ * @returns {import("./review-recommendation.js").RecommendationState}
+ */
+export function recommendationStateForTask(input) {
+  const review = input.review ?? null;
+  const counts = review ? reviewFindingCounts(review) : { blockerCount: 0, warningCount: 0 };
+  return {
+    commits: input.commits,
+    ...(input.lane ? { lane: input.lane } : {}),
+    ...(input.visualProof ? { visualProof: true } : {}),
+    ...(typeof input.maxRounds === "number" ? { maxRounds: input.maxRounds } : {}),
+    workUnknown: Boolean(input.workUnknown || input.evidence?.needsVerification),
+    offBranch: Boolean(input.offBranch),
+    sendAvailable: input.sendAvailable !== false,
+    merged: Boolean(input.merged),
+    taskRunning: Boolean(input.taskRunning),
+    merging: Boolean(input.merging),
+    resolvingConflicts: Boolean(input.resolvingConflicts),
+    pr: input.pr ? { state: input.pr.state, conflicted: Boolean(input.pr.conflicted) } : null,
+    hasLocalConflicts: Boolean(input.hasLocalConflicts),
+    ...(input.reviewerAvailable !== undefined ? { reviewerAvailable: input.reviewerAvailable } : {}),
+    baseBranch: input.baseBranch ?? input.pr?.base ?? null,
+    behindCount: input.behindCount,
+    hasUncommitted: Boolean(input.hasUncommitted),
+    repliedAfterSendBack: Boolean(input.repliedAfterSendBack),
+    review: review
+      ? {
+        status: review.status,
+        verdict: review.verdict,
+        blockerCount: counts.blockerCount,
+        warningCount: counts.warningCount,
+        nitCount: review.nitCount ?? 0,
+        stale: review.stale,
+        sentBack: Boolean(review.sentBackAt),
+        repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
+        ...(review.round ? { round: review.round } : {}),
+        ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
+        ...(review.kind === "conflict_check" ? { conflictCheck: true } : {}),
+        ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
+        ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
+        recommendation: normalizeReviewerRecommendation(review.recommendation),
+      }
+      : null,
+  };
 }

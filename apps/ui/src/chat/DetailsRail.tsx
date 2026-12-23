@@ -28,6 +28,7 @@ import type { LiveSubagent } from "./subagents";
 import { TaskPreviewControl } from "./TaskPreview";
 import { hasCurrentVisualProof, useTaskVisualProof } from "./VisualProof";
 import { RecommendationLine, recommendationSection, recommendForTask, type DecisionCardActions } from "./reviewRecommendation";
+import { TaskAutomation } from "./TaskAutomation";
 import {
   TaskReviewPanel,
   describeReviewStatus,
@@ -148,7 +149,7 @@ function persistDetailsWidth(width: number): void {
 
 export type LiveRowChecks = Pick<ChatSessionSummary, "pr" | "suggestedLane" | "reviewLaneOverride" | "hasUncommitted" | "hasLocalConflicts" | "offBranch">;
 
-export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onClose }: {
+export function TaskDetailsDrawer({ project, sessionId, task, models = [], subagents = [], otherProjectTaskMerging = false, signalKey, sidebarWidth = 272, onInsertComposerText, onReviewSummaryChange, onRevertCompleted, onAutomationChanged, onClose }: {
   project: RegisteredProject;
   sessionId: string;
   /** The task's row from the list: what it offers to do with its pull request. None for the project chat. */
@@ -164,6 +165,8 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   onInsertComposerText?: ((text: string, reviewId?: string) => void) | undefined;
   onReviewSummaryChange?: ((projectKey: string, sessionId: string, summary: TaskReviewSummary | null, checks?: LiveRowChecks) => void) | undefined;
   onRevertCompleted?: ((result: ProjectChatPrRevertResponse) => void) | undefined;
+  /** The task’s automation settings or pause changed: the task list is worth reading again. */
+  onAutomationChanged?: (() => void) | undefined;
   onClose: () => void;
 }) {
   const [live, setLive] = useState<(LiveReview & { sessionKey: string }) | null>(null);
@@ -1262,6 +1265,16 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
         {error && <p className="project-chat-sessions-error project-chat-details-error" role="alert">{error}</p>}
         {!isWorktreeTask && !status && loading && (
           <p className="project-chat-details-muted project-chat-details-loading" role="status">Loading…</p>
+        )}
+        {isWorktreeTask && task && !task.draft && !isMerged && (
+          <TaskAutomation
+            project={project.key}
+            session={task.id}
+            automation={task.automation}
+            automationPaused={task.automationPaused}
+            automationStatus={task.automationStatus}
+            onChanged={onAutomationChanged}
+          />
         )}
         {showRecommendationAtRailTop && (
           <RecommendationLine

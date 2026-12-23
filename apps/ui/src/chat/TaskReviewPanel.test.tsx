@@ -22,6 +22,8 @@ import {
   buildRoundTrail,
   describeFindingsPill,
   describeReviewLifecycle,
+  describeReviewRounds,
+  reviewEvidence,
   describeReviewStatus,
   detectNoNewCommits,
   detectReviewDeadlock,
@@ -435,6 +437,45 @@ describe("TaskReviewPanel helpers", () => {
       title: "Approved · Round 2",
       detail: "up to date with c777888",
     });
+  });
+
+  it("names a conflict check instead of numbering it, and keeps it out of the round cap", () => {
+    const blocker = { severity: "blocker" as const, file: "src/cart.ts", line: 9, title: "The task's rounding was dropped in the merge", detail: "Only the base's line is left." };
+    const rounds = [1, 2, 3].map((round) => makeRun({
+      id: `r${round}`, round, status: "completed", verdict: "approve", findings: [], commitSha: `${round}aa1112223334`,
+    })).reverse();
+    const head = "ccc9998887776";
+    const running = makeRun({ id: "cc", round: 3, kind: "conflict_check", status: "running", verdict: null, findings: [], commitSha: head });
+    const approved = makeRun({ ...running, status: "completed", verdict: "approve" });
+    const blocked = makeRun({ ...running, status: "completed", verdict: "changes_requested", findings: [blocker] });
+    const snapshot = (run: TaskReviewRun, extra: Partial<TaskReviewSnapshot> = {}) =>
+      makeSnapshot({ latest: run, history: [run, ...rounds], headSha: head, stale: false, ...extra });
+
+    expect(describeReviewLifecycle(snapshot(running), false)).toMatchObject({ stage: "running", title: "Checking the conflict resolution" });
+    expect(describeReviewLifecycle(snapshot(approved), false)).toMatchObject({ stage: "approved", title: "Approved · Conflict check" });
+    expect(describeReviewLifecycle(snapshot(blocked), false)).toMatchObject({ stage: "changes_requested", title: "Changes requested · Conflict check" });
+    expect(describeReviewLifecycle(snapshot(approved, { stale: true, headSha: "ddd0001112223" }), false))
+      .toMatchObject({ title: "New commits since the conflict check" });
+    expect(buildRoundTrail([approved, ...rounds])).toEqual(["R1 Approved", "R2 Approved", "R3 Approved", "Conflict check Approved"]);
+    expect(buildRoundTrail([running, ...rounds]).at(-1)).toBe("Conflict check Running");
+
+    // The compact summary carries the kind, and the pill reads the same.
+    const summary = summaryFromSnapshot(snapshot(approved))!;
+    expect(summary).toMatchObject({ kind: "conflict_check", round: 3, verdict: "approve" });
+    expect(describeReviewStatus(summary)).toMatchObject({ kind: "approved", pillLabel: "Approved · Conflict check" });
+    expect(describeReviewStatus(summaryFromSnapshot(snapshot(running)))).toMatchObject({ pillLabel: "Checking the conflict resolution" });
+
+    // Round 3 with a blocker is a decision. The same blocker from a conflict check after round 3 is sent back.
+    expect(reviewEvidence(snapshot(blocked)).decision).toBeUndefined();
+    const ordinary = makeRun({ ...blocked, id: "r4", round: 4, kind: undefined });
+    expect(reviewEvidence(makeSnapshot({ latest: ordinary, history: [ordinary, ...rounds], headSha: head })).decision).toBe("cap");
+    expect(describeReviewRounds([blocked, ...rounds])).toMatchObject({
+      latestRound: { kind: "conflict_check", round: 3, headline: "1 new blocker" },
+      earlierRounds: ["Round 3 · Approved", "Round 2 · Approved"],
+    });
+    // Once it is the earlier run, it is named in the round list too.
+    const fixed = makeRun({ id: "r4", round: 4, status: "completed", verdict: "approve", findings: [], commitSha: "eee4445556667" });
+    expect(describeReviewRounds([fixed, blocked, ...rounds])?.earlierRounds[0]).toBe("Conflict check · 1 blocker, fixed");
   });
 
   it("formats actionable findings for composer handoff", () => {
@@ -2831,44 +2872,88 @@ describe("Review deadlock detection & stale send-back protection", () => {
     expect(detectReviewDeadlock([r3Approved, r2Repeat, r1])).toBeNull();
   });
 
-  it("shows the Deadlock — needs your decision callout and demotes Send findings to task from primary CTA", async () => {
+  const endpointBlocker = (detail: string) =>
+    [{ severity: "blocker" as const, file: "src/auth.ts", line: 20, title: "Restore deleted legacy endpoint", detail }];
+  const repeatR1 = () => makeRun({
+    id: "r1", round: 1, commitSha: "aaa11112222", verdict: "changes_requested",
+    sentBackAt: "2026-12-08T10:00:00Z", findings: endpointBlocker("Endpoint was removed."),
+  });
+  const repeatR2 = (extra: Partial<TaskReviewRun> = {}) => makeRun({
+    id: "r2", round: 2, commitSha: "bbb33334444", verdict: "changes_requested",
+    findings: endpointBlocker("Still removed."), ...extra,
+  });
+  async function mountRounds(history: TaskReviewRun[], sent: string[] = []) {
     vi.spyOn(reviewTransport, "getReviewSettings").mockResolvedValue(DEFAULT_SETTINGS);
-    const r1 = makeRun({
-      id: "r1",
-      round: 1,
-      commitSha: "aaa11112222",
-      verdict: "changes_requested",
-      sentBackAt: "2026-12-08T10:00:00Z",
-      findings: [{ severity: "blocker", file: "src/auth.ts", line: 20, title: "Restore deleted legacy endpoint", detail: "Endpoint was removed." }],
-    });
-    const r2 = makeRun({
-      id: "r2",
-      round: 2,
-      commitSha: "bbb33334444",
-      verdict: "changes_requested",
-      findings: [{ severity: "blocker", file: "src/auth.ts", line: 20, title: "Restore deleted legacy endpoint", detail: "Still removed." }],
-    });
     vi.spyOn(reviewTransport, "getTaskReview").mockResolvedValue(
-      makeSnapshot({ latest: r2, history: [r2, r1], headSha: "bbb33334444", stale: false }),
+      makeSnapshot({ latest: history[0]!, history, headSha: history[0]!.commitSha, stale: false }),
     );
     const stream = createNdjsonStream();
     vi.spyOn(httpTransport, "requestBridge").mockResolvedValue(stream.response);
-
     mount(
       <TaskReviewPanel
         project="meridian"
         session="sess-1"
-        task={makeTask({ commits: 2 })}
+        task={makeTask({ commits: history.length })}
         availableModels={SAMPLE_MODELS}
-        onSendFindings={() => {}}
+        onSendFindings={(text) => { sent.push(text); }}
       />,
     );
     await flush();
+    return stream;
+  }
+
+  it("sends a finding repeated in round 2 back once more, telling the task to look for a different cause", async () => {
+    const sent: string[] = [];
+    const stream = await mountRounds([repeatR2(), repeatR1()], sent);
+
+    expect(byTestIdOptional(container, "review-deadlock-callout")).toBeUndefined();
+    const advice = byTestId(container, "next-action-recommendation");
+    expect(advice.getAttribute("data-action")).toBe("send_findings");
+    expect(advice.textContent).toContain("Recommended: Send findings to task.");
+    expect(advice.textContent).toContain("Round 2: the reviewer still sees “Restore deleted legacy endpoint” after the fix.");
+    expect(advice.textContent).toContain("looks for a different cause");
+    // Sending stays the primary action, and the message says the last fix did not work.
+    const sendBtn = byTestId(container, "review-lifecycle-send-back-btn");
+    expect(sendBtn.getAttribute("data-prominence")).toBe("primary");
+    click(sendBtn);
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Restore deleted legacy endpoint (still open after the last fix)");
+    expect(sent[0]).toContain("Look for a different cause instead of repeating that fix.");
+    stream.close();
+  });
+
+  it("leaves a first round's message, and a finding that is new this round, without the repeat note", () => {
+    const fresh = makeRun({ id: "r2", round: 2, commitSha: "bbb33334444", verdict: "changes_requested",
+      findings: [{ severity: "blocker", file: "src/search.ts", line: 15, title: "Unescaped SQL filter", detail: "Parameterize query." }] });
+    expect(formatFindingsForTask(repeatR1())).not.toContain("still open");
+    expect(formatFindingsForTask(fresh, repeatR1())).not.toContain("still open");
+    // A second look at the same commit repeats its findings because nothing changed, not because a fix failed.
+    expect(formatFindingsForTask(repeatR2({ commitSha: "aaa11112222" }), repeatR1())).not.toContain("still open");
+    expect(formatFindingsForTask(repeatR2(), repeatR1())).toContain("still open after the last fix");
+  });
+
+  it("shows the decision card at once when the task's reply disputes a finding repeated in round 2", async () => {
+    const disputed = repeatR2({ coderReply: "I disagree: restore deleted legacy endpoint is not needed, clients moved to v2." });
+    const stream = await mountRounds([disputed, repeatR1()]);
+    const advice = byTestId(container, "next-action-recommendation");
+    expect(advice.textContent).toContain("Recommended: Decide in chat.");
+    expect(advice.textContent).toContain("disputed behavior");
+    expect(byTestId(container, "review-deadlock-callout").textContent).toContain("I disagree");
+    expect(byTestId(container, "review-lifecycle-send-back-btn").getAttribute("data-prominence")).toBe("secondary");
+    stream.close();
+  });
+
+  it("shows the decision card when a finding is still repeated in round 3, and demotes Send findings to task from primary CTA", async () => {
+    const r3 = makeRun({
+      id: "r3", round: 3, commitSha: "ccc55556666", verdict: "changes_requested", findings: endpointBlocker("Still removed."),
+    });
+    const stream = await mountRounds([r3, repeatR2({ sentBackAt: "2026-12-08T11:00:00Z" }), repeatR1()]);
 
     const callout = byTestId(container, "review-deadlock-callout");
     const advice = byTestId(container, "next-action-recommendation");
     expect(advice.textContent).toContain("Recommended: Decide in chat.");
-    expect(advice.textContent).toContain("Round 2 still flags");
+    expect(advice.textContent).toContain("Round 3 still flags");
     expect(callout.textContent).toContain("Missing or ambiguous history");
     expect(callout.textContent).toContain("Restore deleted legacy endpoint");
     // Replaces the softer churn notice

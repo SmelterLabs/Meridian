@@ -392,6 +392,33 @@ describe("ProjectChatStore restart-resume marks", () => {
     expect(again.get("c")).toMatchObject({ restartResumed: true });
   });
 
+  it("reads a task's automation overrides and pause, a row without them, and damaged ones as nothing turned on", () => {
+    const { dir, store, index } = load({
+      a: task("a"),
+      b: { ...task("b"), automation: { autoReview: "on", autoSendFindings: "blockers" }, automationPaused: { reason: "Review failed.", at: "2026-12-01T10:00:00.000Z" } },
+      c: { ...task("c"), automation: { autoMerge: true, holdDeepLane: "maybe", autoReview: "on", unknown: "on" }, automationPaused: { reason: "x" } },
+      d: { ...task("d"), automation: "on", automationPaused: null },
+    });
+    expect(index.get("a")!.automation).toBeUndefined();
+    expect(index.get("a")!.automationPaused).toBeUndefined();
+    expect(index.get("b")).toMatchObject({
+      automation: { autoReview: "on", autoSendFindings: "blockers" },
+      automationPaused: { reason: "Review failed.", at: "2026-12-01T10:00:00.000Z" },
+    });
+    expect(index.get("c")!.automation).toEqual({ autoMerge: "off", holdDeepLane: "on", autoReview: "on" });
+    // A pause with no usable time is still a pause.
+    expect(index.get("c")!.automationPaused).toMatchObject({ reason: "Paused." });
+    expect(index.get("d")!.automation).toEqual({
+      autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on",
+    });
+    expect(index.get("d")!.automationPaused).toBeUndefined();
+
+    expect(store.saveIndex()).toBe(true);
+    const again = new ProjectChatStore(dir).load();
+    expect(again.get("b")).toMatchObject({ automation: { autoReview: "on" }, automationPaused: { reason: "Review failed." } });
+    expect(again.get("c")!.automation).toEqual({ autoMerge: "off", holdDeepLane: "on", autoReview: "on" });
+  });
+
   it("marks a plan saved as running, which is what a killed Bridge leaves, unless the task is finished or already resumed", () => {
     const running = () => plan("running", "running");
     const { index } = load({

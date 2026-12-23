@@ -220,6 +220,7 @@ describe("ReviewSettingsStore & validation", () => {
       verifyUiByDefault: false,
       uiVerifyMode: "headless",
       instructions: "Check accessibility and error handling.",
+      automation: DEFAULT_REVIEW_SETTINGS.automation,
     });
 
     const store2 = new ReviewSettingsStore(dir);
@@ -273,6 +274,7 @@ describe("ReviewSettingsStore & validation", () => {
         verifyUiByDefault: false,
         uiVerifyMode: "visible",
         instructions: "Focus on security.",
+        automation: DEFAULT_REVIEW_SETTINGS.automation,
       },
     });
 
@@ -291,7 +293,60 @@ describe("ReviewSettingsStore & validation", () => {
         verifyUiByDefault: true,
         uiVerifyMode: "headless",
         instructions: "",
+        automation: DEFAULT_REVIEW_SETTINGS.automation,
       },
     });
+  });
+});
+
+describe("install-wide automation settings", () => {
+  const base = { rankedModels: [], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "" };
+  const allOff = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
+  const write = (dir: string, automation: unknown) =>
+    writeFileSync(join(dir, "review-settings.json"), JSON.stringify({ ...base, automation }), "utf8");
+
+  it("is all off, with both holds on, when the file is missing or from before the settings", () => {
+    expect(new ReviewSettingsStore(makeTempDir()).load().automation).toEqual(allOff);
+    const dir = makeTempDir();
+    writeFileSync(join(dir, "review-settings.json"), JSON.stringify(base), "utf8");
+    expect(new ReviewSettingsStore(dir).load().automation).toEqual(allOff);
+  });
+
+  it("reads a damaged value as off, and a damaged hold as on", () => {
+    const dir = makeTempDir();
+    write(dir, { autoReview: true, autoSendFindings: "everything", autoMerge: "ON", autoResolveConflicts: "on", holdUiChanges: 0, holdDeepLane: "off" });
+    expect(new ReviewSettingsStore(dir).load().automation).toEqual({ ...allOff, autoResolveConflicts: "on", holdDeepLane: "off" });
+    for (const damaged of ["on", ["on"], 1]) {
+      const other = makeTempDir();
+      write(other, damaged);
+      expect(new ReviewSettingsStore(other).load().automation).toEqual(allOff);
+    }
+  });
+
+  it("saves the keys a write names and keeps the rest", () => {
+    const dir = makeTempDir();
+    const store = new ReviewSettingsStore(dir);
+    const first = validateReviewSettingsInput({ ...base, automation: { autoReview: "on", autoSendFindings: "blockers" } }, store.load());
+    expect(first.ok && store.save(first.settings).automation).toEqual({ ...allOff, autoReview: "on", autoSendFindings: "blockers" });
+    const second = validateReviewSettingsInput({ ...base, automation: { holdUiChanges: "off" } }, store.load());
+    expect(second.ok && store.save(second.settings).automation)
+      .toEqual({ ...allOff, autoReview: "on", autoSendFindings: "blockers", holdUiChanges: "off" });
+    expect(new ReviewSettingsStore(dir).load().automation.autoReview).toBe("on");
+  });
+
+  it("keeps what is saved when a page from before the settings sends the whole object without them", () => {
+    const dir = makeTempDir();
+    const store = new ReviewSettingsStore(dir);
+    store.save({ ...base, automation: { ...DEFAULT_REVIEW_SETTINGS.automation, autoMerge: "on" } });
+    const older = validateReviewSettingsInput({ ...base, instructions: "New text." }, store.load());
+    expect(older.ok && store.save(older.settings)).toMatchObject({ instructions: "New text.", automation: { autoMerge: "on" } });
+    // A caller that saves without the field at all changes nothing either.
+    expect(store.save({ ...base }).automation.autoMerge).toBe("on");
+  });
+
+  it("refuses an unknown setting or value", () => {
+    for (const automation of [{ autoReview: true }, { autoSendFindings: "nits" }, { autoDeploy: "on" }, { autoMerge: null }, "on", []]) {
+      expect(validateReviewSettingsInput({ ...base, automation })).toMatchObject({ ok: false });
+    }
   });
 });

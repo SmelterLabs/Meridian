@@ -1323,6 +1323,7 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
           onInsertComposerText={handleInsertComposerText}
           onReviewSummaryChange={handleTaskReviewSummaryChange}
           onRevertCompleted={handleRevertCompleted}
+          onAutomationChanged={() => { if (projects) void refreshAll(projects); }}
           onClose={toggleDetails}
         />
       )}

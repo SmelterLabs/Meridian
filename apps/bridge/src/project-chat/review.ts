@@ -17,6 +17,7 @@ import type {
   TaskReviewChangeGroup,
   TaskReviewEffort,
   TaskReviewFinding,
+  TaskReviewKind,
   TaskReviewLane,
   TaskReviewRiskLevel,
   TaskReviewRun,
@@ -48,6 +49,10 @@ import { commentPullRequest, copyBranch, runGh, runGit, type GitRunner, type Tas
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { settleToolDuration } from "./store.js";
+import {
+  readChangesSinceReview, readResolutionSides, RESOLUTION_QUESTIONS, resolutionPromptSections,
+  type ChangesSinceReview, type CommitRange, type PromptResolution,
+} from "./review-resolution.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
 import {
   ClaudeReviewOptionsError,
@@ -1352,9 +1357,16 @@ export interface ReviewPromptPrevious {
   readonly diff?: string | undefined;
   /** Lockfiles or minified assets listed in `--stat` but excluded from the preloaded diff. */
   readonly excludedDiffFiles?: readonly string[] | undefined;
+  /** The runs of the task's own commits that `diffStat` and `diff` cover, when merges of the base lie
+   *  between them. Absent when the changes are simply everything from `commitSha` to HEAD. */
+  readonly ranges?: readonly CommitRange[] | undefined;
 }
 
 export interface ReviewPromptOptions {
+  /** Merges of the base since the earlier review whose result somebody decided, oldest first. */
+  readonly resolutions?: readonly PromptResolution[] | undefined;
+  /** Those resolutions are everything that changed since an approval: review them and nothing else. */
+  readonly conflictCheck?: boolean | undefined;
   /** `git diff --stat` of the whole task against its base. */
   readonly diffStat?: string | undefined;
   /** The whole task diff. Omitted when too large for the prompt, and on a re-review round. */
@@ -1463,7 +1475,9 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "",
     "### Rules",
     "This review ends with one meridian-review block. Stop there. Do not enter plan mode, call ExitPlanMode, request approval or implement changes.",
-    opts.previous
+    opts.previous && opts.conflictCheck
+      ? `1. This is a conflict check, not a review of the whole task. Follow "Conflict check scope" below. The whole task is \`git diff ${opts.baseRef}...HEAD\` if you need it for context.`
+      : opts.previous
       ? `1. This is a re-review. Follow "Re-review scope" below. The whole task is \`git diff ${opts.baseRef}...HEAD\` if you need it for context.`
       : opts.diff
         ? `1. The diff under review (\`git diff ${opts.baseRef}...HEAD\`) is included below: do not fetch it again. Read surrounding files as needed to verify correctness, edge cases, types, security, and tests.`
@@ -1478,7 +1492,8 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
   if (opts.latestAssistantReply) {
     sections.push(...latestAssistantReplySection(opts.latestAssistantReply, opts.baseRef));
   }
-  if (opts.tamperWarnings && opts.tamperWarnings.length > 0) {
+  // A conflict check covers the resolution only: the scan is of the whole task, which was approved with it.
+  if (opts.tamperWarnings && opts.tamperWarnings.length > 0 && !opts.conflictCheck) {
     sections.push(
       "",
       "### Test & Gate Integrity Check",
@@ -1500,15 +1515,37 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     );
   }
 
-  if (opts.previous) {
+  const resolutions = opts.resolutions ?? [];
+  if (opts.previous && opts.conflictCheck) {
+    const shortSha = opts.previous.commitSha.slice(0, 7);
+    const many = resolutions.length > 1;
+    sections.push(
+      "",
+      "### Conflict check scope (locked)",
+      `An earlier review approved this task at commit \`${shortSha}\`. The only thing that has happened on the task's branch since is that \`${opts.baseRef}\` was merged in and ${many ? `${resolutions.length} of those merges needed` : "the merge needed"} somebody to decide how the two sides fit together. That decision is all this review covers. The approved code has been reviewed: do not re-audit it.`,
+      ...RESOLUTION_QUESTIONS,
+      "- Findings outside the resolution are out of scope. Raise a blocker only for something the resolution got wrong, and name the conflicted file, the side whose change was lost, duplicated or miscombined, and what the result should be.",
+      `- Your verdict is about the resolution: \`approve\` when ${many ? "every resolution" : "it"} is right, which lets the earlier approval stand for this commit; \`changes_requested\` only with a blocker in ${many ? "a resolution" : "it"}.`,
+      ...resolutionPromptSections(resolutions, opts.baseRef),
+    );
+  } else if (opts.previous) {
     const prev = opts.previous;
     const shortSha = prev.commitSha.slice(0, 7);
     const roundLabel = opts.round && opts.round > 1 ? `Round ${opts.round}` : "this re-review";
+    const readWith = prev.ranges && prev.ranges.length > 0
+      ? prev.ranges.map((range) => `\`git diff ${range.from.slice(0, 7)} ${range.to.slice(0, 7)} -- <path>\``).join(", ")
+      : `\`git diff ${prev.commitSha} HEAD -- <path>\``;
+    const verify = `(1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${opts.baseRef}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression`;
     sections.push(
       "",
       "### Re-review scope (locked)",
       `This is a scope-locked verification re-review (${roundLabel}). An earlier review already covered this task up to commit \`${shortSha}\` (verdict: ${prev.verdict ?? "comment"}). That code has been reviewed: do not re-audit it and do not open new-scope findings on unchanged or previously reviewed code.`,
-      `- Verify ONLY two things: (1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${opts.baseRef}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression.`,
+      resolutions.length > 0
+        ? `- Verify ONLY three things: ${verify}; and (3) whether each conflict resolution under "Conflict resolutions since \`${shortSha}\`" below is right.`
+        : `- Verify ONLY two things: ${verify}.`,
+      ...(prev.ranges
+        ? [`- \`${opts.baseRef}\` was merged into the task since \`${shortSha}\`. The changes below are the task's own commits only; what the merge brought in from \`${opts.baseRef}\` is not part of this task.`]
+        : []),
       "- Zero new-scope fishing: do not raise new warnings, style preferences, or unrelated issues outside the earlier blockers and direct regressions of the fix commits. Carry forward only genuine unresolved blockers (or direct regressions); note superseded or user-deferred items briefly in your summary instead of blocking.",
       "- Your verdict covers the whole task: approve as soon as no open blocker or direct regression remains (advisory warnings and nits do not block approval).",
       "",
@@ -1526,14 +1563,23 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     if (prev.excludedDiffFiles && prev.excludedDiffFiles.length > 0) {
       sections.push(
         "",
-        `Note: Lockfiles and minified assets were excluded from the preloaded diff (${prev.excludedDiffFiles.map((f) => `\`${f}\``).join(", ")}). Inspect them with \`git diff ${prev.commitSha} HEAD -- <path>\` if needed.`,
+        `Note: Lockfiles and minified assets were excluded from the preloaded diff (${prev.excludedDiffFiles.map((f) => `\`${f}\``).join(", ")}). Inspect them with ${readWith} if needed.`,
       );
     }
     sections.push(
       prev.diff
         ? fencedBlock(prev.diff, "diff")
-        : `These changes are too large to include. Read them with \`git diff ${prev.commitSha} HEAD -- <path>\`.`,
+        : `These changes are too large to include. Read them with ${readWith}.`,
     );
+    if (resolutions.length > 0) {
+      sections.push(
+        "",
+        `#### Conflict resolutions since \`${shortSha}\``,
+        `\`${opts.baseRef}\` was merged into the task and somebody decided how the two sides fit together. Nobody has reviewed that decision.`,
+        ...RESOLUTION_QUESTIONS,
+        ...resolutionPromptSections(resolutions, opts.baseRef),
+      );
+    }
   } else if (opts.diffStat) {
     sections.push("", "### Changed files", fencedBlock(opts.diffStat, ""));
     if (opts.excludedDiffFiles && opts.excludedDiffFiles.length > 0) {
@@ -1719,6 +1765,8 @@ export interface ReviewDiffContext {
   diff?: string;
   excludedDiffFiles?: string[];
   previous?: ReviewPromptPrevious;
+  resolutions?: PromptResolution[];
+  conflictCheck?: boolean;
 }
 
 /**
@@ -1733,6 +1781,9 @@ export async function gatherReviewDiffContext(
   baseRef: string,
   previous: Pick<TaskReviewRun, "commitSha" | "verdict" | "findings"> | undefined,
   git: GitRunner = runGit,
+  /** What `readChangesSinceReview` found between `previous` and HEAD, when merges of the base lie
+   *  between them and the caller has decided to review only what is new. */
+  since?: ChangesSinceReview | null,
 ): Promise<ReviewDiffContext> {
   const out = async (args: string[]): Promise<string | null> => {
     const res = await git(args, folder, 60_000).catch(() => null);
@@ -1749,7 +1800,36 @@ export async function gatherReviewDiffContext(
       .filter((line) => isReviewDiffNoiseFile(line));
   };
 
-  if (previous) {
+  if (previous && since && (since.resolutions.length > 0 || since.commitRanges.length > 0)) {
+    // The task's own commits, one run at a time: a diff across a merge would show the base's work as
+    // if the task had written it. A run that cannot be read sends the whole review back to the task diff.
+    const parts = await Promise.all(since.commitRanges.map(async (range) => {
+      const [stat, rawDiff, excluded] = await Promise.all([
+        out(["diff", "--stat", range.from, range.to]),
+        out(["diff", "--no-ext-diff", "--no-color", range.from, range.to, "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS]),
+        listExcluded([range.from, range.to]),
+      ]);
+      return stat === null || rawDiff === null ? null : { stat, rawDiff, excluded };
+    }));
+    if (parts.every((part) => part !== null)) {
+      const read = parts as { stat: string; rawDiff: string; excluded: string[] }[];
+      const excludedDiffFiles = [...new Set(read.flatMap((part) => part.excluded))];
+      const resolutions = await Promise.all(since.resolutions.map((item) => readResolutionSides(folder, item, git)));
+      return {
+        previous: {
+          commitSha: previous.commitSha,
+          verdict: previous.verdict,
+          findings: previous.findings,
+          diffStat: read.map((part) => part.stat.trimEnd()).filter(Boolean).join("\n").slice(0, MAX_PROMPT_STAT_CHARS),
+          diff: clip(read.map((part) => part.rawDiff).join(""), MAX_PROMPT_DIFF_CHARS),
+          ...(excludedDiffFiles.length > 0 ? { excludedDiffFiles } : {}),
+          ranges: since.commitRanges,
+        },
+        ...(resolutions.length > 0 ? { resolutions } : {}),
+        ...(since.commitRanges.length === 0 ? { conflictCheck: true } : {}),
+      };
+    }
+  } else if (previous) {
     const prev = previous.commitSha;
     const ancestor = await git(["merge-base", "--is-ancestor", prev, "HEAD"], folder, 15_000).catch(() => null);
     const ahead = ancestor?.code === 0 ? Number((await out(["rev-list", "--count", `${prev}..HEAD`]))?.trim()) : 0;
@@ -1930,7 +2010,9 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
     "",
     metaParts.join(" · "),
   ];
-  if (run.incrementalFrom) {
+  if (run.kind === "conflict_check" && run.incrementalFrom) {
+    lines.push("", `_Conflict check: reviewed only how the merges since the approval at \`${run.incrementalFrom.slice(0, 7)}\` were resolved._`);
+  } else if (run.incrementalFrom) {
     lines.push("", `_Re-review: checked the earlier findings and the changes since \`${run.incrementalFrom.slice(0, 7)}\`._`);
   }
 
@@ -2175,6 +2257,13 @@ interface ActiveReview {
   done: Promise<void>;
 }
 
+/** The newest finished review a re-review can build on. A conflict check that ended without a decision
+ *  said nothing about the task, so the review before it still stands as the last word. */
+function lastDecidedReview(history: readonly TaskReviewRun[]): TaskReviewRun | undefined {
+  return history.find((entry) => entry.status === "completed" &&
+    !(entry.kind === "conflict_check" && (!entry.verdict || entry.verdict === "comment")));
+}
+
 function taskKey(projectKey: string, sessionId: string): string {
   return `${projectKey}\u0000${sessionId}`;
 }
@@ -2211,6 +2300,7 @@ function normalizeReviewRuns(raw: unknown): { runs: TaskReviewRun[]; recovered: 
       screenshots: Array.isArray(run.screenshots) ? run.screenshots : [],
       messages: Array.isArray(run.messages) ? run.messages : [],
     };
+    if (normalized.kind !== undefined && normalized.kind !== "conflict_check") delete normalized.kind;
     recoverReviewResult(normalized);
     if (normalized.followUpRunning) {
       recovered = true;
@@ -2249,6 +2339,7 @@ interface CachedReviewSummary {
   readonly nitCount: number;
   readonly recommendation?: ReviewerRecommendation | undefined;
   readonly round: number;
+  readonly kind?: TaskReviewKind | undefined;
   readonly finishedAt: string | null;
   readonly sentBackAt?: string | undefined;
   readonly sentBackCommit?: string | undefined;
@@ -2287,6 +2378,7 @@ function summarizeLatestRun(runs: readonly TaskReviewRun[]): CachedReviewSummary
     nitCount,
     ...(recommendation ? { recommendation } : {}),
     round: latest.round && latest.round > 0 ? latest.round : runs.length,
+    ...(latest.kind ? { kind: latest.kind } : {}),
     finishedAt: latest.finishedAt,
     ...(latest.sentBackAt ? { sentBackAt: latest.sentBackAt } : {}),
     ...(latest.sentBackCommit ? { sentBackCommit: latest.sentBackCommit } : {}),
@@ -2847,6 +2939,7 @@ export class TaskReviewRunner {
       nitCount: latest.nitCount,
       ...(!stale && !latest.sentBackAt && latest.recommendation ? { recommendation: latest.recommendation } : {}),
       round: latest.round,
+      ...(latest.kind ? { kind: latest.kind } : {}),
       stale,
       ...(syncedWithBase ? { syncedWithBase: true } : {}),
       finishedAt: latest.finishedAt,
@@ -3171,6 +3264,12 @@ export class TaskReviewRunner {
       const git = this.deps.git ?? runGit;
       const diffBase = gitState.diffBase;
       const diffHash = await computeFeatureDiffHash(task.folder, diffBase, git);
+      // What the branch has done since the newest review with a decision, read here because it settles
+      // whether this run is a round at all, and nothing may be awaited after the re-check below.
+      const reviewedBefore = lastDecidedReview(this.historyFor(key));
+      const sinceReviewed = reviewedBefore && reviewedBefore.commitSha !== gitState.headSha
+        ? await readChangesSinceReview(task.folder, diffBase, reviewedBefore.commitSha, gitState.headSha, git).catch(() => null)
+        : null;
       // Re-check after the final git await so a concurrent handoff cannot race the snapshot.
       const latestTask = this.deps.getTask(projectKey, sessionId);
       if (!latestTask || isTaskMerged(latestTask)) throw new ProjectChatError(409, "Task is no longer available for review.");
@@ -3214,16 +3313,31 @@ export class TaskReviewRunner {
         : (requestedLane === "deep" ? "deep" : DEFAULT_REVIEW_EFFORT);
       // A re-review builds on the newest finished review of an earlier commit, when the same model ran it.
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
-      const previousReview = existingHistory.find((entry) => entry.status === "completed");
+      const previousReview = lastDecidedReview(existingHistory);
       const previous =
         previousReview?.verdict && previousReview.verdict !== "comment" &&
         previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
           ? previousReview
           : undefined;
+      // Merges of the base since that review. Only what is new is reviewed when the history could be
+      // read; otherwise `since` stays null and the whole task is reviewed, as it was before.
+      let since = previous && previous.id === reviewedBefore?.id ? sinceReviewed : null;
+      const onlyResolutions = Boolean(since && since.commitRanges.length === 0 && since.resolutions.length > 0);
+      // A conflict check is for work that was approved: the approval is what makes everything outside
+      // the resolution already reviewed. With findings still open and no commit that answers them, the
+      // task gets a normal review.
+      const conflictCheck = onlyResolutions && previous?.verdict === "approve";
+      // No merge at all is the ordinary re-review, and clean syncs alone leave nothing new to show.
+      if (since && ((onlyResolutions && !conflictCheck) || since.resolutions.length + since.cleanSyncs === 0 ||
+          since.resolutions.length + since.commitRanges.length === 0)) {
+        since = null;
+      }
       const run = withCoderEvidence(latestTask, {
         id: randomUUID(),
         revision: 1,
-        round: previousMaxRound + 1,
+        // Not a round: it keeps the number of the approval it follows, so it cannot reach the round cap.
+        round: conflictCheck ? Math.max(1, previousMaxRound) : previousMaxRound + 1,
+        ...(conflictCheck ? { kind: "conflict_check" as const } : {}),
         commitSha: gitState.headSha,
         ...(diffHash ? { diffHash } : {}),
         model: chosenModel,
@@ -3270,6 +3384,7 @@ export class TaskReviewRunner {
         effort,
         instructions: reviewInstructions(settings.instructions, project),
         previous,
+        since,
       });
 
       return { ok: true, reviewId: run.id, model: chosenModel };
@@ -3640,6 +3755,7 @@ export class TaskReviewRunner {
       effort: TaskReviewEffort;
       instructions: string;
       previous?: TaskReviewRun | undefined;
+      since?: ChangesSinceReview | null | undefined;
     },
   ): Promise<void> {
     const { run } = active;
@@ -3661,7 +3777,7 @@ export class TaskReviewRunner {
       }
       // Read before the CLI starts, so a cancel that lands meanwhile is caught by the check below.
       const [diffContext, nameStatusRes, initialDirty, initialRefs] = await Promise.all([
-        gatherReviewDiffContext(ctx.task.folder, ctx.baseRef, ctx.previous, git),
+        gatherReviewDiffContext(ctx.task.folder, ctx.baseRef, ctx.previous, git, ctx.since),
         git(["diff", "--name-status", `${ctx.baseRef}...HEAD`], ctx.task.folder, 30_000).catch(() => null),
         readPorcelainLines(ctx.task.folder, git),
         readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),

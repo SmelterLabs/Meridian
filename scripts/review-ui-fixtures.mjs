@@ -110,6 +110,42 @@ const TASK_COMMIT_BLOCKED = "task-loyalty-points";
 const TASK_OFF_BRANCH = "task-gift-wrap";
 const TASK_BLOCKED_STEP = "task-newsletter";
 const TASK_OUTSIDE_MERGE = "task-stock-badges";
+const TASK_CONFLICT_CHECK = "task-stock-alerts";
+// One task per state the automation line can be in. A task with nothing set reads "Automation off".
+const TASK_AUTO_REVIEWING = "task-gift-notes";
+const TASK_AUTO_CHECKS = "task-loyalty-tiers";
+const TASK_AUTO_PAUSED = "task-size-guide";
+const TASK_AUTO_STOPPED = "task-delivery-slots";
+const TASK_AUTO_HELD = "task-wishlist-badge";
+
+const AUTOMATION_OFF = { autoReview: "off", autoSendFindings: "off", autoResolveConflicts: "off", autoMerge: "off", holdUiChanges: "on", holdDeepLane: "on" };
+const AUTOMATION_ALL = { ...AUTOMATION_OFF, autoReview: "on", autoSendFindings: "blockers_and_warnings", autoResolveConflicts: "on", autoMerge: "on" };
+/** What a write in a capture run changed: the install's values, the project's overrides, and each task's
+ *  overrides and pause. Put back by `resetAutomation` before every state that reads it. */
+const automationState = { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} };
+export function resetAutomation() {
+  Object.assign(automationState, { global: { ...AUTOMATION_OFF }, project: {}, tasks: {}, paused: {} });
+}
+/** A task's settings as the Bridge resolves them: its own, then the project's, then the install's. */
+function resolvedAutomation(id, base = {}) {
+  const levels = { global: { ...automationState.global, ...base }, project: automationState.project, task: automationState.tasks[id] ?? {} };
+  const values = {};
+  const sources = {};
+  for (const key of Object.keys(AUTOMATION_OFF)) {
+    const from = levels.task[key] !== undefined ? "task" : levels.project[key] !== undefined ? "project" : "global";
+    values[key] = levels[from][key];
+    sources[key] = from;
+  }
+  return { values, sources };
+}
+/** Applies a patch of overrides: a key set to null goes back to the level above. */
+function patched(current, patch) {
+  const next = { ...current };
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (value === null) delete next[key]; else next[key] = value;
+  }
+  return next;
+}
 
 /** A pull request that was merged outside the cockpit before the task's last commit: that commit is not in it. */
 const OUTSIDE_MERGE = {
@@ -144,9 +180,21 @@ function plan(state, titles, done = 0) {
   };
 }
 
-// Two rounds: the first approved with warnings, and the fix for them brought in a blocker.
+// Three rounds, the cap: a first that asked for a fix, a second that approved with warnings, and the fix for
+// those brought in a blocker. The decision card is shown after the third round.
+const REVIEW_ROUND_0 = {
+  id: "review-cart-0", revision: 1, round: 1, commitSha: "0b1d3f5a7c9e2ac4e6f81b3d5f7a9c0e2a4c6e8f",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
+  summary: "The cart write endpoint accepts a negative quantity.",
+  riskLevel: "medium", lane: "standard", effort: "standard",
+  findings: [
+    { severity: "blocker", file: "api/cart/write.ts", line: 18, title: "A negative quantity is accepted", detail: "Reject a quantity below one." },
+  ],
+  screenshots: [], messages: [], startedAt: ago(200), finishedAt: ago(196), sentBackAt: ago(190), error: null,
+};
+
 const REVIEW_ROUND_1 = {
-  id: "review-cart-1", revision: 1, round: 1, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
+  id: "review-cart-1", revision: 1, round: 2, commitSha: "2ac4e6f81b3d5f7a9c0e2a4c6e8f0b1d3f5a7c9e",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
   summary: "The cart endpoints work. Two things to tidy before this grows.",
   riskLevel: "medium", lane: "standard", effort: "standard",
@@ -158,7 +206,7 @@ const REVIEW_ROUND_1 = {
 };
 
 const REVIEW_RUN = {
-  id: "review-cart-2", revision: 1, round: 2, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
+  id: "review-cart-2", revision: 1, round: 3, commitSha: "4be1c07d9a3f5e2b6c8d0a1f2e3b4c5d6e7f8a90",
   model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "changes_requested",
   summary: "Both warnings are fixed, but the new settings read lets an empty cart through as free shipping eligible.",
   coderReply: "Both review findings are fixed: totals are rounded once on the order, and the threshold comes from the store settings.",
@@ -173,9 +221,46 @@ const REVIEW_RUN = {
   screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
 };
 
+// An approved task whose base was merged in with a conflict: the second run looked only at the resolution.
+const CONFLICT_CHECK_ROUND_1 = {
+  id: "review-alerts-1", revision: 1, round: 1, commitSha: "9d2f4a6c8e0b1d3f5c7e9a1b3d5f7a9c1e3b5d7f",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "Shoppers can ask to be told when an item is back, and the alert is sent once.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(90), finishedAt: ago(86), error: null,
+};
+const CONFLICT_CHECK_RUN = {
+  id: "review-alerts-2", revision: 1, round: 1, kind: "conflict_check", commitSha: REVIEW_RUN.commitSha,
+  incrementalFrom: CONFLICT_CHECK_ROUND_1.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The merge kept both changes to the stock query: the alert subscription and the new warehouse filter.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(20), finishedAt: ago(18), error: null,
+};
+const CONFLICT_CHECK_SUMMARY = {
+  id: CONFLICT_CHECK_RUN.id, revision: 1, commitSha: CONFLICT_CHECK_RUN.commitSha, model: CONFLICT_CHECK_RUN.model, status: "completed",
+  verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, kind: "conflict_check",
+  stale: false, finishedAt: CONFLICT_CHECK_RUN.finishedAt,
+};
+
+// An approval of the commit a task is on: what an automatic merge needs.
+const AUTO_APPROVED_RUN = {
+  id: "review-auto-1", revision: 1, round: 1, commitSha: REVIEW_RUN.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The change does what was asked and its tests cover the new cases.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(34), finishedAt: ago(30), error: null,
+};
+const AUTO_APPROVED_SUMMARY = {
+  id: AUTO_APPROVED_RUN.id, revision: 1, commitSha: AUTO_APPROVED_RUN.commitSha, model: AUTO_APPROVED_RUN.model, status: "completed",
+  verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1,
+  stale: false, finishedAt: AUTO_APPROVED_RUN.finishedAt,
+};
+const AUTO_APPROVED_TASKS = [TASK_AUTO_CHECKS, TASK_AUTO_STOPPED, TASK_AUTO_HELD];
+
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
-  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 2,
+  verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 3,
   stale: false, finishedAt: REVIEW_RUN.finishedAt,
 };
 
@@ -237,6 +322,30 @@ const SESSIONS = [
           error: "A release needs this plan's branch merged first." },
       ],
     },
+  }),
+  session(TASK_CONFLICT_CHECK, "Back-in-stock alerts", { commits: 3, lastCommitModel: MODELS[0].id, latestReview: CONFLICT_CHECK_SUMMARY, lastTurnAt: ago(18) }),
+  session(TASK_AUTO_REVIEWING, "Gift notes at checkout", {
+    commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(3), autoBase: { autoReview: "on", autoSendFindings: "blockers" },
+    latestReview: { ...AUTO_APPROVED_SUMMARY, id: "review-notes-1", status: "running", verdict: null, finishedAt: null },
+    automationStatus: { state: "reviewing" },
+  }),
+  session(TASK_AUTO_CHECKS, "Loyalty tiers", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(16), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
+    pr: { number: 231, url: "https://example.com/orchard/pull/231", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha },
+    automationStatus: { state: "waiting_checks", detail: "its checks are still running" },
+  }),
+  session(TASK_AUTO_PAUSED, "Size guide on product pages", {
+    commits: 2, lastCommitModel: MODELS[0].id, lastTurnAt: ago(22), autoBase: { autoReview: "on", autoSendFindings: "blockers_and_warnings" },
+    autoPaused: { reason: "You sent the task a message.", at: ago(22) },
+  }),
+  session(TASK_AUTO_STOPPED, "Delivery slots", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(40), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
+    pr: { number: 233, url: "https://example.com/orchard/pull/233", state: "open", base: "main", mergeableHead: REVIEW_RUN.commitSha },
+    autoPaused: { reason: "Checks failed on pull request #233: unit tests.", at: ago(38), by: "automation" },
+  }),
+  session(TASK_AUTO_HELD, "Wishlist badge in the header", {
+    commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(28), autoBase: AUTOMATION_ALL, latestReview: AUTO_APPROVED_SUMMARY,
+    automationStatus: { state: "held", detail: "UI files changed" },
   }),
   session(TASK_OUTSIDE_MERGE, "Low-stock badges", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(14), outsideMerge: OUTSIDE_MERGE }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
@@ -390,14 +499,32 @@ function taskStatus(id) {
 }
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
-const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE];
+const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK,
+  TASK_AUTO_REVIEWING, TASK_AUTO_CHECKS, TASK_AUTO_PAUSED, TASK_AUTO_STOPPED, TASK_AUTO_HELD];
+
+/** The task list as the Bridge sends it: each task with its resolved automation and its pause. */
+function listedSessions() {
+  return SESSIONS.map(({ autoBase, autoPaused, ...row }) => {
+    if (row.kind !== "task" || row.draft || row.landed) return row;
+    const paused = row.id in automationState.paused ? automationState.paused[row.id] : autoPaused;
+    return { ...row, automation: resolvedAutomation(row.id, autoBase), ...(paused ? { automationPaused: paused } : {}) };
+  });
+}
+function automationAnswer(id) {
+  const row = listedSessions().find((item) => item.id === id);
+  return { ok: true, overrides: automationState.tasks[id] ?? {}, automation: row?.automation, automationPaused: row?.automationPaused ?? null };
+}
 
 function reviewSnapshot(id) {
   const reviewed = id === TASK_REVIEWED;
   const ui = id === TASK_UI;
   return {
-    latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1] : [],
+    latest: reviewed ? REVIEW_RUN : id === TASK_CONFLICT_CHECK ? CONFLICT_CHECK_RUN
+      : AUTO_APPROVED_TASKS.includes(id) ? AUTO_APPROVED_RUN
+      : id === TASK_AUTO_REVIEWING ? { ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null } : null,
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : id === TASK_CONFLICT_CHECK ? [CONFLICT_CHECK_RUN, CONFLICT_CHECK_ROUND_1]
+      : AUTO_APPROVED_TASKS.includes(id) ? [AUTO_APPROVED_RUN]
+      : id === TASK_AUTO_REVIEWING ? [{ ...AUTO_APPROVED_RUN, id: "review-notes-1", status: "running", verdict: null, summary: "", finishedAt: null }] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,
@@ -473,10 +600,18 @@ function mockShot(wide) {
   ]);
 }
 
+const REVIEW_SETTINGS = { rankedModels: [MODELS[1].id, MODELS[0].id], excludeAuthorProvider: true, verifyUiByDefault: false, uiVerifyMode: "visible", instructions: "" };
+const PROJECT_SETTINGS = {
+  reviewLane: "deep",
+  reviewInstructions: { mode: "append", text: "Check that cart totals include discounts and tax. Flag changes that could charge a customer twice." },
+  task: { cli: "codex", effort: "high" }, projectChat: { cli: "claude", model: MODELS[0].id },
+  baseBranch: "main", previewCommand: "pnpm dev --port {port}",
+};
+
 const ndjson = (events) => ({ body: events.map((event) => JSON.stringify(event)).join("\n") + "\n", contentType: "application/x-ndjson" });
 
 /** The Bridge's answer to one request, or null when the fixtures have none. */
-export function answerRequest(method, url) {
+export function answerRequest(method, url, postData) {
   const path = url.pathname.replace(/^\/chat(?=\/)/, "");
   const query = url.searchParams;
   const id = query.get("session") ?? "main";
@@ -492,8 +627,28 @@ export function answerRequest(method, url) {
   if (method === "POST" && path === "/models/local/apply") {
     return { body: { endpointId: "default:11434", model: "heron:latest", action: "swap", loaded: ["heron:latest"] } };
   }
+  const sent = () => { try { return JSON.parse(postData ?? "{}"); } catch { return {}; } };
+  if (method === "PUT" && path === "/review/settings") {
+    automationState.global = { ...automationState.global, ...sent().automation };
+    return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
+  }
+  if (method === "PATCH" && path === "/projects/settings") {
+    const patch = sent();
+    if ("automation" in patch) automationState.project = patch.automation === null ? {} : patched(automationState.project, patch.automation);
+    return { body: { ...PROJECT_SETTINGS, ...(Object.keys(automationState.project).length ? { automation: automationState.project } : {}) } };
+  }
+  if (method === "POST" && path === "/project-chat/automation") {
+    const { session: task, automation } = sent();
+    automationState.tasks[task] = patched(automationState.tasks[task] ?? {}, automation);
+    return { body: automationAnswer(task) };
+  }
+  if (method === "POST" && path === "/project-chat/automation/pause") {
+    const { session: task, paused } = sent();
+    automationState.paused[task] = paused ? { reason: "Paused by you.", at: ago(0) } : null;
+    return { body: automationAnswer(task) };
+  }
   if (method === "POST") {
-    // Nothing is changed by a capture run: every write is accepted and forgotten.
+    // Nothing else is changed by a capture run: every other write is accepted and forgotten.
     return { body: { ok: true } };
   }
   switch (path) {
@@ -507,12 +662,8 @@ export function answerRequest(method, url) {
     case "/clock/settings": return { body: { zones: ["UTC"] } };
     case "/projects/starter-docs": return { body: { existingFolders: false, files: ["AGENTS.md", ".gitignore"], custom: false } };
     case "/projects/folder": return { body: { folder: "D:\\Users\\dev\\Projects", defaultFolder: "D:\\Users\\dev\\Projects", saved: false } };
-    case "/projects/settings": return { body: known ? {
-      reviewLane: "deep",
-      reviewInstructions: { mode: "append", text: "Check that cart totals include discounts and tax. Flag changes that could charge a customer twice." },
-      task: { cli: "codex", effort: "high" }, projectChat: { cli: "claude", model: MODELS[0].id },
-      baseBranch: "main", previewCommand: "pnpm dev --port {port}",
-    } : {} };
+    case "/projects/settings": return { body: known
+      ? { ...PROJECT_SETTINGS, ...(Object.keys(automationState.project).length ? { automation: automationState.project } : {}) } : {} };
     case "/models/local": return { body: LOCAL_MODELS };
     case "/models/local/operations": return { body: { operations: [], turns: [], settings: LOCAL_SETTINGS } };
     case "/models/local/settings": return { body: LOCAL_SETTINGS };
@@ -543,8 +694,8 @@ export function answerRequest(method, url) {
     case "/pty/list_sessions": return { body: [] };
     case "/fleet/manifest": return { body: [] };
     case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
-    case "/review/settings": return { body: { rankedModels: [MODELS[1].id, MODELS[0].id], excludeAuthorProvider: true, verifyUiByDefault: false, uiVerifyMode: "visible", instructions: "" } };
-    case "/project-chat/sessions": return { body: { ok: true, sessions: known ? SESSIONS : [] } };
+    case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
+    case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };
     case "/project-chat/status": return { body: { ok: true, ...taskStatus(known ? id : "") } };
     case "/project-chat/review": return { body: reviewSnapshot(known ? id : "") };
     case "/project-chat/review/stream": return ndjson([{ type: "snapshot", snapshot: reviewSnapshot(known ? id : "") }]);
@@ -633,6 +784,32 @@ async function onePhonePane(page, shown) {
     return "";
   })()`);
   if (fault) throw new Error(`A phone should show only ${shown}: ${fault}.`);
+}
+
+/** Picks a choice in one of the automation selects, the way a person does: the select changes and says so. */
+async function choose(page, testId, value, within = "") {
+  await page.evaluate(`(() => {
+    const select = document.querySelector(${JSON.stringify(`${within}[data-testid='${testId}']`)});
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, ${JSON.stringify(value)});
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+}
+
+/** What a task's automation shows: its line and buttons in Details, and its row in the sidebar. */
+async function automationSeen(page, title) {
+  return page.evaluate(`(() => {
+    const card = document.querySelector("[data-testid='task-automation']");
+    const row = [...document.querySelectorAll(".project-chat-session")]
+      .find((el) => el.querySelector(".project-chat-session-title")?.textContent?.trim() === ${JSON.stringify(title)});
+    const stand = row?.querySelector(".project-chat-task-stand");
+    return {
+      tone: card?.getAttribute("data-tone") ?? "",
+      line: card?.querySelector("[data-testid='task-automation-line']")?.textContent?.trim() ?? "",
+      buttons: [...(card?.querySelectorAll(".task-automation-head button") ?? [])].map((el) => el.textContent.trim()).join(", "),
+      row: stand?.textContent?.trim() ?? "",
+      marked: Boolean(stand?.querySelector("[data-testid='task-auto-mark']")),
+    };
+  })()`);
 }
 
 async function openTask(page, title) {
@@ -1033,6 +1210,144 @@ export const SHOTS = [
         return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
       })()`);
       if (row !== "Plan step blocked") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  ...[
+    ["30-automation-reviewing.png", "Gift notes at checkout", "busy", "Reviewing automatically"],
+    ["31-automation-waiting-checks.png", "Loyalty tiers", "waiting", "Waiting for checks"],
+    ["32-automation-paused.png", "Size guide on product pages", "paused", "Paused: you sent the task a message"],
+    ["33-automation-stopped.png", "Delivery slots", "stopped", "Stopped: Checks failed on pull request #233: unit tests."],
+    ["34-automation-held.png", "Wishlist badge in the header", "held", "Ready to merge, held: UI files changed"],
+  ].map(([file, title, tone, words]) => ({
+    file,
+    async prepare(page) {
+      resetAutomation();
+      await openTask(page, title);
+      await page.waitFor("[data-testid='task-automation']");
+      const seen = await automationSeen(page, title);
+      if (seen.tone !== tone || seen.line !== words) throw new Error(`The automation line reads "${seen.line}" (${seen.tone}).`);
+      // A stopped task is in Needs you with its reason; one automation may act for carries the quiet marker.
+      const stopped = tone === "stopped";
+      if (stopped !== seen.row.startsWith("Automation stopped: Checks failed")) throw new Error(`The task's row reads "${seen.row}".`);
+      if (seen.marked !== (tone !== "paused" && tone !== "stopped")) throw new Error(`The row's automation marker is ${seen.marked ? "shown" : "missing"}.`);
+      const buttons = stopped || tone === "paused" ? "Resume automation, Change" : "Pause, Change";
+      if (seen.buttons !== buttons) throw new Error(`The line offers "${seen.buttons}".`);
+    },
+  })),
+  {
+    // Automation off, then changed for this task only: turned on, paused and resumed, and put back.
+    file: "35-automation-task-menu.png",
+    async prepare(page) {
+      resetAutomation();
+      await openTask(page, "Low-stock badges");
+      await page.waitFor("[data-testid='task-automation']");
+      const read = async () => (await automationSeen(page, "Low-stock badges"));
+      const expect = async (words, buttons) => {
+        await page.waitFor(`[data-testid='task-automation-line'][title]`);
+        for (let i = 0; i < 40; i++) {
+          const seen = await read();
+          if (seen.line === words && seen.buttons === buttons) return;
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        const seen = await read();
+        throw new Error(`Expected "${words}" with "${buttons}"; the line reads "${seen.line}" with "${seen.buttons}".`);
+      };
+      await expect("Automation off", "Change");
+      await page.click("[data-testid='task-automation-menu']");
+      await page.waitFor("[data-testid='automation-autoReview']");
+      const first = await page.evaluate(`document.querySelector("[data-testid='automation-autoReview'] option").textContent`);
+      if (first !== "Use default · Off") throw new Error(`The first choice reads "${first}".`);
+      await choose(page, "automation-autoReview", "on");
+      await expect("Automatic: review", "Pause, Done");
+      await choose(page, "automation-autoSendFindings", "blockers_and_warnings");
+      await expect("Automatic: review, send findings back", "Pause, Done");
+      await page.click("[data-testid='task-automation-pause']");
+      await expect("Paused: paused by you", "Resume automation, Done");
+      await page.click("[data-testid='task-automation-resume']");
+      await expect("Automatic: review, send findings back", "Pause, Done");
+      // Back to the default for one of them: the task follows the level above again.
+      await choose(page, "automation-autoSendFindings", "");
+      await expect("Automatic: review", "Pause, Done");
+    },
+  },
+  {
+    // Settings → Automation: the four settings in order, the holds under Merge, and the review it needs.
+    file: "36-settings-automation.png",
+    async prepare(page) {
+      resetAutomation();
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='automation']");
+      await page.waitFor("[data-testid='settings-automation'] [data-testid='automation-autoReview']");
+      const names = await page.evaluate(`[...document.querySelectorAll("[data-testid='settings-automation'] .automation-row-name")].map((el) => el.textContent).join(" | ")`);
+      if (names !== "Review automatically | Send findings automatically | Resolve conflicts automatically | Merge automatically") {
+        throw new Error(`The settings read "${names}".`);
+      }
+      const saved = async (words) => {
+        for (let i = 0; i < 40; i++) {
+          if ((await page.evaluate(`document.querySelector("[data-testid='settings-automation-status']").textContent`)) === words) return;
+          await new Promise((done) => setTimeout(done, 50));
+        }
+        throw new Error(`The status never read "${words}".`);
+      };
+      // Merge on with Review off: it says nothing will merge, and offers the review.
+      await choose(page, "automation-autoMerge", "on");
+      await saved("Saved. Merge automatically: on.");
+      await page.waitFor("[data-testid='automation-merge-needs-review']");
+      await page.waitFor("[data-testid='automation-holdUiChanges']");
+      await page.click("[data-testid='automation-turn-review-on']");
+      await saved("Saved. Review automatically: on.");
+      if (await page.evaluate(`Boolean(document.querySelector("[data-testid='automation-merge-needs-review']"))`)) throw new Error("The note stayed after Review was turned on.");
+      // Turning sending on offers blockers and warnings first.
+      const order = await page.evaluate(`[...document.querySelectorAll("[data-testid='automation-autoSendFindings'] option")].map((el) => el.textContent).join(" | ")`);
+      if (order !== "Off | Blockers and warnings | Blockers only") throw new Error(`Send findings offers "${order}".`);
+      await choose(page, "automation-autoSendFindings", "blockers_and_warnings");
+      await saved("Saved. Send findings automatically: blockers and warnings.");
+      await choose(page, "automation-holdDeepLane", "off");
+      await saved("Saved. Hold Deep-lane tasks: off.");
+      const cautions = await page.evaluate(`document.querySelector("[data-testid='automation-cautions']").textContent`);
+      if (!cautions.includes("count against those accounts’ limits") || !cautions.includes("publishes the change")) throw new Error(`The cautions read "${cautions}".`);
+    },
+  },
+  {
+    // A project's own values: "Use default" first, saying what the default is, saved with the project.
+    file: "37-settings-project-automation.png",
+    async prepare(page) {
+      resetAutomation();
+      automationState.global = { ...AUTOMATION_OFF, autoReview: "on", autoMerge: "on" };
+      await page.waitFor("[data-testid='task-review-panel']");
+      await page.evaluate(`[...document.querySelectorAll("button")].find((el) => el.textContent.trim() === "Settings")?.click()`);
+      await page.waitFor(".settings-window");
+      await page.click("[data-settings-section='projects']");
+      await page.evaluate(`[...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).querySelector("button, [role='button']")?.click() ?? [...document.querySelectorAll(".settings-project-row")].find((el) => el.textContent.includes("Orchard")).click()`);
+      await page.waitFor(".project-defaults .pd-nav");
+      await page.evaluate(`[...document.querySelectorAll(".pd-nav button")].find((el) => el.textContent === "Automation").click()`);
+      await page.waitFor(".project-defaults [data-testid='automation-autoMerge']");
+      const offered = await page.evaluate(`[...document.querySelectorAll(".project-defaults [data-testid='automation-autoMerge'] option")].map((el) => el.textContent).join(" | ")`);
+      if (offered !== "Use default · On | Off | On") throw new Error(`Merge offers "${offered}".`);
+      // The default has Merge on, so the holds are shown; this project keeps its merges for a person.
+      await page.waitFor(".project-defaults [data-testid='automation-holdUiChanges']");
+      await choose(page, "automation-autoMerge", "off", ".project-defaults ");
+      const status = () => page.evaluate(`document.querySelector(".pd-actions [role='status']").textContent`);
+      if ((await status()) !== "Unsaved changes") throw new Error(`The project settings say "${await status()}".`);
+      if (await page.evaluate(`Boolean(document.querySelector(".project-defaults [data-testid='automation-holdUiChanges']"))`)) throw new Error("The holds stayed after Merge was turned off.");
+      await page.evaluate(`[...document.querySelectorAll(".pd-actions button")].find((el) => el.textContent === "Save changes").click()`);
+      for (let i = 0; i < 40 && (await status()) !== "Saved"; i++) await new Promise((done) => setTimeout(done, 50));
+      if ((await status()) !== "Saved") throw new Error(`After saving, the project settings say "${await status()}".`);
+      if (automationState.project.autoMerge !== "off") throw new Error("The project's override did not reach the Bridge.");
+    },
+  },
+  {
+    // A conflict check on an approved task: named, not numbered, in the status line, the round history and the run list.
+    file: "29-conflict-check.png",
+    async prepare(page) {
+      await openTask(page, "Back-in-stock alerts");
+      await page.waitFor("[data-testid='review-lifecycle-banner']");
+      const title = await page.evaluate(`document.querySelector("[data-testid='review-lifecycle-title']").textContent.trim()`);
+      if (title !== "Approved · Conflict check") throw new Error(`The review status reads "${title}".`);
+      const runs = await page.evaluate(`[...document.querySelectorAll("[data-testid='task-review-panel'] select option")].map((el) => el.textContent.trim()).join(" | ")`);
+      if (!runs.includes("Conflict check · Approved") || !runs.includes("#1 · Approved")) throw new Error(`The run list reads "${runs}".`);
     },
   },
   {

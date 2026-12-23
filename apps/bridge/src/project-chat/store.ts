@@ -13,6 +13,8 @@ import type {
   TaskPlanRun,
 } from "../../../../shared/contracts/project-chat.js";
 import type { TaskReviewLane } from "../../../../shared/contracts/review.js";
+import type { AutomationOverrides, TaskAutomationPause } from "../../../../shared/contracts/automation.js";
+import { readAutomationPause, readStoredAutomation } from "../../../../shared/automation-settings.js";
 import { isAccountId, type AccountId } from "../account-types.js";
 import type { SeededFile, TaskPullRequest } from "../sessions/worktree.js";
 import { readDraftWait, refreshDraftWaits, type DraftWait } from "./draft-dependencies.js";
@@ -105,6 +107,19 @@ export interface PersistedSessionMeta {
   lastCommitSha?: string;
   /** Explicit per-task review lane override (`"fast"`, `"standard"`, or `"deep"`). */
   reviewLane?: TaskReviewLane;
+  /** This task's own automation settings. A missing key inherits from the project, then the install. */
+  automation?: AutomationOverrides;
+  /** Automation is stopped for this task, with why and when, until it is resumed. */
+  automationPaused?: TaskAutomationPause;
+  /** What automation has already done for this task, one key per action and the state it acted on
+   *  (`review:<commit>`, `send:<review id>`). An action whose key is here is never taken again. */
+  automationActed?: string[];
+  /** Conflict-resolution turns automation has started for this task. */
+  automationResolves?: number;
+  /** The commit whose pull request checks an automatic merge is waiting for, and since when. */
+  automationWait?: { head: string; since: string };
+  /** How the task's last turn of its own ended. Absent on a row from before it was recorded. */
+  lastTurn?: TaskLastTurn;
   /** Last error from a failed worktree cleanup (e.g. dirty copy, running process, or Windows file lock). */
   cleanupError?: string;
   /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
@@ -128,6 +143,20 @@ export interface PersistedSessionMeta {
 }
 
 export type RestartResume = "task" | "plan";
+
+/** How a task's last turn ended, as far as automation needs it. */
+export interface TaskLastTurn {
+  /** `finished`: the reply ended by itself. `stopped`: the person pressed Stop. `failed`: anything else. */
+  outcome: "finished" | "stopped" | "failed";
+  at: string;
+  /** The session's own closing line said the work is not finished, and why. */
+  waiting?: string;
+  /** The turn failed on an account's usage limit: the notice that names the account. */
+  usageLimit?: string;
+}
+
+/** How many action keys a row keeps. The oldest go first; a task does not live through this many states. */
+export const MAX_AUTOMATION_ACTED = 60;
 
 export const MAX_MESSAGE = 64 * 1024;
 export const MAX_PERSISTED_MESSAGES = 200;
@@ -491,6 +520,34 @@ export class ProjectChatStore {
               if (obj.kind === "task" || obj.kind === "project-chat") row.kind = obj.kind;
               if (obj.reviewLane === "fast" || obj.reviewLane === "standard" || obj.reviewLane === "deep") {
                 row.reviewLane = obj.reviewLane;
+              }
+              // A row from before these settings has neither field. A damaged override is kept as the
+              // safe value, never dropped, so it cannot inherit "on" from the project.
+              const automation = readStoredAutomation(obj.automation);
+              if (Object.keys(automation).length) row.automation = automation;
+              const paused = readAutomationPause(obj.automationPaused);
+              if (paused) row.automationPaused = paused;
+              // A pause that cannot be read is still a pause: resuming is the person's call.
+              else if (obj.automationPaused != null) row.automationPaused = { reason: "Paused.", at: new Date(0).toISOString() };
+              if (Array.isArray(obj.automationActed)) {
+                const acted = obj.automationActed.filter((item): item is string => limitedString(item, 200)).slice(-MAX_AUTOMATION_ACTED);
+                if (acted.length) row.automationActed = acted;
+              }
+              if (typeof obj.automationResolves === "number" && Number.isInteger(obj.automationResolves) && obj.automationResolves > 0) {
+                row.automationResolves = obj.automationResolves;
+              }
+              const wait = fields(obj.automationWait);
+              if (wait && limitedString(wait.head, 64) && limitedString(wait.since, 64) && !Number.isNaN(Date.parse(wait.since))) {
+                row.automationWait = { head: wait.head, since: wait.since };
+              }
+              const lastTurn = fields(obj.lastTurn);
+              if (lastTurn && limitedString(lastTurn.at, 64) &&
+                  (lastTurn.outcome === "finished" || lastTurn.outcome === "stopped" || lastTurn.outcome === "failed")) {
+                row.lastTurn = {
+                  outcome: lastTurn.outcome, at: lastTurn.at,
+                  ...(limitedString(lastTurn.waiting, 400) ? { waiting: lastTurn.waiting } : {}),
+                  ...(limitedString(lastTurn.usageLimit, 1000) ? { usageLimit: lastTurn.usageLimit } : {}),
+                };
               }
               if (typeof obj.commits === "number" && Number.isInteger(obj.commits) && obj.commits >= 0) row.commits = obj.commits;
               const pr = fields(obj.pr);

@@ -275,13 +275,31 @@ export const MAX_PLAN_STEP_BLOCKED_REASON = 300;
  *  words quoted earlier in the reply, indented, or inside a sentence are prose, and a step is never judged
  *  from prose. Returns the reason and the reply without the line; null when the reply does not end with it. */
 export function parsePlanStepBlocked(reply: string): { reason: string; text: string } | null {
+  return parseClosingLine(reply, PLAN_STEP_BLOCKED_MARKER);
+}
+
+/** What starts the one line a task's session ends a reply with when the reply does not finish the work: it
+ *  asks the person something, needs a decision or access, or could not do what was asked. */
+export const TASK_WAITING_MARKER = "MERIDIAN-TASK-WAITING:";
+
+/** The same reading as a blocked step's line, for an ordinary task reply. A reply that ended is not always
+ *  work that is finished, and nothing is guessed from its prose: only this line says so. */
+export function parseTaskWaiting(reply: string): { reason: string; text: string } | null {
+  return parseClosingLine(reply, TASK_WAITING_MARKER);
+}
+
+/** What a task's session is told about that line, in its briefing. */
+export const TASK_WAITING_INSTRUCTION =
+  `If a reply ends without the work being finished (you are asking the user a question, you need a decision or access you do not have, or you could not do what was asked), make the very last line of that reply exactly \`${TASK_WAITING_MARKER} <one-line reason>\`, starting at the first column with nothing after the reason. Never write that line at the end of a reply that finishes the work.`;
+
+function parseClosingLine(reply: string, marker: string): { reason: string; text: string } | null {
   const lines = reply.replace(/\r\n?/g, "\n").split("\n");
   let last = lines.length - 1;
   while (last >= 0 && !lines[last]!.trim()) last--;
   if (last < 0) return null;
   const line = lines[last]!.trimEnd();
-  if (!line.startsWith(PLAN_STEP_BLOCKED_MARKER)) return null;
-  const reason = line.slice(PLAN_STEP_BLOCKED_MARKER.length).replace(/\s+/g, " ").trim();
+  if (!line.startsWith(marker)) return null;
+  const reason = line.slice(marker.length).replace(/\s+/g, " ").trim();
   if (!reason) return null;
   return {
     reason: reason.slice(0, MAX_PLAN_STEP_BLOCKED_REASON),

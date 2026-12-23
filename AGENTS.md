@@ -2,15 +2,15 @@
 
 Meridian is a coding cockpit in the browser, backed by programs on the user's own computer. It has three parts:
 
-- **Tasks.** One task per piece of work. Each task has its own conversation, its own copy of the project (a Git worktree under Meridian's task home) and its own `task/...` branch, and runs a chosen CLI (Claude Code, Codex, OpenCode, Grok, Antigravity, Muse) under a chosen account. A task can be reviewed by another model, opened as a pull request and merged from its own screen.
+- **Tasks.** One task per piece of work. Each task has its own conversation, its own copy of the project (a Git worktree under Meridian's task home) and its own `task/...` branch, and runs a chosen CLI (Claude Code, Codex, OpenCode, Grok, Antigravity, Muse) under a chosen account. A task can be reviewed by another model, opened as a pull request and merged from its own screen, by a person or, where they have switched it on, automatically.
 - **Project Chat.** A conversation with a CLI session in the project's own folder. It is where work is planned and handed to tasks; it does not do the work itself.
 - **Terminals.** Terminal tiles that run a CLI or a plain shell in any folder, for running something by hand.
 
 That is the whole product.
 
-**What Meridian is not:** a software factory. There is no job queue, no scheduler, and no automatic checks, review or merge. A person starts each task, asks for each review and decides each merge.
+**What Meridian is not:** a software factory. A person starts every task. Finishing a task they started (reviewing it, sending the findings back, resolving conflicts, merging it) can be automated by settings that are off by default, so an install that changes nothing asks a person for each review and each merge. There is still no job queue and no scheduler, and automation never starts a task, a draft or a release, and never overrides a refusal.
 
-**Anti-drift rule:** Meridian never gets a feature whose job is to remove a step the user can do in one click. When a friction shows up, the answer is a note in the plan, not a mechanism.
+**Anti-drift rule:** the automation of a task's finish presses the button the task's screen already recommends, through the same code the button calls; it adds no decision of its own. Outside that, Meridian never gets a feature whose job is to remove a step the user can do in one click. When a friction shows up, the answer is a note in the plan, not a mechanism.
 
 This file is read by every harness (Claude Code reads `AGENTS.md` when there is no `CLAUDE.md`; Codex, OpenCode and Muse read it natively). There is deliberately no `CLAUDE.md` in this repo.
 

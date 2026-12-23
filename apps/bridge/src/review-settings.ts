@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import { isLocalCanonicalModel } from "./local-models/provider.js";
 import { offeredModel } from "./offered-model.js";
+import { AUTOMATION_DEFAULTS, automationInputError, readGlobalAutomation } from "../../../shared/automation-settings.js";
+import type { AutomationSettings } from "../../../shared/contracts/automation.js";
 import type { ReviewSettings, TaskReviewBrowserMode } from "../../../shared/contracts/review.js";
+
+/** Review settings as the Bridge holds them: the automation values are always all present. */
+export type StoredReviewSettings = ReviewSettings & { automation: AutomationSettings };
 
 const SETTINGS_FILE = "review-settings.json";
 const MAX_SETTINGS_BYTES = 128 * 1024;
@@ -18,22 +23,28 @@ export function isValidUiVerifyMode(raw: unknown): raw is TaskReviewBrowserMode 
   return raw === "headless" || raw === "visible";
 }
 
-export const DEFAULT_REVIEW_SETTINGS: Readonly<ReviewSettings> = Object.freeze({
+export const DEFAULT_REVIEW_SETTINGS: Readonly<StoredReviewSettings> = Object.freeze({
   rankedModels: [],
   excludeAuthorProvider: true,
   verifyUiByDefault: false,
   uiVerifyMode: DEFAULT_UI_VERIFY_MODE,
   instructions: "",
+  automation: AUTOMATION_DEFAULTS,
 });
 
-function cloneDefaults(): ReviewSettings {
+function cloneDefaults(): StoredReviewSettings {
   return {
     rankedModels: [],
     excludeAuthorProvider: DEFAULT_REVIEW_SETTINGS.excludeAuthorProvider,
     verifyUiByDefault: DEFAULT_REVIEW_SETTINGS.verifyUiByDefault,
     uiVerifyMode: DEFAULT_UI_VERIFY_MODE,
     instructions: DEFAULT_REVIEW_SETTINGS.instructions,
+    automation: { ...AUTOMATION_DEFAULTS },
   };
+}
+
+function copy(settings: StoredReviewSettings): StoredReviewSettings {
+  return { ...settings, rankedModels: [...settings.rankedModels], automation: { ...settings.automation } };
 }
 
 function sanitizeRankedModels(raw: unknown): string[] {
@@ -51,7 +62,7 @@ function sanitizeRankedModels(raw: unknown): string[] {
   return out;
 }
 
-function sanitizeSettings(raw: unknown): ReviewSettings {
+function sanitizeSettings(raw: unknown): StoredReviewSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return cloneDefaults();
   const obj = raw as Record<string, unknown>;
   return {
@@ -68,12 +79,20 @@ function sanitizeSettings(raw: unknown): ReviewSettings {
     instructions: typeof obj.instructions === "string"
       ? obj.instructions.slice(0, MAX_INSTRUCTIONS_LENGTH)
       : DEFAULT_REVIEW_SETTINGS.instructions,
+    // A file from before these settings has none of them, and an unreadable value is never "on".
+    automation: readGlobalAutomation(obj.automation),
   };
 }
 
+/**
+ * Checks a `PUT /review/settings` body. `current` is what is saved now: the automation settings a
+ * body leaves out keep their saved values, so a page from before they existed, which sends the
+ * whole object without them, cannot switch them back to the defaults.
+ */
 export function validateReviewSettingsInput(
   raw: unknown,
-): { ok: true; settings: ReviewSettings } | { ok: false; error: string } {
+  current?: Pick<StoredReviewSettings, "automation">,
+): { ok: true; settings: StoredReviewSettings } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, error: "Expected a JSON object for review settings." };
   }
@@ -111,7 +130,15 @@ export function validateReviewSettingsInput(
     }
   }
 
-  return { ok: true, settings: sanitizeSettings(obj) };
+  if (obj.automation !== undefined) {
+    const error = automationInputError(obj.automation);
+    if (error) return { ok: false, error };
+  }
+  const saved = current?.automation ?? AUTOMATION_DEFAULTS;
+  return {
+    ok: true,
+    settings: sanitizeSettings({ ...obj, automation: { ...saved, ...(obj.automation as object | undefined) } }),
+  };
 }
 
 function providerOf(modelId: string | null | undefined): string | null {
@@ -242,7 +269,7 @@ export function pickNextFallbackReviewerModel(input: PickNextFallbackReviewerInp
 }
 
 export class ReviewSettingsStore {
-  private cached: ReviewSettings | undefined;
+  private cached: StoredReviewSettings | undefined;
 
   constructor(private readonly appDataDir: string) {}
 
@@ -250,32 +277,31 @@ export class ReviewSettingsStore {
     return join(this.appDataDir, SETTINGS_FILE);
   }
 
-  load(): ReviewSettings {
-    if (this.cached) {
-      return { ...this.cached, rankedModels: [...this.cached.rankedModels] };
-    }
+  load(): StoredReviewSettings {
+    if (this.cached) return copy(this.cached);
     const path = this.filePath();
     try {
       if (statSync(path).size <= MAX_SETTINGS_BYTES) {
         const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
         this.cached = sanitizeSettings(parsed);
-        return { ...this.cached, rankedModels: [...this.cached.rankedModels] };
+        return copy(this.cached);
       }
     } catch {
       // Missing or malformed settings file: return defaults cleanly.
     }
     this.cached = cloneDefaults();
-    return { ...this.cached, rankedModels: [...this.cached.rankedModels] };
+    return copy(this.cached);
   }
 
-  save(next: ReviewSettings): ReviewSettings {
-    const sanitized = sanitizeSettings(next);
+  /** Saves the whole object. Automation settings that `next` does not carry keep their saved values. */
+  save(next: ReviewSettings): StoredReviewSettings {
+    const sanitized = sanitizeSettings(next.automation ? next : { ...next, automation: this.load().automation });
     const path = this.filePath();
     const temp = join(this.appDataDir, `review-settings-${randomUUID()}.tmp`);
     replaceFileAtomicSync(path, JSON.stringify(sanitized, null, 2), {
       tmpPath: temp, ensureDir: true, write: { flag: "wx", mode: 0o600 }, description: "The review settings file",
     });
     this.cached = sanitized;
-    return { ...sanitized, rankedModels: [...sanitized.rankedModels] };
+    return copy(sanitized);
   }
 }

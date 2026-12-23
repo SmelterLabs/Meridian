@@ -32,7 +32,7 @@ const sheets = [
   "mc/projectsRail.css", "mc/missionControl.css", "mc/overflowMenu.css",
   "diagnostics/diagnostics.css",
   "settings/settings-window.css", "settings/account-settings.css",
-  "chat/projectChat.css", "DeployBanner.css", "components/ConfirmDialog.css",
+  "chat/projectChat.css", "DeployBanner.css", "components/ConfirmDialog.css", "automation/automation.css",
 ];
 
 const primaries = [
@@ -144,6 +144,9 @@ const fixture = `
     <div data-tone="rest"><span class="project-chat-session-dot" id="session-rest"></span></div>
     <span class="deploy-banner-dot" id="deploy-dot"></span>
     <span class="sweep-spinner" id="sweep-spinner"></span>
+    <div class="task-automation" data-tone="busy"><span class="task-automation-mark" id="automation-busy"></span></div>
+    <div class="task-automation" data-tone="waiting"><span class="task-automation-mark" id="automation-waiting"></span></div>
+    <div class="task-automation" data-tone="paused"><span class="task-automation-mark" id="automation-paused"></span></div>
     <div class="chat-model-popover" id="model-popover">Models</div>
     <div class="meridian-confirm-backdrop" id="confirm-backdrop" style="position:static"><div class="meridian-confirm-dialog" id="confirm-dialog">Sure?</div></div>
   </div>
@@ -380,6 +383,7 @@ function measure(blue: typeof ACCENTS.Blue) {
     ["#task-spinner"], ["#plan-pill-spinner"], ["#plan-step-spinner"], ["#row-spinner"],
     ["#status-merging"], ["#status-reviewing"], ["#group-merging"], ["#group-reviewing"],
     ["#session-active"], ["#deploy-dot"], ["#sweep-spinner"], ["#dot-working"],
+    ["#automation-busy"], ["#automation-waiting"],
   ] as const).map(motion);
   const decorative = ([
     ["#model-popover"], ["#confirm-backdrop"], ["#confirm-dialog"],
@@ -387,7 +391,7 @@ function measure(blue: typeof ACCENTS.Blue) {
   ] as const).map(motion);
   const atRest = ([
     ["#conn-connected"], ["#conn-disconnected"], ["#status-waiting"], ["#group-waiting"],
-    ["#session-rest"], ["#dot-attention"], ["#dot-idle"],
+    ["#session-rest"], ["#dot-attention"], ["#dot-idle"], ["#automation-paused"],
   ] as const).map(motion);
   const projectRow = get("#project-row");
   const projectBox = projectRow.getBoundingClientRect();

@@ -1,3 +1,5 @@
+import type { AutomationPatch, TaskAutomationResponse } from "../../../../shared/contracts/automation";
+import { automationStopReason } from "../automation/automationText";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatContextUsage, ProjectChatEarlierSession, ProjectChatFileRef,
   ProjectChatInterrupt,
@@ -900,6 +902,13 @@ export function taskStatus(row: StatusRow, opts?: { unread?: boolean }): TaskSta
   if (plan?.state === "failed" || failedStep) return { kind: "failed", label: "Plan step failed" };
   if (plan?.state === "paused") return { kind: "waiting", label: "Plan paused · resume" };
   if (plan?.state === "idle") return { kind: "waiting", label: "Start plan" };
+  // Automation stopped itself for this task: a person has to look, and the row says why. After the states
+  // above, which name the same trouble more exactly (a conflict, a refused commit, a failed step).
+  const stopped = automationStopReason(row);
+  if (stopped) {
+    const reason = stopped.replace(/\.$/, "");
+    return { kind: "waiting", label: `Automation stopped: ${reason}`, detail: `Automation stopped for this task. ${stopped} Resume it in Details when you have looked.` };
+  }
   if (open || commits > 0) {
     const lane = row.reviewLaneOverride ?? row.suggestedLane;
     const recommendation = recommendForTask({
@@ -1192,6 +1201,16 @@ export async function renameChatSession(project: string, session: string, title:
 
 export async function setChatSessionModel(project: string, session: string, model: string): Promise<void> {
   await postSession("model", { project, session, model }, "Couldn’t switch the task’s model.");
+}
+
+/** Changes a task's own automation settings: a key set to null goes back to the default. */
+export async function setTaskAutomation(project: string, session: string, automation: AutomationPatch): Promise<TaskAutomationResponse> {
+  return await postSession("automation", { project, session, automation }, "Couldn’t change automation for this task.") as TaskAutomationResponse;
+}
+
+/** Pauses automation for one task, or resumes it. */
+export async function setTaskAutomationPaused(project: string, session: string, paused: boolean): Promise<TaskAutomationResponse> {
+  return await postSession("automation/pause", { project, session, paused }, paused ? "Couldn’t pause automation." : "Couldn’t resume automation.") as TaskAutomationResponse;
 }
 
 export async function setChatSessionDone(project: string, session: string, done: boolean): Promise<void> {
