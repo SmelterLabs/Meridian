@@ -180,7 +180,12 @@ export interface TaskReviewSnapshot {
   authorModel: string | null;
   headSha: string | null;
   uiFilesTouched: boolean;
+  /** The latest review does not cover what the task would merge now: the task has moved on, or the review was
+   *  compared with something other than what `origin` has for the branch the task goes into. */
   stale: boolean;
+  /** `origin` confirmed that what the latest review was shown is what its commit would merge. An automatic
+   *  merge needs it; false whenever that could not be checked. */
+  comparisonConfirmed?: boolean;
   /** True when HEAD advanced past `latest.commitSha` only via a clean base-branch merge that preserved `diffHash`. */
   syncedWithBase?: boolean;
   /** Next eligible fallback model when the latest review failed due to quota/rate-limit/startup refusal. */

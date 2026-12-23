@@ -63,7 +63,7 @@ export interface AutomaticActionInput {
   settings: AutomationSettings;
   recommendation: ReviewRecommendation | null;
   state: RecommendationState;
-  snapshot: Pick<TaskReviewSnapshot, "latest" | "stale" | "nextFallbackModel" | "repliedAfterSendBack" | "uiFilesTouched">;
+  snapshot: Pick<TaskReviewSnapshot, "latest" | "stale" | "comparisonConfirmed" | "nextFallbackModel" | "repliedAfterSendBack" | "uiFilesTouched">;
   /** The commit the task's copy is on. */
   head: string;
   lastTurn: TaskLastTurn | undefined;
@@ -117,7 +117,10 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
             : "The review ended without a verdict.",
         };
       }
-      return { kind: "review", key: `review:${head}`, retry: false };
+      // Stale without a new commit: the review was compared with something other than what the task merges
+      // into. It is run again for that, once.
+      const again = latest?.status === "completed" && latest.commitSha === head;
+      return { kind: "review", key: again ? `review-compared:${head}` : `review:${head}`, retry: false };
     }
     case "send_findings": {
       if (settings.autoSendFindings === "off" || !latest) return null;
@@ -167,6 +170,11 @@ export function chooseAutomaticAction(input: AutomaticActionInput): AutomaticAct
       }
       if (settings.holdDeepLane === "on" && state.lane === "deep") {
         return { kind: "ready", key: `ready:${head}:deep`, held: "Deep review lane", text: "Ready to merge. Not merged automatically: this task is on the Deep review lane (“Hold Deep-lane tasks” is on)." };
+      }
+      // Guard: an approval is of the changes the reviewer was shown. They are held against the base as
+      // `origin` has it, because the names in the task's own repository are the task's to move.
+      if (!snapshot.comparisonConfirmed) {
+        return { kind: "ready", key: `ready:${head}:base`, held: "Comparison not confirmed", text: "Ready to merge. Not merged automatically: Meridian could not confirm with origin that the review covered everything this task would merge." };
       }
       return { kind: "merge", key: `merge:${head}` };
     }
@@ -374,7 +382,7 @@ export class TaskAutomation {
     if (busy(before)) return null;
     const [status, snapshot] = await Promise.all([
       this.chat.projectStatus(before.root, session),
-      this.reviews.snapshot(projectKey, session),
+      this.reviews.snapshot(projectKey, session, { freshBase: true }),
     ]);
     // Read again after the slow part: a person may have sent a message, paused, or started something.
     const task = this.chat.automationTask(projectKey, session);
@@ -527,6 +535,7 @@ export class TaskAutomation {
       // project's merge lock; the guard runs inside that lock, immediately before the merge.
       await this.chat.openPr(await project(), {
         merge: true,
+        expectedHead: head,
         beforeMerge: async ({ headMoved }) => {
           // The sync brought the base in: what would merge now is a new commit, whose checks have not run.
           if (headMoved) throw new MergeHold("synced");

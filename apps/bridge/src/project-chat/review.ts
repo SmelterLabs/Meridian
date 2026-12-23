@@ -45,7 +45,7 @@ import {
 } from "../review-settings.js";
 import { offeredModel } from "../offered-model.js";
 import type { ReviewSettings } from "../../../../shared/contracts/review.js";
-import { commentPullRequest, copyBranch, runGh, runGit, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
+import { commentPullRequest, copyBranch, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { settleToolDuration } from "./store.js";
@@ -53,6 +53,7 @@ import {
   readChangesSinceReview, readResolutionSides, RESOLUTION_QUESTIONS, resolutionPromptSections,
   type ChangesSinceReview, type CommitRange, type PromptResolution,
 } from "./review-resolution.js";
+import { BASE_MAX_AGE_MS, ReviewBaseReader, type ReviewBase } from "./review-base.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
 import {
   ClaudeReviewOptionsError,
@@ -959,28 +960,6 @@ export async function computeFeatureDiffHash(
   return createHash("sha256").update(normalized).digest("hex");
 }
 
-/** The ref a task's work is compared with. The base branch is named in full, because git gives a tag called
- *  `origin/<base>` precedence over it (and then shortens `origin/HEAD` to `remotes/origin/<base>`). */
-async function resolveReviewDiffBase(task: TaskReviewInfo, git: GitRunner): Promise<string | null> {
-  let baseBranch = task.pr?.base?.trim() || task.baseBranch || "";
-  if (!baseBranch && task.root) {
-    const originHead = await git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], task.root, 15_000).catch(() => null);
-    if (originHead && originHead.code === 0) {
-      const trimmed = originHead.stdout.trim().replace(/^(?:remotes\/)?origin\//, "");
-      if (trimmed) baseBranch = trimmed;
-    }
-  }
-  if (baseBranch) {
-    const remoteRef = `refs/remotes/origin/${baseBranch}`;
-    const hasRemote = await git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], task.folder, 15_000).catch(() => null);
-    if (hasRemote && hasRemote.code === 0 && hasRemote.stdout.trim()) return remoteRef;
-    const localRef = `refs/heads/${baseBranch}`;
-    const hasLocal = await git(["rev-parse", "--verify", "--quiet", `${localRef}^{commit}`], task.folder, 15_000).catch(() => null);
-    if (hasLocal && hasLocal.code === 0 && hasLocal.stdout.trim()) return localRef;
-  }
-  return task.base?.trim() || null;
-}
-
 export interface ParsedReviewVerdict {
   verdict: TaskReviewVerdict | null;
   resultIssue?: string;
@@ -1382,7 +1361,10 @@ export interface ReviewPromptOptions {
   readonly previous?: ReviewPromptPrevious | undefined;
   /** Command that runs the project's own UI review harness, when it ships one. */
   readonly uiHarnessCommand?: string | undefined;
+  /** What git compares with: a commit id, which nothing that runs meanwhile can move. */
   readonly baseRef: string;
+  /** The same thing by name, for sentences (`origin/main`). */
+  readonly baseName?: string | undefined;
   readonly branch: string;
   readonly title: string;
   /** What the user asked for in the task, oldest first, in their own words. */
@@ -1475,9 +1457,10 @@ const WHAT_TO_REPORT: readonly string[] = [
 ];
 
 export function buildReviewPrompt(opts: ReviewPromptOptions): string {
+  const baseName = opts.baseName ?? opts.baseRef;
   const sections: string[] = [
     `[Meridian Automated PR Review]`,
-    `You are performing a read-only code review of task "${opts.title}" on branch \`${opts.branch}\` against \`${opts.baseRef}\`.`,
+    `You are performing a read-only code review of task "${opts.title}" on branch \`${opts.branch}\` against \`${baseName}\`.`,
     "",
     "### Rules",
     "This review ends with one meridian-review block. Stop there. Do not enter plan mode, call ExitPlanMode, request approval or implement changes.",
@@ -1496,7 +1479,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
 
   if (opts.requests) sections.push(...requestSection(opts.requests));
   if (opts.latestAssistantReply) {
-    sections.push(...latestAssistantReplySection(opts.latestAssistantReply, opts.baseRef));
+    sections.push(...latestAssistantReplySection(opts.latestAssistantReply, baseName));
   }
   // A conflict check covers the resolution only: the scan is of the whole task, which was approved with it.
   if (opts.tamperWarnings && opts.tamperWarnings.length > 0 && !opts.conflictCheck) {
@@ -1528,11 +1511,11 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     sections.push(
       "",
       "### Conflict check scope (locked)",
-      `An earlier review approved this task at commit \`${shortSha}\`. The only thing that has happened on the task's branch since is that \`${opts.baseRef}\` was merged in and ${many ? `${resolutions.length} of those merges needed` : "the merge needed"} somebody to decide how the two sides fit together. That decision is all this review covers. The approved code has been reviewed: do not re-audit it.`,
+      `An earlier review approved this task at commit \`${shortSha}\`. The only thing that has happened on the task's branch since is that \`${baseName}\` was merged in and ${many ? `${resolutions.length} of those merges needed` : "the merge needed"} somebody to decide how the two sides fit together. That decision is all this review covers. The approved code has been reviewed: do not re-audit it.`,
       ...RESOLUTION_QUESTIONS,
       "- Findings outside the resolution are out of scope. Raise a blocker only for something the resolution got wrong, and name the conflicted file, the side whose change was lost, duplicated or miscombined, and what the result should be.",
       `- Your verdict is about the resolution: \`approve\` when ${many ? "every resolution" : "it"} is right, which lets the earlier approval stand for this commit; \`changes_requested\` only with a blocker in ${many ? "a resolution" : "it"}.`,
-      ...resolutionPromptSections(resolutions, opts.baseRef),
+      ...resolutionPromptSections(resolutions, baseName),
     );
   } else if (opts.previous) {
     const prev = opts.previous;
@@ -1541,7 +1524,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     const readWith = prev.ranges && prev.ranges.length > 0
       ? prev.ranges.map((range) => `\`git diff ${range.from.slice(0, 7)} ${range.to.slice(0, 7)} -- <path>\``).join(", ")
       : `\`git diff ${prev.commitSha} HEAD -- <path>\``;
-    const verify = `(1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${opts.baseRef}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression`;
+    const verify = `(1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${baseName}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression`;
     sections.push(
       "",
       "### Re-review scope (locked)",
@@ -1550,7 +1533,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
         ? `- Verify ONLY three things: ${verify}; and (3) whether each conflict resolution under "Conflict resolutions since \`${shortSha}\`" below is right.`
         : `- Verify ONLY two things: ${verify}.`,
       ...(prev.ranges
-        ? [`- \`${opts.baseRef}\` was merged into the task since \`${shortSha}\`. The changes below are the task's own commits only; what the merge brought in from \`${opts.baseRef}\` is not part of this task.`]
+        ? [`- \`${baseName}\` was merged into the task since \`${shortSha}\`. The changes below are the task's own commits only; what the merge brought in from \`${baseName}\` is not part of this task.`]
         : []),
       "- Zero new-scope fishing: do not raise new warnings, style preferences, or unrelated issues outside the earlier blockers and direct regressions of the fix commits. Carry forward only genuine unresolved blockers (or direct regressions); note superseded or user-deferred items briefly in your summary instead of blocking.",
       "- Your verdict covers the whole task: approve as soon as no open blocker or direct regression remains (advisory warnings and nits do not block approval).",
@@ -1581,9 +1564,9 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
       sections.push(
         "",
         `#### Conflict resolutions since \`${shortSha}\``,
-        `\`${opts.baseRef}\` was merged into the task and somebody decided how the two sides fit together. Nobody has reviewed that decision.`,
+        `\`${baseName}\` was merged into the task and somebody decided how the two sides fit together. Nobody has reviewed that decision.`,
         ...RESOLUTION_QUESTIONS,
-        ...resolutionPromptSections(resolutions, opts.baseRef),
+        ...resolutionPromptSections(resolutions, baseName),
       );
     }
   } else if (opts.diffStat) {
@@ -2403,8 +2386,15 @@ export class TaskReviewRunner {
   private readonly active = new Map<string, ActiveReview>();
   private readonly postingPr = new Set<string>();
   private readonly triedByCommit = new Map<string, Set<string>>();
-  private readonly freshnessCache = new Map<string, { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean }>();
+  private readonly freshnessCache = new Map<string, { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean; confirmed?: boolean }>();
   private readonly laneCache = new Map<string, { head: string; lane: TaskReviewLane }>();
+  /** Whether what a review was shown is what its commit would merge, per task: see `comparisonHolds`. */
+  private readonly comparisonCache = new Map<string, { reviewId: string; mergeBase: string; holds: boolean }>();
+  /** The same for the commit a task is on, when clean merges of the base carried a review over to it. */
+  private readonly headCache = new Map<string, { reviewId: string; headSha: string; mergeBase: string; holds: boolean }>();
+  /** When the task list last held a review against `origin`. */
+  private readonly comparedAt = new Map<string, { reviewId: string; at: number }>();
+  private readonly bases = new ReviewBaseReader(() => this.deps.git ?? runGit);
   private readonly streams = new Map<string, Set<ServerResponse>>();
   private readonly spawnCli: ChatSpawnFn;
   private disposed = false;
@@ -2713,6 +2703,9 @@ export class TaskReviewRunner {
     this.readErrorLogged.delete(key);
     this.freshnessCache.delete(key);
     this.laneCache.delete(key);
+    this.comparisonCache.delete(key);
+    this.headCache.delete(key);
+    this.comparedAt.delete(key);
     const prefix = `${key}\u0000`;
     for (const triedKey of [...this.triedByCommit.keys()]) {
       if (triedKey.startsWith(prefix)) this.triedByCommit.delete(triedKey);
@@ -2808,7 +2801,7 @@ export class TaskReviewRunner {
 
   private setFreshnessCache(
     key: string,
-    entry: { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean },
+    entry: { headSha: string; reviewId: string; stale: boolean; syncedWithBase: boolean; confirmed?: boolean },
   ): void {
     this.freshnessCache.delete(key);
     this.freshnessCache.set(key, entry);
@@ -2827,7 +2820,66 @@ export class TaskReviewRunner {
     this.updatePersistedRun(key, target);
   }
 
+  private setComparisonCache(key: string, entry: { reviewId: string; mergeBase: string; holds: boolean }): void {
+    this.comparisonCache.delete(key);
+    this.comparisonCache.set(key, entry);
+    if (this.comparisonCache.size > 256) this.comparisonCache.delete(this.comparisonCache.keys().next().value!);
+  }
+
+  private async mergeBase(task: TaskReviewInfo, base: ReviewBase, commit: string): Promise<string> {
+    const found = await (this.deps.git ?? runGit)(["merge-base", base.ref, commit], task.folder).catch(() => null);
+    return found?.code === 0 ? found.stdout.split(/\r?\n/)[0]!.trim() : "";
+  }
+
+  /**
+   * Whether the changes a review was shown are the changes its commit would merge, judged by the base `origin`
+   * has. A review of anything else says nothing about the merge: one made while a local `origin/main` was
+   * wrong, or made for another branch before the pull request was pointed at this one. Undefined when it
+   * cannot be told: the review kept no fingerprint, or `origin` did not confirm the base.
+   */
+  private async comparisonHolds(
+    key: string, task: TaskReviewInfo, review: Pick<CachedReviewSummary, "id" | "commitSha" | "status"> & { readonly diffHash?: string | null | undefined }, base: ReviewBase | null,
+    keep = true,
+  ): Promise<boolean | undefined> {
+    if (review.status !== "completed" || !review.diffHash || !base?.confirmed) return undefined;
+    // Only where the two histories meet matters: the base moving on changes nothing for a reviewed commit.
+    const mergeBase = await this.mergeBase(task, base, review.commitSha);
+    if (!mergeBase) return undefined;
+    const known = this.comparisonCache.get(key);
+    if (known?.reviewId === review.id && known.mergeBase === mergeBase) return known.holds;
+    const now = await computeFeatureDiffHash(task.folder, mergeBase, this.deps.git ?? runGit, review.commitSha);
+    if (!now) return undefined;
+    const holds = now === review.diffHash;
+    if (keep && !this.disposed) this.setComparisonCache(key, { reviewId: review.id, mergeBase, holds });
+    return holds;
+  }
+
+  /** Whether what the task would merge now is what its review was shown: `comparisonHolds` for the reviewed
+   *  commit and, once clean merges of the base were added on top, for the commit the task is on as well. */
+  private async coversHead(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base: ReviewBase | null): Promise<boolean> {
+    if (!base || !await this.comparisonHolds(key, task, latest, base)) return false;
+    if (head === latest.commitSha) return true;
+    const mergeBase = await this.mergeBase(task, base, head);
+    if (!mergeBase) return false;
+    const known = this.headCache.get(key);
+    if (known?.reviewId === latest.id && known.headSha === head && known.mergeBase === mergeBase) return known.holds;
+    const now = await computeFeatureDiffHash(task.folder, mergeBase, this.deps.git ?? runGit, head);
+    if (!now) return false;
+    this.setHeadCache(key, { reviewId: latest.id, headSha: head, mergeBase, holds: now === latest.diffHash });
+    return now === latest.diffHash;
+  }
+
+  private setHeadCache(key: string, entry: { reviewId: string; headSha: string; mergeBase: string; holds: boolean }): void {
+    this.headCache.delete(key);
+    this.headCache.set(key, entry);
+    if (this.headCache.size > 256) this.headCache.delete(this.headCache.keys().next().value!);
+  }
+
   private freshness(key: string, latest: CachedReviewSummary, head: string | null | undefined) {
+    const carried = this.headCache.get(key);
+    if (carried?.reviewId === latest.id && carried.headSha === head && !carried.holds) return { stale: true, syncedWithBase: false };
+    const comparison = this.comparisonCache.get(key);
+    if (comparison?.reviewId === latest.id && !comparison.holds) return { stale: true, syncedWithBase: false };
     if (!head || latest.commitSha === head) return { stale: false, syncedWithBase: false };
     if (latest.verifiedHeadSha === head) return { stale: false, syncedWithBase: true };
     const cached = this.freshnessCache.get(key);
@@ -2836,34 +2888,41 @@ export class TaskReviewRunner {
 
   /** A matching patch alone cannot prove that nobody resolved a conflict. Replay the two
    * parents without touching the index or worktree and compare the actual merge tree too. */
-  private async verifyFreshness(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base?: string | null) {
+  private async verifyFreshness(key: string, task: TaskReviewInfo, latest: CachedReviewSummary, head: string, base: ReviewBase | null) {
+    await this.comparisonHolds(key, task, latest, base);
     const known = this.freshness(key, latest, head);
-    if (known) return known;
+    // Proof made with a base only this computer vouched for is made again as soon as `origin` answers.
+    const cached = this.freshnessCache.get(key);
+    const provisional = Boolean(base?.confirmed && known && known === cached && cached.confirmed === false);
+    if (known && !provisional) return known;
     const git = this.deps.git ?? runGit;
     const cleanSync = async () => {
       if (!latest.diffHash) return false;
       // Several syncs can land between polls. Only a reconstruction verified for this
       // review can shorten the walk back to the reviewed commit.
-      let ref = base;
+      const ref = base?.ref;
       let tip = head;
+      let merged = "";
       while (tip !== latest.commitSha && tip !== latest.verifiedHeadSha) {
         const info = await git(["show", "-s", "--format=%T %P", tip], task.folder);
         const [tree, first, second, extra] = info.stdout.trim().split(/ +/);
         if (info.code || !tree || !first || !second || extra) return false;
-        ref ??= await resolveReviewDiffBase(task, git);
         if (!ref || (await git(["merge-base", "--is-ancestor", second, ref], task.folder)).code !== 0) return false;
         const merge = await git(["merge-tree", "--write-tree", first, second], task.folder);
         if (merge.code !== 0 || merge.stdout.trim() !== tree) return false;
         if (await computeFeatureDiffHash(task.folder, second, git, tip) !== latest.diffHash) return false;
+        merged ||= second;
         tip = first;
       }
+      if (merged && base?.confirmed) this.setHeadCache(key, { reviewId: latest.id, headSha: head, mergeBase: merged, holds: true });
       return true;
     };
     const matched = await cleanSync().catch(() => false);
-    const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched };
-    if (!this.disposed) {
+    const result = { headSha: head, reviewId: latest.id, stale: !matched, syncedWithBase: matched, confirmed: Boolean(base?.confirmed) };
+    // Not remembered as stale on a base that could not be confirmed: the next look may have a better one.
+    if (!this.disposed && (matched || base?.confirmed)) {
       this.setFreshnessCache(key, result);
-      if (matched) this.persistVerifiedHeadSha(key, latest.id, head);
+      if (matched && base?.confirmed) this.persistVerifiedHeadSha(key, latest.id, head);
     }
     return result;
   }
@@ -2873,13 +2932,18 @@ export class TaskReviewRunner {
     const key = taskKey(project, session);
     const latest = this.latestMetadata(project, session);
     if (!latest && this.readFailureCache.has(key)) return null;
-    if (latest && this.freshness(key, latest, head)) return;
+    // A review is held against `origin` once before the task list shows its verdict as current.
+    const tried = this.comparedAt.get(key);
+    const compared = !latest?.diffHash || latest.status !== "completed" || this.comparisonCache.get(key)?.reviewId === latest.id ||
+      (tried?.reviewId === latest.id && Date.now() - tried.at < BASE_MAX_AGE_MS);
+    if (latest && compared && this.freshness(key, latest, head)) return;
+    if (latest) this.comparedAt.set(key, { reviewId: latest.id, at: Date.now() });
     const saved = this.laneCache.get(key);
     if (!latest && saved?.head === head) return saved.lane;
     const task = this.deps.getTask(project, session);
     if (!task || task.landed) return;
     if (latest) {
-      await this.verifyFreshness(key, task, latest, head);
+      await this.verifyFreshness(key, task, latest, head, await this.bases.read(task));
       return;
     }
     const state = await this.readGitState(task);
@@ -3041,9 +3105,9 @@ export class TaskReviewRunner {
     return updated;
   }
 
-  private async readGitState(task: TaskReviewInfo): Promise<{
+  private async readGitState(task: TaskReviewInfo, opts: { freshBase?: boolean } = {}): Promise<{
     headSha: string | null;
-    diffBase: string | null;
+    base: ReviewBase | null;
     uiFilesTouched: boolean;
     commitCount: number;
     suggestedEffort: TaskReviewEffort;
@@ -3054,7 +3118,7 @@ export class TaskReviewRunner {
     if (task.landed) {
       return {
         headSha: null,
-        diffBase: null,
+        base: null,
         uiFilesTouched: false,
         commitCount: 0,
         suggestedEffort: DEFAULT_REVIEW_EFFORT,
@@ -3066,11 +3130,11 @@ export class TaskReviewRunner {
     const git = this.deps.git ?? runGit;
     const headRes = await git(["rev-parse", "HEAD"], task.folder);
     const headSha = headRes.code === 0 ? headRes.stdout.trim() || null : null;
-    const diffBase = headSha ? ((await resolveReviewDiffBase(task, git)) ?? task.base ?? null) : null;
-    if (!headSha || !diffBase) {
+    const base = headSha ? await this.bases.read(task, { fresh: Boolean(opts.freshBase) }) : null;
+    if (!headSha || !base) {
       return {
         headSha,
-        diffBase,
+        base,
         uiFilesTouched: false,
         commitCount: 0,
         suggestedEffort: DEFAULT_REVIEW_EFFORT,
@@ -3081,9 +3145,9 @@ export class TaskReviewRunner {
     }
     // Without -z git quotes and escapes a name with non-ASCII or control characters, and no path rule matches it.
     const [countRes, diffRes, numstatRes] = await Promise.all([
-      git(["rev-list", "--count", `${diffBase}..HEAD`], task.folder),
-      git(["diff", "--name-only", "-z", `${diffBase}...HEAD`], task.folder),
-      git(["diff", "--numstat", "-z", `${diffBase}...HEAD`], task.folder),
+      git(["rev-list", "--count", `${base.ref}..HEAD`], task.folder),
+      git(["diff", "--name-only", "-z", `${base.ref}...HEAD`], task.folder),
+      git(["diff", "--numstat", "-z", `${base.ref}...HEAD`], task.folder),
     ]);
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
     const files = diffRes.code === 0 ? diffRes.stdout.split("\0").filter(Boolean) : [];
@@ -3097,7 +3161,7 @@ export class TaskReviewRunner {
       : baseEffort.suggestedEffortReason;
     return {
       headSha,
-      diffBase,
+      base,
       uiFilesTouched: hasUiFilesTouched(files),
       commitCount,
       suggestedEffort,
@@ -3129,7 +3193,8 @@ export class TaskReviewRunner {
     return { ...settings, rankedModels: [...new Set(settings.rankedModels.map((id) => offeredModel(models, id) ?? id))] };
   }
 
-  async snapshot(projectKey: string, sessionId: string): Promise<TaskReviewSnapshot> {
+  /** `freshBase` asks `origin` for the base again instead of using a recent answer. */
+  async snapshot(projectKey: string, sessionId: string, opts: { freshBase?: boolean } = {}): Promise<TaskReviewSnapshot> {
     if (this.disposed) throw new ProjectChatError(503, "Review service is unavailable.");
     const key = taskKey(projectKey, sessionId);
     const task = this.deps.getTask(projectKey, sessionId);
@@ -3138,7 +3203,7 @@ export class TaskReviewRunner {
       throw new ProjectChatError(404, "Unknown task session.");
     }
     const [gitState, models, project] = await Promise.all([
-      this.readGitState(task),
+      this.readGitState(task, opts),
       this.deps.getAvailableModels(),
       this.deps.projectSettings?.(projectKey),
     ]);
@@ -3153,8 +3218,12 @@ export class TaskReviewRunner {
     const history = this.historyFor(key).map((run, _index, runs) => withCoderEvidence(task, run, runs));
     const latest = history[0] ?? null;
     const metadata = summarizeLatestRun(history);
+    if (metadata && gitState.headSha) await this.verifyFreshness(key, task, metadata, gitState.headSha, gitState.base);
+    const comparisonConfirmed = Boolean(metadata && gitState.headSha &&
+      await this.coversHead(key, task, metadata, gitState.headSha, gitState.base));
+    // Read after both looks: either can find that the review does not cover the task.
     const { stale, syncedWithBase } = metadata && gitState.headSha
-      ? await this.verifyFreshness(key, task, metadata, gitState.headSha, gitState.diffBase)
+      ? this.freshness(key, metadata, gitState.headSha) ?? { stale: true, syncedWithBase: false }
       : { stale: false, syncedWithBase: false };
     const nextFallbackModel = latest && latest.status === "failed" && !stale && isFallbackEligibleReviewError(latest.error)
       ? this.computeNextFallbackModel(key, latest.commitSha, authorModel, models.map((m) => m.id), latest.model)
@@ -3171,6 +3240,7 @@ export class TaskReviewRunner {
       headSha: gitState.headSha,
       uiFilesTouched: gitState.uiFilesTouched,
       stale,
+      comparisonConfirmed,
       ...(syncedWithBase ? { syncedWithBase: true } : {}),
       nextFallbackModel,
       suggestedEffort: gitState.suggestedEffort,
@@ -3260,23 +3330,26 @@ export class TaskReviewRunner {
         throw new ProjectChatError(409, `${offBranchSentence(task.branch, on)} ${OFF_BRANCH_FIX}`);
       }
       const [gitState, models, project] = await Promise.all([
-        this.readGitState(task),
+        this.readGitState(task, { freshBase: true }),
         this.deps.getAvailableModels(),
         this.deps.projectSettings?.(projectKey),
       ]);
-      if (!gitState.diffBase || !gitState.headSha || gitState.commitCount === 0) {
+      if (!gitState.base || !gitState.headSha || gitState.commitCount === 0) {
         throw new ProjectChatError(409, "This task has no commits to review yet.");
       }
 
       const git = this.deps.git ?? runGit;
-      const diffBase = gitState.diffBase;
-      const diffHash = await computeFeatureDiffHash(task.folder, diffBase, git);
+      const base = gitState.base;
+      const diffHash = await computeFeatureDiffHash(task.folder, base.ref, git);
+      const mergeBase = base.confirmed && diffHash ? await this.mergeBase(task, base, gitState.headSha) : "";
       // What the branch has done since the newest review with a decision, read here because it settles
       // whether this run is a round at all, and nothing may be awaited after the re-check below.
       const reviewedBefore = lastDecidedReview(this.historyFor(key));
       const sinceReviewed = reviewedBefore && reviewedBefore.commitSha !== gitState.headSha
-        ? await readChangesSinceReview(task.folder, diffBase, reviewedBefore.commitSha, gitState.headSha, git).catch(() => null)
+        ? await readChangesSinceReview(task.folder, base.ref, reviewedBefore.commitSha, gitState.headSha, git).catch(() => null)
         : null;
+      // An earlier review that was shown something else covered nothing this one could build on.
+      const earlierHolds = !reviewedBefore || await this.comparisonHolds(key, task, reviewedBefore, base, false) !== false;
       // Re-check after the final git await so a concurrent handoff cannot race the snapshot.
       const latestTask = this.deps.getTask(projectKey, sessionId);
       if (!latestTask || isTaskMerged(latestTask)) throw new ProjectChatError(409, "Task is no longer available for review.");
@@ -3322,7 +3395,7 @@ export class TaskReviewRunner {
       // Another model reviews the whole task: what the earlier one passed has not had this one's look.
       const previousReview = lastDecidedReview(existingHistory);
       const previous =
-        previousReview?.verdict && previousReview.verdict !== "comment" &&
+        previousReview?.verdict && previousReview.verdict !== "comment" && earlierHolds &&
         previousReview.commitSha !== gitState.headSha && previousReview.model === chosenModel
           ? previousReview
           : undefined;
@@ -3362,6 +3435,7 @@ export class TaskReviewRunner {
         finishedAt: null,
       }, existingHistory);
       this.setFreshnessCache(key, { headSha: run.commitSha, reviewId: run.id, stale: false, syncedWithBase: false });
+      if (mergeBase) this.setComparisonCache(key, { reviewId: run.id, mergeBase, holds: true });
 
       const activeReview: ActiveReview = {
         run,
@@ -3383,7 +3457,8 @@ export class TaskReviewRunner {
       activeReview.done = this.executeReview(key, activeReview, {
         projectKey,
         task: latestTask,
-        baseRef: diffBase,
+        baseRef: base.ref,
+        baseName: base.name,
         provider: parsedModel.provider,
         modelId: parsedModel.modelId,
         shouldVerifyUi,
@@ -3755,6 +3830,7 @@ export class TaskReviewRunner {
       projectKey: string;
       task: TaskReviewInfo;
       baseRef: string;
+      baseName: string;
       provider: ChatProvider;
       modelId: string;
       shouldVerifyUi: boolean;
@@ -3776,7 +3852,8 @@ export class TaskReviewRunner {
       if (ctx.shouldVerifyUi) {
         screenshotDir = await mkdtemp(join(tmpdir(), "meridian-review-"));
       }
-      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
       run.cliAccountId = accountId ?? null;
       if (active.canceling || this.disposed) {
         finalStatus = "canceled";
@@ -3836,6 +3913,7 @@ export class TaskReviewRunner {
         ...diffContext,
         uiHarnessCommand: ctx.shouldVerifyUi ? detectUiHarnessCommand(ctx.task.folder) : undefined,
         baseRef: ctx.baseRef,
+        baseName: ctx.baseName,
         branch: ctx.task.branch,
         title: ctx.task.title,
         requests: ctx.task.requests,
@@ -4014,8 +4092,8 @@ export class TaskReviewRunner {
     ]);
     const messageCountBeforeTurn = run.messages.length;
     const git = this.deps.git ?? runGit;
-    const [diffBase, headRes, initialDirty, beforeRefs] = await Promise.all([
-      resolveReviewDiffBase(ctx.task, git),
+    const [base, headRes, initialDirty, beforeRefs] = await Promise.all([
+      this.bases.read(ctx.task),
       git(["rev-parse", "HEAD"], ctx.task.folder).catch(() => null),
       readPorcelainLines(ctx.task.folder, git),
       readGitRefsSnapshot(ctx.task.folder, ctx.task.branch, git),
@@ -4030,7 +4108,8 @@ export class TaskReviewRunner {
 
     let attemptedResume = false;
     const runAttempt = async (resumeId: string | undefined): Promise<"finished" | "interrupted" | "cut-short"> => {
-      const { env, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const { env: accountEnv, accountId } = await this.deps.resolveAccountEnv(ctx.provider, ctx.task.folder, ctx.projectKey);
+      const env = { ...accountEnv, ...TRUE_HISTORY_ENV };
       if (active.canceling || this.disposed) return "interrupted";
       // An absent field is a legacy run with unknown ownership. Only an explicit
       // null records an unbound launch. Fresh sessions get the stored review context.
@@ -4063,7 +4142,7 @@ export class TaskReviewRunner {
 
       const prompt = buildReviewFollowUpPrompt({
         run,
-        baseRef: diffBase ?? ctx.task.base ?? "HEAD",
+        baseRef: base?.ref ?? "HEAD",
         branch: ctx.task.branch,
         title: ctx.task.title,
         userText: ctx.userText,
@@ -4191,6 +4270,9 @@ export class TaskReviewRunner {
     this.readFailureCache.clear();
     this.freshnessCache.clear();
     this.laneCache.clear();
+    this.comparisonCache.clear();
+    this.headCache.clear();
+    this.comparedAt.clear();
     await Promise.allSettled(pending);
   }
 }

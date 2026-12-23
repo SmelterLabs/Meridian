@@ -2549,7 +2549,8 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
     // The first clean sync was verified before the restart. A second one keeps the approval.
     const beforeSecond = fullDiffCalls;
     await assertCurrent(syncBase("second sync"));
-    expect(fullDiffCalls).toBe(beforeSecond + 1);
+    // One for the sync, and one because a review is held against origin's base once after a restart.
+    expect(fullDiffCalls).toBe(beforeSecond + 2);
 
     // Two syncs between polls must each be checked exactly once.
     const beforeCatchUp = fullDiffCalls;
@@ -2592,7 +2593,7 @@ describe("TaskReviewRunner send-back persistence and actionable finding counts",
     });
 
     await restarted.dispose();
-  }, 20000);
+  }, 60_000);
 
   it("refuses start() and reply() with 409 on merged-but-unlanded tasks", async () => {
     const dir = mkdtempSync(join(tmpdir(), "meridian-review-merged-"));

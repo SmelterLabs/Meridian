@@ -288,6 +288,10 @@ describe("TaskReviewPanel helpers", () => {
     expect(describeReviewStatus({
       id: "r1", commitSha: "aaa", model: "codex:x", status: "completed", verdict: "approve", findingCount: 0, round: 1, stale: true, finishedAt: "t",
     })).toMatchObject({ kind: "stale", pillLabel: "New commits since Round 1", shortLabel: "Review updates" });
+    // Out of date at the commit it covered: there are no new commits to name.
+    expect(describeReviewStatus({
+      id: "r1", commitSha: "aaa", headSha: "aaa", model: "codex:x", status: "completed", verdict: "approve", findingCount: 0, round: 1, stale: true, finishedAt: "t",
+    })).toMatchObject({ kind: "stale", pillLabel: "The review no longer covers this task", shortLabel: "Review again" });
     expect(describeReviewStatus({
       id: "r1", commitSha: "aaa", model: "codex:x", status: "completed", verdict: "changes_requested", findingCount: 1, round: 1, stale: true, finishedAt: "t", sentBackAt: "2026-12-08T10:10:00Z",
     })).toMatchObject({ kind: "fixes_ready", pillLabel: "Fixes ready", shortLabel: "Fixes ready" });
@@ -456,6 +460,10 @@ describe("TaskReviewPanel helpers", () => {
     expect(describeReviewLifecycle(snapshot(blocked), false)).toMatchObject({ stage: "changes_requested", title: "Changes requested · Conflict check" });
     expect(describeReviewLifecycle(snapshot(approved, { stale: true, headSha: "ddd0001112223" }), false))
       .toMatchObject({ title: "New commits since the conflict check" });
+    expect(describeReviewLifecycle(snapshot(approved, { stale: true, headSha: approved.commitSha }), false)).toMatchObject({
+      stage: "ready_to_rereview", title: "The review no longer covers this task", nextCommitSha: null, showRerun: true, rerunLabel: "Review again",
+      detail: "It was compared with something other than what this task merges into. Review it again before merging.",
+    });
     expect(buildRoundTrail([approved, ...rounds])).toEqual(["R1 Approved", "R2 Approved", "R3 Approved", "Conflict check Approved"]);
     expect(buildRoundTrail([running, ...rounds]).at(-1)).toBe("Conflict check Running");
 

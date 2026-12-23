@@ -613,8 +613,22 @@ the existing row. Standard task creation and conversation handoff use their exis
 * 404 unknown task; 409 merged or landed, author turn running, review already active, a PR post in
   flight for this task, or zero commits since the diff base.
 * Waits for any in-flight cache prune (`beforeStart`).
-* Diff base (`resolveReviewDiffBase`): `refs/remotes/origin/<pr.base>` if that ref exists, else
-  `refs/heads/<pr.base>`, else the same via `refs/remotes/origin/HEAD`, else `task.base`.
+* Diff base ([`review-base.ts`](../apps/bridge/src/project-chat/review-base.ts)): the commit `origin` itself
+  has (`git ls-remote`, fetched when missing, moving no local name) for `pr.base`, else the project's base
+  branch, else `origin`'s default branch. A task shares one repository with the project, so it can move the
+  local `origin/<base>`, a tag or the branch, and a diff against one of those shows what the task wants shown.
+  - An answer is used for a minute. A review that starts and an automatic action ask again, and so does a
+    merge in the task that has not been looked up yet.
+  - Without an answer: the last commit `origin` gave, else `task.base`, the commit recorded when the copy was
+    made, which can show too much and never too little. A base branch `origin` does not have is read locally.
+    None of these is `confirmed`, and neither is an `origin` that is not the pull request's repository.
+  - The reviewer is given the commit id for its git commands and the name (`origin/main`) in sentences. Git
+    runs with `TRUE_HISTORY_ENV`, so `git replace` and grafts cannot show another history.
+* What a review is worth (`comparisonHolds`): with a confirmed base, the diff the reviewed commit would merge
+  is fingerprinted again and must equal the review's `diffHash`. If it does not, the review is `stale` even at
+  the same commit, and a re-review starts from the whole task. The base moving on does not change that diff.
+  After clean merges of the base the task's current commit is held to the same test (`coversHead`), and proof
+  of a clean merge is saved only when it was made with a confirmed base.
 * `diffHash`: SHA-256 of `git diff --full-index <base>...HEAD` with hunk offsets and blob `index` lines
   removed (binary sections kept as is).
 * Model: the requested one (must be offered), else `pickReviewerModel` over `rankedModels` filtered to

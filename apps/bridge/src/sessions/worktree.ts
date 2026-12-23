@@ -25,10 +25,20 @@ export interface TaskPlace {
 
 export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
 
+/** Makes git show the history as it was committed. A repository can hold stand-ins for its commits
+ *  (`git replace`, and the older grafts file), which every git command then shows in place of the real ones;
+ *  GitHub ignores them, and a task could hide its own changes behind one. The grafts file named here does not
+ *  exist: git prints a warning for any that does, an empty one too. */
+export const TRUE_HISTORY_ENV = {
+  GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(dirname(process.execPath), "no-such-folder", "grafts"),
+} as const;
+
 /** Runs a command and answers with its exit code and what it wrote. A command that could not be started, or
  *  was stopped for taking too long, wrote nothing: the reason is put where its own would have been. */
 export const commandRunner = (command: string): GitRunner => (args, cwd, timeoutMs = 60_000) => new Promise((resolve) => {
-  execFile(programPath(command), args, { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+  execFile(programPath(command), args, {
+    cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ...TRUE_HISTORY_ENV },
+  }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
     const code = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
     const said = String(stderr) || (failure?.code === "ENOENT" ? `${command} was not found on this computer.`
@@ -709,9 +719,10 @@ export async function syncBranchWithBase(
 
 /** Squash-merges a pull request without `--delete-branch`, because `gh` tries to delete the local branch
  *  while the task's worktree still has it checked out (Meridian deletes both the worktree and remote branch
- *  right after). Null on success; reason otherwise. */
-export async function mergePullRequest(root: string, url: string, gh: GitRunner = runGh): Promise<string | null> {
-  const merged = await gh(["pr", "merge", url, "--squash"], root, 180_000);
+ *  right after). With `head`, GitHub merges only while that is the pull request's commit. Null on success;
+ *  reason otherwise. */
+export async function mergePullRequest(root: string, url: string, gh: GitRunner = runGh, head?: string): Promise<string | null> {
+  const merged = await gh(["pr", "merge", url, "--squash", ...(head ? ["--match-head-commit", head] : [])], root, 180_000);
   return merged.code === 0 ? null : lastLine(merged.stderr);
 }
 

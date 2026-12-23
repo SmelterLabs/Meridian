@@ -51,6 +51,8 @@ export interface RecommendationReviewState {
   nitCount?: number;
   /** The reviewed code is no longer what the task holds. */
   stale?: boolean;
+  /** Stale at the commit it covered: see `reviewComparedElsewhere`. */
+  comparedElsewhere?: boolean;
   /** The findings of this round were sent back to the task. */
   sentBack?: boolean;
   /** This round, on changed work, raises a point the round before raised. Below the round cap the
@@ -152,6 +154,8 @@ export interface TaskRecommendationInput {
   readonly repliedAfterSendBack?: boolean | undefined;
   readonly review?: import("./contracts/review.js").TaskReviewSummary | null | undefined;
 }
+
+export declare function reviewComparedElsewhere(summary: { stale?: boolean; headSha?: string | null; commitSha?: string }): boolean;
 
 export declare function reviewFindingCounts(
   summary: { verdict?: string | null; findingCount: number; blockerCount?: number | undefined; warningCount?: number | undefined },

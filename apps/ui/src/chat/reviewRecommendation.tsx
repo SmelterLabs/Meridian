@@ -3,6 +3,7 @@ import type { TaskReviewKind, TaskReviewLane } from "../../../../shared/contract
 import {
   recommendNextAction,
   recommendationStateForTask,
+  reviewComparedElsewhere,
   type RecommendationReviewState,
   type ReviewNextAction,
   type ReviewRecommendation,
@@ -99,7 +100,7 @@ export function recommendedButtonLabel(
       if (review?.sentBackAt) {
         return review.stale || input.hasUncommitted ? "Review fixes" : "Review updates";
       }
-      return review?.stale ? "Review updates" : "Re-review";
+      return !review?.stale ? "Re-review" : reviewComparedElsewhere(review) ? "Review again" : "Review updates";
     }
     case "send_findings":
       return "Send findings to task";

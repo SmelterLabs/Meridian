@@ -11,7 +11,7 @@ import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contr
 export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { meridianPath } from "../appPath";
 import { recommendForTask, type ShownRecommendation } from "./reviewRecommendation";
-import { countNoun, describeReviewStatus, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
+import { countNoun, describeReviewStatus, reviewComparedElsewhere, reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 import { isDocumentVisible } from "../visibility";
 import { COMMIT_BLOCKED_LABEL, isCommitFailure } from "./commitBlocked";
 import { OFF_BRANCH_LABEL, blockedStepLabel } from "../../../../shared/task-branch.js";
@@ -791,7 +791,12 @@ export function taskProgress(
       return { label: count, sentence: `${count} — changes requested in review.`, action: "ship" };
     }
     if (review.state === "stale") {
-      return { label: count, sentence: `${count} — new commits since last review.`, action: "ship" };
+      return {
+        label: count,
+        sentence: latestReview && reviewComparedElsewhere(latestReview)
+          ? `${count} — the last review does not cover what would merge.` : `${count} — new commits since last review.`,
+        action: "ship",
+      };
     }
     if (review.state === "failed") {
       return { label: count, sentence: `${count} — last review failed.`, action: "ship" };
