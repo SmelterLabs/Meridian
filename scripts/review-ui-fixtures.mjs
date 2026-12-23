@@ -110,6 +110,7 @@ const TASK_COMMIT_BLOCKED = "task-loyalty-points";
 const TASK_OFF_BRANCH = "task-gift-wrap";
 const TASK_BLOCKED_STEP = "task-newsletter";
 const TASK_OUTSIDE_MERGE = "task-stock-badges";
+const TASK_CONFLICT_CHECK = "task-stock-alerts";
 
 /** A pull request that was merged outside the cockpit before the task's last commit: that commit is not in it. */
 const OUTSIDE_MERGE = {
@@ -185,6 +186,28 @@ const REVIEW_RUN = {
   screenshots: [], messages: [], startedAt: ago(52), finishedAt: ago(48), error: null,
 };
 
+// An approved task whose base was merged in with a conflict: the second run looked only at the resolution.
+const CONFLICT_CHECK_ROUND_1 = {
+  id: "review-alerts-1", revision: 1, round: 1, commitSha: "9d2f4a6c8e0b1d3f5c7e9a1b3d5f7a9c1e3b5d7f",
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "Shoppers can ask to be told when an item is back, and the alert is sent once.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(90), finishedAt: ago(86), error: null,
+};
+const CONFLICT_CHECK_RUN = {
+  id: "review-alerts-2", revision: 1, round: 1, kind: "conflict_check", commitSha: REVIEW_RUN.commitSha,
+  incrementalFrom: CONFLICT_CHECK_ROUND_1.commitSha,
+  model: MODELS[1].id, authorModel: MODELS[0].id, status: "completed", verdict: "approve",
+  summary: "The merge kept both changes to the stock query: the alert subscription and the new warehouse filter.",
+  riskLevel: "low", lane: "standard", effort: "standard", findings: [],
+  screenshots: [], messages: [], startedAt: ago(20), finishedAt: ago(18), error: null,
+};
+const CONFLICT_CHECK_SUMMARY = {
+  id: CONFLICT_CHECK_RUN.id, revision: 1, commitSha: CONFLICT_CHECK_RUN.commitSha, model: CONFLICT_CHECK_RUN.model, status: "completed",
+  verdict: "approve", findingCount: 0, blockerCount: 0, warningCount: 0, nitCount: 0, round: 1, kind: "conflict_check",
+  stale: false, finishedAt: CONFLICT_CHECK_RUN.finishedAt,
+};
+
 const REVIEW_SUMMARY = {
   id: REVIEW_RUN.id, revision: 1, commitSha: REVIEW_RUN.commitSha, model: REVIEW_RUN.model, status: "completed",
   verdict: "changes_requested", findingCount: 1, blockerCount: 1, warningCount: 0, nitCount: 0, round: 3,
@@ -250,6 +273,7 @@ const SESSIONS = [
       ],
     },
   }),
+  session(TASK_CONFLICT_CHECK, "Back-in-stock alerts", { commits: 3, lastCommitModel: MODELS[0].id, latestReview: CONFLICT_CHECK_SUMMARY, lastTurnAt: ago(18) }),
   session(TASK_OUTSIDE_MERGE, "Low-stock badges", { commits: 3, lastCommitModel: MODELS[0].id, lastTurnAt: ago(14), outsideMerge: OUTSIDE_MERGE }),
   session(TASK_PLAN_DONE, "Order history page with reorder", {
     commits: 4, landed: true, done: true, branch: null, folder: null, completedAt: ago(2_900), lastTurnAt: ago(2_900),
@@ -402,14 +426,14 @@ function taskStatus(id) {
 }
 
 /** Unreviewed tasks whose review read agrees with their status read about the commit they are on. */
-const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE];
+const PLAIN_TASKS = [TASK_OFF_BRANCH, TASK_BLOCKED_STEP, TASK_OUTSIDE_MERGE, TASK_CONFLICT_CHECK];
 
 function reviewSnapshot(id) {
   const reviewed = id === TASK_REVIEWED;
   const ui = id === TASK_UI;
   return {
-    latest: reviewed ? REVIEW_RUN : null,
-    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : [],
+    latest: reviewed ? REVIEW_RUN : id === TASK_CONFLICT_CHECK ? CONFLICT_CHECK_RUN : null,
+    history: reviewed ? [REVIEW_RUN, REVIEW_ROUND_1, REVIEW_ROUND_0] : id === TASK_CONFLICT_CHECK ? [CONFLICT_CHECK_RUN, CONFLICT_CHECK_ROUND_1] : [],
     suggestedModel: MODELS[1].id,
     authorModel: MODELS[0].id,
     headSha: ui ? UI_HEAD : reviewed || PLAIN_TASKS.includes(id) ? REVIEW_RUN.commitSha : null,
@@ -1045,6 +1069,18 @@ export const SHOTS = [
         return row?.querySelector(".project-chat-task-stand")?.textContent?.trim() ?? "";
       })()`);
       if (row !== "Plan step blocked") throw new Error(`The task's row reads "${row}".`);
+    },
+  },
+  {
+    // A conflict check on an approved task: named, not numbered, in the status line, the round history and the run list.
+    file: "29-conflict-check.png",
+    async prepare(page) {
+      await openTask(page, "Back-in-stock alerts");
+      await page.waitFor("[data-testid='review-lifecycle-banner']");
+      const title = await page.evaluate(`document.querySelector("[data-testid='review-lifecycle-title']").textContent.trim()`);
+      if (title !== "Approved · Conflict check") throw new Error(`The review status reads "${title}".`);
+      const runs = await page.evaluate(`[...document.querySelectorAll("[data-testid='task-review-panel'] select option")].map((el) => el.textContent.trim()).join(" | ")`);
+      if (!runs.includes("Conflict check · Approved") || !runs.includes("#1 · Approved")) throw new Error(`The run list reads "${runs}".`);
     },
   },
   {

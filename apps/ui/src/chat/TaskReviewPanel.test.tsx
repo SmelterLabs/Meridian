@@ -22,6 +22,8 @@ import {
   buildRoundTrail,
   describeFindingsPill,
   describeReviewLifecycle,
+  describeReviewRounds,
+  reviewEvidence,
   describeReviewStatus,
   detectNoNewCommits,
   detectReviewDeadlock,
@@ -435,6 +437,45 @@ describe("TaskReviewPanel helpers", () => {
       title: "Approved · Round 2",
       detail: "up to date with c777888",
     });
+  });
+
+  it("names a conflict check instead of numbering it, and keeps it out of the round cap", () => {
+    const blocker = { severity: "blocker" as const, file: "src/cart.ts", line: 9, title: "The task's rounding was dropped in the merge", detail: "Only the base's line is left." };
+    const rounds = [1, 2, 3].map((round) => makeRun({
+      id: `r${round}`, round, status: "completed", verdict: "approve", findings: [], commitSha: `${round}aa1112223334`,
+    })).reverse();
+    const head = "ccc9998887776";
+    const running = makeRun({ id: "cc", round: 3, kind: "conflict_check", status: "running", verdict: null, findings: [], commitSha: head });
+    const approved = makeRun({ ...running, status: "completed", verdict: "approve" });
+    const blocked = makeRun({ ...running, status: "completed", verdict: "changes_requested", findings: [blocker] });
+    const snapshot = (run: TaskReviewRun, extra: Partial<TaskReviewSnapshot> = {}) =>
+      makeSnapshot({ latest: run, history: [run, ...rounds], headSha: head, stale: false, ...extra });
+
+    expect(describeReviewLifecycle(snapshot(running), false)).toMatchObject({ stage: "running", title: "Checking the conflict resolution" });
+    expect(describeReviewLifecycle(snapshot(approved), false)).toMatchObject({ stage: "approved", title: "Approved · Conflict check" });
+    expect(describeReviewLifecycle(snapshot(blocked), false)).toMatchObject({ stage: "changes_requested", title: "Changes requested · Conflict check" });
+    expect(describeReviewLifecycle(snapshot(approved, { stale: true, headSha: "ddd0001112223" }), false))
+      .toMatchObject({ title: "New commits since the conflict check" });
+    expect(buildRoundTrail([approved, ...rounds])).toEqual(["R1 Approved", "R2 Approved", "R3 Approved", "Conflict check Approved"]);
+    expect(buildRoundTrail([running, ...rounds]).at(-1)).toBe("Conflict check Running");
+
+    // The compact summary carries the kind, and the pill reads the same.
+    const summary = summaryFromSnapshot(snapshot(approved))!;
+    expect(summary).toMatchObject({ kind: "conflict_check", round: 3, verdict: "approve" });
+    expect(describeReviewStatus(summary)).toMatchObject({ kind: "approved", pillLabel: "Approved · Conflict check" });
+    expect(describeReviewStatus(summaryFromSnapshot(snapshot(running)))).toMatchObject({ pillLabel: "Checking the conflict resolution" });
+
+    // Round 3 with a blocker is a decision. The same blocker from a conflict check after round 3 is sent back.
+    expect(reviewEvidence(snapshot(blocked)).decision).toBeUndefined();
+    const ordinary = makeRun({ ...blocked, id: "r4", round: 4, kind: undefined });
+    expect(reviewEvidence(makeSnapshot({ latest: ordinary, history: [ordinary, ...rounds], headSha: head })).decision).toBe("cap");
+    expect(describeReviewRounds([blocked, ...rounds])).toMatchObject({
+      latestRound: { kind: "conflict_check", round: 3, headline: "1 new blocker" },
+      earlierRounds: ["Round 3 · Approved", "Round 2 · Approved"],
+    });
+    // Once it is the earlier run, it is named in the round list too.
+    const fixed = makeRun({ id: "r4", round: 4, status: "completed", verdict: "approve", findings: [], commitSha: "eee4445556667" });
+    expect(describeReviewRounds([fixed, blocked, ...rounds])?.earlierRounds[0]).toBe("Conflict check · 1 blocker, fixed");
   });
 
   it("formats actionable findings for composer handoff", () => {

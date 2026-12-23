@@ -58,6 +58,8 @@ export interface RecommendationReviewState {
   repeatedFindings?: boolean;
   round?: number;
   sameCommitRereview?: boolean;
+  /** This run checked a conflict resolution on approved work. It is not a round: it never reaches the cap. */
+  conflictCheck?: boolean;
   issue?: string;
   decision?: "repeat" | "changed" | "dispute" | "verify" | "cap";
   recommendation?: ReviewerRecommendation | null;

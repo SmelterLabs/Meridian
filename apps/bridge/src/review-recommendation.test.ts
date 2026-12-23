@@ -147,6 +147,11 @@ describe("recommendNextAction: the deterministic rule for every state", () => {
     expect(recommendNextAction(state({ review: open(4) }))?.action).toBe("decide");
     // A second look at the same commit is not a round.
     expect(recommendNextAction(state({ review: open(3, { sameCommitRereview: true }) }))?.action).toBe("send_findings");
+    // Nor is a conflict check: it carries the number of the round it follows and never reaches the cap.
+    expect(recommendNextAction(state({ review: open(3, { conflictCheck: true }) }))).toMatchObject({
+      action: "send_findings", reason: "The conflict check flags “Missing fallback” for correction.",
+    });
+    expect(recommendNextAction(state({ review: open(5, { conflictCheck: true, repeatedFindings: true }) }))?.action).toBe("send_findings");
     // A caller's own cap still applies.
     expect(recommendNextAction(state({ maxRounds: 2, review: open(2) }))?.action).toBe("decide");
   });

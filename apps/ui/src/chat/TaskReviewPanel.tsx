@@ -63,7 +63,7 @@ import "./taskReviewPanel.css";
 /*  Pure helpers (exported for unit tests and TaskDetailsDrawer)       */
 /* ------------------------------------------------------------------ */
 
-import { countNoun, type ReviewSeverity } from "./reviewStatus";
+import { countNoun, reviewRoundName, type ReviewSeverity } from "./reviewStatus";
 export { describeReviewStatus, type ReviewStatusBadge, type ReviewStatusKind } from "./reviewStatus";
 
 export interface ActionableFindingsCount {
@@ -145,6 +145,7 @@ export function summaryFromSnapshot(snapshot: TaskReviewSnapshot | null): TaskRe
     revision: latest.revision,
     headSha: snapshot.headSha,
     ...(detectNoNewCommits(snapshot.history) ? { sameCommitRereview: true } : {}),
+    ...(latest.kind ? { kind: latest.kind } : {}),
     ...(latest.sentBackAt ? { repliedAfterSendBack: Boolean(snapshot.repliedAfterSendBack) } : {}),
     commitSha: latest.commitSha,
     model: latest.model,
@@ -210,6 +211,8 @@ export function describeReviewLifecycle(
   const latest = snapshot?.latest ?? history[0] ?? null;
   if (!latest) return null;
   const round = runRoundNumber(latest, history, 0);
+  const roundName = reviewRoundName(latest.kind, round);
+  const sinceName = latest.kind === "conflict_check" ? "the conflict check" : roundName;
   const shortCommit = latest.commitSha.slice(0, 7);
   const shortHead = snapshot?.headSha ? snapshot.headSha.slice(0, 7) : null;
   const counts = countActionableFindings(latest.findings);
@@ -219,7 +222,7 @@ export function describeReviewLifecycle(
       stage: "running",
       tone: "accent",
       round,
-      title: round > 1 ? `Re-reviewing · Round ${round}` : "Reviewing · Round 1",
+      title: latest.kind === "conflict_check" ? "Checking the conflict resolution" : round > 1 ? `Re-reviewing · Round ${round}` : "Reviewing · Round 1",
       detail: `Reviewing commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: false,
@@ -238,7 +241,7 @@ export function describeReviewLifecycle(
         tone: "accent",
         round,
         title: "Sent back to task — working on fixes…",
-        detail: `Round ${round} findings sent back (${(latest.sentBackCommit ?? latest.commitSha).slice(0, 7)})`,
+        detail: `${roundName} findings sent back (${(latest.sentBackCommit ?? latest.commitSha).slice(0, 7)})`,
         commitSha: (latest.sentBackCommit ?? latest.commitSha).slice(0, 7),
         showRerun: false,
         rerunLabel: "Re-review",
@@ -254,8 +257,8 @@ export function describeReviewLifecycle(
         round,
         title: "Fixes ready",
         detail: snapshot?.stale && shortHead
-          ? `Task committed fixes since Round ${round} (${shortCommit} → ${shortHead})`
-          : `Task updated files since Round ${round} (uncommitted changes in copy)`,
+          ? `Task committed fixes since ${sinceName} (${shortCommit} → ${shortHead})`
+          : `Task updated files since ${sinceName} (uncommitted changes in copy)`,
         commitSha: shortCommit,
         nextCommitSha: snapshot?.stale ? shortHead : null,
         showRerun: true,
@@ -299,7 +302,7 @@ export function describeReviewLifecycle(
       stage: "ready_to_rereview",
       tone: "warn",
       round,
-      title: `New commits since Round ${round}`,
+      title: `New commits since ${sinceName}`,
       detail: `${shortCommit} → ${shortHead}`,
       commitSha: shortCommit,
       nextCommitSha: shortHead,
@@ -315,7 +318,7 @@ export function describeReviewLifecycle(
       stage: "failed",
       tone: "danger",
       round,
-      title: `Review failed · Round ${round}`,
+      title: `Review failed · ${roundName}`,
       detail: latest.error || `Commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: !ctx.merged,
@@ -330,7 +333,7 @@ export function describeReviewLifecycle(
       stage: "canceled",
       tone: "warn",
       round,
-      title: `Review canceled · Round ${round}`,
+      title: `Review canceled · ${roundName}`,
       detail: `Commit ${shortCommit}`,
       commitSha: shortCommit,
       showRerun: !ctx.merged,
@@ -346,7 +349,7 @@ export function describeReviewLifecycle(
       tone: "warn",
       round,
       title: `Approved with ${counts.warningCount} advisory ${counts.warningCount === 1 ? "warning" : "warnings"}`,
-      detail: `Round ${round}`,
+      detail: `${roundName}`,
       commitSha: shortCommit,
       showRerun: false,
       rerunLabel: "Re-review",
@@ -360,7 +363,7 @@ export function describeReviewLifecycle(
       stage: "approved",
       tone: "ok",
       round,
-      title: `Approved · Round ${round}`,
+      title: `Approved · ${roundName}`,
       detail: snapshot?.syncedWithBase && shortHead
         ? `Diff unchanged · HEAD ${shortHead}`
         : `up to date with ${shortCommit}`,
@@ -383,8 +386,8 @@ export function describeReviewLifecycle(
       tone,
       round,
       title: counts.blockerCount > 0 || latest.verdict === "changes_requested"
-        ? `Changes requested · Round ${round}`
-        : `Warnings · Round ${round}`,
+        ? `Changes requested · ${roundName}`
+        : `Warnings · ${roundName}`,
       detail: summaryParts.length > 0
         ? `${summaryParts.join(", ")} on ${shortCommit}`
         : `Review notes on ${shortCommit}`,
@@ -400,7 +403,7 @@ export function describeReviewLifecycle(
     stage: "comment",
     tone: "warn",
     round,
-    title: `${verdictLabel(latest.verdict)} · Round ${round}`,
+    title: `${verdictLabel(latest.verdict)} · ${roundName}`,
     detail: latest.resultIssue || (latest.verdict === "comment"
       ? "The reviewer left a comment without approving the changes."
       : "The review ended without a usable verdict."),
@@ -422,13 +425,14 @@ export function buildRoundTrail(history: readonly TaskReviewRun[]): string[] {
     const run = history[origIdx]!;
     const roundNumber = runRoundNumber(run, history, origIdx);
     const statusText = run.status === "running"
-      ? (roundNumber > 1 ? "Re-reviewing" : "Reviewing")
+      ? (run.kind === "conflict_check" ? "Running" : roundNumber > 1 ? "Re-reviewing" : "Reviewing")
       : run.status === "completed"
         ? verdictLabel(run.verdict)
         : run.status === "failed"
           ? "Failed"
           : "Canceled";
-    steps.push(`R${roundNumber} ${statusText}`);
+    // A conflict check has no round of its own, so it is named, not numbered.
+    steps.push(`${run.kind === "conflict_check" ? "Conflict check" : `R${roundNumber}`} ${statusText}`);
     if (run.sentBackAt) {
       steps.push("Sent back");
     }
@@ -563,7 +567,7 @@ export function describeReviewRounds(
   const severity: ReviewSeverity = finding?.severity === "blocker" ? "blocker" : finding?.severity === "warning" ? "warning" : "none";
   const latestOpen = actionableFindings(latest.findings);
   const earlierRounds = history.slice(1, 3).map((run, offset) => {
-    const label = `Round ${runRoundNumber(run, history, offset + 1)}`;
+    const label = reviewRoundName(run.kind, runRoundNumber(run, history, offset + 1));
     if (run.status !== "completed") return `${label} · ${run.status === "failed" ? "Failed" : "Canceled"}`;
     const { blockerCount, warningCount } = countActionableFindings(run.findings);
     const counts = [blockerCount ? countNoun(blockerCount, "blocker") : "", warningCount ? countNoun(warningCount, "warning") : ""]
@@ -577,7 +581,7 @@ export function describeReviewRounds(
     return `${label} · ${counts}, ${outcome}`;
   });
   return {
-    latestRound: { round: runRoundNumber(latest, history, 0), headline, severity, ...(location ? { location } : {}), ...(title ? { title } : {}) },
+    latestRound: { round: runRoundNumber(latest, history, 0), ...(latest.kind ? { kind: latest.kind } : {}), headline, severity, ...(location ? { location } : {}), ...(title ? { title } : {}) },
     earlierRounds,
   };
 }
@@ -693,7 +697,8 @@ export function reviewEvidence(snapshot: TaskReviewSnapshot): ReviewEvidence {
   const sameCommitRereview = Boolean(detectNoNewCommits(snapshot.history));
   const round = runRoundNumber(run, snapshot.history, 0);
   const hasBlocker = open.some((item) => item.severity === "blocker") || run.verdict === "changes_requested";
-  const capReached = !sameCommitRereview && round >= DEFAULT_MAX_REVIEW_ROUNDS;
+  // A conflict check is not a round: a blocker in the resolution is sent back like a first finding.
+  const capReached = !sameCommitRereview && run.kind !== "conflict_check" && round >= DEFAULT_MAX_REVIEW_ROUNDS;
   const capped = capReached && hasBlocker;
   const repeated = open.find((item) => deadlock?.overlappingTitles.includes(item.title));
   const finding = repeated ?? open.find((item) => item.severity === "blocker") ?? open[0];
@@ -829,7 +834,7 @@ function ReviewFindings({ run, round, earlier, previous }: {
   // Quote every line, including embedded newlines. Pasting this into a draft
   // must never match a send-back header, even for another round on the same SHA.
   const reference = [
-    `${earlier ? "Earlier review" : "Review"} · Round ${round} · ${run.commitSha.slice(0, 7)} · ${verdictLabel(run.verdict)}`,
+    `${earlier ? "Earlier review" : "Review"} · ${reviewRoundName(run.kind, round)} · ${run.commitSha.slice(0, 7)} · ${verdictLabel(run.verdict)}`,
     ...findingLines(run.findings),
   ].join("\n").replace(/^/gm, "> ");
   async function copy() {
@@ -851,7 +856,7 @@ function ReviewFindings({ run, round, earlier, previous }: {
   const fixed = compared.fixed.length > 0 && (
     <ul className="task-review-finding-list" data-testid="review-findings-fixed" aria-label="Fixed since the round before">
       {compared.fixed.map((finding, idx) => (
-        <FindingItem key={idx} finding={finding} status="fixed" title={`Raised in the round before, not raised again in Round ${round}`} />
+        <FindingItem key={idx} finding={finding} status="fixed" title={`Raised in the round before, not raised again in ${run.kind === "conflict_check" ? "the conflict check" : `Round ${round}`}`} />
       ))}
     </ul>
   );
@@ -1703,11 +1708,11 @@ export function TaskReviewPanel({
   }, [history]);
   const rerunUnchangedWarning = !isMerged && !isRunning && latestRun?.status === "completed" && latestRun.verdict && latestRun.verdict !== "comment" && lastCompleted && snapshot?.headSha &&
     snapshot.headSha === lastCompleted.run.commitSha && !hasUncommitted
-    ? `No new commits since Round ${lastCompleted.round} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
+    ? `No new commits since ${lastCompleted.run.kind === "conflict_check" ? "the conflict check" : `Round ${lastCompleted.round}`} — a re-review would look at the same commit (${lastCompleted.run.commitSha.slice(0, 7)}).`
     : null;
   const latestRound = latestRun ? runRoundNumber(latestRun, history, 0) : 1;
   const sendBlockedReason = !isViewingLatest
-    ? `Superseded by Round ${latestRound}`
+    ? `Superseded by ${latestRun?.kind === "conflict_check" ? "the conflict check" : `Round ${latestRound}`}`
     : (snapshot?.stale || lifecycle?.superseded)
       ? "Outdated commit — re-review first"
       : null;
@@ -2006,7 +2011,7 @@ export function TaskReviewPanel({
                     : "Canceled";
               return (
                 <option key={run.id} value={run.id}>
-                  {`#${runNumber} · ${statusText} · ${run.commitSha.slice(0, 7)} · ${shortModel(run.model)}`}
+                  {`${run.kind === "conflict_check" ? "Conflict check" : `#${runNumber}`} · ${statusText} · ${run.commitSha.slice(0, 7)} · ${shortModel(run.model)}`}
                 </option>
               );
             })}
@@ -2190,7 +2195,7 @@ export function TaskReviewPanel({
           <div className="task-review-live-head" role="status">
             <span className="project-chat-task-spinner" aria-hidden="true" />
             <span className="task-review-live-title">
-              {selectedRound > 1 ? `Re-reviewing (Round ${selectedRound})` : "Reviewing (Round 1)"} with {formatModelDisplay(selectedRun.model, modelLabelMap)}…
+              {selectedRun.kind === "conflict_check" ? "Checking the conflict resolution" : selectedRound > 1 ? `Re-reviewing (Round ${selectedRound})` : "Reviewing (Round 1)"} with {formatModelDisplay(selectedRun.model, modelLabelMap)}…
             </span>
             <span className="task-review-sha">{selectedRun.commitSha.slice(0, 7)}</span>
           </div>

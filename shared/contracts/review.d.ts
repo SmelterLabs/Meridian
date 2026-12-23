@@ -10,6 +10,11 @@ export type TaskReviewEffort = "standard" | "deep";
 
 export type TaskReviewLane = "fast" | "standard" | "deep";
 
+/** A run that is not an ordinary round. `conflict_check`: an approved task was re-reviewed for the
+ *  way a merge of its base was resolved, and for nothing else. It has the round number of the review
+ *  it follows and does not count towards the round cap. */
+export type TaskReviewKind = "conflict_check";
+
 /** Persisted reviewer preferences (appData `review-settings.json`, served at `/review/settings`). */
 export interface ReviewSettings {
   /** Ordered list of `<provider>:<modelId>` reviewer candidates, highest priority first. */
@@ -63,8 +68,11 @@ export interface TaskReviewRun {
   coderReply?: string;
   /** Unavailable history and a known prompt without a finished reply are different states. */
   coderReplyStatus?: "answered" | "unanswered" | "unavailable";
-  /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap). */
+  /** Monotonically increasing 1-indexed review round number for this task (survives the 5-run history cap).
+   *  A conflict check keeps the number of the round it follows. */
   round?: number;
+  /** Absent for an ordinary round. */
+  kind?: TaskReviewKind;
   commitSha: string;
   /** SHA-256 fingerprint of the PR's effective feature diff (`<diffBase>...HEAD`) when reviewed. */
   diffHash?: string | null;
@@ -106,7 +114,8 @@ export interface TaskReviewRun {
   error?: string | null;
   dirtyWarning?: string | null;
   /** Set when this round re-checked a prior review instead of reviewing the whole task again: the
-   *  commit that prior review covered. The reviewer saw the prior findings and the changes since. */
+   *  commit that prior review covered. The reviewer saw the prior findings and the changes since. A
+   *  conflict check saw only how the merges since that commit were resolved. */
   incrementalFrom?: string | null;
   /** CLI session/thread id captured during the review for follow-up continuation. */
   cliSessionId?: string | null;
@@ -149,6 +158,8 @@ export interface TaskReviewSummary {
   repeatedFindings?: boolean;
   /** 1-indexed review round number (total review runs for this task). */
   round?: number;
+  /** Absent for an ordinary round. */
+  kind?: TaskReviewKind;
   stale: boolean;
   /** True when HEAD advanced past `commitSha` only via a clean base-branch merge that preserved `diffHash`. */
   syncedWithBase?: boolean;

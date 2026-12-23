@@ -5,6 +5,12 @@ import type { TaskReviewSummary } from "../../../../shared/contracts/review";
  * chatClient.ts), so the two can never disagree about approved, changes requested or out of date. It is
  * its own module, free of React and of chatClient, so both sides can import it. */
 
+/** What a run is called wherever rounds are named. A conflict check is not a round: it looked only at
+ *  how a merge of the base was resolved, and it keeps the number of the round it follows. */
+export function reviewRoundName(kind: TaskReviewSummary["kind"], round: number): string {
+  return kind === "conflict_check" ? "Conflict check" : `Round ${round}`;
+}
+
 export type ReviewStatusKind =
   | "running"
   | "approved"
@@ -65,7 +71,11 @@ export function describeReviewStatus(
 ): ReviewStatusBadge | null {
   if (!summary) return null;
   const round = summary.round && summary.round > 0 ? summary.round : 1;
+  const roundName = reviewRoundName(summary.kind, round);
   if (summary.status === "running") {
+    if (summary.kind === "conflict_check") {
+      return { kind: "running", pillLabel: "Checking the conflict resolution", shortLabel: "Conflict check" };
+    }
     return round > 1
       ? { kind: "running", pillLabel: `Re-reviewing · Round ${round}`, shortLabel: `Re-reviewing · R${round}` }
       : { kind: "running", pillLabel: "Reviewing · Round 1", shortLabel: "Reviewing · R1" };
@@ -78,7 +88,11 @@ export function describeReviewStatus(
       return { kind: "fixes_ready", pillLabel: "Fixes ready", shortLabel: "Fixes ready" };
     }
     if (summary.stale) {
-      return { kind: "stale", pillLabel: `New commits since Round ${round}`, shortLabel: "Review updates" };
+      return {
+        kind: "stale",
+        pillLabel: `New commits since ${summary.kind === "conflict_check" ? "the conflict check" : roundName}`,
+        shortLabel: "Review updates",
+      };
     }
   }
   if (summary.status === "failed") {
@@ -107,10 +121,10 @@ export function describeReviewStatus(
       const label = `Approved · ${countNoun(warningCount, "warning")}`;
       return { kind: "advisory", pillLabel: label, shortLabel: label, severity: "warning" };
     }
-    return { kind: "approved", pillLabel: `Approved · Round ${round}`, shortLabel: "Approved" };
+    return { kind: "approved", pillLabel: `Approved · ${roundName}`, shortLabel: "Approved" };
   }
   if (summary.verdict === "changes_requested" && !warningCount) {
-    return { kind: "issues", pillLabel: `Changes requested · Round ${round}`, shortLabel: "Changes requested" };
+    return { kind: "issues", pillLabel: `Changes requested · ${roundName}`, shortLabel: "Changes requested" };
   }
   if (warningCount >= 1) {
     const label = countNoun(warningCount, "warning");

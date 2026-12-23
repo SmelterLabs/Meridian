@@ -195,7 +195,9 @@ export function recommendNextAction(state) {
     const roundNum = review?.round ?? 0;
     const maxRounds = typeof state.maxRounds === "number" && state.maxRounds > 0 ? state.maxRounds : DEFAULT_MAX_REVIEW_ROUNDS;
     // A re-review of the same commit is not a round: it neither reaches the cap nor counts as a repeat.
-    const capReached = !review?.sameCommitRereview && roundNum >= maxRounds;
+    // Nor is a conflict check: it looked at how a merge was resolved, on work that was already approved,
+    // so a blocker it finds is sent back like a first finding however many rounds came before it.
+    const capReached = !review?.sameCommitRereview && !review?.conflictCheck && roundNum >= maxRounds;
     const repeated = review?.decision === "repeat" || Boolean(review?.repeatedFindings);
     // A finding the reviewer repeats is sent back once more before anyone has to decide: the first fix
     // may have missed the cause. It becomes a decision at the cap, like any finding still open there.
@@ -205,7 +207,7 @@ export function recommendNextAction(state) {
     const repeatedEarly = repeated && roundNum > 0 && !capReached;
     const supplied = review?.decision ?? (repeated ? "repeat" : null);
     const decision = (supplied === "repeat" && repeatedEarly ? null : supplied) ?? (capReached ? "cap" : null);
-    const round = review?.round ? "Round " + review.round : "This review";
+    const round = review?.conflictCheck ? "The conflict check" : review?.round ? "Round " + review.round : "This review";
     const issue = review?.issue;
     if (decision) {
       const point = issue ? "“" + issue + "”" : "the requested change";

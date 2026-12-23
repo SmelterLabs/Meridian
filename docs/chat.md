@@ -637,11 +637,39 @@ On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-
 instructing the reviewer to verify only earlier open blockers and direct regressions of the fix commits
 with zero new-scope fishing.
 
+**After a merge of the base.** `start` reads the first-parent history from the newest review with a
+decision to `HEAD` (`readChangesSinceReview` in
+[`review-resolution.ts`](../apps/bridge/src/project-chat/review-resolution.ts)) and sorts every commit
+on it into one of three kinds: the task's own commits (kept as runs with no merge between them), a clean
+sync (`git merge-tree --write-tree` of the two parents gives exactly the merge commit's tree), and a
+resolution (it does not: Git stopped on a conflict, or the merge commit carries edits of its own). The
+reader answers `null`, and the whole task is reviewed as before, when the reviewed commit is not on the
+first-parent line (a rebase), a merge has more than two parents or a second parent outside the base's
+history, more than 300 commits or 6 resolutions lie in between, or Git cannot answer. That includes
+`git show --remerge-diff`, which needs Git 2.36 (`merge-tree --write-tree` needs 2.38).
+
+| Since the earlier review | Earlier verdict | This run |
+|---|---|---|
+| Only resolutions (and clean syncs) | `approve` | **Conflict check**: `kind: "conflict_check"`, the round number of the review it follows, `incrementalFrom` set. The prompt's `### Conflict check scope (locked)` holds, per resolution, the remerge diff, the conflicted paths, and `git diff <merge base> <side> -- <paths>` for the task's side and the base's side. No task diff, no earlier findings, no integrity scan |
+| Only resolutions | anything else | A normal round on the whole task diff |
+| The task's commits and at least one merge | `approve` or `changes_requested` | A normal round, `### Re-review scope (locked)`: the earlier findings, the task's own commits one run at a time (never a diff across the merge, which would show the base's work as the task's), and each resolution under "Conflict resolutions since" |
+| Only clean syncs | any | Nothing is stale (§9.5). A review asked for anyway is a normal round on the whole task diff |
+| No merge | `approve` or `changes_requested` | The ordinary re-review above |
+
+Another reviewer model than the earlier review's always reviews the whole task. A conflict check that
+ends without a decision (`comment` or no verdict) is skipped when the next run looks for the review to
+build on (`lastDecidedReview`), so a retry is a conflict check again. The remerge diff is read in
+`start`, before the run exists, because whether it can be read decides whether the run is a round. A
+remerge diff over 60 000 characters, or a side over 20 000, is left out and the reviewer is given the
+command to read it.
+
 In `shared/review-recommendation.js`, `DEFAULT_MAX_REVIEW_ROUNDS` (3) caps send-backs, for reviews a
 person asked for and automatic ones alike: if open findings remain after Round 3 on distinct commits,
 `recommendNextAction` returns `action: "decide"` (`decision: "cap"`) and the Details rail shows a 4-action
 Decision Card (*One more targeted fix*, *Switch model & fix*, *Ship anyway*, *Stop & rethink*) instead of
-looping. A re-review of the same commit is not a round. The other decisions:
+looping. A re-review of the same commit is not a round, and neither is a conflict check
+(`conflictCheck` in the rule's input): a blocker it finds is sent back like a first finding. The other
+decisions:
 
 * `repeat`: the round, on changed work, raises a finding the round before raised (`repeatedFindings`, or
   the cockpit's `detectReviewDeadlock`). Below the cap this is not a decision: the action is
@@ -846,6 +874,7 @@ the running build stamp with `apps/bridge/dist/build-info.json`.
 | Turns, steering, attachments, persistence, task sessions, commit, PR, Ship & Merge, landing, status, tabs, drafts, merge lock, auto-title, dispose | [`project-chat.test.ts`](../apps/bridge/src/project-chat.test.ts) |
 | A pull request made outside Meridian, a copy off its task branch, a blocked plan step | [`project-chat-task-truth.test.ts`](../apps/bridge/src/project-chat-task-truth.test.ts), [`project-chat/plan-run.test.ts`](../apps/bridge/src/project-chat/plan-run.test.ts) |
 | Automation settings: defaults, the three levels, damaged values, a task's overrides and pause | [`automation-settings.test.ts`](../apps/bridge/src/automation-settings.test.ts), [`project-chat-automation.test.ts`](../apps/bridge/src/project-chat-automation.test.ts), [`review-settings.test.ts`](../apps/bridge/src/review-settings.test.ts), [`project-settings.test.ts`](../apps/bridge/src/project-settings.test.ts) |
+| Conflict check: a correct resolution, a dropped side, an edit hidden in a merge commit, two merges, a merge with ordinary commits, a clean sync, a Git without `--remerge-diff`, the round cap (real temporary repositories) | [`project-chat/review-resolution.test.ts`](../apps/bridge/src/project-chat/review-resolution.test.ts) |
 | The round cap and the repeat, dispute, verify and changed decisions | [`review-recommendation.test.ts`](../apps/bridge/src/review-recommendation.test.ts), [`TaskReviewPanel.test.tsx`](../apps/ui/src/chat/TaskReviewPanel.test.tsx) |
 | Account switching | [`project-chat-accounts.test.ts`](../apps/bridge/src/project-chat-accounts.test.ts) |
 | Unread fields | [`project-chat-attention.test.ts`](../apps/bridge/src/project-chat-attention.test.ts) |

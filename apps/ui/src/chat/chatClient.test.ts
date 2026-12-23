@@ -922,6 +922,9 @@ describe("a task's pull request", () => {
       ["PR #101 · blocker · decide", { pr, latestReview: { ...changesRequested, round: 3 } }, "failed", "issues"],
       ["Changes requested", { latestReview: { ...changesRequested, findingCount: 1, blockerCount: 0 } }, "attention", "warnings"],
       ["Changes requested", { latestReview: { ...changesRequested, round: 3, sameCommitRereview: true } }, "failed", "issues"],
+      // A conflict check keeps the number of the round it follows and is never the round that reaches the cap.
+      ["Changes requested", { latestReview: { ...changesRequested, round: 3, kind: "conflict_check" } }, "failed", "issues"],
+      ["Approved · ready to merge", { latestReview: { ...approved, round: 3, kind: "conflict_check" } }, "ready", "approved"],
       ["Sent back to task", { latestReview: { ...changesRequested, sentBackAt: "time" } }, "rest", "sent_back"],
       ["Task replied · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", repliedAfterSendBack: true } }, "attention", "sent_back"],
       ["Fixes ready · re-review", { latestReview: { ...changesRequested, sentBackAt: "time", stale: true } }, "attention", "fixes_ready"],

@@ -1,5 +1,5 @@
 import type { ProjectChatPullRequest } from "../../../../shared/contracts/project-chat";
-import type { TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
+import type { TaskReviewKind, TaskReviewLane, TaskReviewSummary } from "../../../../shared/contracts/review";
 import {
   normalizeReviewerRecommendation,
   recommendNextAction,
@@ -8,7 +8,7 @@ import {
   type ReviewRecommendation,
 } from "../../../../shared/review-recommendation.js";
 import { RETURN_TO_BRANCH_LABEL } from "../../../../shared/task-branch.js";
-import { reviewFindingCounts, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
+import { reviewFindingCounts, reviewRoundName, reviewSeverity, type ReviewSeverity } from "./reviewStatus";
 
 /** A recommendation with the wording of the real button it points at. */
 export interface ShownRecommendation extends ReviewRecommendation {
@@ -23,6 +23,8 @@ export interface ShownRecommendation extends ReviewRecommendation {
 /** The latest round in one line: what it found, and its top finding. */
 export interface ReviewRoundLead {
   readonly round: number;
+  /** Set when the latest run is not an ordinary round, so it is named instead of numbered. */
+  readonly kind?: TaskReviewKind;
   /** `1 new blocker`, `2 warnings still open`, or the verdict when nothing is listed. */
   readonly headline: string;
   readonly severity: ReviewSeverity;
@@ -165,6 +167,7 @@ export function recommendForTask(input: TaskRecommendationInput): ShownRecommend
         repeatedFindings: Boolean(review.repeatedFindings || input.evidence?.repeated),
         ...(review.round ? { round: review.round } : {}),
         ...(input.evidence?.sameCommitRereview || review.sameCommitRereview ? { sameCommitRereview: true } : {}),
+        ...(review.kind === "conflict_check" ? { conflictCheck: true } : {}),
         ...(input.evidence?.issue ? { issue: input.evidence.issue } : {}),
         ...(input.evidence?.decision ? { decision: input.evidence.decision } : {}),
         recommendation: normalizeReviewerRecommendation(review.recommendation),
@@ -217,7 +220,7 @@ export function RecommendationLine({
               {lead.severity !== "none" && (
                 <><span className="task-review-severity" data-severity={lead.severity}>{lead.severity}</span>{" "}</>
               )}
-              <strong>Round {lead.round} · {lead.headline}</strong>
+              <strong>{reviewRoundName(lead.kind, lead.round)} · {lead.headline}</strong>
               {(lead.location || lead.title) && ": "}
               {lead.location && <><span className="task-review-finding-loc">{lead.location}</span>{" "}</>}
               {lead.title}
