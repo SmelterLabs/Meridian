@@ -40,7 +40,9 @@ const ask = (path, at) => new Promise((done) => {
   send({ id, method: "session/request_permission", params: { sessionId: "s1", toolCall: {
     sessionUpdate: "tool_call", toolCallId: "call_" + at, name: "read_file", args: { Path: path }, status: "pending", kind: "read",
     title: "File " + path, locations: [{ path }], rawInput: { Path: path },
-  }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+  }, options: turns[turn]?.lasting
+    ? [{ optionId: "always", name: "Always allow", kind: "allow_always" }, { optionId: "deny", name: "Deny", kind: "reject_once" }]
+    : [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
 });
 createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
@@ -60,7 +62,8 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 });
 `;
 
-interface Turn { reads?: string[]; text?: string; textWhenRefused?: string }
+/** `lasting`: the CLI offers a permission that lasts and no one-time one. */
+interface Turn { reads?: string[]; text?: string; textWhenRefused?: string; lasting?: boolean }
 
 function setup(turns: (copy: string, outside: string) => Turn[], reviewTimeoutMs?: number) {
   const dataDir = makeTempDir("meridian-review-refusal-");
@@ -140,6 +143,17 @@ describe("a reviewer that uses its own file reader", () => {
     expect(latest.verdict ?? null).toBeNull();
     expect(latest.status === "failed" || Boolean(latest.resultIssue)).toBe(true);
     expect(latest.recommendation).toBeUndefined();
+  });
+
+  it("is never given a permission that lasts: a file of the copy is refused when that is all the CLI offers", async () => {
+    const { latest, prompts, answers } = await setup((copy) => [
+      { reads: [join(copy, "src", "shipping.js")], lasting: true, text: verdict(APPROVE) },
+      { text: verdict({ ...APPROVE, verdict: "comment", summary: "Read through the other tools." }) },
+    ]).finish();
+    expect(answers).toEqual(["deny"]);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("one of your requests was refused");
+    expect(latest).toMatchObject({ status: "completed", verdict: "comment" });
   });
 
   it("does not follow the one question with a format repair", async () => {

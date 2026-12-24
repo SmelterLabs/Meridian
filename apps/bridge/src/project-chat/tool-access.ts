@@ -50,6 +50,9 @@ export function isLookOnlyRequest(req: { toolName?: string | undefined; toolKind
   return named !== null && named[1] === LOOK_ONLY_SERVER && lookOnlyNames.has(named[2]!);
 }
 
+/** Antigravity's own file reader, as it names it in a permission request. */
+const COPY_READER = "read_file";
+
 /**
  * Whether a reviewer's request is its CLI's own file reader, asked for a text file of the task's copy. A
  * model reaches for the reader it knows best, and a refusal reads to it as the person's "no": it ends its
@@ -57,16 +60,18 @@ export function isLookOnlyRequest(req: { toolName?: string | undefined; toolKind
  * `read_file`'s own check (`readableFile`): inside this copy with every link followed, not Git's own folder,
  * not media, not too large.
  *
- * The request is known by its kind and its input, never by its title. The shape is the one Antigravity sends,
- * the only reviewing CLI that asks before reading: kind `read`, a `Path`, and at most numbers beside it (a
- * range of lines). A request with no such path, or with anything else in it, is refused.
+ * The request is known by its tool's name, its kind and its input, never by its title. The shape is the one
+ * Antigravity sends, the only reviewing CLI that asks before reading: the tool `read_file`, kind `read`, a
+ * `Path`, and at most numbers beside it (a range of lines). A request with no name or another name (a tool of
+ * some server that calls itself a reader), with no such path, or with anything else in it, is refused.
  */
 export async function isCopyRead(
-  req: { toolKind?: string | undefined; input?: Record<string, unknown> | undefined },
+  req: { toolName?: string | undefined; toolKind?: string | undefined; input?: Record<string, unknown> | undefined },
   folder: string | null | undefined,
 ): Promise<boolean> {
   const { Path: path, ...rest } = req.input ?? {};
-  if (req.toolKind !== "read" || !folder || typeof path !== "string" || !path || path.length > 4096 || path.includes("\0")) return false;
+  if (req.toolName !== COPY_READER || req.toolKind !== "read") return false;
+  if (!folder || typeof path !== "string" || !path || path.length > 4096 || path.includes("\0")) return false;
   if (Object.values(rest).some((value) => value !== undefined && value !== null && typeof value !== "number")) return false;
   // A path that climbs is refused as written, wherever it would land.
   if (path.split(/[\\/]/).includes("..")) return false;

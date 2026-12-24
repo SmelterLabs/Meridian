@@ -3548,10 +3548,13 @@ export class TaskReviewRunner {
         if (!readOnly) req.respond(pick("allow_always", "allow_once"));
         else if (isLookOnlyRequest(req)) req.respond(pick("allow_once", "allow_always"));
         else {
-          // The CLI's own file reader may read what `read_file` may: a text file of this task's copy.
+          // The CLI's own file reader may read what `read_file` may: a text file of this task's copy. Only this
+          // one file was checked, so only this one read is allowed: a CLI that offers nothing but a lasting
+          // permission is refused, or its later reads would never be asked about.
           const [projectKey = "", sessionId = ""] = key.split("\u0000");
+          const once = pick("allow_once");
           void isCopyRead(req, this.deps.getTask(projectKey, sessionId)?.folder).catch(() => false).then((inCopy) => {
-            if (inCopy) return req.respond(pick("allow_once", "allow_always"));
+            if (inCopy && once) return req.respond(once);
             if (active.refused.length < MAX_MESSAGES) active.refused.push(req.title.replace(/\s+/g, " ").trim().slice(0, 300) || "a tool");
             req.respond(pick("reject_once", "reject_always"));
           });

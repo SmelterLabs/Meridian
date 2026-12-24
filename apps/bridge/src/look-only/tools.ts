@@ -104,16 +104,25 @@ export async function readableFile(folder: string, given: string): Promise<{ rel
 /**
  * The same check for a CLI's own reader, which is answered before it reads: a path of the copy where nothing
  * exists passes too, so that the CLI says "not found" itself. A model asks for several files at once, some by
- * guess, and Antigravity drops the whole batch when one of them is refused. The nearest folder that does exist
- * must still be inside the copy with every link followed, so nothing outside is reached through it.
+ * guess, and Antigravity drops the whole batch when one of them is refused. Absence has to be established:
+ * only "no such file" counts, and any other failure to look (no access, a read error, a file where a folder
+ * was named) is a refusal. The nearest thing that does exist must be a folder, still inside the copy with
+ * every link followed, so nothing outside is reached through it. `look` is `lstat`, replaced in tests.
  */
-export async function readableOrAbsent(folder: string, given: string): Promise<void> {
+export async function readableOrAbsent(folder: string, given: string, look: (path: string) => Promise<unknown> = lstat): Promise<void> {
   const rel = inside(folder, given);
   for (let at = rel; ; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) {
     // `lstat` sees a link whose target is gone: that is something, and `readableFile` refuses it.
-    if (at && !(await lstat(join(folder, at)).then(() => true, () => false))) continue;
-    if (at === rel) await readableFile(folder, given);
-    else await realFile(folder, at);
+    const absent = at !== "" && await look(join(folder, at)).then(() => false, (error: unknown) => {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return true;
+      throw new LookError(`${rel} could not be looked at.`);
+    });
+    if (absent) continue;
+    if (at === rel) {
+      await readableFile(folder, given);
+      return;
+    }
+    if (!(await stat(await realFile(folder, at))).isDirectory()) throw new LookError(`${rel} is below a file, not a folder.`);
     return;
   }
 }

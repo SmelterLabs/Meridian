@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runLookOnlyTool } from "../look-only/tools.js";
+import { readableOrAbsent, runLookOnlyTool } from "../look-only/tools.js";
 import { isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 
 let home: string;
@@ -102,6 +102,28 @@ describe("a reviewer's own file reader", () => {
     for (const path of [otherDrive, `\\\\host\\share\\src\\shipping.js`, `//host/share/src/shipping.js`, `\\\\?\\${file}`, `\\\\.\\${file}`, `//?/${file}`, `${file}:secret`, `${file}::$DATA`]) {
       expect(await allowed(asked(path)), path).toBe(false);
     }
+  });
+
+  it("is Antigravity's own reader and no other tool, however alike the request", async () => {
+    const file = join(copy, "src", "shipping.js");
+    expect(await allowed(asked(file))).toBe(true);
+    for (const toolName of [undefined, "", "mcp__other__read_file", "other__read_file", "other_read_file", "call_mcp_tool", "view_file", "Read", "read_file ", "READ_FILE", "read_file\nmcp__meridian__read_file"]) {
+      expect(await allowed(asked(file, { toolName })), String(toolName)).toBe(false);
+    }
+  });
+
+  it("is refused below a file, and when the path cannot be looked at", async () => {
+    expect(await allowed(asked(join(copy, "src", "shipping.js", "child")))).toBe(false);
+    expect(await allowed(asked(join(copy, "src", "shipping.js", "none", "child.js")))).toBe(false);
+    const failing = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }));
+    for (const code of ["EACCES", "EPERM", "EIO", "ENOTDIR", "ELOOP", "EBUSY"]) {
+      await expect(readableOrAbsent(copy, "src/missing.js", failing(code)), code).rejects.toThrow("could not be looked at");
+    }
+    await expect(readableOrAbsent(copy, "src/missing.js", () => Promise.reject(new Error("no code")))).rejects.toThrow("could not be looked at");
+    // Only "no such file" is absence, and then the folder above must be a folder of the copy.
+    await expect(readableOrAbsent(copy, "src/missing.js", failing("ENOENT"))).resolves.toBeUndefined();
+    await expect(readableOrAbsent(copy, "src/shipping.js/child")).rejects.toThrow();
+    await expect(readableOrAbsent(copy, "out/missing.txt")).rejects.toThrow("leaves the task's copy");
   });
 
   it("is known by its kind and its input, never by its title", async () => {
