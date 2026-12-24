@@ -4,6 +4,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A missing coding tool is reported as missing.** When a tool's program was gone, for example after an update that did not finish, a chat, task, plan step or review failed with a path in Node's folder where the tool never belonged. It now says the program was not found and to install the tool again.
+
 ### Security
 
 - **A repository inside a task's copy can no longer run a program through Meridian.** Git follows the settings of every repository it goes into, and those can name programs to run. A task could leave one in its copy, and Meridian's own look at the copy, when a reply ended, while the task was listed or open, at a review, a merge or a close, would start that program with your rights. Meridian's git now never goes into such a repository. Unsaved work inside a submodule still stops a task from being closed and is still reported at the end of a reply.
