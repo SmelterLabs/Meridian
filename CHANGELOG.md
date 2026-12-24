@@ -2,6 +2,12 @@
 
 All notable user-facing changes to Meridian are documented here, newest first.
 
+## [Unreleased]
+
+### Fixed
+
+- **Antigravity reviews give a verdict again.** Since reviews became look-only, a review by Antigravity (Gemini) could end after a few seconds with "No verdict: The reviewer returned no text". Gemini opened the task's files with its own file reader, Meridian refused every such read, and Gemini took the refusal for the end of the review. A reviewer's own file reader now works for text files inside the copy of the task under review, and nowhere else. The reviewer is told which tools to use first and that a refusal does not end the review, and one that still goes silent after a refusal is asked once to finish with its verdict. Reading a picture, font or media file with a reviewer's `read_file` tool is now refused, as a search already left such files out.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed

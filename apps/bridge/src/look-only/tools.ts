@@ -3,7 +3,7 @@
  * A reviewer has no shell, because no list of safe commands stays complete. These tools take its place, and
  * Meridian runs them itself: nothing in them writes, starts a program the repository names, or leaves the copy.
  */
-import { readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { runGit, type GitRunner } from "../sessions/git-runner.js";
 
@@ -62,7 +62,10 @@ function revision(input: Input, name: string, fallback = ""): string {
 /** A path inside the copy, written with forward slashes. Not in Git's own folder, whose files hold settings and
  *  addresses that are not the task's work. */
 function inside(folder: string, given: string): string {
-  const rel = (isAbsolute(given) ? relative(folder, given) : given).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  // A CLI can write a full path as a location, with a slash before the drive: `/C:/copy/file`.
+  const named = given.replace(/^[\\/](?=[A-Za-z]:[\\/])/, "");
+  // A network share or a device (`\\server\share`, `\\?\C:\`, `\\.\`) is never the copy, however it is spelled.
+  const rel = /^[\\/]{2}/.test(named) ? "//" : (isAbsolute(named) ? relative(folder, named) : named).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
   const parts = rel.split("/");
   if (isAbsolute(rel) || parts.some((part) => part === ".." || /^\.git$/i.test(part) || /^git~\d$/i.test(part) || part.includes(":"))) {
     throw new LookError(`${given} is outside the task's copy.`);
@@ -78,6 +81,41 @@ async function realFile(folder: string, rel: string): Promise<string> {
   const at = relative(await realpath(folder), real).replace(/\\/g, "/");
   if (isAbsolute(at) || at.split("/").some((part) => part === ".." || /^\.git$/i.test(part))) throw new LookError(`${rel} is a link that leaves the task's copy.`);
   return real;
+}
+
+const MEDIA_FILE = new RegExp(String.raw`\.(?:${MEDIA_EXTENSIONS.join("|")})$`, "i");
+
+/**
+ * A text file of the copy that a reviewer may read: named inside the copy and outside Git's own folder, still
+ * inside with every link followed, an ordinary file, not too large, and not a picture, font or media file.
+ * `read_file` reads through it, and so does a reviewer's own file reader (`isCopyRead` in `tool-access.ts`),
+ * so that a CLI's reader reaches exactly what `read_file` reaches.
+ */
+export async function readableFile(folder: string, given: string): Promise<{ rel: string; real: string }> {
+  const rel = inside(folder, given);
+  const real = await realFile(folder, rel);
+  const info = await stat(real);
+  if (!info.isFile()) throw new LookError(`${rel || "."} is not a file. Use list_files for a folder.`);
+  if (MEDIA_FILE.test(rel) || MEDIA_FILE.test(real)) throw new LookError(`${rel} is a picture, font or media file, with no text to read.`);
+  if (info.size > MAX_FILE_BYTES) throw new LookError(`${rel} is too large to read (${info.size} bytes).`);
+  return { rel, real };
+}
+
+/**
+ * The same check for a CLI's own reader, which is answered before it reads: a path of the copy where nothing
+ * exists passes too, so that the CLI says "not found" itself. A model asks for several files at once, some by
+ * guess, and Antigravity drops the whole batch when one of them is refused. The nearest folder that does exist
+ * must still be inside the copy with every link followed, so nothing outside is reached through it.
+ */
+export async function readableOrAbsent(folder: string, given: string): Promise<void> {
+  const rel = inside(folder, given);
+  for (let at = rel; ; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) {
+    // `lstat` sees a link whose target is gone: that is something, and `readableFile` refuses it.
+    if (at && !(await lstat(join(folder, at)).then(() => true, () => false))) continue;
+    if (at === rel) await readableFile(folder, given);
+    else await realFile(folder, at);
+    return;
+  }
 }
 
 function paths(folder: string, input: Input): string[] {
@@ -113,11 +151,7 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
       properties: { path: text("Path relative to the repository root."), start_line: number("First line, from 1."), end_line: number("Last line.") },
     },
     run: async (folder, input) => {
-      const rel = inside(folder, string(input, "path", true));
-      const real = await realFile(folder, rel);
-      const info = await stat(real);
-      if (!info.isFile()) throw new LookError(`${rel || "."} is not a file. Use list_files for a folder.`);
-      if (info.size > MAX_FILE_BYTES) throw new LookError(`${rel} is too large to read (${info.size} bytes).`);
+      const { rel, real } = await readableFile(folder, string(input, "path", true));
       const lines = (await readFile(real, "utf8")).replaceAll("\0", "\uFFFD").split(/\r?\n/);
       const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
       const end = Math.min(count(input, "end_line", lines.length, Number.MAX_SAFE_INTEGER), lines.length);
