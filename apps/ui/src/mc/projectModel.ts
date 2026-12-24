@@ -63,12 +63,12 @@ export function describeProjectsLoadError(error: unknown): ProjectsLoadError {
 }
 
 /** Explicit registry protection applies equally to every product. */
-export function isProtectedProject(project?: Project | null): boolean {
+export function isProtectedProject(project?: Pick<Project, "permanent"> | null): boolean {
   return project?.permanent === true;
 }
 
 /** A row is left out of the terminal and settings lists only when the registry says so. */
-export function isListedProject(project: Project): boolean {
+export function isListedProject(project: Pick<Project, "hidden" | "retired">): boolean {
   return project.hidden !== true && project.retired !== true;
 }
 
