@@ -6,7 +6,10 @@ import {
   isValidMuseCmdShim,
   detectCli,
   detectInstalledClis,
+  findCliProcesses,
   isExternalProcessRunningForCli,
+  outsideBlock,
+  programName,
   isValidVersionString,
   type CliDetectorDeps,
   type ExternalProcessInfo,
@@ -1081,6 +1084,107 @@ describe("cli-update-providers", () => {
       expect(isExternalProcessRunningForCli("codex", cliProcs, env)).toBe(202);
     });
 
+    describe("telling Meridian's own processes from outside ones", () => {
+      const claudeExe = "C:\\Users\\test\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe";
+      const BRIDGE = 9000;
+      const roots = new Set([BRIDGE]);
+
+      it("counts a process the Bridge started as its own, whatever it is doing", () => {
+        // An idle chat's CLI and a replying one look the same in a process list: both are the Bridge's.
+        const procs: ExternalProcessInfo[] = [
+          { pid: 9101, parentPid: BRIDGE, name: "claude.exe", executablePath: claudeExe },
+          { pid: 9102, parentPid: BRIDGE, name: "claude.exe", executablePath: claudeExe },
+        ];
+        expect(findCliProcesses("claude", procs, env, roots)).toEqual({ own: procs, outside: [] });
+        expect(isExternalProcessRunningForCli("claude", procs, env, roots)).toBeNull();
+        // A process whose id the Bridge recorded is its own even with no parent in the listing.
+        const recorded = [{ pid: 9103, name: "claude.exe", executablePath: claudeExe }];
+        expect(findCliProcesses("claude", recorded, env, new Set([BRIDGE, 9103])).outside).toEqual([]);
+      });
+
+      it("counts the children of an own process as own, down the whole chain", () => {
+        const node = "C:\\Program Files\\nodejs\\node.exe";
+        const procs: ExternalProcessInfo[] = [
+          { pid: 9201, parentPid: BRIDGE, name: "cmd.exe", executablePath: "C:\\Windows\\System32\\cmd.exe", commandLine: "cmd /c launcher" },
+          { pid: 9202, parentPid: 9201, name: "claude.exe", executablePath: claudeExe },
+          { pid: 9203, parentPid: 9202, name: "node.exe", executablePath: node, commandLine: `node ${claudeExe.replace("claude.exe", "helper.js")}` },
+        ];
+        const found = findCliProcesses("claude", procs, env, roots);
+        expect(found.own.map((proc) => proc.pid)).toEqual([9202, 9203]);
+        expect(found.outside).toEqual([]);
+      });
+
+      it("calls a process nothing of Meridian's started an outside one, and names its program", () => {
+        const procs: ExternalProcessInfo[] = [
+          { pid: 9301, parentPid: 4, name: "claude.exe", executablePath: claudeExe, commandLine: `"${claudeExe}" --secret-flag value` },
+          // A parent loop in a damaged listing must not hang or be mistaken for ownership.
+          { pid: 9302, parentPid: 9303, name: "claude.exe", executablePath: claudeExe },
+          { pid: 9303, parentPid: 9302, name: "pwsh.exe", executablePath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", commandLine: "pwsh" },
+        ];
+        const found = findCliProcesses("claude", procs, env, roots);
+        expect(found.own).toEqual([]);
+        expect(found.outside.map((proc) => proc.pid)).toEqual([9301, 9302]);
+        expect(isExternalProcessRunningForCli("claude", procs, env, roots)).toBe(9301);
+        const block = outsideBlock(procs[0]!);
+        expect(block).toEqual({
+          detail: "In use by claude.exe, outside Meridian. Close it, then update.",
+          blocker: { kind: "outside", program: "claude.exe", pid: 9301 },
+        });
+        // Never a path or a command line.
+        expect(programName({ pid: 1, executablePath: claudeExe })).toBe("claude.exe");
+        expect(programName({ pid: 1 })).toBe("another program");
+        expect(JSON.stringify(block)).not.toContain("secret-flag");
+      });
+
+      it("names a CLI started by hand inside a Meridian terminal as that, not as outside Meridian", () => {
+        const procs: ExternalProcessInfo[] = [
+          { pid: 9600, parentPid: 4, name: "meridian-runtime.exe", executablePath: "C:\\Apps\\Meridian\\meridian-runtime.exe" },
+          { pid: 9601, parentPid: 9600, name: "pwsh.exe", executablePath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", commandLine: "pwsh" },
+          { pid: 9602, parentPid: 9601, name: "claude.exe", executablePath: claudeExe },
+        ];
+        // Not the Bridge's own, so it still blocks; Meridian closes no terminal.
+        expect(findCliProcesses("claude", procs, env, roots).outside.map((proc) => proc.pid)).toEqual([9602]);
+        expect(outsideBlock(procs[2]!, procs)).toEqual({
+          detail: "Running in a Meridian terminal (claude.exe). Close it there, then update.",
+          blocker: { kind: "tile", program: "claude.exe", pid: 9602 },
+        });
+        // Without the list there is nothing to tell it by.
+        expect(outsideBlock(procs[2]!).blocker.kind).toBe("outside");
+      });
+
+      it("leaves Meridian's own process out of a busy row, and reports an outside one beside it", async () => {
+        const grokExe = "C:\\Users\\test\\.grok\\bin\\grok.exe";
+        const deps = (procs: ExternalProcessInfo[]): Partial<CliDetectorDeps> => ({
+          platform: "win32", env, fs: createMockFs({ [grokExe]: "exe" }), runner: fakeRunner,
+          externalProcessScanner: async () => procs, ownProcessRoots: () => roots,
+        });
+        const own = (await detectInstalledClis(deps([{ pid: 9401, parentPid: BRIDGE, name: "grok.exe", executablePath: grokExe }])))
+          .find((row) => row.id === "grok")!;
+        expect(own).toMatchObject({ state: "ready", canUpdate: true });
+        expect(own.blocker).toBeUndefined();
+
+        const both = (await detectInstalledClis(deps([
+          { pid: 9401, parentPid: BRIDGE, name: "grok.exe", executablePath: grokExe },
+          { pid: 9402, parentPid: 4, name: "grok.exe", executablePath: grokExe },
+        ]))).find((row) => row.id === "grok")!;
+        expect(both).toMatchObject({ state: "busy", canUpdate: false, blocker: { kind: "outside", program: "grok.exe", pid: 9402 } });
+      });
+
+      it.skipIf(process.platform !== "win32")("reads each process's parent and name from the listing", async () => {
+        const runner: ProcessRunner = async () => ({
+          exitCode: 0, signal: null, stderr: "", timedOut: false, aborted: false,
+          stdout: JSON.stringify([
+            { ProcessId: 9501, ParentProcessId: 9000, Name: "claude.exe", ExecutablePath: claudeExe, CommandLine: null },
+            { ProcessId: 9502, ParentProcessId: 0, Name: null, ExecutablePath: null, CommandLine: "fixture" },
+          ]),
+        });
+        expect(await createDefaultExternalProcessScanner(runner, {})()).toEqual([
+          { pid: 9501, parentPid: 9000, name: "claude.exe", executablePath: claudeExe, commandLine: null },
+          { pid: 9502, parentPid: null, name: null, executablePath: null, commandLine: "fixture" },
+        ]);
+      });
+    });
+
     it("blocks updates if external process scanner returns null (scan failure)", async () => {
       const failScanner: ExternalProcessScanner = async () => null;
       const deps: Partial<CliDetectorDeps> = {
@@ -1113,7 +1217,9 @@ describe("cli-update-providers", () => {
       const grokRow = rows.find((r) => r.id === "grok");
       expect(grokRow?.state).toBe("busy");
       expect(grokRow?.canUpdate).toBe(false);
-      expect(grokRow?.detail).toContain("PID 301");
+      // The program is named in words; its process id is only a secondary detail.
+      expect(grokRow?.detail).toBe("In use by grok.exe, outside Meridian. Close it, then update.");
+      expect(grokRow?.blocker).toEqual({ kind: "outside", program: "grok.exe", pid: 301 });
     });
   });
 });

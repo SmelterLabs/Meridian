@@ -865,4 +865,26 @@ describe("CLI updates HTTP routes & admission integration", () => {
     });
     expect(postProbeRun.status).toBe(202);
   });
+
+  it("serves POST /cli-updates/cancel: a snapshot back, and the same guards as a run", async () => {
+    await initBridge();
+    const post = (body: string, headers: Record<string, string> = AUTH_HEADER) =>
+      fetch(`${base}/cli-updates/cancel`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body });
+
+    // Nothing is waiting: cancelling is harmless and answers with the rows as they are.
+    const all = await post("{}");
+    expect(all.status).toBe(200);
+    const snapshot = await all.json();
+    expect(snapshot.schema).toBe("meridian-cli-updates/v1");
+    expect(snapshot.rows).toHaveLength(ALL_CLI_IDS.length);
+    expect((await post(JSON.stringify({ ids: ["claude"] }))).status).toBe(200);
+
+    expect((await post(JSON.stringify({ ids: ["not-a-cli"] }))).status).toBe(400);
+    expect((await post(JSON.stringify({ ids: [], extra: 1 }))).status).toBe(400);
+    expect((await post("{not json")).status).toBe(400);
+    expect((await post("{}", { origin: AUTH_HEADER.origin })).status).toBe(401);
+    const get = await fetch(`${base}/cli-updates/cancel`, { headers: AUTH_HEADER });
+    expect(get.status).toBe(405);
+    expect(get.headers.get("allow")).toBe("POST");
+  });
 });

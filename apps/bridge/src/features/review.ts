@@ -13,7 +13,7 @@ const MAX_REVIEW_BODY_BYTES = 64 * 1024;
 const MAX_REVIEW_REPLY_BODY_BYTES = 140 * 1024;
 
 export function createReviewFeature(
-  { config, options, requireAuth, isClosing, log }: FeatureContext,
+  { config, options, requireAuth, isClosing, log, cliUse }: FeatureContext,
   chat: ProjectChat,
   onIdle?: () => void,
   localTurnGate?: import("../local-models/turn-gate.js").LocalTurnGate,
@@ -26,6 +26,7 @@ export function createReviewFeature(
     projectSettings: key => chat.projectSettings(key),
     resolveAccountEnv: (provider, cwd, key) => chat.resolveProviderEnv(provider, cwd, key),
     spawnCli: options.projectChatSpawn,
+    cliUse,
     localTurnGate,
     log,
     onIdle,

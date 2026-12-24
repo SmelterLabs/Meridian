@@ -9,6 +9,7 @@ import {
 import {
   ALL_CLI_IDS,
   CliUpdatesManager,
+  fetchLiveRuntimeSessions,
   fetchRuntimeSessions,
   validateRefreshBody,
   validateRunBody,
@@ -108,6 +109,21 @@ describe("fetchRuntimeSessions", () => {
     expect(counts!.get("codex")).toBe(1);
     for (const shell of ["cmd", "powershell", "pwsh", "bash", "wsl"]) expect(counts!.get(shell)).toBe(1);
     expect(counts!.get("grok")).toBeUndefined();
+  });
+
+  it("gives a tile's folder name only to a caller that asks for it, and never its path", async () => {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(JSON.stringify([
+        { id: "s1", alive: true, harness: "claude", folder: "D:\\work\\storefront\\" },
+        { id: "s2", alive: true, harness: "codex" },
+      ]), { status: 200 });
+    // Diagnostics reads the same listing and must not carry where a terminal is open.
+    expect(await fetchLiveRuntimeSessions("http://127.0.0.1:8750", "token", fakeFetch)).toEqual([
+      { id: "s1", harness: "claude" }, { id: "s2", harness: "codex" },
+    ]);
+    expect(await fetchLiveRuntimeSessions("http://127.0.0.1:8750", "token", fakeFetch, 5000, true)).toEqual([
+      { id: "s1", harness: "claude", folder: "storefront" }, { id: "s2", harness: "codex" },
+    ]);
   });
 
   it("returns null if response is non-200 or network fails", async () => {
@@ -291,7 +307,7 @@ describe("CliUpdatesManager", () => {
     expect(claudeRow?.state).toBe("busy");
     expect(claudeRow?.updateAvailable).toBe(true);
     expect(claudeRow?.canUpdate).toBe(false);
-    expect(claudeRow?.detail).toContain("active tile");
+    expect(claudeRow?.detail).toBe("Open in a Meridian terminal tile. Close it, then update.");
     expect(codexRow?.state).toBe("updated");
     expect(codexRow?.version).toBe("1.1.0");
     expect(codexRow?.previousVersion).toBe("1.0.0");
@@ -358,7 +374,7 @@ describe("CliUpdatesManager", () => {
 
     // Without a latest version, a failure alone does not prove an update is available.
     expect(agyRow?.state).toBe("failed");
-    expect(agyRow?.detail).toContain("exited with code 1");
+    expect(agyRow?.detail).toContain("exit code 1");
     expect(agyRow?.canUpdate).toBe(false);
   });
 
@@ -533,7 +549,7 @@ describe("CliUpdatesManager", () => {
     // Claude caught and marked failed with fixed message; private errors discarded
     // Since Claude detection threw and installation is unknown, cannot be retried
     expect(claudeRow?.state).toBe("failed");
-    expect(claudeRow?.detail).toBe("Update failed");
+    expect(claudeRow?.detail).toBe("The update stopped on an unexpected error. Choose Recheck to see what is installed.");
     expect(JSON.stringify(snap)).not.toContain("Disk read error");
     expect(claudeRow?.canUpdate).toBe(false);
 
@@ -595,7 +611,7 @@ describe("CliUpdatesManager", () => {
     const snap = await manager.getSnapshot();
     const codexRow = snap.rows.find((r) => r.id === "codex");
     expect(codexRow?.state).toBe("failed");
-    expect(codexRow?.detail).toBe("Update failed");
+    expect(codexRow?.detail).toBe("The update stopped on an unexpected error. Choose Recheck to see what is installed.");
     expect(JSON.stringify(snap)).not.toContain("fixture-secret-value");
     expect(snap.running).toBe(false);
   });
@@ -991,7 +1007,7 @@ describe("CLI latest-version detection", () => {
           state: id === "codex" ? ("busy" as const) : ("ready" as const),
           detail:
             id === "codex"
-              ? "External process using this installation is running (PID 111228)"
+              ? "In use by node.exe, outside Meridian. Close it, then update."
               : "Ready to update",
           canUpdate: id !== "codex",
           activeSessions: null,
@@ -1005,13 +1021,14 @@ describe("CLI latest-version detection", () => {
       state: "busy",
       canUpdate: false,
       updateAvailable: true,
-      detail: "External process using this installation is running (PID 111228)",
+      detail: "In use by node.exe, outside Meridian. Close it, then update.",
     });
     expect(first.rows.find((r) => r.id === "claude")).toMatchObject({
       state: "busy",
       canUpdate: false,
       updateAvailable: true,
-      detail: "1 active tile open",
+      detail: "Open in a Meridian terminal tile. Close it, then update.",
+      blocker: { kind: "tile" },
     });
 
     // While process and tile are still active, getSnapshot keeps both busy.
@@ -1025,7 +1042,7 @@ describe("CLI latest-version detection", () => {
     expect(scanFailed.rows.find((r) => r.id === "codex")).toMatchObject({
       state: "busy",
       canUpdate: false,
-      detail: "External process inspection failed; update blocked",
+      detail: "Could not check which programs are running, so the update is blocked for safety.",
     });
 
     // Once external process exits and tile closes, getSnapshot clears both locks without manual refresh.

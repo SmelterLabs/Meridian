@@ -1,14 +1,21 @@
-import { getCliUpdates, refreshCliUpdates, runCliUpdates, type CliId, type CliUpdatesSnapshot } from "../transport/cliUpdates";
+import { cancelCliUpdates, getCliUpdates, refreshCliUpdates, runCliUpdates, type CliId, type CliUpdatesSnapshot } from "../transport/cliUpdates";
+
+/** How often an open panel reads again while an update waits for Meridian's own work to finish. */
+export const WAITING_POLL_MS = 3000;
+export const isWaiting = (data: CliUpdatesSnapshot | null | undefined): boolean =>
+  Boolean(data?.rows.some((row) => row.state === "waiting"));
 
 export interface CliUpdatesClient {
   get(signal: AbortSignal): Promise<CliUpdatesSnapshot>;
   refresh(signal: AbortSignal): Promise<CliUpdatesSnapshot>;
   run(ids: readonly CliId[] | undefined, signal: AbortSignal): Promise<CliUpdatesSnapshot>;
+  cancel?(ids: readonly CliId[] | undefined, signal: AbortSignal): Promise<CliUpdatesSnapshot>;
 }
 const bridgeClient: CliUpdatesClient = {
   get: (signal) => getCliUpdates({ signal }),
   refresh: (signal) => refreshCliUpdates({ signal }),
   run: (ids, signal) => runCliUpdates({ signal }, ids),
+  cancel: (ids, signal) => cancelCliUpdates({ signal }, ids),
 };
 export interface CliUpdatesViewState {
   readonly open: boolean;
@@ -66,17 +73,20 @@ export class CliUpdatesController {
   private accept(data: CliUpdatesSnapshot) {
     this.set({ data, trusted: data.error === null, error: data.error, pending: false });
     for (const listener of this.snapshotListeners) listener(data);
-    if (this.state.open && data.running && !this.state.mutationPending) {
-      this.timer = setTimeout(() => { this.timer = null; this.reconcile(); }, 1000);
+    if (this.state.open && (data.running || isWaiting(data)) && !this.state.mutationPending) {
+      // A quiet read: the rows stay as they are until the next reading arrives.
+      this.timer = setTimeout(() => { this.timer = null; this.reconcile(true); }, data.running ? 1000 : WAITING_POLL_MS);
     }
   }
-  reconcile = () => {
+  /** `quiet` is `true` only for the controller's own follow-up reads; a click passes its event. */
+  reconcile = (quiet?: unknown) => {
     if (!this.state.open) return;
     this.stopRead();
     const epoch = this.epoch;
     const controller = new AbortController();
     this.read = controller;
-    this.set({ pending: true, trusted: false, error: null });
+    // Following an update that waits must not grey the panel out every few seconds: Cancel stays pressable.
+    if (quiet !== true || !isWaiting(this.state.data) || this.state.data?.running) this.set({ pending: true, trusted: false, error: null });
     void Promise.resolve().then(() => this.client.get(controller.signal)).then(
       (data) => {
         if (epoch !== this.epoch || !this.state.open) return;
@@ -100,6 +110,12 @@ export class CliUpdatesController {
     const eligible = this.state.data?.rows.filter((row) => row.canUpdate).map((row) => row.id) ?? [];
     if (!eligible.length || (ids && (!ids.length || !ids.every((id) => eligible.includes(id))))) return;
     this.mutate((signal) => this.client.run(ids, signal));
+  };
+  /** Stops waiting for a CLI's armed update. Allowed whenever the panel is open and nothing else is being sent. */
+  cancel = (ids?: readonly CliId[]) => {
+    const cancel = this.client.cancel;
+    if (!cancel || !this.state.open || this.state.mutationPending) return;
+    this.mutate((signal) => cancel(ids, signal));
   };
   private mutate(request: (signal: AbortSignal) => Promise<CliUpdatesSnapshot>) {
     this.stopRead();

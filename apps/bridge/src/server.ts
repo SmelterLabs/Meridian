@@ -19,6 +19,7 @@ import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js"
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
 import type { UsageRosterService } from "./usage/roster.js";
 import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesManagerDeps } from "./cli-updates.js";
+import { CliUseRegistry } from "./cli-use.js";
 import { detectInstalledClis } from "./cli-update-providers.js";
 import type { FeatureContext } from "./features/context.js";
 import { createCliUpdates } from "./features/cli-updates.js";
@@ -145,7 +146,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const errors = new DiagnosticErrors();
   const context: FeatureContext = {
     options: { ...options, projectChatSpawn: errors.watchLaunches(options.projectChatSpawn) },
-    config, token, termhostOrigin, log, requireAuth, isClosing: () => closing,
+    config, token, termhostOrigin, log, requireAuth, isClosing: () => closing, cliUse: new CliUseRegistry(),
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
