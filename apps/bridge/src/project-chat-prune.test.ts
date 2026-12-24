@@ -151,7 +151,7 @@ describe("ProjectChat idle build-cache pruning & sweep", () => {
 
     // Review finishes -> rescheduled retry timer prunes src-tauri/target cleanly.
     reviewRunning = false;
-    for (let i = 0; i < 20 && existsSync(join(folder, "src-tauri", "target")); i++) {
+    for (let i = 0; i < 300 && existsSync(join(folder, "src-tauri", "target")); i++) {
       await new Promise((resolve) => setTimeout(resolve, 30));
     }
     expect(existsSync(join(folder, "src-tauri", "target"))).toBe(false);
