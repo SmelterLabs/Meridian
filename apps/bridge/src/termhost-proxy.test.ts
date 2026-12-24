@@ -126,13 +126,6 @@ describe("termhost-proxy: isTermhostProxyPath", () => {
     expect(isTermhostProxyPath("/dialog/pick-folder")).toBe(true);
   });
 
-  it("matches the one address forwarded by itself, and nothing beside or below it", () => {
-    expect(isTermhostProxyPath("/fleet/manifest")).toBe(true);
-    for (const path of ["/fleet", "/fleet/", "/fleet/manifest/", "/fleet/manifest/x", "/fleet/tiles", "/fleet/manifestx"]) {
-      expect(isTermhostProxyPath(path), path).toBe(false);
-    }
-  });
-
   it("does not match unrelated paths", () => {
     expect(isTermhostProxyPath("/health")).toBe(false);
     expect(isTermhostProxyPath("/chat")).toBe(false);

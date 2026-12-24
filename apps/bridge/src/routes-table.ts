@@ -153,16 +153,6 @@ export const TERMHOST_PROXY_PREFIXES = [
   "/external-apps",
 ] as const;
 
-/**
- * Runtime routes outside those prefixes that the interface calls, each forwarded for that one path and
- * method. The Runtime serves more under the same names (`/daemon/shutdown` beside these), so a name is
- * never forwarded whole: an address the interface does not use stays out of a browser's reach.
- */
-export const TERMHOST_PROXY_ROUTES = [
-  // The terminals that were open when the Runtime last stopped, read to open them again.
-  { path: "/fleet/manifest", method: "GET" },
-] as const;
-
 /** Paths the Bridge serves natively under a proxied prefix (defense in depth). */
 export const TERMHOST_PROXY_DENIED_PATHS: readonly string[] = [
   ...BRIDGE_NATIVE_ROUTES.filter((route) => route.proxyDenied).map((route) => route.path),
@@ -173,14 +163,9 @@ export const TERMHOST_PROXY_DENIED_PATHS: readonly string[] = [
 
 /** True when a path enters the authenticated Runtime proxy. */
 export function isTermhostProxyPath(path: string): boolean {
-  return TERMHOST_PROXY_ROUTES.some((route) => route.path === path) || TERMHOST_PROXY_PREFIXES.some(
+  return TERMHOST_PROXY_PREFIXES.some(
     (prefix) => path === prefix || path.startsWith(prefix + "/"),
   );
-}
-
-/** The one method a path of `TERMHOST_PROXY_ROUTES` is forwarded with; null for a path under a prefix. */
-export function termhostProxyMethod(path: string): string | null {
-  return TERMHOST_PROXY_ROUTES.find((route) => route.path === path)?.method ?? null;
 }
 
 /** True when a path is on the Bridge-native deny list (exact match). */

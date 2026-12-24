@@ -8,7 +8,6 @@ import { TerminalStage } from "./TerminalStage";
 import type { TerminalStageHandle } from "./TerminalStage";
 import { stageHiddenAttr, workspaceStageStyle } from "../builderWrapperStyle";
 import { reattachOnMount } from "./reattach";
-import { resurrectWorkspace } from "./resurrect";
 import { useTerminalLifecycle } from "./useTerminalLifecycle";
 import { closeTerminal, terminalCloseError } from "./terminalClose";
 import {
@@ -621,27 +620,15 @@ export function MissionControl({
                   // here: reattach would find no project for any terminal.
                   const activeProjects = await projectsPromiseRef.current;
 
-                  const live = await reattachOnMount(
+                  // Only what is still running comes back. After the Runtime or the PC restarts there is
+                  // nothing to attach to, and a terminal is opened again by the person, never by the page.
+                  await reattachOnMount(
                     h,
                     existing,
                     isCurrent,
                     activeProjects,
                     folder,
                   );
-                  if (!isCurrent()) return;
-                  // Daemon restart left this workspace empty → put its terminals back
-                  // from the boot-snapshot manifest (memoized; shared across
-                  // workspaces so the first respawn can't erase the rest).
-                  // A list that could not be read is said, never taken for "nothing was open".
-                  await resurrectWorkspace(
-                    h,
-                    folder,
-                    activeProjects,
-                    live,
-                    isCurrent,
-                  ).catch((error: unknown) => {
-                    if (isCurrent()) setRailError(error instanceof Error ? error.message : String(error));
-                  });
                 }}
               />
             </div>

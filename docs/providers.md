@@ -170,8 +170,9 @@ The Bridge finds model servers running on the user's own computer and lists thei
 ([`local-models/`](../apps/bridge/src/local-models/), routes in
 [`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
 [`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads. A
-model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below); nothing
-starts or stops a server, and no picker shows these models yet.
+model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below). Detection
+itself starts and stops nothing; a server is started or stopped only by a command the user saved for it
+("Start and stop commands" below). The models found are listed in every model picker ("In the cockpit").
 
 **What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
 only, plus every endpoint the user added. All are asked at once.

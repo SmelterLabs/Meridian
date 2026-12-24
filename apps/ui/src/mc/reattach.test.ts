@@ -225,9 +225,8 @@ describe("reattachOnMount generation guard and partitioning", () => {
     invokeMock.mockResolvedValue([
       { id: "dead", harness: "claude", folder: "C:/x", model: "opus", bufferB64: "", alive: false },
     ]);
-    const known = await reattachOnMount(stage, new Set(), () => true, projects, "C:/x");
-    // It is still named, as ended, so that a restore can tell it from a terminal the Runtime lost.
-    expect(known).toEqual([expect.objectContaining({ id: "dead", alive: false })]);
+    const live = await reattachOnMount(stage, new Set(), () => true, projects, "C:/x");
+    expect(live).toEqual([]);
     expect(stage.addTerminal).not.toHaveBeenCalled();
   });
 

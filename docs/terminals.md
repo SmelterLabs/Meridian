@@ -10,7 +10,7 @@ A tile is a browser view of a host process. A panel, a pseudoterminal (PTY), its
 | Bridge | The only door the browser uses: serves the UI, checks the browser's token and origin, adds the Runtime token, rewrites `POST /pty/start` | HTTP 8740, WebSocket `/termhost-ws` |
 | Cockpit | xterm.js tiles in Dockview floating groups, one shared WebSocket for all tiles | — |
 
-The browser never talks to 8750 or 8850. The Bridge forwards the prefixes in `TERMHOST_PROXY_PREFIXES` and the single routes in `TERMHOST_PROXY_ROUTES` ([`routes-table.ts`](../apps/bridge/src/routes-table.ts)) through [`termhost-proxy.ts`](../apps/bridge/src/termhost-proxy.ts) and pipes `/termhost-ws` through [`termhost-ws.ts`](../apps/bridge/src/termhost-ws.ts). Paths the Bridge serves itself under those prefixes are refused by the proxy (`TERMHOST_PROXY_DENIED_PATHS`).
+The browser never talks to 8750 or 8850. The Bridge forwards the prefixes in `TERMHOST_PROXY_PREFIXES` ([`routes-table.ts`](../apps/bridge/src/routes-table.ts)) through [`termhost-proxy.ts`](../apps/bridge/src/termhost-proxy.ts) and pipes `/termhost-ws` through [`termhost-ws.ts`](../apps/bridge/src/termhost-ws.ts). Paths the Bridge serves itself under those prefixes are refused by the proxy (`TERMHOST_PROXY_DENIED_PATHS`). A Runtime route outside those prefixes is not reachable from the page: it is answered with the page itself. The [route contract test](../apps/ui/src/transport/routeContract.test.ts) therefore fails when the page names an address the Bridge neither serves nor forwards.
 
 ### Admission, checked once at the door
 
@@ -121,13 +121,9 @@ The [dialog tests](../apps/ui/src/mc/NewTerminalDialog.test.tsx) and [Runtime ro
 | Bridge → Runtime socket | A byte pipe per browser socket. The upgrade must complete within 30 s. |
 | Runtime grace | A connection that sends no `sub` within 100 ms is treated as legacy and gets every session's replay; up to 256 live frames are buffered during the grace. |
 | Page reload | [Reattachment](../apps/ui/src/mc/reattach.ts) lists live sessions and re-adds matching ones as attached tiles. For task folders, the browser uses the project association stored by [terminalPlaces](../apps/ui/src/mc/terminalPlaces.ts). A different browser may not have it. |
-| Runtime or PC restart | The PTYs end. When a project's screen finds none of its terminals running, [the restore](../apps/ui/src/mc/resurrect.ts) reads the Runtime's manifest and starts each terminal it lists for that project again: a new process in the same folder, on the same tool and account, with the tool's current default model. It does not bring back what was on the screen or the tool's conversation. |
+| Runtime or PC restart | The PTYs end. Open new terminals explicitly. The Bridge neither reads nor forwards the Runtime manifest. |
 
-**Restoring after a restart.** Three rules, each for a way this went wrong:
-
-- *The Bridge forwards the manifest, and only that.* `GET /fleet/manifest` is the one Runtime route outside the forwarded prefixes that the page calls. It is listed by path and method in `TERMHOST_PROXY_ROUTES`, behind the same sign-in and key as the routes beside it; another method is answered 405. The Runtime serves more under neighbouring names (`/daemon/shutdown`), so a name is never forwarded whole. A route the page calls and the Bridge does not forward is answered with the page itself, which reads as an empty answer; the [route contract test](../apps/ui/src/transport/routeContract.test.ts) fails on any such route, and a [Bridge test](../apps/bridge/src/server.test.ts) asks for the manifest through the Bridge.
-- *An answer that is not a manifest is a failure.* Anything but a list of rows with an id, a tool and a folder (the page itself, an error, no answer) is asked for twice more, after 1 s and 3 s, and then said on the page: the terminals could not be restored, and why. It is never taken for "nothing was open", and a failure is not remembered, so the next project to open asks again. An empty list is a good answer.
-- *A terminal is restored once.* Each is started under the id its manifest row has, and the Runtime gives an id to one start only (`reserve_session_id`). Two windows that read the same list in the same moment therefore cannot both open it: the second start is refused, and that window's tile shows the Runtime's sentence until it is reloaded, when it attaches like any running terminal. A window opened later finds the terminals running and attaches. A row whose session ended by itself and is still held by the Runtime (rows stay for a minute after a natural exit) is left alone: the Runtime did not lose it.
+**Runtime bookkeeping.** The Runtime still tracks sessions internally. Its manifest does not cause the cockpit to open a terminal after a restart.
 
 ## Non-obvious features
 
