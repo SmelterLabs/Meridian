@@ -5,14 +5,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   ProjectChatAttachment, ProjectChatConflictResolution, ProjectChatEarlierSession, ProjectChatEvent, ProjectChatMessage,
   ProjectChatModel, ProjectChatPermission, ProjectChatPrRevertResponse, ProjectChatSessionKind,
   ProjectChatContextUsage, ProjectChatSessionSummary, ProjectChatStatus, ProjectChatStreamEvent, TaskCommitFailure, TaskOffBranch, TaskOutsideMerge, TaskPlanRun, TaskPlanStepInput, TaskPlanStepLog,
 } from "../../../shared/contracts/project-chat.js";
-import { clipCommitOutput, commitFailureMessage, commitFailureSentence } from "../../../shared/commit-failure.js";
+import { clipCommitOutput, commitFailureMessage, commitFailureSentence, COMMIT_WAITING, isCommitHold } from "../../../shared/commit-failure.js";
+import { sandboxedWhenAutomatic } from "./project-chat/tool-access.js";
 import { copyPlace, OFF_BRANCH_FIX, offBranchSentence, outsideMergeSentence } from "../../../shared/task-branch.js";
 import type { TaskReviewLane, TaskReviewSummary, TaskReviewVerdict } from "../../../shared/contracts/review.js";
 import { MAX_AUTOMATION_ACTED, type TaskLastTurn } from "./project-chat/store.js";
@@ -272,6 +273,8 @@ export interface ProjectChatDeps {
   /** Approval prompts and key passing, as the person set them. Absent: every tool is approved for and
    *  keys are removed, which is what a caller with no settings has always had. */
   readonly toolSettings?: Pick<ToolSettingsStore, "get" | "autoApproves"> | undefined;
+  /** Whether a tool on automatic approval is kept in a sandbox; `sandboxedWhenAutomatic` unless a test says. */
+  readonly sandboxed?: ((provider: ChatProvider, cwd: string, env?: NodeJS.ProcessEnv) => boolean) | undefined;
   readonly accountManager?: AccountManager | undefined;
   readonly accountBindings?: AccountBindingRegistry | undefined;
   readonly modelFleet?: ModelFleet | null | undefined;
@@ -680,6 +683,11 @@ function pullRequestBrief({ base, branch }: { base?: string | undefined; branch:
 /** What a task's session is told, before the person's next message, about the commit that was refused when
  *  its last reply ended. Without it the session does not know its work never reached the branch, and asked
  *  what is wrong it can only guess. */
+/** A listed changed check that is a file of the copy. The line that says Git's hooks moved is not one. */
+function existsOrTracked(file: string): boolean {
+  return !file.startsWith("Git's hooks") && !isAbsolute(file) && !file.split(/[\\/]/).includes("..");
+}
+
 function commitFailureNote(failure: TaskCommitFailure): string {
   return `[Meridian] The commit Meridian makes when your reply ends did not put your changes on the task's branch. ${commitFailureMessage(failure)}\n\n`;
 }
@@ -2174,6 +2182,23 @@ export class ProjectChat {
     return this.deps.toolSettings ? this.deps.toolSettings.autoApproves(provider) : true;
   }
 
+  /** Whether a tool started now in `cwd` is held back: it asks before every command, or its commands run in
+   *  a sandbox. A script Git runs at a commit is neither asked about nor in the sandbox. */
+  private toolHeldBack(provider: ChatProvider, cwd: string, env?: NodeJS.ProcessEnv): boolean {
+    return !this.autoApproves(provider) || (this.deps.sandboxed ?? sandboxedWhenAutomatic)(provider, cwd, env);
+  }
+
+  /** Keeps on a task's row whether a tool that ran in it was held back (`toolHeldBack` on the row). Called when
+   *  a tool is started and when a turn begins, so a setting changed in between is seen. */
+  private recordToolAccess(key: string, provider: ChatProvider, cwd: string, env?: NodeJS.ProcessEnv): void {
+    const row = this.loadStore().get(key);
+    if (!row?.folder || row.toolHeldBack === true) return;
+    const heldBack = this.toolHeldBack(provider, cwd, env);
+    if (row.toolHeldBack === heldBack) return;
+    row.toolHeldBack = heldBack;
+    this.trySave();
+  }
+
   private async resolveAccount(provider: ChatProvider, settings: ProjectSettings) {
     const { accountManager, accountBindings } = this.deps;
     const selected = settings.accounts?.[provider];
@@ -2480,6 +2505,7 @@ export class ProjectChat {
         this.trackChild(exitKey, child);
         return child;
       };
+      this.recordToolAccess(exitKey, parsed.provider, project.folder, env);
       const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId, autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
@@ -2711,6 +2737,8 @@ export class ProjectChat {
     /** The CLI ended the reply before the model was done. */
     let cutShort = false;
     let commitFailed = false;
+    /** The commit was not refused: it waits for the person's OK. Still nothing a plan or automation can build on. */
+    let commitWaiting = false;
     let commitShaAfter: string | undefined;
     /** The reason a plan step's own session gave for not completing it (its reply's closing blocked line). */
     let stepBlocked: string | undefined;
@@ -2731,6 +2759,7 @@ export class ProjectChat {
         if (turn.resolvingConflicts) {
           turn.resolveStart = { head: before.stand.head, mergeHead: await mergeInProgress(task.folder, this.deps.git ?? runGit) };
         }
+        this.recordToolAccess(turnKey, conversation.provider, task.folder);
       }
       if (turn.interrupting) { terminal = "interrupted"; return; }
       const prepared: PreparedAttachment[] = [];
@@ -2813,7 +2842,8 @@ export class ProjectChat {
         // whose reply has another job, nor in one Meridian started itself after a restart.
         const refused = before && !turn.pr && !turn.resolvingConflicts && !opts.notice
           ? this.loadStore().get(turnKey)?.lastCommitFailure : undefined;
-        const prefix = opening + handoff + (refused ? commitFailureNote(refused) : "") + (shouldAutoTitle ? autoTitleInstruction() : "");
+        // A commit that waits for the person's OK is not the task's to fix, so it is told nothing about it.
+        const prefix = opening + handoff + (refused && !isCommitHold(refused) ? commitFailureNote(refused) : "") + (shouldAutoTitle ? autoTitleInstruction() : "");
         const ended = await live.driver.send(prefix + asked, prepared);
         this.flushPendingAutoTitle(state, live, turn);
         // Only a turn that ran to its end is counted as told; after anything else the note goes again.
@@ -2976,10 +3006,18 @@ export class ProjectChat {
             const held = await this.checksToAllow(key, task);
             const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git, broughtIn(currentRowForCommit), { held });
             const notices: ProjectChatMessage[] = [];
-            const say = (text: string, status?: "failed") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
+            const say = (text: string, status?: "failed" | "commit-wait") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
+            /** The commit, or the push of one the tool made itself, waits for the person's OK. Nothing failed. */
+            let waits: TaskCommitFailure | undefined;
+            const wait = (first = "") => {
+              if (!held) return;
+              waits = { at: new Date().toISOString(), step: "checks-changed", reason: heldChecksReason(held), files: 0, output: held.lines.join("\n"), checks: { files: held.files, lines: held.lines, stamp: held.stamp } };
+              say(`${first ? `${first} ` : ""}${COMMIT_WAITING}`, "commit-wait");
+            };
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
             const committedChanges = !("failed" in done) && done.files > 0;
             if ("failed" in done) commitFailed = true;
+            if ("failed" in done && done.blocked && isCommitHold(done.blocked)) commitWaiting = true;
             /** What refused this turn's commit, when changes were left loose behind it. */
             const refusedCommit: TaskCommitFailure | undefined = "failed" in done && done.blocked
               ? { at: new Date().toISOString(), reason: done.failed, ...done.blocked } : undefined;
@@ -3011,7 +3049,8 @@ export class ProjectChat {
                   turn.resolveClosing = "pushing";
                   turn.resolveStep = `Pushing to PR #${open.number}…`;
                 }
-                const refused = held ? heldChecksReason(held) : await pushTaskBranch(task, this.deps.git);
+                if (held) return wait(first);
+                const refused = await pushTaskBranch(task, this.deps.git);
                 if (refused) return say(`${first ? `${first} ` : ""}The task's branch could not be pushed to pull request #${open.number}: ${refused}`, "failed");
                 pushedOpen = true;
                 return say(`${first ? `${first} ` : ""}Pushed to pull request #${open.number}.`, failed ? "failed" : undefined);
@@ -3019,7 +3058,10 @@ export class ProjectChat {
               if (committed) return say(`${first} That is not on this task's branch (${task.branch}), so pull request #${open.number} does not have it.`, "failed");
               return first ? say(first, failed ? "failed" : undefined) : 0;
             };
-            if ("failed" in done) {
+            if ("failed" in done && done.blocked && isCommitHold(done.blocked)) {
+              // One quiet line, shown only while the question is open (the cockpit hides it afterwards).
+              say(`${COMMIT_WAITING}${turn.pr ? " The pull request was not opened: ask for it again once the commit is made." : ""}`, "commit-wait");
+            } else if ("failed" in done) {
               // A commit can go through and still be reported here (changes were left after it): the branch
               // may have moved all the same, and an open pull request gets what was committed.
               await follow(`This reply's changes could not be committed: ${done.failed}${turn.pr ? " The pull request was not opened." : ""}`, true);
@@ -3033,11 +3075,12 @@ export class ProjectChat {
                 // From here Stop is refused: the push and GitHub are not things to leave half done.
                 turn.publishing = true;
                 // What the model said last in this turn is the pull request.
-                const made = held ? { failed: heldChecksReason(held) }
+                if (held) wait("The pull request was not opened yet.");
+                const made = held ? { failed: "" }
                   : await openPullRequest(task, [...turn.replies.values()].at(-1)?.raw ?? "", task.title || "Task", this.deps.git, this.deps.gh,
                     task.baseBranch ? { base: task.baseBranch } : undefined);
                 if ("failed" in made) {
-                  say(`The pull request could not be opened: ${made.failed}`, "failed");
+                  if (made.failed) say(`The pull request could not be opened: ${made.failed}`, "failed");
                 } else if (turn.merge) {
                   // Record the newly opened PR immediately so session polls surface its number while merging.
                   const currentRow = this.loadStore().get(key);
@@ -3170,8 +3213,8 @@ export class ProjectChat {
             // Kept on the row until a commit goes through: the Pull Request and Review sections, the task's
             // row and the task's own next prompt all read it from there. A commit that went through leaves
             // the copy clean, so whatever was refused before is settled.
-            if (row && refusedCommit) {
-              row.lastCommitFailure = refusedCommit;
+            if (row && (refusedCommit ?? waits)) {
+              row.lastCommitFailure = (refusedCommit ?? waits)!;
               changed = true;
             } else if (row?.lastCommitFailure && !("failed" in done)) {
               delete row.lastCommitFailure;
@@ -3251,6 +3294,7 @@ export class ProjectChat {
                 cutShort,
                 interrupting: turn.interrupting,
                 commitFailed,
+                commitWaiting,
                 commitSha: commitShaAfter,
                 blocked: stepBlocked,
                 failure: turn.failure,
@@ -3364,7 +3408,8 @@ export class ProjectChat {
           const expected = await resolveSyncBaseBranch(task.root, pr.base || task.baseBranch, git);
           this.assertSameTarget(key, pr.number, expected, existing?.base);
           const heldPush = await this.checksToAllow(key, task);
-          const pushedBeforeSync = heldPush ? heldChecksReason(heldPush) : await pushTaskBranch(task, this.deps.git);
+          if (heldPush) throw new ProjectChatError(409, heldChecksReason(heldPush));
+          const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
           if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
           const baseBranch = existing?.base || expected;
           const synced = baseBranch
@@ -4775,6 +4820,8 @@ export class ProjectChat {
   private clearCommitFailure(key: string): boolean {
     const row = this.loadStore().get(key);
     if (!row?.lastCommitFailure || this.projects.get(key)?.turn) return false;
+    // A push that waits for the person's OK has nothing loose in the copy to begin with.
+    if (isCommitHold(row.lastCommitFailure) && row.lastCommitFailure.files === 0) return false;
     delete row.lastCommitFailure;
     this.trySave();
     return true;
@@ -4955,6 +5002,12 @@ export class ProjectChat {
       // Only a commit `origin` named: a branch of this repository is a name the task can move.
       return read && /^[0-9a-f]{40,64}$/.test(read.ref) ? read.ref : null;
     };
+    // A tool on automatic approval already runs any command with the person's rights: a check it changed gives
+    // it nothing more, and holding its commit protects nothing. A task saved before this was recorded is judged
+    // by the setting of the tool it runs now, the only thing known about it; an unknown tool is held.
+    const saved = this.loadStore().get(key);
+    const provider = parseProviderModel(saved?.model ?? "")?.provider;
+    if (!(saved?.toolHeldBack ?? (!provider || this.toolHeldBack(provider, task.folder)))) return null;
     const base = task.base || await newer().catch(() => null);
     const found = base ? await changedChecks(task, base, this.deps.git ?? runGit, newer, task.hooksAtStart) : null;
     return found && found.stamp !== this.loadStore().get(key)?.allowedChecks ? found : null;
@@ -4987,14 +5040,15 @@ export class ProjectChat {
       if (held) row.allowedChecks = stamp;
       if ("failed" in done) {
         if (done.blocked) row.lastCommitFailure = { at: new Date().toISOString(), reason: done.failed, ...done.blocked };
-        await this.note(key, `You allowed the changed commit checks. This task's changes could still not be committed: ${done.failed}`, "failed");
+        await this.note(key, `You allowed the changed scripts. This task's changes could still not be committed: ${done.failed}`, "failed");
         return;
       }
       delete row.lastCommitFailure;
       const now = await taskBranchTip(task, this.deps.git);
       if (now && now !== tip) { row.lastCommitSha = now; this.countTips.delete(key); this.counted.delete(key); }
-      let said = `You allowed the changed commit checks.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
-      if (row.pr?.state === "open" && now && now !== tip) {
+      let said = `You allowed the changed scripts.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
+      // A commit the tool made itself may have waited with its push.
+      if (row.pr?.state === "open" && now && (now !== tip || held)) {
         const refused = await pushTaskBranch(task, this.deps.git);
         said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
       }
@@ -5002,6 +5056,23 @@ export class ProjectChat {
     } finally {
       state.editing = false;
     }
+  }
+
+  /** What a task changed in one of the scripts its commit waits with, for the person to read before allowing. */
+  async checksDiff(project: Project, file: string): Promise<string> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task has commit checks to show.");
+    }
+    const task = this.taskRow(project.key, project.session);
+    const held = await this.checksToAllow(storeKey(project.key, project.session), task);
+    if (!held?.files.includes(file) || !existsOrTracked(file)) throw new ProjectChatError(404, "That file is not one of the changed scripts waiting for your OK.");
+    const git = this.deps.git ?? runGit;
+    // Nothing of the copy's own is run to show it: no diff program and no text converter it could name.
+    const plain = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"];
+    const changed = await git([...plain, task.base || "HEAD", "--", `:(top,literal)${file}`], task.folder, 60_000);
+    const added = changed.stdout.trim() ? changed : await git([...plain, "--no-index", "--", "/dev/null", file], task.folder, 60_000);
+    return clipCommitOutput(added.stdout) || "Nothing to show: the file reads the same as when the task started.";
   }
 
   /** Checks the task's own branch out again in its copy, when a person asks. It never happens by itself:
@@ -6231,6 +6302,7 @@ export class ProjectChat {
         return child;
       };
       let declinedNotice = false;
+      this.recordToolAccess(key, parsed.provider, subFolder, env);
       const driver = gateLocalTurns(await createChatDriver(
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)), autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
@@ -6458,6 +6530,7 @@ export class ProjectChat {
       cutShort: boolean;
       interrupting: boolean;
       commitFailed: boolean;
+      commitWaiting?: boolean;
       commitSha?: string | undefined;
       /** The reason the step's own session gave for not completing it. */
       blocked?: string | undefined;
@@ -6488,7 +6561,9 @@ export class ProjectChat {
 
     if (outcome.terminal !== "finished" || outcome.cutShort || outcome.commitFailed) {
       step.status = "failed";
-      step.error = outcome.commitFailed
+      step.error = outcome.commitWaiting
+        ? "Its changes wait for your OK to commit (see Pull Request)."
+        : outcome.commitFailed
         ? "Changes could not be committed."
         : outcome.cutShort
           ? "The model's reply was cut short."

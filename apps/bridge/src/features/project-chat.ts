@@ -366,6 +366,10 @@ export function createProjectChatFeature(
           if (typeof body.stamp !== "string" || !/^[0-9a-f]{64}$/.test(body.stamp)) throw new ProjectChatError(400, "stamp is required.");
           await chat.allowChecks(project, body.stamp);
           break;
+        case "/project-chat/checks/diff":
+          if (typeof body.file !== "string" || !body.file || body.file.length > 1024) throw new ProjectChatError(400, "file is required.");
+          sendJson(res, 200, { ok: true, diff: await chat.checksDiff(project, body.file) });
+          return true;
         case "/project-chat/automation":
           sendJson(res, 200, { ...await chat.setTaskAutomation(key, session, body.automation) });
           return true;

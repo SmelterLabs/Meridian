@@ -127,6 +127,12 @@ export interface PersistedSessionMeta {
   lastCommitFailure?: TaskCommitFailure;
   /** What `outsideHooks` said when the task's copy was made. */
   hooksAtStart?: string;
+  /** Whether any turn of this task ran a tool that was held back: one that asks before every command, or one
+   *  kept in a sandbox (`sandboxedWhenAutomatic`). Only such a tool gains anything by changing a commit check, so
+   *  only then does a changed check wait for the person. Once true it stays true: switching the tool to
+   *  automatic approval afterwards does not make an earlier change safe. Absent on a task saved before it was
+   *  recorded, which is judged by the setting of the tool it runs now. */
+  toolHeldBack?: boolean;
   /** The changes to the project's own commit checks the person allowed, as `ChangedChecks.stamp` has them. */
   allowedChecks?: string;
   /** A pull request for this branch merged outside Meridian without every commit on the branch. Removed
@@ -596,6 +602,7 @@ export class ProjectChatStore {
               }
               // "" is an answer of its own: the task began with no hooks outside its files.
               if (typeof obj.hooksAtStart === "string" && /^(?:[0-9a-f]{64})?$/.test(obj.hooksAtStart)) row.hooksAtStart = obj.hooksAtStart;
+              if (typeof obj.toolHeldBack === "boolean") row.toolHeldBack = obj.toolHeldBack;
               if (typeof obj.allowedChecks === "string" && /^[0-9a-f]{64}$/.test(obj.allowedChecks)) row.allowedChecks = obj.allowedChecks;
               const refused = fields(obj.lastCommitFailure);
               const checks = fields(refused?.checks);
@@ -606,7 +613,11 @@ export class ProjectChatStore {
                   at: refused.at, step: refused.step, reason: refused.reason, files: refused.files,
                   ...(typeof refused.output === "string" && refused.output ? { output: clipCommitOutput(refused.output) } : {}),
                   ...(checks && typeof checks.stamp === "string" && /^[0-9a-f]{64}$/.test(checks.stamp) && Array.isArray(checks.files)
-                    ? { checks: { stamp: checks.stamp, files: checks.files.filter((file): file is string => typeof file === "string").slice(0, 400) } } : {}),
+                    ? { checks: {
+                        stamp: checks.stamp, files: checks.files.filter((file): file is string => typeof file === "string").slice(0, 400),
+                        ...(Array.isArray(checks.lines) && checks.lines.length === checks.files.length && checks.lines.every((line) => typeof line === "string")
+                          ? { lines: (checks.lines as string[]).map((line) => line.slice(0, 2000)) } : {}),
+                      } } : {}),
                 };
               }
               const outside = fields(obj.outsideMerge);

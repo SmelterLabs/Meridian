@@ -276,15 +276,15 @@ export function readStatus(stdout: string): { head: string; ref: string; entries
 /** Git options that run none of the project's hooks. */
 export const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
 
-/** Why a commit or a push waits for the person. */
+/** Why a commit or a push waits for the person. It is a question, not a refusal: nothing failed. */
 export function heldChecksReason({ files }: ChangedChecks): string {
   const names = files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
-  return `this task changed the project's own commit checks (${names}). Allow them in the task's Pull Request card, and it goes on.`;
+  return `Waiting for your OK: this task changed a script that runs on your computer when you commit (${names}). Allow it in the task's Pull Request card.`;
 }
 
 /** What refused a task's commit, for the record kept on the task: which part, everything the commit wrote,
  *  and how many changed files are left loose in the copy. */
-export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number; checks?: ChangedChecks }
+export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number; checks?: Pick<ChangedChecks, "files" | "lines" | "stamp"> }
 
 /** Where a worktree's commit hooks and its commit message file are, as git names them (`core.hooksPath`
  *  included). Null when git cannot say. */
@@ -347,8 +347,7 @@ export async function commitTaskWork(
     return { failed: reason, blocked: { step: "other", output: reason, files: now.entries.length + inside.length } };
   }
   if (opts.held && (now.entries.length || inside.length)) {
-    const { files } = opts.held;
-    return { failed: heldChecksReason(opts.held), blocked: { step: "checks-changed", output: files.join("\n"), files: now.entries.length + inside.length, checks: opts.held } };
+    return { failed: heldChecksReason(opts.held), blocked: { step: "checks-changed", output: opts.held.lines.join("\n"), files: now.entries.length + inside.length, checks: { files: opts.held.files, lines: opts.held.lines, stamp: opts.held.stamp } } };
   }
   if (now.entries.length || inside.length) {
     const staged = await stageAll(folder, git);

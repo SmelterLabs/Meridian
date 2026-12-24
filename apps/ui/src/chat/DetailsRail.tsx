@@ -3,7 +3,7 @@ import type { ProjectChatModel, ProjectChatPrRevertResponse } from "../../../../
 import type { TaskReviewSummary } from "../../../../shared/contracts/review";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { PlanGapCallout, planGap, planGapConfirm, stalledPlanGap } from "./planGap";
-import { CommitBlockedCallout, NOTHING_COMMITTED, isCommitFailure } from "./commitBlocked";
+import { CommitBlockedCallout, isCommitFailure, nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_DISABLED, OffBranchCallout, OutsideMergeCallout } from "./taskBranch";
 import { appUpdateController } from "../appUpdate/controller";
 import { onPageResume } from "../visibility";
@@ -14,7 +14,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, fetchChecksDiff, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -844,6 +844,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   onAllow={(stamp) => void act("allow", stamp)}
                   allowing={currentActing?.action === "allow"}
                   disabled={!canAct}
+                  onShowDiff={(file) => fetchChecksDiff(project.key, sessionId, file)}
                   onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
                 />
               )}
@@ -1014,7 +1015,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                     storageKey={COMMITS_EXPANDED_KEY}
                     title="Commits"
                     count={status.task.commits.length}
-                    emptyText={isMerged ? "Merged." : commitFailure ? NOTHING_COMMITTED : "No commits yet."}
+                    emptyText={isMerged ? "Merged." : commitFailure ? nothingCommitted(commitFailure) : "No commits yet."}
                     testId="commits"
                   >
                     {status.task.commits.map((c) => (
@@ -1093,7 +1094,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
           task={task}
           merged={isMerged}
           hasUncommitted={hasUncommitted}
-          commitBlocked={Boolean(commitFailure)}
+          commitFailure={commitFailure}
           offBranch={offBranch}
           recommendation={recommendation}
           advisoryShip={advisory && canAct && (progress?.action === "ship" || progress?.action === "merge") ? {

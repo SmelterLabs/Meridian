@@ -51,9 +51,10 @@ import { useSessionContextMenu, type SessionContextMenuHandler } from "./session
 import { EarlierSessions } from "./EarlierSessions";
 import { olderReview, REVIEW_SEND_BACK_PREFIX } from "./TaskReviewPanel";
 import {
-  ImageLightbox, LandedFooter, MessageRow, ToolActivity, TranscriptView, groupTranscript,
+  ImageLightbox, LandedFooter, MessageRow, ToolActivity, TranscriptView, groupTranscript, withoutSettledCommitWaits,
   type ShownImage, type TranscriptItem,
 } from "./TranscriptView";
+import { isCommitHold } from "./commitBlocked";
 import {
   Header, IconArrowDown, IconCollapse, IconExpand, IconList, IconPanelRight, IconPlus, IconStar,
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
@@ -2106,7 +2107,8 @@ function Conversation({ project, session: sessionId = MAIN_SESSION, taskTitle, t
   const idle = canSend && turnId === null && !permission;
   const isMerging = Boolean(task?.merging);
   const mergingLabel = task?.merging ? taskStatus(task).label : "Merging…";
-  const items = useMemo(() => groupTranscript(state.messages), [state.messages]);
+  const commitWaits = isCommitHold(task?.commitFailure);
+  const items = useMemo(() => groupTranscript(withoutSettledCommitWaits(state.messages, commitWaits)), [state.messages, commitWaits]);
   const resumableNoticeId = idle && !isMerging && tail && isInterruptedNotice(tail)
     ? tail.id
     : null;

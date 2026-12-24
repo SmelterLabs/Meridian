@@ -28,6 +28,14 @@ export type TranscriptItem =
   | { kind: "message"; message: ProjectChatMessage; showProvider: boolean }
   | { kind: "tools"; id: string; tools: ProjectChatMessage[] };
 
+/** The line that says a commit waits for the person's OK is shown only while it does, and only once: after the
+ *  commit is made nothing is left of it. `waiting` is whether the task's commit waits now. */
+export function withoutSettledCommitWaits(messages: ProjectChatMessage[], waiting: boolean): ProjectChatMessage[] {
+  const last = waiting ? [...messages].reverse().find((message) => message.role === "notice" && message.status === "commit-wait") : undefined;
+  if (!messages.some((message) => message.status === "commit-wait" && message !== last)) return messages;
+  return messages.filter((message) => message.status !== "commit-wait" || message === last);
+}
+
 export function groupTranscript(messages: ProjectChatMessage[]): TranscriptItem[] {
   const items: TranscriptItem[] = [];
   let assistantSeenSinceUser = false;

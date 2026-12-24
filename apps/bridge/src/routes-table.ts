@@ -32,7 +32,7 @@ export const PROJECT_CHAT_PATHS = [
   "/project-chat/session/rename", "/project-chat/session/done", "/project-chat/session/close",
   "/project-chat/plan/start", "/project-chat/plan/pause", "/project-chat/plan/retry", "/project-chat/plan/skip", "/project-chat/plan/done",
   "/project-chat/plan/step",
-  "/project-chat/pr", "/project-chat/pr/revert", "/project-chat/branch/return", "/project-chat/checks/allow",
+  "/project-chat/pr", "/project-chat/pr/revert", "/project-chat/branch/return", "/project-chat/checks/allow", "/project-chat/checks/diff",
   "/project-chat/automation", "/project-chat/automation/pause",
 ] as const;
 const PROJECT_CHAT_GET_PATHS: readonly string[] = ["/project-chat/stream", "/project-chat/sessions", "/project-chat/status", "/project-chat/context", "/project-chat/plan/step", "/project-chat/earlier"];

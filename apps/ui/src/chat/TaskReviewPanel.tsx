@@ -64,7 +64,7 @@ import {
 } from "./TranscriptView";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { planGap, planGapConfirm, planGapSentence, stalledPlanGap } from "./planGap";
-import { NOTHING_COMMITTED } from "./commitBlocked";
+import { nothingCommitted } from "./commitBlocked";
 import { OFF_BRANCH_FIX, offBranchSentence } from "./taskBranch";
 import { VisualProofStrip, type TaskVisualProof } from "./VisualProof";
 import { ModelOptions } from "../models/ModelOptions";
@@ -870,9 +870,10 @@ export interface TaskReviewPanelProps {
   readonly task: ChatSessionSummary;
   readonly merged?: boolean;
   readonly hasUncommitted?: boolean;
-  /** Whether the task's commits are refused, as the drawer resolved it from the newest status read, so this
-   *  card and the Pull Request card agree. Left out, the task's own list entry decides. */
-  readonly commitBlocked?: boolean;
+  /** The commit that was not made (refused, or waiting for the person's OK), as the drawer resolved it from the
+   *  newest status read, so this card and the Pull Request card agree; `null` says the drawer looked and there is
+   *  none. Left out, the task's own list entry decides. */
+  readonly commitFailure?: ChatSessionSummary["commitFailure"] | null;
   /** Where the task's copy is when not on its branch, as the drawer resolved it. Left out, the task's own
    *  list entry decides; `null` says the drawer looked and the copy is on its branch. */
   readonly offBranch?: TaskOffBranch | null | undefined;
@@ -895,7 +896,7 @@ export function TaskReviewPanel({
   task,
   merged,
   hasUncommitted = false,
-  commitBlocked,
+  commitFailure,
   offBranch: offBranchProp,
   advisoryShip,
   recommendation,
@@ -1154,7 +1155,7 @@ export function TaskReviewPanel({
         : offBranchText
           ? `${offBranchText} ${OFF_BRANCH_FIX}`
         : task.commits === 0
-          ? ((commitBlocked ?? Boolean(task.commitFailure)) ? NOTHING_COMMITTED : "No commits to review yet.")
+          ? ((commitFailure === undefined ? task.commitFailure : commitFailure) ? nothingCommitted(commitFailure === undefined ? task.commitFailure : commitFailure) : "No commits to review yet.")
           : !effectiveModel
             ? "No reviewer model available."
             : null;

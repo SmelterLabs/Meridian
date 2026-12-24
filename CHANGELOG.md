@@ -2,6 +2,21 @@
 
 All notable user-facing changes to Meridian are documented here, newest first.
 
+## [Unreleased]
+
+### Changed
+
+- **A changed commit script is a question, not an error.** When a task changes a script that runs on your computer at a commit, Meridian still asks first, but it no longer looks like a failure. The Pull Request card asks **OK to commit?** in amber, the task's row reads **Needs your OK**, the line under the reply and Review say they are waiting for your OK, and nothing says refused or blocked. Red and **Commits blocked** are kept for a check that really refused a commit.
+- **You can see what changed before you allow it.** Each listed file opens to show the change the task made in it.
+- **Meridian only asks when asking protects something.** A tool on automatic approval can already run any command as you, so its commits go through without the question. It is asked when the tool was set to **Ask me** or runs its commands in a sandbox, and a task that ran that way keeps being asked about if you switch the tool to automatic later.
+- **The task is no longer told about the question.** It could do nothing about it.
+
+### Fixed
+
+- **A task that edits an ordinary script is no longer held.** A task's commits used to stop whenever it changed any file named by any script in `package.json`, even one you only run by hand. Meridian now follows only the scripts your hooks really run (`pnpm gate`, `npm run x`, `yarn x`, `bun run x`, their pre and post scripts and what those run), in the package they run in. Where it cannot read which script a hook runs, it still counts them all.
+- **The question says why each file is listed.** Every changed file comes after the check that leads to it, for example `pre-push -> pnpm gate -> scripts/gate.mjs`.
+- **Allow and commit is the main button.** The second button was **Send to task**, which only got the answer "press Allow and commit". It is now **Ask the task to undo it**, for changes you did not ask for.
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed
