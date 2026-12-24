@@ -334,7 +334,17 @@ OpenCode starts on **OpenCode default**, the model OpenCode itself is set up to 
 
 In Terminals, expand **Quota** to see available provider windows and reset information. Use **Refresh** for a new reading. “Unknown” is missing information, not zero usage. The numbers are not a bill.
 
-In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. A tool with open tiles can be skipped. Close the affected tiles only after saving work, then retry. If the outcome is uncertain, **Reconcile status** before repeating the update. Updates depend on a supported host installation.
+In **Settings → Updates**, use **CLI & Model Updates** to refresh installed versions, update individual tools or use **Update all**. The updates button at the foot of the task list opens the same updates as a short list: it shows only tools that have an update, are being updated or failed, and its number is the number of updates. A tool that is up to date is not listed and is never offered an update, whatever is running on it.
+
+You can update a tool while you are working in Meridian with it:
+
+- **Chats that are not replying do not get in the way.** Meridian closes their tool in the background for the update. They pick up where they were with your next message.
+- **While a reply, a plan step or a review is running on the tool, the button reads Update when free.** One click is enough: what is running finishes normally and is never cut off, then the update runs. Until it has, nothing new starts on that tool. A message you send in the meantime is accepted and shown in its chat with a line saying the tool is waiting to update, and is sent when the update is done; a plan's next step and an automatic review wait the same way. Other tools are not affected. The row says what it is waiting for, and **Cancel** lets everything that was waiting start at once.
+- **A terminal tile on the tool, or the tool running outside Meridian, still blocks the update.** The row says which: "Open in a Meridian terminal tile" or "In use by <program>, outside Meridian". Meridian never closes these for you. Save your work there, close it, and the row clears by itself.
+- **If an update fails,** the row stays with the reason and **Retry**.
+- **If Meridian restarts while an update is waiting,** the update is dropped and the row says so. Choose **Update** again.
+
+If the outcome is uncertain, **Reconcile status** before repeating the update. Updates depend on a supported host installation.
 
 Use **Refresh models** to rediscover models. Check **Defaults** and **Last changes** before launching another terminal; a refresh can also replace retired choices. Pick model and effort where supported. Provider lists can be stale or unavailable. A model listed by the tool may still require a different plan. The CLI and model notification lists changes. **Recheck** can update saved defaults; reopen Settings → Updates if the picker still shows old choices. Dismiss a model or choose **Mark all seen** to acknowledge discoveries without installing an update.
 

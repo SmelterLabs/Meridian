@@ -119,6 +119,7 @@ export const BRIDGE_NATIVE_ROUTES: readonly BridgeRouteSpec[] = [
   { path: "/cli-updates", methods: ["GET"] },
   { path: "/cli-updates/refresh", methods: ["POST"] },
   { path: "/cli-updates/run", methods: ["POST"] },
+  { path: "/cli-updates/cancel", methods: ["POST"] },
   ...PROJECT_CHAT_PATHS.map((path) => ({ path, methods: [PROJECT_CHAT_GET_PATHS.includes(path) ? "GET" : "POST"] })),
   ...DEPLOY_PATHS.map((path) => ({ path, methods: [path === "/deploy/status" ? "GET" : "POST"] })),
   { path: "/app-update/status", methods: ["GET"] },

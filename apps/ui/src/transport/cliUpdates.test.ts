@@ -1,6 +1,6 @@
 import { expectBridgeRetry } from "./auth.fixture";
 import { describe, expect, it, vi } from "vitest";
-import { CLI_IDS, getCliUpdates, parseCliUpdatesSnapshot, refreshCliUpdates, runCliUpdates, type CliUpdatesSnapshot } from "./cliUpdates";
+import { CLI_IDS, cancelCliUpdates, getCliUpdates, parseCliUpdatesSnapshot, refreshCliUpdates, runCliUpdates, type CliUpdatesSnapshot } from "./cliUpdates";
 
 function snapshot(): CliUpdatesSnapshot {
   return { schema: "meridian-cli-updates/v1", checkedAt: null, running: false, jobId: null, startedAt: null, finishedAt: null, error: null,
@@ -90,6 +90,23 @@ describe("CLI updates transport", () => {
     const data = snapshot();
     for (const rows of [data.rows.slice(1), [data.rows[0], ...data.rows.slice(0, 5)]]) expect(() => parseCliUpdatesSnapshot({ ...data, rows })).toThrow();
     for (const patch of [{ running: 1 }, { checkedAt: 1 }, { error: false }, { jobId: {} }, { startedAt: [] }, { finishedAt: 1 }]) expect(() => parseCliUpdatesSnapshot({ ...data, ...patch })).toThrow();
+  });
+  it("accepts a waiting row, a blocker and whenFree, and rejects malformed ones", () => {
+    const data = snapshot();
+    const withRow = (patch: Record<string, unknown>) => ({ ...data, rows: [{ ...data.rows[0], ...patch }, ...data.rows.slice(1)] });
+    const parsed = parseCliUpdatesSnapshot(withRow({ state: "waiting", whenFree: true, blocker: { kind: "outside", program: "node.exe", pid: 4321 } }));
+    expect(parsed.rows[0]).toMatchObject({ state: "waiting", whenFree: true, blocker: { kind: "outside", program: "node.exe", pid: 4321 } });
+    for (const patch of [{ whenFree: "yes" }, { blocker: { kind: "external" } }, { blocker: { kind: "outside", pid: "4321" } }, { blocker: "tile" }]) {
+      expect(() => parseCliUpdatesSnapshot(withRow(patch))).toThrow();
+    }
+  });
+  it("posts a cancel for the named CLIs and refuses unsafe selections", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify(snapshot())));
+    await cancelCliUpdates({ fetchImpl, baseUrl: "http://fixture", token: "" }, ["claude"]);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect([url, init?.method, init?.body]).toEqual(["http://fixture/cli-updates/cancel", "POST", JSON.stringify({ ids: ["claude"] })]);
+    for (const ids of [[], ["codex", "codex"], ["evil"]]) expect(() => cancelCliUpdates({ fetchImpl }, ids as any)).toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
   it("rejects unsafe client selections before any POST", () => {
     const fetchImpl = vi.fn<typeof fetch>();

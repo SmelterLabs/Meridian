@@ -17,4 +17,6 @@ export interface FeatureContext {
   readonly log: (message: string) => void;
   readonly requireAuth: (req: IncomingMessage, res: ServerResponse) => boolean;
   readonly isClosing: () => boolean;
+  /** What the Bridge is running on each coding CLI, and the hold a CLI update puts on new turns. */
+  readonly cliUse?: import("../cli-use.js").CliUseRegistry | undefined;
 }

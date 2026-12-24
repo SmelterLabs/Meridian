@@ -29,7 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Cdp, httpJson } from "../apps/ui/tools/rendererCpu/cdp.mjs";
-import { answerRequest, FIXTURE_STORAGE, SHOTS } from "./review-ui-fixtures.mjs";
+import { answerRequest, FIXTURE_STORAGE, setCliUpdatesScene, SHOTS } from "./review-ui-fixtures.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -50,6 +50,8 @@ const DEVICE_NAME = process.env.MERIDIAN_REVIEW_DEVICE || "desktop";
 const VIEWPORT = DEVICES[DEVICE_NAME];
 if (!VIEWPORT) throw new Error(`MERIDIAN_REVIEW_DEVICE is "${DEVICE_NAME}"; use one of ${Object.keys(DEVICES).join(", ")}.`);
 const READY_TIMEOUT_MS = 120_000;
+/** Where a page opened on this computer looks for the Bridge. */
+const BRIDGE_ORIGINS = new Set(["http://127.0.0.1:8740", "http://localhost:8740"]);
 const STEP_TIMEOUT_MS = 20_000;
 
 /** What a page asks its own origin for as part of loading itself, as opposed to asking for data. */
@@ -199,10 +201,20 @@ async function openPage(port, appOrigin) {
     const { requestId, request, resourceType } = event;
     const url = new URL(request.url);
     const own = url.origin === appOrigin;
+    // A page on this computer asks the Bridge at its own address for CLI updates, not the page's. Those
+    // requests are answered from the fixtures too, as the Bridge would answer another origin; no other
+    // request to that address is, and none of them leaves the browser.
+    const bridgeData = BRIDGE_ORIGINS.has(url.origin) && /^\/cli-updates(?:\/|$)/.test(url.pathname);
+    const cors = bridgeData ? [
+      { name: "Access-Control-Allow-Origin", value: appOrigin },
+      { name: "Access-Control-Allow-Credentials", value: "true" },
+      { name: "Access-Control-Allow-Headers", value: request.headers["Access-Control-Request-Headers"] ?? "authorization, content-type" },
+      { name: "Access-Control-Allow-Methods", value: "GET, POST, OPTIONS" },
+    ] : [];
     const fulfill = (status, body, contentType = "application/json; charset=utf-8") => cdp.trySend("Fetch.fulfillRequest", {
       requestId,
       responseCode: status,
-      responseHeaders: [{ name: "Content-Type", value: contentType }, { name: "Cache-Control", value: "no-store" }],
+      responseHeaders: [{ name: "Content-Type", value: contentType }, { name: "Cache-Control", value: "no-store" }, ...cors],
       body: (Buffer.isBuffer(body) ? body : Buffer.from(typeof body === "string" ? body : JSON.stringify(body))).toString("base64"),
     });
     // The service worker would answer later requests itself, behind this router's back.
@@ -212,7 +224,8 @@ async function openPage(port, appOrigin) {
     }
     if (!own && !url.protocol.startsWith("http")) return void cdp.trySend("Fetch.continueRequest", { requestId });
     // Everything else is a request for data: answered from the fixtures, never passed to a server.
-    const answer = own ? answerRequest(request.method, url, request.postData) : null;
+    if (bridgeData && request.method === "OPTIONS") return void fulfill(204, "");
+    const answer = own || bridgeData ? answerRequest(request.method, url, request.postData) : null;
     if (answer) return void fulfill(answer.status ?? 200, answer.body, answer.contentType);
     if (own) unanswered.add(`${request.method} ${url.pathname}`);
     return void fulfill(404, { error: "Not in the review fixtures." });
@@ -351,6 +364,8 @@ async function main() {
         // A device has one size: a state's own window size is a desktop window being resized.
         const sized = VIEWPORT.touch ? VIEWPORT : { ...VIEWPORT, ...(shot.width ? { width: shot.width, height: shot.height } : {}) };
         await page.viewport(sized.width, sized.height);
+        // Every state opens with no CLI update on offer; the ones that are about updates say which they want.
+        setCliUpdatesScene("none");
         await page.goto(new URL(shot.path ?? "", appUrl).toString(), { ...FIXTURE_STORAGE, ...shot.storage });
         if (VIEWPORT.touch && !(await page.evaluate(`matchMedia("(pointer: coarse) and (hover: none)").matches`))) {
           throw new Error("The browser did not become a touch screen.");

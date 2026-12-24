@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CliUseRegistry } from "../cli-use.js";
 import type { TaskReviewStreamEvent } from "../../../../shared/contracts/review.js";
 import { createAccountBindingRegistry } from "../account-auth.js";
 import { AccountStore, DurableAccountManager } from "../account-store.js";
@@ -811,6 +812,95 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 }
 
 describe("TaskReviewRunner lifecycle", () => {
+  it("holds a review's start while its CLI is held for an update, says so, and counts the running reviewer as Meridian's own", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-copy-");
+    const scriptPath = createFakeReviewCliScript(dataDir);
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["claude:claude-opus-4-6"], excludeAuthorProvider: true, verifyUiByDefault: false, instructions: "" });
+    const task: TaskReviewInfo = {
+      root: taskDir, folder: taskDir, branch: "task/held-1234", base: "base123", title: "Held review",
+      model: "codex:gpt-5.4", lastCommitModel: "codex:gpt-5.4", landed: false, running: false,
+    };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head999\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "2\n", stderr: "" };
+      if (args[0] === "diff" && args.includes("--name-status")) {
+        await diffGate;
+        return { code: 0, stdout: "src/a.ts\n", stderr: "" };
+      }
+      if (args[0] === "diff") return { code: 0, stdout: "src/a.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    /** Holds the review in its checks before the reviewer's CLI is started. */
+    let diffGate: Promise<void> = Promise.resolve();
+    let spawned = 0;
+    let mode = "approve";
+    const registry = new CliUseRegistry();
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: () => task,
+      getAvailableModels: async () => [{ id: "claude:claude-opus-4-6", label: "Claude · Opus" }, { id: "codex:gpt-5.4", label: "Codex · GPT-5.4" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => {
+        spawned++;
+        return spawn(process.execPath, [scriptPath], { cwd: taskDir, env: { ...process.env, FAKE_REVIEW_MODE: mode }, stdio: ["pipe", "pipe", "pipe"] });
+      },
+      git,
+      cliUse: registry,
+    });
+    const until = async (what: string, check: () => boolean | Promise<boolean>) => {
+      for (const end = Date.now() + 15_000; Date.now() < end;) {
+        if (await check()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`Timed out waiting for ${what}`);
+    };
+    const latest = async () => (await runner.snapshot("proj", "sess-1")).latest!;
+    try {
+      // An update is waiting on the reviewer's CLI: the review is accepted and waits, and no CLI is started.
+      registry.hold("claude", "waiting");
+      expect((await runner.start("proj", "sess-1")).ok).toBe(true);
+      await until("the review to wait", () => registry.waitingStarts("claude") === 1);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(spawned).toBe(0);
+      expect((await latest()).status).toBe("running");
+      expect((await latest()).messages.map((message) => message.text))
+        .toContain("Claude is waiting to update. This review starts when the update is done.");
+      // Not yet work the update would have to wait for: it has not started.
+      expect(registry.usage("claude").reviews).toBe(0);
+
+      // Cancel ends the wait without the hold being released.
+      runner.cancel("proj", "sess-1");
+      await until("the held review to be cancelled", async () => (await latest()).status === "canceled");
+      expect(registry.waitingStarts("claude")).toBe(0);
+      expect(spawned).toBe(0);
+
+      // A cancel that lands before the review has got as far as its CLI: it must not then start waiting
+      // for the update, nor say that it is.
+      let openGate!: () => void;
+      diffGate = new Promise((resolve) => { openGate = resolve; });
+      await runner.start("proj", "sess-1");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      runner.cancel("proj", "sess-1");
+      openGate();
+      diffGate = Promise.resolve();
+      await until("the early-cancelled review to end", async () => (await latest()).status === "canceled");
+      expect(registry.waitingStarts("claude")).toBe(0);
+      expect((await latest()).messages.some((message) => message.text.includes("waiting to update"))).toBe(false);
+      expect(spawned).toBe(0);
+
+      // Released, a review runs; while it does it is Meridian's own review on that CLI.
+      registry.release("claude");
+      mode = "wait";
+      await runner.start("proj", "sess-1");
+      await until("the reviewer to be running", () => registry.usage("claude").reviews === 1 && spawned === 1);
+      runner.cancel("proj", "sess-1");
+      await until("the reviewer's CLI to be gone", () => registry.open("claude") === 0);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
   it("runs a review, captures screenshots, detects dirty worktree, streams NDJSON, and enforces 409 guards", async () => {
     const dataDir = makeTempDir();
     const taskDir = makeTempDir("meridian-task-copy-");
@@ -1257,7 +1347,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     });
 
     const waitCompleted = async (minMessages: number) => {
-      for (let i = 0; i < 60; i++) {
+      // Long enough for a loaded machine: giving up early only makes the next step fail on a review still running.
+      for (let i = 0; i < 300; i++) {
         const snap = await runner.snapshot("proj", "sess-1");
         if (snap.latest?.status === "completed" && !snap.latest.followUpRunning && snap.latest.messages.length >= minMessages) return snap;
         await new Promise((r) => setTimeout(r, 40));

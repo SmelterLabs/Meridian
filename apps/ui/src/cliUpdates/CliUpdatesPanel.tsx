@@ -5,14 +5,20 @@ import type { CliUpdateRow, CliUpdateState } from "../transport/cliUpdates";
 import "./cliUpdates.css";
 
 const labels: Record<CliUpdateState, string> = {
-  ready: "Ready to update", updated: "Updated", current: "No version change", busy: "In use",
+  ready: "Ready to update", updated: "Updated", current: "No version change", busy: "In use", waiting: "Waiting to update",
   unsupported: "Unsupported", missing: "Not installed", failed: "Failed", running: "Updating", queued: "Queued",
 };
+
+/** What the row's button does: an update that has to wait for Meridian's own replies and reviews says so. */
+export function updateActionLabel(row: CliUpdateRow): string {
+  const action = row.state === "failed" ? "Retry" : "Update";
+  return row.whenFree ? `${action} when free` : action;
+}
 
 function statusLabel(row: CliUpdateRow): string {
   if (row.state === "ready" || row.state === "current" || row.state === "updated") {
     if (row.updateAvailable === false) return "Up to date";
-    if (row.updateAvailable === true) return row.canUpdate ? labels.ready : "Update available";
+    if (row.updateAvailable === true) return row.canUpdate && !row.whenFree ? labels.ready : "Update available";
     if (row.state === "ready") return "Latest version unknown";
   }
   return labels[row.state];
@@ -36,7 +42,7 @@ export function CliUpdatesBody({ controller = cliUpdatesController }: { controll
   }, [controller]);
   return (
     <section className="cli-updates" aria-busy={state.pending || state.mutationPending}>
-      <p className="cli-updates-scope">Updates apply to all projects on this host and skip CLIs with open tiles.</p>
+      <p className="cli-updates-scope">Updates apply to all projects on this computer. An update closes Meridian's idle chats on that CLI, waits for its running replies and reviews, and is blocked by an open terminal tile or a program outside Meridian.</p>
       <div className="cli-updates-actions">
           <button type="button" className="mc-insight-button" disabled={state.pending || state.mutationPending || !!state.data?.running} onClick={controller.refresh}>Refresh versions</button>
           <button type="button" className="mc-insight-button" disabled={blocked || !eligible.length} onClick={() => controller.run(eligible)}>Update all</button>
@@ -50,24 +56,32 @@ export function CliUpdatesBody({ controller = cliUpdatesController }: { controll
         <ul className="cli-updates-rows">
           {state.data?.rows.map((row) => {
             const label = statusLabel(row);
-            const action = row.state === "failed" ? "Retry" : "Update";
+            const action = updateActionLabel(row);
             return (
               <li key={row.id} className="cli-updates-row">
                 <div className="cli-updates-row-heading">
                   <strong>{row.name}</strong>
                   <span>{versionLabel(row)}</span>
                   <span className={`cli-updates-result${row.state === "failed" ? " is-failed" : ""}`}>{label}</span>
-                  <button type="button" className="mc-insight-button" aria-label={`${action} ${row.name}`}
-                    disabled={blocked || !eligible.includes(row.id)} onClick={() => controller.run([row.id])}>
-                    {action}
-                  </button>
+                  {row.state === "waiting" ? (
+                    <button type="button" className="mc-insight-button" aria-label={`Cancel the ${row.name} update`}
+                      disabled={state.mutationPending} onClick={() => controller.cancel([row.id])}>
+                      Cancel
+                    </button>
+                  ) : (
+                    <button type="button" className="mc-insight-button" aria-label={`${action} ${row.name}`}
+                      disabled={blocked || !eligible.includes(row.id)} onClick={() => controller.run([row.id])}>
+                      {action}
+                    </button>
+                  )}
                 </div>
                 {row.detail && row.detail !== label && row.detail !== labels.ready ? <p>{row.detail}</p> : null}
+                {row.blocker?.kind === "outside" && row.blocker.pid !== undefined ? <p className="cli-updates-secondary">Process ID {row.blocker.pid}</p> : null}
                 {row.state === "failed" && row.installation && row.updateAvailable === undefined && (
                   <p className="cli-updates-secondary">Choose Refresh versions to check for a newer version before retrying.</p>
                 )}
                 <p className="cli-updates-secondary">{row.installation ?? "Installation path unknown"}</p>
-                {row.activeSessions !== null ? <p className="cli-updates-secondary">Active tiles: {row.activeSessions}</p> : null}
+                {row.activeSessions !== null ? <p className="cli-updates-secondary">Open terminal tiles: {row.activeSessions}</p> : null}
               </li>
             );
           })}

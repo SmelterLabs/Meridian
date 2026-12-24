@@ -240,6 +240,19 @@ reports through the stream.
 
 ### 5.2 Idle drivers
 
+**A CLI that is being updated starts nothing.** Before a chat, a plan step or the Quick Task planner starts
+a CLI process it asks the Bridge's record of its own CLI use (`CliUseRegistry.begin` in
+[`cli-use.ts`](../apps/bridge/src/cli-use.ts)), and tells it when the process is gone; reviews do the same
+([rules and reasons](providers.md#cli-updates)). While an update holds that CLI, `begin` waits, so the start
+waits, whatever asked for it. A turn that has to wait puts its message in the transcript at once, with one
+line (`cli-update-hold`) saying the CLI is waiting to update or being updated, and saves it; when the hold
+ends the chat opens, the line goes and the message is sent. A turn about to run on a chat's still open, idle
+process closes that process first (`detachForUpdate`) and waits like the rest, so a plan cannot keep a CLI
+busy step after step. Stop ends the wait; so does the Bridge closing, which leaves the message saved and
+marks the chat to hand its CLI the transcript with its next prompt. A chat opened while its CLI is held is
+shown from its saved transcript with the same line (no CLI is started under the updater) and is opened for
+real when the hold ends. The update closes idle chats through the eviction below.
+
 A non-running conversation's CLI is closed silently after `idleDriverTimeoutMs` (10 min) and at most
 `maxIdleDrivers` (4) idle drivers stay alive (LRU; sessions with no open stream go first). Closing
 detaches `state.conversation` before `driver.close()` so open streams get no error. `Reconnect`
