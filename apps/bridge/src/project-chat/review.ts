@@ -50,7 +50,7 @@ import { nestedLooseWork } from "../sessions/nested-repos.js";
 import { neutralizeGitHubText } from "../sessions/github-text.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
-import { isLookOnlyRequest } from "./tool-access.js";
+import { isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
 import { settleToolDuration } from "./store.js";
 import {
@@ -1255,7 +1255,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
       "4. **Commands:** combine related read-only commands into one invocation instead of running them one at a time.",
     ] : [
       "3. **Looking is all you can do:** there is no shell, and nothing can be run, tests included. Read the tests that cover the change and judge whether they would catch what worries you. Say in your summary what somebody should run.",
-      `4. **Your tools:** ${LOOK_ONLY_NAMES}, from the \`${LOOK_ONLY_SERVER}\` server. If you do not have them, use your own tools for reading and searching files. Asking for anything else ends the review early.`,
+      `4. **Your tools:** ${LOOK_ONLY_RULE}`,
     ]),
     "5. **Verdict block:** your final reply MUST end with the fenced `meridian-review` JSON block specified under **Required Final Output** below — do not stop after prose findings or add text after the closing fence.",
   ];
@@ -1471,6 +1471,27 @@ export function buildReviewVerdictRepairPrompt(opts: {
   ].join("\n");
 }
 
+/** What a read-only reviewer is told about its tools, in the review prompt and in a question to it. Its own
+ *  file reader is answered by `isCopyRead`; a reviewer with no `meridian` server (Muse) has only its own. */
+const LOOK_ONLY_RULE = `Look with ${LOOK_ONLY_NAMES}, from the \`${LOOK_ONLY_SERVER}\` server, first. A file reader of your own also works, but only for text files inside the task's copy. Everything else is refused: a shell, a write, the network, another server, any path outside the copy. A refusal does not end the review: carry on with the tools above and still give your answer. Only if you have no \`${LOOK_ONLY_SERVER}\` tools at all, use your own tools for reading and searching files.`;
+
+/**
+ * Builds the single prompt sent when a read-only reviewer was refused a request and then ended its turn
+ * without writing anything: it took the refusal for the end of the review. It is asked once to finish.
+ */
+export function buildReviewAfterRefusalPrompt(opts: { readonly refused: number; readonly verifyUi: boolean }): string {
+  return [
+    "[Meridian Review: Finish After a Refused Request]",
+    `Your turn ended without a reply, after ${opts.refused === 1 ? "one of your requests was" : `${opts.refused} of your requests were`} refused. Nobody stopped the review: those requests were for something a review may not do, and were refused automatically.`,
+    LOOK_ONLY_RULE,
+    "Do not ask again for what was refused. Finish the review now, with what you have and what those tools show you, and end your reply with the fenced `meridian-review` JSON block matching this exact schema:",
+    "```meridian-review",
+    reviewOutputSchemaJson(opts.verifyUi),
+    "```",
+    "If you could not look at enough to judge the change, use the verdict `comment` and say in the summary what you could not look at. Never approve what you could not look at.",
+  ].join("\n");
+}
+
 function fencedBlock(text: string, lang: string): string {
   // A fence longer than any backtick run in the text, so diff content cannot close it early.
   const longest = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
@@ -1674,7 +1695,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
   const sections: string[] = [
     "[Meridian Review Follow-Up]",
     "You are continuing a read-only code review. Answer in text without entering plan mode or requesting plan approval. NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
-    `There is no shell and nothing can be run. Look things up with ${LOOK_ONLY_NAMES} (the \`${LOOK_ONLY_SERVER}\` server), or with your own tools for reading and searching files.`,
+    `There is no shell and nothing can be run. ${LOOK_ONLY_RULE}`,
   ];
 
   if (opts.staleHeadSha && opts.staleHeadSha !== opts.run.commitSha) {
@@ -1990,6 +2011,8 @@ interface ActiveReview {
   /** When each tool row was first seen, for the duration its row records. */
   readonly toolStarts: WeakMap<ProjectChatMessage, number>;
   readonly children: Set<ChildProcessWithoutNullStreams>;
+  /** What the reviewer asked for and was refused, as its CLI titled each request. */
+  readonly refused: string[];
   driver: ChatDriver | null;
   cancelEscalationTimer: ReturnType<typeof setTimeout> | null;
   canceling: boolean;
@@ -3202,6 +3225,7 @@ export class TaskReviewRunner {
         tools: new Map(),
         toolStarts: new WeakMap(),
         children: new Set(),
+        refused: [],
         driver: null,
         cancelEscalationTimer: null,
         canceling: false,
@@ -3375,6 +3399,7 @@ export class TaskReviewRunner {
       tools: new Map(),
       toolStarts: new WeakMap(),
       children: new Set(),
+      refused: [],
       driver: null,
       cancelEscalationTimer: null,
       canceling: false,
@@ -3522,7 +3547,18 @@ export class TaskReviewRunner {
         // A review looks and does nothing else. A live UI check runs the project, which the person asked for.
         if (!readOnly) req.respond(pick("allow_always", "allow_once"));
         else if (isLookOnlyRequest(req)) req.respond(pick("allow_once", "allow_always"));
-        else req.respond(pick("reject_once", "reject_always"));
+        else {
+          // The CLI's own file reader may read what `read_file` may: a text file of this task's copy. Only this
+          // one file was checked, so only this one read is allowed: a CLI that offers nothing but a lasting
+          // permission is refused, or its later reads would never be asked about.
+          const [projectKey = "", sessionId = ""] = key.split("\u0000");
+          const once = pick("allow_once");
+          void isCopyRead(req, this.deps.getTask(projectKey, sessionId)?.folder).catch(() => false).then((inCopy) => {
+            if (inCopy && once) return req.respond(once);
+            if (active.refused.length < MAX_MESSAGES) active.refused.push(req.title.replace(/\s+/g, " ").trim().slice(0, 300) || "a tool");
+            req.respond(pick("reject_once", "reject_always"));
+          });
+        }
       },
       onSessionId: (sid) => {
         run.cliSessionId = sid;
@@ -3573,6 +3609,25 @@ export class TaskReviewRunner {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  /**
+   * A read-only reviewer that is refused a request can end its turn there without a word: the refusal reads
+   * to it as the person stopping the review. It is asked once, on the same session and within the time the
+   * review has left, to finish with what it has. Answers with how that turn ended, or null when nothing was
+   * asked. Silence after it stays silence: it is never read as a verdict.
+   */
+  private async askOnceAfterRefusal(
+    active: ActiveReview,
+    driver: ChatDriver,
+    outcome: "finished" | "interrupted" | "cut-short",
+    verifyUi: boolean,
+    remainingMs: number,
+  ): Promise<"finished" | "interrupted" | "cut-short" | null> {
+    if (outcome !== "finished" || active.canceling || active.timedOut || this.disposed || remainingMs <= 0) return null;
+    if (!active.refused.length || initialReplies(active.run.messages).length) return null;
+    active.replies.clear();
+    return this.sendWithTimeout(active, driver, buildReviewAfterRefusalPrompt({ refused: active.refused.length, verifyUi }), remainingMs);
   }
 
   private async executeReview(
@@ -3682,7 +3737,9 @@ export class TaskReviewRunner {
 
       const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
       const reviewStartedAtMs = Date.now();
-      const outcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
+      const firstOutcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
+      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+      const outcome = askedAgain ?? firstOutcome;
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
       } else if (outcome === "cut-short") {
@@ -3698,6 +3755,8 @@ export class TaskReviewRunner {
         const remainingMs = reviewTimeoutMs - (Date.now() - reviewStartedAtMs);
         if (
           outcome === "finished" &&
+          // At most one extra turn per review: a reviewer that was asked to finish is not asked for a repair.
+          askedAgain === null &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&

@@ -728,6 +728,15 @@ the Review controls or jump straight there via the lane badge pill.
 * `sendWithTimeout`: `DEFAULT_REVIEW_TIMEOUT_MS` (12 min; `MERIDIAN_REVIEW_TIMEOUT_MS` or
   `deps.reviewTimeoutMs` override). On timeout the driver is cancelled and closed and teardown waits at
   most `TIMED_OUT_TEARDOWN_WAIT_MS` (5 s).
+* A reviewing CLI's own file reader is answered by `isCopyRead`: allowed for a text file of the task's copy,
+  by the check `read_file` uses, with the CLI's one-time option only, and refused for everything else
+  ([the rule](../TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool)). Each refusal is noted on the running
+  review (`refused`). The prompt names the look-only tools first, says a reader of the CLI's own works only inside
+  the copy, and says a refusal does not end the review.
+* `askOnceAfterRefusal`: when the first turn ends by itself with no reply and at least one request was
+  refused, one more prompt goes to the same session within the time the review has left
+  (`buildReviewAfterRefusalPrompt`): finish with what you have and give the verdict block. It is sent once.
+  A review that was asked this gets no format-repair turn after it, and no reply to it is still no verdict.
 * `cancel()` escalates to driver close plus process-tree kill after 3 s.
 * A [structured verdict](../TECHNICAL-GUIDE.md#review-verdicts-and-findings) comes only from
   initial assistant replies. Repeated equivalent decisions and consistent confirmations survive
