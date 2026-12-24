@@ -2,7 +2,7 @@
 
 All notable user-facing changes to Meridian are documented here, newest first.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-24
 
 ### Fixed
 
