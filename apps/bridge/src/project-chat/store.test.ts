@@ -396,17 +396,20 @@ describe("ProjectChatStore restart-resume marks", () => {
     const pr = (extra: Record<string, unknown>) => ({ number: 7, url: "https://example.test/o/r/pull/7", state: "open", headSha: "abc1234", ...extra });
     const { dir, store, index } = load({
       ready: { ...task("ready"), pr: pr({ mergeableHead: "abc1234" }) },
-      // The mark names a commit, and whoever reads it compares it with the reviewed one: a head that has
-      // moved since does not match, and the pull request needs a new check.
+      // The mark is about one head. When the pull request's known head is another, the mark says nothing
+      // about it and is dropped, or a review of the old commit would read as ready to merge.
       moved: { ...task("moved"), pr: pr({ headSha: "def5678", mergeableHead: "abc1234" }) },
+      // A pull request saved before its head was recorded keeps its mark: there is nothing to contradict it.
+      headless: { ...task("headless"), pr: { number: 7, url: "https://example.test/o/r/pull/7", state: "open", mergeableHead: "abc1234" } },
       unchecked: { ...task("unchecked"), pr: pr({}) },
       damaged: { ...task("damaged"), pr: pr({ mergeableHead: 7 }) },
       endless: { ...task("endless"), pr: pr({ mergeableHead: "a".repeat(129) }) },
       empty: { ...task("empty"), pr: pr({ mergeableHead: "" }) },
     });
     expect(index.get("ready")!.pr).toMatchObject({ headSha: "abc1234", mergeableHead: "abc1234" });
-    expect(index.get("moved")!.pr).toMatchObject({ headSha: "def5678", mergeableHead: "abc1234" });
-    for (const id of ["unchecked", "damaged", "endless", "empty"]) {
+    expect(index.get("headless")!.pr!.mergeableHead).toBe("abc1234");
+    expect(index.get("moved")!.pr).toMatchObject({ headSha: "def5678" });
+    for (const id of ["moved", "unchecked", "damaged", "endless", "empty"]) {
       expect(index.get(id)!.pr, id).toMatchObject({ number: 7, state: "open" });
       expect(index.get(id)!.pr!.mergeableHead, id).toBeUndefined();
     }

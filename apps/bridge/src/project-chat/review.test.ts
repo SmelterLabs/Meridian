@@ -1034,6 +1034,8 @@ describe("TaskReviewRunner lifecycle", () => {
         remoteHead = commit(folder, "upstream and fixed");
         mergeable = "MERGEABLE";
         expect(await refreshPr()).toMatchObject({ conflicted: false, mergeableHead: remoteHead });
+        // The head GitHub reported is recorded with the mark, so the two cannot name different commits.
+        expect(chat.getTaskForReview("proj", "task-1")?.pr?.headSha).toBe(remoteHead);
       }
       const summary = await row();
       const snapshot = await runner.snapshot("proj", "task-1");
@@ -4823,5 +4825,81 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     // The record is bounded as before; the rows left out are tool calls, never the reviewer's words.
     expect(snap.latest!.messages.length).toBeLessThanOrEqual(400);
     expect(snap.latest!.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+  });
+});
+
+describe("a reviewer's words are kept before its tool calls", () => {
+  // A reviewer that makes `tools` tool calls and then says each of `says`, a tool call between two of them
+  // so that each is a message of its own.
+  async function review(tools: number, says: string[]) {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-late-words-");
+    const script = join(dataDir, "wordy-acp.mjs");
+    writeFileSync(script, `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const sessionId = "wordy-1";
+const tool = (id) => send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: id, title: "MCP Tool read_file " + id, status: "completed" } } });
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return send({ id: msg.id, result: { sessionId } });
+  if (msg.method === "session/prompt") {
+    for (let i = 0; i < ${tools}; i++) tool("call_" + i);
+    for (const [i, text] of ${JSON.stringify(says)}.entries()) {
+      send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+      tool("between_" + i);
+    }
+    return send({ id: msg.id, result: { stopReason: "end_turn" } });
+  }
+  send({ id: msg.id, result: {} });
+});
+`, "utf8");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["antigravity:gemini-2.5-pro"], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+    const task: TaskReviewInfo = { root: taskDir, folder: taskDir, branch: "task/wordy", base: "base123", title: "A wordy review", model: "codex:gpt-5.4", landed: false, running: false };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? task : null),
+      getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [script], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? "head1\n" : args[0] === "rev-list" ? "1\n" : args[0] === "diff" ? "src/x.ts\n" : "", stderr: "" }),
+    });
+    await runner.start("proj", "sess-1", { verifyUi: false });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 400 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    await runner.dispose();
+    return snap.latest!;
+  }
+  const approval = "```meridian-review\n" + JSON.stringify({ verdict: "approve", summary: "All good.", findings: [] }) + "\n```";
+  const progress = (count: number) => Array.from({ length: count }, (_, i) => `Looked at part ${i + 1}.`);
+  const said = (run: { messages: { role: string; text?: string }[] }) => run.messages.filter((message) => message.role === "assistant").map((message) => message.text);
+
+  it("keeps a verdict that comes after more progress messages than any reserve of rows", async () => {
+    const run = await review(450, [...progress(40), approval]);
+    expect(said(run)).toHaveLength(41);
+    expect(said(run).at(-1)).toBe(approval);
+    expect(run.messages.length).toBeLessThanOrEqual(400);
+    expect(run.status).toBe("completed");
+    expect(run.verdict).toBe("approve");
+  });
+
+  it("keeps a withdrawal that follows an approval, so the approval does not stand", async () => {
+    const run = await review(450, [...progress(19), approval, "I withdraw that approval: src/x.ts drops the error path."]);
+    expect(said(run).at(-1)).toMatch(/withdraw that approval/);
+    expect(run.verdict ?? null).toBeNull();
+    expect(run.resultIssue).toBeTruthy();
+  });
+
+  it("gives no verdict when the reviewer wrote more than the record holds, whatever the kept part says", async () => {
+    // More messages than rows: some of the reviewer's own words cannot be kept, and a decision read from
+    // the rest could be one it took back.
+    const run = await review(0, [...progress(399), approval, "I withdraw that approval: src/x.ts drops the error path."]);
+    expect(run.messages.length).toBeLessThanOrEqual(400);
+    expect(run.verdict ?? null).toBeNull();
+    expect(run.resultIssue).toMatch(/message limit/);
   });
 });

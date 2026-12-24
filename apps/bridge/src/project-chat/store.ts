@@ -560,9 +560,10 @@ export class ProjectChatStore {
                 row.pr = { number: pr.number, url: pr.url, state: pr.state };
                 if (limitedString(pr.base, 256)) row.pr.base = pr.base;
                 if (limitedString(pr.headSha, 128)) row.pr.headSha = pr.headSha;
-                // The commit GitHub last called mergeable. Whoever reads it compares it with the reviewed commit, so
-                // one from before a push certifies nothing; without it a ready pull request asks for a check again.
-                if (limitedString(pr.mergeableHead, 128)) row.pr.mergeableHead = pr.mergeableHead;
+                // The commit GitHub last called mergeable; without it a ready pull request asks for a check again
+                // after every restart. It is about that commit only: when the pull request's known head is
+                // another, it is not read, or a review of the old commit would show a moved pull request as ready.
+                if (limitedString(pr.mergeableHead, 128) && (!row.pr.headSha || row.pr.headSha === pr.mergeableHead)) row.pr.mergeableHead = pr.mergeableHead;
                 if (pr.conflicted === true) row.pr.conflicted = true;
                 if (limitedString(pr.mergeError, 2048)) row.pr.mergeError = pr.mergeError;
                 if (limitedString(pr.mergedAt, 64)) row.pr.mergedAt = pr.mergedAt;

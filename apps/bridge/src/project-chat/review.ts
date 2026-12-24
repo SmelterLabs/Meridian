@@ -83,10 +83,8 @@ const MAX_SUMMARY_CACHE_ENTRIES = 512;
 const MAX_MESSAGE_CHARS = 64 * 1024;
 const MAX_TOOL_TEXT_CHARS = 16 * 1024;
 const MAX_MESSAGES = 400;
-/** Rows of a review's record kept for what the reviewer writes. A review of a large change can make hundreds
- *  of tool calls before its first word; if those filled the record, its verdict would have nowhere to go and
- *  the review would read as one that said nothing. */
-const REPLY_ROWS = 20;
+/** Why a review whose reviewer wrote more than its record holds has no verdict. */
+const MESSAGE_LIMIT = "The reviewer output reached the message limit. The decision may be cut off.";
 /** Largest diff put in the review prompt. A bigger one is left for the reviewer to read file by file. */
 const MAX_PROMPT_DIFF_CHARS = 120_000;
 const MAX_PROMPT_STAT_CHARS = 8_000;
@@ -1041,7 +1039,7 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
     summary: [...replies].reverse().find(text => !acknowledgesReview(text))?.trim() ?? last,
   });
   if (replies.length >= MAX_MESSAGES || replies.some(reply => reply.length >= MAX_MESSAGE_CHARS)) {
-    return missing("The reviewer output reached the message limit. The decision may be cut off.");
+    return missing(MESSAGE_LIMIT);
   }
   if (!last) return missing("The reviewer returned no text.");
   const marker = /```\s*meridian-review/i;
@@ -2008,6 +2006,8 @@ interface ActiveReview {
   readonly children: Set<ChildProcessWithoutNullStreams>;
   /** What the reviewer asked for and was refused, as its CLI titled each request. */
   readonly refused: string[];
+  /** Something the reviewer wrote could not be kept. A decision read from the rest could be one it took back. */
+  wordsDropped?: boolean;
   driver: ChatDriver | null;
   cancelEscalationTimer: ReturnType<typeof setTimeout> | null;
   canceling: boolean;
@@ -3488,7 +3488,20 @@ export class TaskReviewRunner {
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
         if (!reply) {
-          if (active.replies.size >= MAX_MESSAGES || run.messages.length >= MAX_MESSAGES) return;
+          // The reviewer's words come before its tool calls: a full record gives up its oldest tool row for
+          // a new message, so a verdict, or a withdrawal after it, is never the row left out. A review of a
+          // large change can make hundreds of tool calls before its first word.
+          if (run.messages.length >= MAX_MESSAGES && active.replies.size < MAX_MESSAGES) {
+            const oldest = run.messages.findIndex((message) => message.role === "tool");
+            if (oldest >= 0) {
+              const [gone] = run.messages.splice(oldest, 1);
+              for (const [toolId, row] of active.tools) if (row === gone) active.tools.delete(toolId);
+            }
+          }
+          if (active.replies.size >= MAX_MESSAGES || run.messages.length >= MAX_MESSAGES) {
+            active.wordsDropped = true;
+            return;
+          }
           reply = { id: randomUUID(), raw: "" };
           active.replies.set(replyKey, reply);
         }
@@ -3531,8 +3544,7 @@ export class TaskReviewRunner {
           this.publish(key, { type: "message", reviewId: run.id, message: { ...existing }, mode: "replace" });
           return;
         }
-        // Tool rows stop short of the limit: the last rows are the reviewer's own (`REPLY_ROWS`).
-        if (run.messages.length >= MAX_MESSAGES - REPLY_ROWS) return;
+        if (run.messages.length >= MAX_MESSAGES) return;
         const message: ProjectChatMessage = {
           id: randomUUID(),
           role: "tool",
@@ -3728,7 +3740,12 @@ export class TaskReviewRunner {
       } else {
         const initialMessages = initialReplies(run.messages);
         let parsed = parseReviewVerdictBlock(initialMessages);
+        // Never a verdict from part of what the reviewer wrote.
+        if (active.wordsDropped && parsed.resultIssue !== MESSAGE_LIMIT) {
+          parsed = { verdict: null, resultIssue: MESSAGE_LIMIT, findings: [], summary: parsed.summary };
+        }
         const hitMessageLimit =
+          Boolean(active.wordsDropped) ||
           run.messages.length >= MAX_MESSAGES ||
           initialMessages.length >= MAX_MESSAGES ||
           initialMessages.some((reply) => reply.length >= MAX_MESSAGE_CHARS);

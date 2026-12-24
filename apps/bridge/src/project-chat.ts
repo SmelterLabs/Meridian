@@ -3669,14 +3669,19 @@ export class ProjectChat {
 
   /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
    *  so the task list and the status rail both show it. Does nothing when nothing changes. */
-  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined }): boolean {
+  /** `headSha`: the pull request's head as GitHub just reported it. It is recorded with the mark, so the mark
+   *  and the known head never name different commits. */
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined }): boolean {
     const row = this.loadStore().get(key);
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
-    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === seen.mergeableHead) return false;
+    const head = seen.headSha ?? row.pr.headSha;
+    // A mark for another commit than the known head says nothing about the pull request as it is.
+    const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
-    row.pr = { ...row.pr, conflicted: seen.conflicted };
-    if (seen.mergeableHead) row.pr.mergeableHead = seen.mergeableHead;
+    row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
+    if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
@@ -4464,6 +4469,7 @@ export class ProjectChat {
             this.markPullRequest(key, {
               conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
               mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
+              headSha: seen.headSha || undefined,
               mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
             });
           }

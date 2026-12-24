@@ -95,7 +95,8 @@ describe("what a reviewer cannot do", () => {
 
   it("cuts a very long answer and says so", async () => {
     writeFileSync(join(repo, "ignored.txt"), "x".repeat(70_000));
-    expect((await use("read_file", { path: "ignored.txt" })).text).toMatch(/\[Cut here: 22002 more characters\. Ask for fewer files, or for a range of lines\.\]$/);
+    // One line too long to show whole: there is no next line to ask for, and the note does not offer one.
+    expect((await use("read_file", { path: "ignored.txt" })).text).toMatch(/\[Cut here: 22002 more characters of one long line, which cannot be shown whole\.\]$/);
   });
 
   // A CLI keeps a longer answer in a file of its own, which a reviewer cannot open: OpenCode past 2,000 lines
@@ -165,3 +166,62 @@ it("lists the files of a folder that comes after more matches than one answer ho
   expect(all.split("\n").filter((line) => line.startsWith("a/"))).toHaveLength(1_900);
   expect(all).toMatch(/\[Cut here: \d+ more characters\./);
 }, 60_000);
+
+describe("an answer that was cut can be continued by the tool that gave it", () => {
+  let big: string;
+  const tool = (name: string, input: Record<string, unknown>) => runLookOnlyTool(big, name, input);
+  const lines = Array.from({ length: 1_950 }, (_, i) => `row ${i + 1}`);
+
+  beforeAll(async () => {
+    big = join(around, "continued");
+    mkdirSync(big, { recursive: true });
+    const run = async (...args: string[]) => expect((await runGit(["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], big)).code).toBe(0);
+    await run("init", "-q", "-b", "main");
+    writeFileSync(join(big, "gone.txt"), lines.join("\n") + "\n");
+    for (let i = 0; i < 2_000; i++) writeFileSync(join(big, `f${String(i).padStart(4, "0")}.ts`), "needle\n");
+    await run("add", "-A");
+    await run("commit", "-qm", "first");
+    rmSync(join(big, "gone.txt"));
+    await run("add", "-A");
+    await run("commit", "-qm", "delete it");
+  }, 120_000);
+
+  /** Follows the note's own instruction until the answer is whole. */
+  async function all(name: string, input: Record<string, unknown>): Promise<string[]> {
+    const got: string[] = [];
+    for (let start: number | undefined, turns = 0; turns < 10; turns++) {
+      const { text, failed } = await tool(name, { ...input, ...(start ? { start_line: start } : {}) });
+      expect(failed, text.slice(0, 200)).toBe(false);
+      const note = /\n?\[Cut here: \d+ more characters\. This answer stops after line (\d+) of (\d+); ask again with start_line (\d+) for the rest\.\]$/.exec(text);
+      got.push(...(note ? text.slice(0, note.index) : text).split("\n").filter((line, at, list) => at < list.length - 1 || line !== ""));
+      if (!note) return got;
+      expect(Number(note[3])).toBe(Number(note[1]) + 1);
+      expect(text.split("\n").length).toBeLessThanOrEqual(1_950);
+      start = Number(note[3]);
+    }
+    throw new Error("the answer never ended");
+  }
+
+  it("a deleted file as it was: git_show goes on from the line where it stopped", async () => {
+    const first = await tool("git_show", { commit: "HEAD~1", path: "gone.txt" });
+    expect(first.text).toMatch(/This answer stops after line 1900 of 1950; ask again with start_line 1901 for the rest\.\]$/);
+    expect(await all("git_show", { commit: "HEAD~1", path: "gone.txt" })).toEqual(lines);
+    expect((await tool("git_show", { commit: "HEAD~1", path: "gone.txt", start_line: 1949, end_line: 1950 })).text).toBe("row 1949\nrow 1950");
+    expect((await tool("git_show", { commit: "HEAD~1", path: "gone.txt", start_line: 2000 })).failed).toBe(true);
+  });
+
+  it("the diff of one file: git_diff goes on too", async () => {
+    const whole = await all("git_diff", { from: "HEAD~1", paths: ["gone.txt"] });
+    expect(whole.filter((line) => line.startsWith("-row "))).toEqual(lines.map((line) => `-${line}`));
+  });
+
+  it("a list, a search and a log go on the same way, and a file is continued by its own line numbers", async () => {
+    expect(await all("list_files", { pattern: "*.ts" })).toHaveLength(2_000);
+    expect(await all("search_text", { pattern: "needle", exact: true })).toHaveLength(2_000);
+    expect((await all("git_log", { range: "HEAD", patch: true })).filter((line) => line.startsWith("-row "))).toHaveLength(1_950);
+    writeFileSync(join(big, "long.txt"), lines.join("\n") + "\n");
+    const file = await tool("read_file", { path: "long.txt" });
+    expect(file.text).toMatch(/This answer stops after line 1900 of 1951; ask again with start_line 1901 for the rest\.\]$/);
+    expect((await tool("read_file", { path: "long.txt", start_line: 1901 })).text.split("\n").slice(0, 2)).toEqual(["1901\trow 1901", "1902\trow 1902"]);
+  });
+});
