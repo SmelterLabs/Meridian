@@ -758,7 +758,6 @@ export function answerRequest(method, url, postData) {
     }
     case "/pty/list_sessions": return { body: [] };
     case "/cli-updates": return { body: cliUpdates() };
-    case "/fleet/manifest": return { body: [] };
     case "/deploy/status": return { body: { ok: true, pending: [], bridge: null, ui: null, runtime: null } };
     case "/review/settings": return { body: { ...REVIEW_SETTINGS, automation: automationState.global } };
     case "/project-chat/sessions": return { body: { ok: true, sessions: known ? listedSessions() : [] } };

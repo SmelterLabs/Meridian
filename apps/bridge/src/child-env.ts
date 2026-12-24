@@ -456,7 +456,13 @@ export function cliChildEnvironment(base: NodeJS.ProcessEnv = process.env, forCl
 /*  OpenCode private home (the model catalog reads its models.dev cache)  */
 /* ------------------------------------------------------------------ */
 
-/** Dedicated OpenCode home keyed by the project worktree, matching the runtime's PTY adapter. */
+/**
+ * Dedicated OpenCode home keyed by the project worktree. The Runtime starts an OpenCode terminal in the home
+ * it names itself (`folder_key` in apps/runtime/src/harness/opencode.rs), so the two must give the same
+ * name: one `_` for each character that is not a letter, a digit, `.` or `-`. A character, not a half of
+ * one: an emoji is one character and two units of a JavaScript string. Both sides are tested against
+ * shared/opencode-folder-names.json.
+ */
 export function opencodeHome(
   projectDir: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -466,8 +472,7 @@ export function opencodeHome(
     throw new Error("OpenCode isolation requires USERPROFILE or HOME.");
   }
   const folderKey =
-    projectDir
-      .split("")
+    Array.from(projectDir)
       .map((character) =>
         /[A-Za-z0-9.-]/.test(character) ? character : "_",
       )

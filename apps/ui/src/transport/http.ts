@@ -101,7 +101,6 @@ const HTTP_ROUTES: Record<string, RouteSpec> = {
   projects_delete: { method: "POST", path: "/projects/delete", void: true },
   projects_touch: { method: "POST", path: "/projects/touch", void: true },
   claude_recent_sessions: { method: "GET", path: "/projects/recent-sessions" },
-  fleet_manifest: { method: "GET", path: "/fleet/manifest" },
   // Native folder picker — the browser tab cannot reach the filesystem, so the
   // daemon (same machine) pops a native Windows chooser and returns the path.
   // Response is a bare { folder: string | null } (null = cancelled).

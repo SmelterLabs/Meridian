@@ -134,8 +134,7 @@ export function scheduleStaggered(
 // The WebSocket owns replay, including the ordering boundary with live output.
 
 // Claude: call reattachOnMount from MissionControl mount.
-// Returns the live session list (same snapshot used for attach) so the
-// caller can feed resurrectWorkspace without a second daemon round-trip.
+// Returns the live session list it attached from.
 export async function reattachOnMount(
   stage: Pick<TerminalStageHandle, "addTerminal">,
   existingIds: Set<string>,

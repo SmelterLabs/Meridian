@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { accessOf, acpAccessMode, acpAccessStart, claudeAccessArgs, codexAccess, isLookOnlyRequest, opencodeAccessEnv, opencodeTerminalAskEnv } from "./tool-access.js";
+import { accessOf, antigravityLookHome, acpAccessMode, acpAccessStart, claudeAccessArgs, codexAccess, isLookOnlyRequest, opencodeAccessEnv, opencodeTerminalAskEnv } from "./tool-access.js";
 
 let home: string;
 let project: string;
@@ -198,4 +198,77 @@ describe("a reviewer's request", () => {
     [{ toolName: "x", toolKind: "read", input: { Path: toolFile.replace("meridian\\read", "meridian\\..\\..\\read") } }], [{ toolName: "x", toolKind: "edit", input: { Path: toolFile } }],
     [{ toolName: "x", toolKind: "read", input: { Path: "C:\\work\\a.ts" } }],
   ])("%j is refused", (req) => expect(isLookOnlyRequest(req)).toBe(false));
+});
+
+describe("a long answer that Antigravity kept in a file", () => {
+  const sessionId = "0a1b2c3d-1111-4222-8333-444455556666";
+  let lookHome: string;
+  const stepsOf = (session: string, at = lookHome) => join(at, "antigravity-cli", "brain", session, ".system_generated", "steps");
+  const read = (Path: string, toolKind = "read") => ({ toolName: "read_file", toolKind, input: { Path } });
+  const review = () => ({ home: lookHome, sessionId });
+
+  beforeEach(() => {
+    lookHome = antigravityLookHome(env());
+    put(join(stepsOf(sessionId), "7", "output.txt"), "commit 1\n");
+  });
+
+  it("is in the home a reviewing Antigravity is started with", () => {
+    put(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "sign-in");
+    const { args } = acpAccessStart("antigravity", "agy", env(), "look");
+    expect(args[args.indexOf("--gemini-dir") + 1]).toBe(lookHome);
+  });
+
+  it("can be read by the review it was given to", () => {
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId), "7", "output.txt")), review())).toBe(true);
+  });
+
+  it("is refused for anything but reading, and to a caller that names no review", () => {
+    const path = join(stepsOf(sessionId), "7", "output.txt");
+    expect(isLookOnlyRequest(read(path, "edit"), review())).toBe(false);
+    expect(isLookOnlyRequest(read(path, "execute"), review())).toBe(false);
+    expect(isLookOnlyRequest({ toolName: "read_file", input: { Path: path } }, review())).toBe(false);
+    expect(isLookOnlyRequest(read(path))).toBe(false);
+    expect(isLookOnlyRequest(read(path), { home: lookHome, sessionId: "" })).toBe(false);
+  });
+
+  it("is refused from another session, another review's home and a path that climbs", () => {
+    const other = "9f8e7d6c-1111-4222-8333-444455556666";
+    put(join(stepsOf(other), "7", "output.txt"), "another review's answer\n");
+    expect(isLookOnlyRequest(read(join(stepsOf(other), "7", "output.txt")), review())).toBe(false);
+
+    const otherHome = join(home, ".meridian", "tool-homes", "antigravity-look-0123abcd");
+    put(join(stepsOf(sessionId, otherHome), "7", "output.txt"), "another home's answer\n");
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId, otherHome), "7", "output.txt")), review())).toBe(false);
+
+    const climbing = `${stepsOf(sessionId)}${sep}7${sep}..${sep}..${sep}..${sep}..${sep}${other}${sep}.system_generated${sep}steps${sep}7${sep}output.txt`;
+    expect(isLookOnlyRequest(read(climbing), review())).toBe(false);
+    expect(isLookOnlyRequest(read(`${stepsOf(sessionId)}${sep}8${sep}..${sep}7${sep}output.txt`), review())).toBe(false);
+    expect(isLookOnlyRequest(read(join("antigravity-cli", "brain", sessionId, ".system_generated", "steps", "7", "output.txt")), review())).toBe(false);
+  });
+
+  it("is only the answer of a step: no other file of the session, and none that is not there", () => {
+    const session = join(lookHome, "antigravity-cli", "brain", sessionId);
+    for (const path of [
+      join(session, "scratch", "output.txt"), join(session, "scratch", "steps", "7", "output.txt"), join(stepsOf(sessionId), "7", "notes.txt"),
+      join(stepsOf(sessionId), "output.txt"), join(stepsOf(sessionId), "seven", "output.txt"), join(stepsOf(sessionId), "7", "more", "output.txt"),
+      join(session, ".system_generated", "logs", "transcript.jsonl"), join(lookHome, "antigravity-cli", "antigravity-oauth-token"),
+    ]) {
+      put(path, "written by somebody else\n");
+      expect(isLookOnlyRequest(read(path), review()), path).toBe(false);
+    }
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId), "9", "output.txt")), review())).toBe(false);
+    mkdirSync(join(stepsOf(sessionId), "10", "output.txt"), { recursive: true });
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId), "10", "output.txt")), review())).toBe(false);
+  });
+
+  it("is refused when a link leads elsewhere", () => {
+    const outside = join(home, "outside");
+    put(join(outside, "output.txt"), "a secret of the person's\n");
+    symlinkSync(outside, join(stepsOf(sessionId), "11"), process.platform === "win32" ? "junction" : "dir");
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId), "11", "output.txt")), review())).toBe(false);
+
+    put(join(stepsOf(sessionId), "12", "kept.txt"), "kept\n");
+    linkSync(join(outside, "output.txt"), join(stepsOf(sessionId), "12", "output.txt"));
+    expect(isLookOnlyRequest(read(join(stepsOf(sessionId), "12", "output.txt")), review())).toBe(false);
+  });
 });

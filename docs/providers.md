@@ -170,8 +170,9 @@ The Bridge finds model servers running on the user's own computer and lists thei
 ([`local-models/`](../apps/bridge/src/local-models/), routes in
 [`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
 [`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads. A
-model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below); nothing
-starts or stops a server, and no picker shows these models yet.
+model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below). Detection
+itself starts and stops nothing; a server is started or stopped only by a command the user saved for it
+("Start and stop commands" below). The models found are listed in every model picker ("In the cockpit").
 
 **What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
 only, plus every endpoint the user added. All are asked at once.
@@ -744,8 +745,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - **The first inventory refresh supersedes nothing**; it only records what exists.
 - **One uncertain start blocks updates until restart.** A `/pty/start` that errored at the proxy leaves
   `pty_start_uncertain` set until the Bridge restarts.
-- **`PUT /profiles` is capped by the ingress body limit** (64 KiB by default, `MERIDIAN_BRIDGE_MAX_BODY_BYTES`),
-  not by the route's own 1 MiB limit.
+- **`PUT /profiles` takes up to 1 MiB**, the route's own limit. The general body limit
+  (`MERIDIAN_BRIDGE_MAX_BODY_BYTES`, 64 KiB by default) does not apply to it; the account routes keep it.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
   Windows-only; the app-data path needs `APPDATA` or `MERIDIAN_APP_DATA`.
 

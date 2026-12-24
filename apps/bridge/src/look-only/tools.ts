@@ -16,7 +16,15 @@ export const MEDIA_EXTENSIONS = [
 ] as const;
 export const NO_MEDIA_PATHS: readonly string[] = MEDIA_EXTENSIONS.map((ext) => `:(top,glob,icase,exclude)**/*.${ext}`);
 
-const MAX_OUTPUT = 60_000;
+/**
+ * The most one answer holds. A CLI hands a longer one to its model as a file, and a reviewer has no tool that
+ * opens it: OpenCode past 2,000 lines or 50 KiB, Claude Code past 50,000 characters. The note that says where
+ * the answer was cut has to fit below those as well.
+ */
+const MAX_OUTPUT_BYTES = 48_000;
+const MAX_OUTPUT_LINES = 1_900;
+/** What a tool tells Claude Code about the length of its answers, so that none is kept from the model. */
+export const MAX_ANSWER_CHARS = 100_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 type Input = Record<string, unknown>;
@@ -33,6 +41,11 @@ export class LookError extends Error {}
 const text = (description: string) => ({ type: "string", description });
 const number = (description: string) => ({ type: "integer", minimum: 1, description });
 const flag = (description: string) => ({ type: "boolean", description });
+/** Which lines of an answer to show. An answer that was cut says the line to go on from. */
+const RANGE = {
+  start_line: number("First line of the answer to show, from 1. An answer that was cut names the line to go on from."),
+  end_line: number("Last line of the answer to show."),
+};
 const PATHS = { type: "array", items: { type: "string" }, maxItems: 50, description: "Only these files or folders, relative to the repository root." };
 
 function string(input: Input, name: string, required = false): string {
@@ -135,19 +148,53 @@ function paths(folder: string, input: Input): string[] {
   return named.length ? ["--", ...named.map((path) => `:(top,literal)${path}`)] : [];
 }
 
-function clip(output: string): string {
-  if (output.length <= MAX_OUTPUT) return output || "(nothing)";
-  return `${output.slice(0, MAX_OUTPUT)}\n[Cut here: ${output.length - MAX_OUTPUT} more characters. Ask for fewer files, or for a range of lines.]`;
+/**
+ * An answer short enough to be handed over whole. A long one is cut after a whole line, never inside a letter,
+ * and says how much is missing and the line to ask for next, which the tool that gave the answer takes as
+ * `start_line`. `first` is the number of the answer's first line and `total` how many lines the whole has.
+ */
+function clip(output: string, first = 1, total?: number): string {
+  if (!output) return "(nothing)";
+  // `read` is how much of the text fits: whole letters only.
+  let end = new TextEncoder().encodeInto(output, new Uint8Array(MAX_OUTPUT_BYTES)).read;
+  for (let at = -1, lines = 0; lines < MAX_OUTPUT_LINES; lines++) {
+    at = output.indexOf("\n", at + 1);
+    if (at < 0 || at >= end) break;
+    if (lines === MAX_OUTPUT_LINES - 1) end = at + 1;
+  }
+  if (end >= output.length) return output;
+  const line = output.lastIndexOf("\n", end - 1) + 1;
+  // A single line longer than an answer: there is no next line to ask for.
+  if (line === 0) return `${output.slice(0, end)}\n[Cut here: ${output.length - end} more characters of one long line, which cannot be shown whole.]`;
+  const kept = output.slice(0, line);
+  const last = first + kept.split("\n").length - 2;
+  const lines = total ?? first + output.split("\n").length - (output.endsWith("\n") ? 2 : 1);
+  return `${kept}[Cut here: ${output.length - line} more characters. This answer stops after line ${last} of ${lines}; ask again with start_line ${last + 1} for the rest.]`;
 }
 
-async function answer(git: GitRunner, folder: string, args: string[]): Promise<string> {
+/** The lines of an answer that were asked for (`RANGE`), cut to what one answer holds. Whatever is taken out
+ *  of an answer is taken out before this: a cut first would drop what comes late, and the note with it. */
+function lined(output: string, input: Input): string {
+  const lines = output.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (!lines.length) return "(nothing)";
+  const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
+  if (start > lines.length) throw new LookError(`The answer has ${lines.length} lines.`);
+  const end = Math.min(count(input, "end_line", lines.length, Number.MAX_SAFE_INTEGER), lines.length);
+  return clip(lines.slice(start - 1, end).join("\n"), start, lines.length);
+}
+
+/** Git's whole answer, before any of it is left out. */
+async function whole(git: GitRunner, folder: string, args: string[]): Promise<string> {
   const done = await git(args, folder, 60_000);
   // `git grep` and `git diff --exit-code` answer 1 for "nothing found".
   if (done.code !== 0 && !(args[0] === "grep" && done.code === 1 && !done.stderr)) {
     throw new LookError(done.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "Git could not answer that.");
   }
-  return clip(done.stdout.replaceAll("\0", "\uFFFD"));
+  return done.stdout.replaceAll("\0", "\uFFFD");
 }
+
+const answer = async (git: GitRunner, folder: string, args: string[], input: Input): Promise<string> => lined(await whole(git, folder, args), input);
 
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color"];
 
@@ -165,20 +212,20 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
       const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
       const end = Math.min(count(input, "end_line", lines.length, Number.MAX_SAFE_INTEGER), lines.length);
       if (start > lines.length) throw new LookError(`${rel} has ${lines.length} lines.`);
-      return clip(lines.slice(start - 1, end).map((line, at) => `${start + at}\t${line}`).join("\n"));
+      return clip(lines.slice(start - 1, end).map((line, at) => `${start + at}\t${line}`).join("\n"), start, lines.length);
     },
   },
   {
     name: "list_files",
     description: "List the files of the task's copy that Git knows or does not ignore, below a folder or by pattern (such as src/**/*.test.ts).",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: text("Folder relative to the repository root."), pattern: text("Glob pattern relative to the repository root.") } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: text("Folder relative to the repository root."), pattern: text("Glob pattern relative to the repository root."), ...RANGE } },
     run: async (folder, input, git) => {
       const under = inside(folder, string(input, "path"));
       const pattern = string(input, "pattern");
       const spec = [...(under ? [`:(top,literal)${under}`] : []), ...(pattern ? [`:(top,glob)${inside(folder, pattern)}`] : [])];
       // Two path rules would add up, so a pattern below a folder is matched on its own.
-      const listed = await answer(git, folder, ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...(pattern ? spec.slice(-1) : spec)]);
-      return under && pattern ? clip(listed.split("\n").filter((line) => line.startsWith(`${under}/`)).join("\n")) : listed;
+      const listed = await whole(git, folder, ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...(pattern ? spec.slice(-1) : spec)]);
+      return lined(under && pattern ? listed.split("\n").filter((line) => line.startsWith(`${under}/`)).join("\n") : listed, input);
     },
   },
   {
@@ -186,20 +233,20 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
     description: "Search the files of the task's copy for a regular expression (extended syntax), or for exact text. Answers with file, line number and line.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["pattern"],
-      properties: { pattern: text("What to look for."), exact: flag("Take the pattern as exact text."), ignore_case: flag("Ignore capitals."), context: number("Lines of context around each match."), paths: PATHS },
+      properties: { pattern: text("What to look for."), exact: flag("Take the pattern as exact text."), ignore_case: flag("Ignore capitals."), context: number("Lines of context around each match."), paths: PATHS, ...RANGE },
     },
     run: (folder, input, git) => answer(git, folder, [
       "grep", "-n", "--text", "--no-color", "--untracked", "--no-textconv", input.exact === true ? "-F" : "-E", ...(input.ignore_case === true ? ["-i"] : []),
       ...(input.context === undefined ? [] : [`-C${count(input, "context", 1, 20)}`]), "-e", string(input, "pattern", true),
       ...(paths(folder, input).length ? paths(folder, input) : ["--", ":(top)"]), ...NO_MEDIA_PATHS,
-    ]),
+    ], input),
   },
   {
     name: "git_diff",
     description: "Show changes: between two commits, from one commit to the task's current one, or for a range such as main...HEAD.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["from"],
-      properties: { from: text("A commit, a branch or a range."), to: text("The commit to compare with. Not with a range."), stat: flag("Only the list of files with their sizes."), context: number("Lines of context."), paths: PATHS },
+      properties: { from: text("A commit, a branch or a range."), to: text("The commit to compare with. Not with a range."), stat: flag("Only the list of files with their sizes."), context: number("Lines of context."), paths: PATHS, ...RANGE },
     },
     run: (folder, input, git) => {
       const from = revision(input, "from");
@@ -208,7 +255,7 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
       return answer(git, folder, [
         "diff", ...DIFF, ...(input.stat === true ? ["--stat"] : ["--text"]), ...(input.context === undefined ? [] : [`-U${count(input, "context", 3, 200)}`]),
         "--end-of-options", from, ...(to ? [to] : []), ...paths(folder, input),
-      ]);
+      ], input);
     },
   },
   {
@@ -216,26 +263,26 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
     description: "List commits, newest first.",
     inputSchema: {
       type: "object", additionalProperties: false,
-      properties: { range: text("A branch, commit or range. The task's branch when left out."), max: number("How many, up to 200."), patch: flag("With each commit's changes."), paths: PATHS },
+      properties: { range: text("A branch, commit or range. The task's branch when left out."), max: number("How many, up to 200."), patch: flag("With each commit's changes."), paths: PATHS, ...RANGE },
     },
     run: (folder, input, git) => answer(git, folder, [
       "log", ...DIFF, `--max-count=${count(input, "max", 20, 200)}`, "--date=iso", ...(input.patch === true ? ["-p"] : ["--stat"]),
       "--end-of-options", revision(input, "range", "HEAD"), ...paths(folder, input),
-    ]),
+    ], input),
   },
   {
     name: "git_show",
     description: "Show one commit with its changes, or a file as it was at a commit.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["commit"],
-      properties: { commit: text("A commit, branch or tag."), path: text("A file, to show it as it was then.") },
+      properties: { commit: text("A commit, branch or tag."), path: text("A file, to show it as it was then."), ...RANGE },
     },
     run: async (folder, input, git) => {
       const commit = revision(input, "commit");
       if (!commit || commit.includes("..")) throw new LookError("commit must name one commit.");
       const path = inside(folder, string(input, "path"));
-      if (path) return answer(git, folder, ["cat-file", "blob", `${commit}:${path}`]);
-      return answer(git, folder, ["show", ...DIFF, "--stat", "--patch", "--end-of-options", commit]);
+      if (path) return answer(git, folder, ["cat-file", "blob", `${commit}:${path}`], input);
+      return answer(git, folder, ["show", ...DIFF, "--stat", "--patch", "--end-of-options", commit], input);
     },
   },
   {
@@ -245,10 +292,11 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
       type: "object", additionalProperties: false, required: ["path"],
       properties: { path: text("Path relative to the repository root."), start_line: number("First line, from 1."), end_line: number("Last line.") },
     },
-    run: (folder, input, git) => {
+    run: async (folder, input, git) => {
       const path = inside(folder, string(input, "path", true));
       const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
-      return answer(git, folder, ["blame", "--date=short", `-L${start},+${Math.max(1, Math.min(400, count(input, "end_line", start + 199, Number.MAX_SAFE_INTEGER) - start + 1))}`, "HEAD", "--", path]);
+      // Its lines are the file's own, so a cut answer goes on from the file's line.
+      return clip(await whole(git, folder, ["blame", "--date=short", `-L${start},+${Math.max(1, Math.min(400, count(input, "end_line", start + 199, Number.MAX_SAFE_INTEGER) - start + 1))}`, "HEAD", "--", path]), start);
     },
   },
 ];

@@ -3,7 +3,7 @@ import type { ProjectChatAttachment, ProjectChatMessage } from "../../../../shar
 import { DRAFT_READY } from "../../../../shared/task-preview.js";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
-import { normPath } from "../mc/projectModel";
+import { isProtectedProject, normPath, type Project } from "../mc/projectModel";
 import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspaceStorage";
 import { DraftStore } from "./draftStore";
 import {
@@ -701,6 +701,23 @@ export function canMoveProjectBy(projects: readonly RegisteredProject[], index: 
   const project = projects[index];
   const neighbor = projects[index + delta];
   return !!project && !!neighbor && Boolean(project.pinned) === Boolean(neighbor.pinned);
+}
+
+/**
+ * A row of the project registry as the Tasks list keeps it, or null for a row it cannot use. The one place
+ * the list reads the server's names: a protected project is the one the registry calls `permanent`.
+ */
+export function registeredProject(row: unknown): RegisteredProject | null {
+  const given = row && typeof row === "object" ? row as Record<string, unknown> : null;
+  if (!given || typeof given.key !== "string" || !given.key || typeof given.name !== "string" || typeof given.folder !== "string") return null;
+  const command = given.preview_command;
+  return {
+    key: given.key, name: given.name, folder: given.folder,
+    pinned: Boolean(given.pinned),
+    order: typeof given.order === "number" ? given.order : undefined,
+    protected: isProtectedProject(given as Partial<Project>),
+    previewCommand: typeof command === "string" && command.trim() ? command : undefined,
+  };
 }
 
 export function sortRegisteredProjects(list: RegisteredProject[]): RegisteredProject[] {

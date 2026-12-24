@@ -1,0 +1,65 @@
+{
+  "about": "A folder's path and the name of its OpenCode home under ~/.meridian/opencode-homes. The Bridge and the Runtime each compute the name and must agree; both are tested against this list.",
+  "samples": [
+    [
+      "C:\\Projects\\Orchard",
+      "C__Projects_Orchard"
+    ],
+    [
+      "C:\\Projects\\Orchard-opencode",
+      "C__Projects_Orchard-opencode"
+    ],
+    [
+      "c:/work/my app/v1.2",
+      "c__work_my_app_v1.2"
+    ],
+    [
+      "/home/dev/orchard_two",
+      "_home_dev_orchard_two"
+    ],
+    [
+      "\\\\server\\share\\repo",
+      "__server_share_repo"
+    ],
+    [
+      "C:\\Projects\\Caf\u00e9",
+      "C__Projects_Caf_"
+    ],
+    [
+      "C:\\Projects\\\u6f22\u5b57",
+      "C__Projects___"
+    ],
+    [
+      "C:\\Projects\\Cafe\u0301",
+      "C__Projects_Cafe_"
+    ],
+    [
+      "C:\\Projects\\Rocket \ud83d\ude80",
+      "C__Projects_Rocket__"
+    ],
+    [
+      "C:\\Projects\\\ud83d\ude00\ud83d\ude00app",
+      "C__Projects___app"
+    ],
+    [
+      "C:\\Projects\\\ud83d\udc69\u200d\ud83d\udcbb tools",
+      "C__Projects_____tools"
+    ],
+    [
+      "C:\\Projects\\\u2708\ufe0f trips",
+      "C__Projects____trips"
+    ],
+    [
+      "C:\\Projects\\\ud835\udc00lpha",
+      "C__Projects__lpha"
+    ],
+    [
+      "/work/\ud840\udc00",
+      "_work__"
+    ],
+    [
+      "",
+      "default"
+    ]
+  ]
+}

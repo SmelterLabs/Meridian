@@ -734,8 +734,11 @@ the Review controls or jump straight there via the lane badge pill.
 
 * `readOnly = !verifyUi`. A read-only reviewer is started with `look` access
   ([tool-access.ts](../apps/bridge/src/project-chat/tool-access.ts)): Meridian's look-only tools and no shell.
-  Any other request is refused (`isLookOnlyRequest`). A live UI check keeps the tool's normal start, and is not
-  offered while the tool is set to ask.
+  Any other request is refused (`isLookOnlyRequest`), with one exception: Antigravity may read the file it
+  kept a long answer of a look-only tool in, for this review's own session only
+  ([the rule](../TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool)). A reviewer that writes nothing has
+  failed, and its error says what it asked for and was refused. A live UI check keeps the tool's normal start,
+  and is not offered while the tool is set to ask.
 * Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
   worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
 * `sendWithTimeout`: `DEFAULT_REVIEW_TIMEOUT_MS` (12 min; `MERIDIAN_REVIEW_TIMEOUT_MS` or
@@ -789,7 +792,9 @@ background check and reports stale until it lands. The tried-model set is pruned
 `POST /project-chat/send {reviewId}` waits for the actual append. `prepareHandoff` runs after the chat
 is open and immediately before the append: the latest run must be completed, not mid-question,
 actionable (changes requested or a blocker/warning), not already sent back, and its commit (or verified
-head) must equal the copy's `HEAD`; the text's first line must equal `reviewSendBackHeader(run)`.
+head) must equal the copy's `HEAD`; the text must hold exactly one header line, and it must equal
+`reviewSendBackHeader(run)`. The header may be on any line (`sentReviewHeader`), so a person's own note can
+come before or after it; no header, or two, is refused.
 Then the message id, send time and commit are recorded on the run (`revision + 1`) and published. The
 prompt's status ends as `completed`, `interrupted` or `steered` (a user message arrived during the
 turn). `POST /project-chat/review/send-back` is the older path and records no message id.

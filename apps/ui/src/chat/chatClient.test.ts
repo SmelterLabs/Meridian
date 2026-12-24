@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent, ProjectChatStreamEvent, TaskPlanStepLog } from "../../../../shared/contracts/project-chat";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describeReviewStatus } from "./reviewStatus";
 import { fakePage } from "../transport/liveStream.fixture";
 import {
@@ -940,6 +943,36 @@ describe("a task's pull request", () => {
       expect(taskStatusText(status, row.commits)).toBe(words);
       expect(taskStatusTone(status)).toBe(tone);
       expect(describeReviewStatus(row.latestReview)?.kind ?? null).toBe(chip);
+    });
+
+    it("after a restart, a pull request whose head moved needs a check, and one still at the reviewed commit is ready", async () => {
+      // The Bridge's own store, loaded at run time: its file is Node's, outside what the page's types cover.
+      const bridgeStore: string = new URL("../../../bridge/src/project-chat/store.ts", import.meta.url).href;
+      const { ProjectChatStore } = await import(/* @vite-ignore */ bridgeStore) as { ProjectChatStore: new (dir: string) => { load(): Map<string, { pr?: typeof pr }> } };
+      // From what the Bridge saved to what the task's row says: the store reads the file as a restarted
+      // Bridge does, and the row's words come from what it read.
+      const dir = mkdtempSync(join(tmpdir(), "meridian-ready-mark-"));
+      try {
+        const saved = (id: string, extra: Record<string, unknown>) => ({
+          provider: "claude", model: "claude:claude-sonnet-5-5", sessionId: "s", messageCount: 0, lastAssistantMessageId: null,
+          project: "alpha", session: id, kind: "task", root: "/r", folder: `/t/${id}`, branch: `task/${id}`,
+          pr: { number: 101, url: "https://example.test/o/r/pull/101", state: "open", ...extra },
+        });
+        writeFileSync(join(dir, "project-chat.json"), JSON.stringify({
+          ready: saved("ready", { headSha: "abc1234", mergeableHead: "abc1234" }),
+          moved: saved("moved", { headSha: "def5678", mergeableHead: "abc1234" }),
+        }));
+        const index = new ProjectChatStore(dir).load();
+        const words = (id: string) => {
+          const row = { ...task, pr: index.get(id)!.pr!, latestReview: approved };
+          return taskStatusText(taskStatus(row), row.commits);
+        };
+        // The approval is of abc1234 in both. Only the pull request that is still at that commit is ready.
+        expect(words("ready")).toBe("PR #101 · approved");
+        expect(words("moved")).toBe("PR #101 · approved · check PR");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     it("keeps the states that outrank a resting review, and gives them no review state", () => {
