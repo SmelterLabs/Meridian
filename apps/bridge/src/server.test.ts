@@ -81,13 +81,21 @@ describe("Bridge server", () => {
       req.on("error", reject);
       req.write(text.slice(0, 100)); req.end(text.slice(100));
     });
-    for (const [path, limit] of [["/profiles", 65536]] as const) {
+    // A profiles file is bounded by its own route, at 1 MiB, and not by the general limit before it.
+    for (const [path, limit] of [["/profiles", 1024 * 1024]] as const) {
       for (const chunked of [false, true]) {
+        expect((await send(path, "{}" + " ".repeat(65536), chunked)).status).not.toBe(413);
         expect((await send(path, "{}" + " ".repeat(limit - 2), chunked)).status).not.toBe(413);
         const rejected = await send(path, "{}" + " ".repeat(limit - 1), chunked);
         expect(rejected.status).toBe(413);
         expect(rejected.body.error).toContain("exceeds");
       }
+    }
+    // The account routes read through the same step and keep the general limit.
+    for (const chunked of [false, true]) {
+      const rejected = await send("/accounts/policy", "{}" + " ".repeat(65536 - 1), chunked);
+      expect(rejected.status).toBe(413);
+      expect(rejected.body.error).toContain("exceeds");
     }
   });
 

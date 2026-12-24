@@ -652,8 +652,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - **The first inventory refresh supersedes nothing**; it only records what exists.
 - **One uncertain start blocks updates until restart.** A `/pty/start` that errored at the proxy leaves
   `pty_start_uncertain` set until the Bridge restarts.
-- **`PUT /profiles` is capped by the ingress body limit** (64 KiB by default, `MERIDIAN_BRIDGE_MAX_BODY_BYTES`),
-  not by the route's own 1 MiB limit.
+- **`PUT /profiles` takes up to 1 MiB**, the route's own limit. The general body limit
+  (`MERIDIAN_BRIDGE_MAX_BODY_BYTES`, 64 KiB by default) does not apply to it; the account routes keep it.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
   Windows-only; the app-data path needs `APPDATA` or `MERIDIAN_APP_DATA`.
 

@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
 import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
+import { MAX_PROFILES_BODY_BYTES } from "./profiles-routes.js";
 import { allowedMethodsFor, isTermhostProxyPath, termhostProxyMethod } from "./routes-table.js";
 import type { AccountBindingRegistry } from "./account-auth.js";
 import type { AccountManager } from "./account-types.js";
@@ -313,10 +314,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       return;
     }
 
-    // Existing JSON handlers consume a replay of this bounded buffer.
+    // Existing JSON handlers consume a replay of this bounded buffer. Each is bounded by its own limit: a
+    // profiles document may be larger than the general limit the account routes keep.
     if ((method === "POST" || method === "PUT") && (path === "/profiles" || path.startsWith("/accounts/"))) {
       if (!requireAuth(req, res)) return;
-      const body = await readBodyBuffer(req, config.maxBodyBytes);
+      const body = await readBodyBuffer(req, path === "/profiles" ? MAX_PROFILES_BODY_BYTES : config.maxBodyBytes);
       if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
       const replay = Readable.from([body]);
       Object.assign(replay, { headers: req.headers, method: req.method, url: req.url, socket: req.socket });

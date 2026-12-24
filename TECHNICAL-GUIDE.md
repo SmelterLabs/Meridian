@@ -253,7 +253,7 @@ Target a Windows interactive user session. The folder picker, installed CLI disc
 | `MERIDIAN_UI_DIR` | Override the built UI directory; by default `apps/ui/dist`. Keep the HTML, assets, manifest and service worker together. |
 | `MERIDIAN_TERMHOST_ORIGIN` | Upstream HTTP origin, default `http://127.0.0.1:8750`; terminal stream uses that hostname and port 8850. |
 | `MERIDIAN_BRIDGE_SERVED_ORIGIN` | One exact origin including scheme and optional port, **without** a mount path, credentials, query or fragment. |
-| `MERIDIAN_BRIDGE_MAX_BODY_BYTES` | Default 65,536; minimum 256. Selected JSON handlers use this bound. Uploads, review and proxy traffic have separate limits. |
+| `MERIDIAN_BRIDGE_MAX_BODY_BYTES` | Default 65,536; minimum 256. Selected JSON handlers use this bound. Uploads, review, proxy traffic and the profiles document (1 MiB) have separate limits. |
 | `MERIDIAN_TASK_HOME` | Absolute path; defaults to `tasks` under Bridge data. Keep every project's copy directory outside registered projects. Changing it does not migrate Git worktree metadata. |
 | `MERIDIAN_REVIEW_TIMEOUT_MS`, `MERIDIAN_USE_SCCACHE` | Review time budget and opt-in compiler cache; see [task execution](docs/chat.md). |
 
