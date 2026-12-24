@@ -113,14 +113,18 @@ function clip(output: string): string {
   return `${output.slice(0, end)}${line > 0 ? "" : "\n"}[Cut here: ${output.length - end} more characters. Ask for fewer files, or for a range of lines.]`;
 }
 
-async function answer(git: GitRunner, folder: string, args: string[]): Promise<string> {
+/** Git's whole answer. Whatever is taken out of it afterwards is taken out before it is cut (`clip`): a cut
+ *  first would drop what comes late, and the note that says something is missing with it. */
+async function whole(git: GitRunner, folder: string, args: string[]): Promise<string> {
   const done = await git(args, folder, 60_000);
   // `git grep` and `git diff --exit-code` answer 1 for "nothing found".
   if (done.code !== 0 && !(args[0] === "grep" && done.code === 1 && !done.stderr)) {
     throw new LookError(done.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "Git could not answer that.");
   }
-  return clip(done.stdout.replaceAll("\0", "\uFFFD"));
+  return done.stdout.replaceAll("\0", "\uFFFD");
 }
+
+const answer = async (git: GitRunner, folder: string, args: string[]): Promise<string> => clip(await whole(git, folder, args));
 
 const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color"];
 
@@ -154,8 +158,8 @@ export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
       const pattern = string(input, "pattern");
       const spec = [...(under ? [`:(top,literal)${under}`] : []), ...(pattern ? [`:(top,glob)${inside(folder, pattern)}`] : [])];
       // Two path rules would add up, so a pattern below a folder is matched on its own.
-      const listed = await answer(git, folder, ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...(pattern ? spec.slice(-1) : spec)]);
-      return under && pattern ? clip(listed.split("\n").filter((line) => line.startsWith(`${under}/`)).join("\n")) : listed;
+      const listed = await whole(git, folder, ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...(pattern ? spec.slice(-1) : spec)]);
+      return clip(under && pattern ? listed.split("\n").filter((line) => line.startsWith(`${under}/`)).join("\n") : listed);
     },
   },
   {

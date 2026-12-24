@@ -146,3 +146,22 @@ it("serves the tools to a CLI over the Model Context Protocol", async () => {
   expect(by[4]).toMatchObject({ result: { isError: false, content: [{ type: "text", text: "1\tone" }] } });
   expect(by[5]).toMatchObject({ result: { isError: true } });
 });
+
+it("lists the files of a folder that comes after more matches than one answer holds", async () => {
+  // The filter has to come before the cut: a cut first leaves nothing of a folder late in the list, and no word
+  // that anything was left out.
+  const big = join(around, "big");
+  mkdirSync(join(big, "a"), { recursive: true });
+  mkdirSync(join(big, "z"), { recursive: true });
+  for (let i = 0; i < 2_000; i++) writeFileSync(join(big, "a", `f${i}.ts`), "");
+  writeFileSync(join(big, "z", "target.ts"), "");
+  writeFileSync(join(big, "z", "notes.md"), "");
+  expect((await runGit(["init", "-q", "-b", "main"], big)).code).toBe(0);
+
+  expect((await runLookOnlyTool(big, "list_files", { path: "z", pattern: "**/*.ts" })).text.trim()).toBe("z/target.ts");
+  expect((await runLookOnlyTool(big, "list_files", { path: "z" })).text.trim().split("\n")).toEqual(["z/notes.md", "z/target.ts"]);
+  // A list that is itself too long is still cut, and says so.
+  const all = (await runLookOnlyTool(big, "list_files", { path: "a", pattern: "**/*.ts" })).text;
+  expect(all.split("\n").filter((line) => line.startsWith("a/"))).toHaveLength(1_900);
+  expect(all).toMatch(/\[Cut here: \d+ more characters\./);
+}, 60_000);

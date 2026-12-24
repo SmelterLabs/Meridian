@@ -4773,3 +4773,55 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(snap.nextFallbackModel).toBeNull();
   });
 });
+
+describe("a review that makes more tool calls than its record holds", () => {
+  it("keeps the reviewer's verdict, and does not read as a review that said nothing", async () => {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-many-tools-");
+    const script = join(dataDir, "busy-acp.mjs");
+    // Four hundred and fifty tool calls, each a row of its own, before the first word.
+    writeFileSync(script, `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const sessionId = "busy-1";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return send({ id: msg.id, result: { sessionId } });
+  if (msg.method === "session/prompt") {
+    for (let i = 0; i < 450; i++) {
+      send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call", toolCallId: "call_" + i, title: "MCP Tool read_file " + i, status: "completed" } } });
+    }
+    const text = "\`\`\`meridian-review\\n" + JSON.stringify({ verdict: "approve", summary: "Read every file.", findings: [] }) + "\\n\`\`\`";
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    return send({ id: msg.id, result: { stopReason: "end_turn" } });
+  }
+  send({ id: msg.id, result: {} });
+});
+`, "utf8");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["antigravity:gemini-2.5-pro"], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+    const task: TaskReviewInfo = { root: taskDir, folder: taskDir, branch: "task/busy", base: "base123", title: "A busy review", model: "codex:gpt-5.4", landed: false, running: false };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? task : null),
+      getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [script], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? "head1\n" : args[0] === "rev-list" ? "1\n" : args[0] === "diff" ? "src/x.ts\n" : "", stderr: "" }),
+    });
+    await runner.start("proj", "sess-1", { verifyUi: false });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 300 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    await runner.dispose();
+    expect(snap.latest?.error).toBeUndefined();
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.verdict).toBe("approve");
+    expect(snap.latest?.summary).toBe("Read every file.");
+    // The record is bounded as before; the rows left out are tool calls, never the reviewer's words.
+    expect(snap.latest!.messages.length).toBeLessThanOrEqual(400);
+    expect(snap.latest!.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+  });
+});

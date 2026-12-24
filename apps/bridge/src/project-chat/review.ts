@@ -83,6 +83,10 @@ const MAX_SUMMARY_CACHE_ENTRIES = 512;
 const MAX_MESSAGE_CHARS = 64 * 1024;
 const MAX_TOOL_TEXT_CHARS = 16 * 1024;
 const MAX_MESSAGES = 400;
+/** Rows of a review's record kept for what the reviewer writes. A review of a large change can make hundreds
+ *  of tool calls before its first word; if those filled the record, its verdict would have nowhere to go and
+ *  the review would read as one that said nothing. */
+const REPLY_ROWS = 20;
 /** Largest diff put in the review prompt. A bigger one is left for the reviewer to read file by file. */
 const MAX_PROMPT_DIFF_CHARS = 120_000;
 const MAX_PROMPT_STAT_CHARS = 8_000;
@@ -3527,7 +3531,8 @@ export class TaskReviewRunner {
           this.publish(key, { type: "message", reviewId: run.id, message: { ...existing }, mode: "replace" });
           return;
         }
-        if (run.messages.length >= MAX_MESSAGES) return;
+        // Tool rows stop short of the limit: the last rows are the reviewer's own (`REPLY_ROWS`).
+        if (run.messages.length >= MAX_MESSAGES - REPLY_ROWS) return;
         const message: ProjectChatMessage = {
           id: randomUUID(),
           role: "tool",
