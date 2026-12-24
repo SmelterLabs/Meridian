@@ -324,7 +324,8 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
   otherwise walk up to an enclosing repository).
 * Unresolved merge entries (`u ` in porcelain v2) stop staging entirely; the conflict stays for the
   next message.
-* `git add -A`; commit only when `diff --cached --quiet` exits 1; message `<title> (work in progress)`;
+* Everything is staged (`stageAll`: `git add -A`, and in a copy that holds other repositories the steps that
+  keep git out of them); commit only when `diff --cached --quiet` exits 1; message `<title> (work in progress)`;
   hooks run. Remaining changes afterwards are reported as a failure.
 * The file count covers commits made during the turn: when the copy stayed on the same ref and only
   moved forward by commits no older than the turn, it is every file changed since the stand (so the
@@ -349,7 +350,8 @@ on the task branch; re-checks busy and existing PR after the git awaits; then st
 `pr: true` (and `merge` for Ship & Merge). At turn end, only a finished, not-stopped, not-cut-short
 reply is used: its last reply text is split into title (first line, ≤200) and body (≤20 000), the
 branch is pushed (`pushTaskBranch`; a push that "failed" but left the remote at the same commit counts
-as success), and `gh pr create --repo <push remote> --head <branch>` runs in the copy. If creation is
+as success), and `gh pr create --repo <push remote> --head <branch>` runs in the project's
+folder, because gh runs a `git status` of its own where it is started. If creation is
 refused but the branch already has an open PR, that one is adopted.
 
 Before any of that, `openPr` asks GitHub whether the branch already has a pull request made outside
@@ -367,7 +369,8 @@ Inside `withProjectMergeLock` (a per-project FIFO promise chain; different proje
 3. Base branch = PR base, else `refs/remotes/origin/HEAD`, else skip sync (`resolveSyncBaseBranch`).
 4. `syncBranchWithBase`: on the task branch and clean only; `fetch origin refs/heads/<base>` (the full
    name, because git prefers a tag called `<base>` to the branch); skip when
-   `FETCH_HEAD` is an ancestor; else `git -c core.hooksPath=/dev/null merge --no-edit FETCH_HEAD`;
+   `FETCH_HEAD` is an ancestor; else `mergeCommit` without hooks, which is
+   `git merge --no-edit FETCH_HEAD` unless the copy holds other repositories;
    a conflict is aborted and reported, other failures are reported as errors and the merge proceeds
    unsynced. A clean sync commit is pushed with `--no-verify`.
 5. `gh pr merge <url> --squash` (no `--delete-branch`). After a clean sync a refusal that looks like a

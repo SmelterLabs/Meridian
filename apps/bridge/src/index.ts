@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 
 import { createDiscoveringAccountBindingRegistry } from "./account-auth.js";
 import { defaultAccountHomeBindings, refreshAccountIdentities } from "./account-enrollment.js";
@@ -13,7 +12,7 @@ import { createModelFleet, type ModelFleet } from "./model-fleet.js";
 import { createModelInventoryService } from "./model-inventory.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { programPath } from "./program-path.js";
+import { runGit as runBridgeGit } from "./sessions/git-runner.js";
 import { ProjectsFolderStore } from "./projects-folder.js";
 import { ClockSettingsStore } from "./clock-settings.js";
 import { StarterDocsStore } from "./starter-docs.js";
@@ -32,12 +31,11 @@ import { UsageRosterService } from "./usage/roster.js";
 
 const IDENTITY_STALE_AFTER_MS = 5 * 60_000;
 
-const runGit: RegistryRouteDeps["git"] = (args, cwd) =>
-  new Promise((resolve) => {
-    execFile(programPath("git"), args, { cwd, windowsHide: true }, (error, stdout, stderr) => {
-      resolve({ stdout, stderr, exitCode: error ? 1 : 0 });
-    });
-  });
+/** Creating a project commits, and its commit hooks can take a while. */
+const runGit: RegistryRouteDeps["git"] = async (args, cwd) => {
+  const { code, stdout, stderr } = await runBridgeGit(args, cwd, 300_000);
+  return { stdout, stderr, exitCode: code ? 1 : 0 };
+};
 
 async function main(): Promise<void> {
   const config = loadConfig();
