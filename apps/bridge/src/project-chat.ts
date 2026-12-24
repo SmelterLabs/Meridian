@@ -80,6 +80,7 @@ import {
   type BranchPullRequest, type FolderInUseChecker, type GitRunner, type IgnoredEntry, type ProcessFinder, type PruneBuildCachesResult,
   type TaskPlace, type TaskPullRequest, type TaskStand,
 } from "./sessions/worktree.js";
+import { nestedLooseWork } from "./sessions/nested-repos.js";
 import { ensureVisualProofDropDir, VISUAL_PROOF_DIR_ENV } from "./project-chat/visual-proof.js";
 
 /** One chat: `session` names the task inside the project; `folder` is where its CLI works. */
@@ -4958,7 +4959,11 @@ export class ProjectChat {
     }
     const status = await git(["status", "--porcelain", "--untracked-files=all"], task.folder, 60_000);
     if (status.code !== 0) throw new ProjectChatError(409, "The task's copy could not be read, so its branch was not changed.");
-    const loose = status.stdout.split(/\r?\n/).filter(Boolean).length;
+    const inside = await nestedLooseWork(task.folder, git);
+    if (inside === null) throw new ProjectChatError(409, "The task's copy could not be read, so its branch was not changed.");
+    // One entry for a nested repository, whether it is on another commit, holds loose work, or both.
+    const entries = status.stdout.split(/\r?\n/).filter(Boolean);
+    const loose = entries.length + inside.filter((path) => !entries.some((entry) => entry.slice(3) === path)).length;
     if (loose) {
       throw new ProjectChatError(409, `The copy has ${loose === 1 ? "1 uncommitted change" : `${loose} uncommitted changes`} on ${copyPlace(off.on)}. Commit or discard ${loose === 1 ? "it" : "them"} there first; nothing was changed.`);
     }

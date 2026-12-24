@@ -1,5 +1,6 @@
 import { generatedToolFile } from "./generated-files.js";
-import { programPath } from "../program-path.js";
+import { runGh, runGit, type GitRunner } from "./git-runner.js";
+import { mergeCommit, nestedLooseWork, stageAll } from "./nested-repos.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -12,6 +13,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { clipCommitOutput } from "../../../../shared/commit-failure.js";
 import type { TaskCommitFailureStep } from "../../../../shared/contracts/project-chat.js";
 
+export { commandRunner, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner } from "./git-runner.js";
+
 /** Every task works in its own git worktree, and every one of them is under one folder, the task home:
  *  `<task home>\<project key>\<slug>-<id8>`, on branch `task/<slug>-<id8>` of the project's repository,
  *  started from the commit the project's own folder is on. Nothing is made anywhere else, and a closed
@@ -22,34 +25,6 @@ export interface TaskPlace {
   folder: string;
   branch: string;
 }
-
-export type GitRunner = (args: string[], cwd: string, timeoutMs?: number) => Promise<{ code: number; stdout: string; stderr: string }>;
-
-/** Makes git show the history as it was committed. A repository can hold stand-ins for its commits
- *  (`git replace`, and the older grafts file), which every git command then shows in place of the real ones;
- *  GitHub ignores them, and a task could hide its own changes behind one. The grafts file named here does not
- *  exist: git prints a warning for any that does, an empty one too. */
-export const TRUE_HISTORY_ENV = {
-  GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: join(dirname(process.execPath), "no-such-folder", "grafts"),
-} as const;
-
-/** Runs a command and answers with its exit code and what it wrote. A command that could not be started, or
- *  was stopped for taking too long, wrote nothing: the reason is put where its own would have been. */
-export const commandRunner = (command: string): GitRunner => (args, cwd, timeoutMs = 60_000) => new Promise((resolve) => {
-  execFile(programPath(command), args, {
-    cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ...TRUE_HISTORY_ENV },
-  }, (error, stdout, stderr) => {
-    const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-    const code = failure ? (typeof failure.code === "number" ? Number(failure.code) : 1) : 0;
-    const said = String(stderr) || (failure?.code === "ENOENT" ? `${command} was not found on this computer.`
-      : failure?.killed ? `${command} did not answer in time.` : "");
-    resolve({ code, stdout: String(stdout), stderr: said });
-  });
-});
-
-export const runGit = commandRunner("git");
-/** GitHub's own command line, which holds the person's sign-in. */
-export const runGh = commandRunner("gh");
 
 /** The last line a command wrote to its error stream: the part worth showing a person. */
 const lastLine = (stderr: string) => stderr.trim().split(/\r?\n/).pop()?.slice(0, 300) || "no reason was given.";
@@ -175,13 +150,13 @@ export async function mergePlanStepBranch(
   | { ok: false; conflict: boolean; conflicts: string[]; error: string }
 > {
   const before = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
-  const merged = await git(["merge", "--no-ff", "-m", message, stepBranch], parentFolder, 120_000);
+  const merged = await mergeCommit(parentFolder, stepBranch, { message, noFastForward: true }, git);
   if (merged.code === 0) {
     const after = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
     return { ok: true, commitSha: after || before, changed: Boolean(after && after !== before) };
   }
   const status = await git(["status", "--porcelain"], parentFolder);
-  const conflicts = status.code === 0 ? parseUnmergedPaths(status.stdout) : [];
+  const conflicts = merged.conflicts.length ? merged.conflicts : status.code === 0 ? parseUnmergedPaths(status.stdout) : [];
   const combined = `${merged.stderr}\n${merged.stdout}`.trim();
   const conflict = conflicts.length > 0 || isMergeConflict(combined);
   await git(["merge", "--abort"], parentFolder).catch(() => {});
@@ -275,9 +250,10 @@ async function ownWorktree(folder: string, git: GitRunner): Promise<boolean> {
   }
 }
 
-/** Everything about a copy in one call, asked in full whatever the repository's own settings hide: where it
- *  stands, and one entry for each path that is changed, new or in conflict. */
-const STATUS = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none"];
+/** Everything about a copy in one call, whatever the repository's own settings hide: where it stands, and one
+ *  entry for each path that is changed, new or in conflict. A nested repository counts when it is on another
+ *  commit; what is loose inside one is `nestedLooseWork`'s to say, because git is never let into it. */
+const STATUS = ["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=dirty"];
 
 export function readStatus(stdout: string): { head: string; ref: string; entries: string[] } {
   const lines = stdout.split(/\r?\n/).filter(Boolean);
@@ -323,7 +299,7 @@ const writtenAt = (path: string): number => {
  *  A copy with unresolved conflicts (a cherry-pick or merge the CLI left half done) is not staged at all:
  *  `git add` would record the conflict-marked files as the resolution and throw the conflict's stages away.
  *
- *  A turn that changed nothing costs two git calls. */
+ *  A turn that changed nothing costs three git calls. */
 export async function commitTaskWork(folder: string, before: TaskStand, message: string, git: GitRunner = runGit): Promise<{ files: number } | { failed: string; blocked?: CommitBlock }> {
   const failed = (step: { stderr: string }) => ({ failed: lastLine(step.stderr) });
   if (!await ownWorktree(folder, git)) return { failed: "its folder is no longer the task's own copy of the project, so nothing was staged." };
@@ -335,12 +311,14 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
     return { failed: "its copy has unresolved merge conflicts, so nothing was staged. They are there for the next message." };
   }
   let own = false;
-  if (now.entries.length) {
-    const staged = await git(["add", "-A"], folder, 120_000);
+  const inside = await nestedLooseWork(folder, git);
+  if (inside === null) return { failed: "the files of its copy could not be listed, so nothing was staged." };
+  if (now.entries.length || inside.length) {
+    const staged = await stageAll(folder, git);
     if (staged.code !== 0) return failed(staged);
     // Exit 1 is "there is something staged"; 0 is nothing; anything else is git failing. A submodule's new
     // commit counts, whatever the repository's own diff settings say.
-    const pending = await git(["diff", "--cached", "--quiet", "--ignore-submodules=none"], folder);
+    const pending = await git(["diff", "--cached", "--quiet", "--ignore-submodules=dirty"], folder);
     if (pending.code !== 0 && pending.code !== 1) return failed(pending);
     own = pending.code === 1;
     let said = "";
@@ -360,20 +338,21 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
         const left = await git(STATUS, folder, 120_000);
         return {
           failed: lastLine(done.stderr || done.stdout),
-          blocked: { step, output: clipCommitOutput(said), files: left.code === 0 ? readStatus(left.stdout).entries.length : 0 },
+          blocked: { step, output: clipCommitOutput(said), files: (left.code === 0 ? readStatus(left.stdout).entries.length : 0) + inside.length },
         };
       }
     }
     const last = await git(STATUS, folder, 120_000);
     if (last.code !== 0) return failed(last);
     now = readStatus(last.stdout);
-    if (now.entries.length) {
-      const reason = own
+    const loose = now.entries.length + inside.length;
+    if (loose) {
+      const reason = own && now.entries.length
         ? "the commit went through, but files are still changed after it (a commit hook may have rewritten them)."
         : "there are changes git did not stage (inside a submodule, for one).";
       return {
         failed: reason,
-        blocked: { step: own ? "left-changed" : "other", output: clipCommitOutput(said || reason), files: now.entries.length },
+        blocked: { step: own && now.entries.length ? "left-changed" : "other", output: clipCommitOutput(said || reason), files: loose },
       };
     }
   }
@@ -386,7 +365,7 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
     grew = older.code === 0 && older.stdout.trim() === "0";
   }
   if (!grew && !own) return { files: 0 };
-  const changed = await git(["diff", "--name-only", "--ignore-submodules=none", grew ? before.head : "HEAD~1", "HEAD"], folder);
+  const changed = await git(["diff", "--name-only", "--ignore-submodules=dirty", grew ? before.head : "HEAD~1", "HEAD"], folder);
   if (changed.code !== 0) return failed(changed);
   return { files: changed.stdout.split(/\r?\n/).filter(Boolean).length };
 }
@@ -696,7 +675,9 @@ export async function syncBranchWithBase(
 
   // Disable hooks on the automated sync merge so repo post-merge hooks (e.g. background auto-push
   // + quick gate) never spawn inside a worktree that is about to be removed after PR merge.
-  const merged = await git(["-c", "core.hooksPath=/dev/null", "merge", "--no-edit", "FETCH_HEAD"], folder, 120_000);
+  const merged = await mergeCommit(folder, "FETCH_HEAD", {
+    noHooks: true, ...(expectedBranch ? { defaultMessage: `Merge branch '${base}' into ${expectedBranch}` } : {}),
+  }, git);
   if (merged.code === 0) {
     const head = await git(["rev-parse", "HEAD"], folder, 30_000);
     const headSha = head.code === 0 ? head.stdout.trim() : "";
@@ -706,7 +687,7 @@ export async function syncBranchWithBase(
   // Inspect unmerged paths BEFORE aborting so non-conflict failures (e.g. missing committer
   // identity) are not misclassified as conflicts.
   const unmerged = await git(["diff", "--name-only", "--diff-filter=U"], folder, 15_000);
-  const hasUnmerged = unmerged.code === 0 && unmerged.stdout.trim().length > 0;
+  const hasUnmerged = merged.conflicts.length > 0 || (unmerged.code === 0 && unmerged.stdout.trim().length > 0);
   const combined = `${merged.stdout}\n${merged.stderr}`;
   const isConflict = hasUnmerged || /^CONFLICT \(|Automatic merge failed/m.test(combined);
 
@@ -768,10 +749,11 @@ export async function openPullRequest(
   const named = originRepo(await pushAddress(place.root, git));
   const repo = named ? ["--repo", named] : [];
   const baseArgs = opts?.base ? ["--base", opts.base] : [];
-  const made = await gh(["pr", "create", ...repo, ...baseArgs, "--head", place.branch, "--title", title, "--body", body], place.folder, 120_000);
+  // From the project's folder: gh looks for uncommitted changes where it is run, with a git status of its own.
+  const made = await gh(["pr", "create", ...repo, ...baseArgs, "--head", place.branch, "--title", title, "--body", body], place.root, 120_000);
   const link = /https:\/\/\S+\/pull\/(\d+)/.exec(made.stdout);
   if (made.code === 0 && link) return { number: Number(link[1]), url: link[0], state: "open", ...(opts?.base ? { base: opts.base } : {}) };
-  const seen = await gh(["pr", "view", place.branch, ...repo, "--json", "number,url,state", "--jq", '"\\(.state) \\(.number) \\(.url)"'], place.folder);
+  const seen = await gh(["pr", "view", place.branch, ...repo, "--json", "number,url,state", "--jq", '"\\(.state) \\(.number) \\(.url)"'], place.root);
   const open = /^OPEN (\d+) (https:\/\/\S+)/.exec(seen.stdout.trim());
   if (seen.code === 0 && open) return { number: Number(open[1]), url: open[2]!, state: "open" };
   return { failed: lastLine(made.stderr) };
@@ -1854,6 +1836,10 @@ export async function checkSessionClose(
     seen = 0;
     if (!await visit(rel, 0) && !landing) extraIgnored.push({ path: rel, stamp: stampEntry(folder, rel) });
   }
+  // Closing deletes nested repositories too, and git was not let into them to see what they hold.
+  const inside = await nestedLooseWork(folder, git);
+  if (inside === null) throw new Error("Could not read the task's changes.");
+  for (const rel of inside) if (!dirty.includes(rel)) dirty.push(rel);
   return { dirty, extraIgnored };
 }
 

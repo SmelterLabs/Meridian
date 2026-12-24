@@ -3511,7 +3511,7 @@ it("serializes same-project PR merges without blocking different projects and cl
     if (args[1] === "create") {
       const branch = args[args.indexOf("--head") + 1]!;
       const number = ++nextPr;
-      const isAlpha = cwd.includes("alpha");
+      const isAlpha = cwd === alpha;
       const url = `https://example.test/${isAlpha ? "alpha" : "beta"}/pull/${number}`;
       const origin = isAlpha ? originAlpha : originBeta;
       prs.set(url, { number, url, state: "OPEN", branch, origin, tag: `pr${number}` });

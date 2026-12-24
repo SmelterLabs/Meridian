@@ -4,6 +4,14 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Security
+
+- **A repository inside a task's copy can no longer run a program through Meridian.** Git follows the settings of every repository it goes into, and those can name programs to run. A task could leave one in its copy, and Meridian's own look at the copy, when a reply ended, while the task was listed or open, at a review, a merge or a close, would start that program with your rights. Meridian's git now never goes into such a repository. Unsaved work inside a submodule still stops a task from being closed and is still reported at the end of a reply.
+
+### Changed
+
+- **Meridian's pushes and fetches for a task leave submodules alone,** also when your git settings ask for them to be included. If a task commits inside a submodule, push the submodule yourself.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

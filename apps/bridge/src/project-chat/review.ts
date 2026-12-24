@@ -46,6 +46,7 @@ import {
 import { offeredModel } from "../offered-model.js";
 import type { ReviewSettings } from "../../../../shared/contracts/review.js";
 import { commentPullRequest, copyBranch, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
+import { nestedLooseWork } from "../sessions/nested-repos.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
 import { settleToolDuration } from "./store.js";
@@ -250,7 +251,10 @@ export function detectTestTampering(nameStatus: string, unifiedDiff: string): st
 async function readPorcelainLines(folder: string, git: GitRunner): Promise<string[] | null> {
   const res = await git(["status", "--porcelain", "--untracked-files=all"], folder, 15_000).catch(() => null);
   if (!res || res.code !== 0) return null;
-  return res.stdout.split(/\r?\n/).filter(Boolean);
+  const inside = await nestedLooseWork(folder, git);
+  const lines = res.stdout.split(/\r?\n/).filter(Boolean);
+  // As git writes a nested repository with changes in it.
+  return [...lines, ...(inside ?? []).map((path) => ` M ${path}`).filter((line) => !lines.includes(line))];
 }
 
 type GitRefsSnapshot = Map<string, string>;
