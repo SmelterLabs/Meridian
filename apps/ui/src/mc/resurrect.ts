@@ -31,6 +31,8 @@ export type LiveSessionLike = {
   folder: string;
   model?: string;
   profileId?: string | null;
+  /** False for a session that ended and that the Runtime still holds. */
+  alive?: boolean;
 };
 
 /** Minimal stage surface for resurrection (avoids full DockviewApi in tests). */
@@ -40,6 +42,7 @@ export type ResurrectStage = {
     folder: string,
     model?: string,
     opts?: {
+      sessionId?: string;
       effort?: string;
       permissionMode?: string;
       profileId?: string;
@@ -60,10 +63,43 @@ let bootManifestPromise: Promise<ManifestEntry[]> | null = null;
 /** Boot rows already restored this page session. A later close/reopen must not relaunch them. */
 const consumedRecoveryIds = new Set<string>();
 
-/** Load the boot manifest once per app process. Fail-open → `[]`. */
+/** How long to wait before each further try at reading the manifest. */
+const MANIFEST_RETRY_MS = [1_000, 3_000];
+
+/** The manifest, or an error when the answer is anything else. An answer that is not a list of terminals
+ *  (the web page itself, when nothing forwards the request) says nothing about which were open. */
+function parseManifest(body: unknown): ManifestEntry[] {
+  const text = (value: unknown) => typeof value === "string";
+  if (!Array.isArray(body) || !body.every((row) => row && typeof row === "object" && text(row.id) && row.id && text(row.harness) && text(row.folder))) {
+    throw new Error("the answer was not a list of terminals");
+  }
+  return body as ManifestEntry[];
+}
+
+async function readManifest(): Promise<ManifestEntry[]> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return parseManifest(await transport.call<unknown>("fleet_manifest"));
+    } catch (error) {
+      const wait = MANIFEST_RETRY_MS[attempt];
+      if (wait === undefined) {
+        const why = error instanceof SyntaxError ? "the answer was not a list of terminals" : error instanceof Error && error.message ? error.message : String(error);
+        throw new Error(`The terminals that were open before could not be restored: the list of them could not be read (${why.replace(/\.$/, "")}). Reload the page to try again.`);
+      }
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  }
+}
+
+/** Load the boot manifest once per app process. A list that cannot be read is tried again and then fails:
+ *  it is never taken for "no terminals", and it is not remembered, so the next caller asks again. */
 export function loadBootManifest(): Promise<ManifestEntry[]> {
   if (!bootManifestPromise) {
-    bootManifestPromise = transport.call<ManifestEntry[]>("fleet_manifest").catch(() => []);
+    const reading = readManifest();
+    bootManifestPromise = reading;
+    reading.catch(() => {
+      if (bootManifestPromise === reading) bootManifestPromise = null;
+    });
   }
   return bootManifestPromise;
 }
@@ -110,6 +146,10 @@ function hasPanelForFolderHarness(
 /**
  * After reattachOnMount for a workspace: if the daemon died (no live sessions
  * for this workspace), respawn what the boot-snapshot says was alive here.
+ *
+ * Each terminal is started under the id its row has. The Runtime gives an id to one start only, so two
+ * windows that read the same list at the same moment cannot both open the same terminal: the second start
+ * is refused, and that window's tile says so. Rejects when the list could not be read.
  */
 function consumeLiveCachedEntries(snapshot: ManifestEntry[], liveSessions: LiveSessionLike[]) {
   for (const entry of snapshot) {
@@ -124,9 +164,13 @@ export async function resurrectWorkspace(
   stage: ResurrectStage,
   workspaceFolder: string,
   projects: Project[],
-  liveSessions: LiveSessionLike[],
+  knownSessions: LiveSessionLike[],
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
+  const liveSessions = knownSessions.filter((session) => session.alive !== false);
+  // A session that ended by itself is not one the Runtime lost: its row is on its way out of the list,
+  // and its id is still taken.
+  const ended = new Set(knownSessions.filter((session) => session.alive === false).map((session) => session.id));
   // A later empty open of another project memoizes the boot list. Live rows
   // already in that cache must be consumed now, or closing them and reopening
   // relaunches the cached row. Do not fetch the manifest just to do this.
@@ -149,7 +193,8 @@ export async function resurrectWorkspace(
   const mine = snapshot.filter(
     (e) =>
       belongsToWorkspace(e.folder, workspaceFolder, projects) &&
-      !consumedRecoveryIds.has(e.id),
+      !consumedRecoveryIds.has(e.id) &&
+      !ended.has(e.id),
   );
 
   for (const entry of mine) {
@@ -172,6 +217,7 @@ export async function resurrectWorkspace(
 
       stage.addTerminal(entry.harness, entry.folder, model, {
         ...opts,
+        sessionId: entry.id,
         ...profileOpts,
         ...(accountId ? { accountId } : {}),
         ...(terminalRole ? { terminalRole } : {}),
@@ -196,6 +242,7 @@ export async function resurrectWorkspace(
 
     stage.addTerminal(entry.harness, entry.folder, model, {
       ...opts,
+      sessionId: entry.id,
       ...profileOpts,
       ...(accountId ? { accountId } : {}),
       ...(terminalRole ? { terminalRole } : {}),

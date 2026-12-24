@@ -433,6 +433,22 @@ describe("MissionControl workspace refresh seam", () => {
       );
     });
 
+    it("says so when the terminals that were open could not be restored", async () => {
+      const { resurrectWorkspace } = await import("./resurrect");
+      vi.mocked(resurrectWorkspace).mockRejectedValueOnce(
+        new Error("The terminals that were open before could not be restored: the list of them could not be read."),
+      );
+      updateProjects([{ name: "Meridian", folder: MERIDIAN_FOLDER }]);
+      localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
+      const handle = { getApi: () => ({ panels: [] }), addTerminal: vi.fn() };
+      let tree = renderWithStages({ [MERIDIAN_FOLDER]: handle });
+
+      await bootstrapFor(tree, MERIDIAN_FOLDER)(handle, { isCurrent: () => true });
+
+      tree = renderWithStages({ [MERIDIAN_FOLDER]: handle });
+      expect(railProps(tree).railError).toMatch(/could not be restored/);
+    });
+
     it("a superseded bootstrap stops after reattach", async () => {
       const { reattachOnMount } = await import("./reattach");
       const { resurrectWorkspace } = await import("./resurrect");

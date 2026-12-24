@@ -286,7 +286,7 @@ Switch projects in the rail. Expand a project to find its terminals and select a
 
 ### Restart or return after a disconnect
 
-Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After a PC restart, use **+ New terminal** to open the ones you need again. Your tasks and chat history remain available.
+Use the title-bar **↻** to restart a terminal or **✕** to close it. After a browser reload, Meridian looks for live terminals belonging to the workspace. A task folder can be associated with its project in one browser but not another. After the computer or Meridian's terminal service restarts, the terminals that were running are opened again when you open their project: new sessions in the same folders, on the same tool and account. What was on the screen, and the tool's conversation, do not come back. If Meridian cannot read which terminals were open, it says so on the page; reload to try again, or use **+ New terminal**. Your tasks and chat history remain available.
 
 ## See how full the context window is
 

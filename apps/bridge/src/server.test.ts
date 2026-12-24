@@ -294,6 +294,33 @@ describe("Bridge server", () => {
     }
   });
 
+  it("forwards the list of terminals to restore, and nothing else under that name", async () => {
+    // The interface reads this after the Runtime restarts. Unforwarded, it got the page itself.
+    expect((await fetch(`${base}/fleet/manifest`)).status).toBe(401);
+    expect((await fetch(`${base}/fleet/manifest`, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    expect(runtime.captured.filter(({ path }) => path.startsWith("/fleet"))).toEqual([]);
+
+    const res = await fetch(`${base}/fleet/manifest`, { headers: { ...auth, cookie: "session=1" } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(await res.json()).toEqual({ ok: true, echoed: "/fleet/manifest" });
+    const forwarded = runtime.captured.filter(({ path }) => path.startsWith("/fleet"));
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]).toMatchObject({ method: "GET", path: "/fleet/manifest" });
+    expect(forwarded[0]!.headers.authorization).toBe(auth.authorization);
+    expect(forwarded[0]!.headers["x-meridian-client"]).toBe("cockpit");
+    expect(forwarded[0]!.headers.cookie).toBeUndefined();
+
+    // Only reading it, and only it: the Runtime's other addresses stay out of reach.
+    const written = await fetch(`${base}/fleet/manifest`, { method: "POST", headers: auth, body: "[]" });
+    expect(written.status).toBe(405);
+    for (const path of ["/fleet", "/fleet/manifest/more", "/fleet/other", "/daemon/shutdown"]) {
+      const other = await fetch(`${base}${path}`, { method: "POST", headers: auth, body: "{}" });
+      expect(other.status, path).toBe(404);
+    }
+    expect(runtime.captured.filter(({ path }) => /^\/(fleet|daemon)/.test(path))).toHaveLength(1);
+  });
+
   it("injects the account home into POST /pty/start when a profile_id is given", async () => {
     const body = { id: "t1", program: "claude", cwd: "C:\\dev\\Arbor", model: "claude-opus-5-6", profile_id: "claude" };
     const res = await fetch(`${base}/pty/start`, {

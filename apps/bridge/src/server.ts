@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
 import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
-import { allowedMethodsFor, isTermhostProxyPath } from "./routes-table.js";
+import { allowedMethodsFor, isTermhostProxyPath, termhostProxyMethod } from "./routes-table.js";
 import type { AccountBindingRegistry } from "./account-auth.js";
 import type { AccountManager } from "./account-types.js";
 import { BUILD_IDENTITY, DEFAULT_ALLOWED_ORIGINS, SERVICE_NAME, SERVICE_VERSION, type BridgeConfig } from "./config.js";
@@ -362,6 +362,12 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
 
     if (isTermhostProxyPath(path)) {
       if (!requireAuth(req, res)) return;
+      const only = termhostProxyMethod(path);
+      if (only && method !== only) {
+        res.setHeader("Allow", only);
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
       // The runtime's contract is verbatim: raw pathname plus the original query.
       const pathWithSearch = `${url.pathname}${url.search}`;
       if (await projects.handleRuntime(req, res, method, path, pathWithSearch)) return;

@@ -134,8 +134,8 @@ export function scheduleStaggered(
 // The WebSocket owns replay, including the ordering boundary with live output.
 
 // Claude: call reattachOnMount from MissionControl mount.
-// Returns the live session list (same snapshot used for attach) so the
-// caller can feed resurrectWorkspace without a second daemon round-trip.
+// Returns the session list it attached from, ended sessions included and marked so,
+// so the caller can feed resurrectWorkspace without a second daemon round-trip.
 export async function reattachOnMount(
   stage: Pick<TerminalStageHandle, "addTerminal">,
   existingIds: Set<string>,
@@ -147,7 +147,7 @@ export async function reattachOnMount(
   const live = listed.filter((session) => session.alive !== false);
   // A StrictMode/HMR remount may have superseded this pass while we awaited the
   // session list. Adding now would double every still-live tile, so bail.
-  if (!isCurrent()) return live;
+  if (!isCurrent()) return listed;
 
   // Plan synchronously, then stagger the tile mounts across idle slices so a
   // cold switch with many live terminals does not block paint. Each mount is idempotent (addTerminal's attach-guard focuses an
@@ -182,5 +182,5 @@ export async function reattachOnMount(
   }
 
   scheduleStaggered(mounts, isCurrent);
-  return live;
+  return listed;
 }

@@ -201,7 +201,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Export available scrollback as text.
 - Reattach after stream disruption and distinguish a dead process from a lost connection.
 - Restart with launch choices, retry or respawn a failed tile, or close its process.
-- Reconnect to running terminals on reload. After a host restart, open new terminals explicitly.
+- Reconnect to running terminals on reload. After the Runtime or the computer restarts, a project's terminals are opened again as new sessions in the same folders, once however many windows are open; a list that cannot be read is said, not taken for none ([rules](docs/terminals.md#reconnect), [restore tests](apps/ui/src/mc/resurrect.test.ts), [through the Bridge](apps/bridge/src/server.test.ts)).
 
 ## Manage providers and usage
 

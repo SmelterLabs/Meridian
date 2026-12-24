@@ -632,13 +632,16 @@ export function MissionControl({
                   // Daemon restart left this workspace empty → put its terminals back
                   // from the boot-snapshot manifest (memoized; shared across
                   // workspaces so the first respawn can't erase the rest).
+                  // A list that could not be read is said, never taken for "nothing was open".
                   await resurrectWorkspace(
                     h,
                     folder,
                     activeProjects,
                     live,
                     isCurrent,
-                  );
+                  ).catch((error: unknown) => {
+                    if (isCurrent()) setRailError(error instanceof Error ? error.message : String(error));
+                  });
                 }}
               />
             </div>

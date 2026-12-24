@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const invokeMock = vi.fn();
 vi.mock("../transport", () => ({
@@ -162,14 +162,14 @@ describe("resurrectWorkspace", () => {
       "grok",
       "C:\\dev\\Arbor-grok",
       "grok-4.7",
-      { effort: "high" },
+      { sessionId: expect.any(String), effort: "high" },
     );
     // Claude tile: keep recorded harness; the fresh launch default is Opus 5.6.
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "claude",
       "C:\\dev\\Arbor-claude",
       "claude-opus-5-6",
-      { effort: "medium" },
+      { sessionId: expect.any(String), effort: "medium" },
     );
   });
 
@@ -189,7 +189,7 @@ describe("resurrectWorkspace", () => {
       "codex",
       "C:\\dev\\Arbor-codex",
       "gpt-6.2-sol",
-      { effort: "medium" },
+      { sessionId: expect.any(String), effort: "medium" },
     );
   });
 
@@ -208,7 +208,7 @@ describe("resurrectWorkspace", () => {
       "grok",
       "C:\\dev\\Arbor-grok",
       "grok-4.7",
-      { effort: "high", profileId: "grok-account-a" },
+      { sessionId: expect.any(String), effort: "high", profileId: "grok-account-a" },
     );
   });
 
@@ -225,7 +225,7 @@ describe("resurrectWorkspace", () => {
       "claude",
       "C:\\dev\\Arbor",
       "claude-opus-5-6",
-      { effort: "medium" },
+      { sessionId: expect.any(String), effort: "medium" },
     );
     expect(stage.addTerminal).toHaveBeenCalledWith(
       "grok",
@@ -258,7 +258,7 @@ describe("resurrectWorkspace", () => {
       "claude",
       "C:\\dev\\Arbor-claude",
       "claude-opus-5-6",
-      { effort: "medium" },
+      { sessionId: expect.any(String), effort: "medium" },
     );
   });
 
@@ -289,7 +289,7 @@ describe("resurrectWorkspace", () => {
       "codex",
       "C:\\dev\\CS Console\\codex",
       "gpt-6.2-sol",
-      { effort: "medium" },
+      { sessionId: expect.any(String), effort: "medium" },
     );
   });
 
@@ -339,8 +339,108 @@ describe("resurrectWorkspace", () => {
       "grok",
       "C:\\Projects\\Meridian-grok",
       "grok-4.7",
-      { effort: "high" },
+      { sessionId: expect.any(String), effort: "high" },
     );
   });
 
+});
+
+describe("a manifest that could not be read", () => {
+  const row: ManifestEntry = { id: "t-1", harness: "claude", folder: "C:\\Projects\\Meridian", model: "opus", terminal_kind: "freeform" };
+
+  beforeEach(() => {
+    resetBootManifestForTests();
+    invokeMock.mockReset();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  /** Runs a load to its end, through every wait between tries. */
+  async function settled<T>(work: Promise<T>): Promise<{ value?: T; error?: Error }> {
+    const done = work.then((value) => ({ value }), (error: Error) => ({ error }));
+    await vi.runAllTimersAsync();
+    return done;
+  }
+
+  // What the page got while the Bridge did not forward the address: the page itself, which is not JSON,
+  // or JSON that is not a list of terminals.
+  it.each([
+    ["the web page", () => Promise.reject(new SyntaxError("Unexpected token '<', \"<!doctype \"... is not valid JSON"))],
+    ["an object", () => Promise.resolve({ ok: true })],
+    ["nothing", () => Promise.resolve(null)],
+    ["rows that name no terminal", () => Promise.resolve([{ harness: "claude" }])],
+    ["a row with a folder that is not text", () => Promise.resolve([{ id: "t-1", harness: "claude", folder: 7 }])],
+    ["an answer that never came", () => Promise.reject(new Error("Upstream unavailable."))],
+  ])("is a failure when the answer is %s, never an empty list", async (_what, answer) => {
+    invokeMock.mockImplementation(answer);
+    const stage = stageWithPanels();
+    const { error } = await settled(resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []));
+    expect(error?.message).toMatch(/could not be restored/);
+    expect(stage.addTerminal).not.toHaveBeenCalled();
+    // It was asked more than once before giving up.
+    expect(invokeMock.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("is asked for again, and a later good answer restores the terminals", async () => {
+    invokeMock.mockRejectedValueOnce(new Error("Upstream unavailable.")).mockResolvedValue([row]);
+    const stage = stageWithPanels();
+    expect((await settled(resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []))).error).toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(stage.addTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not remembered: the next project to open asks again", async () => {
+    invokeMock.mockResolvedValue("<!doctype html>");
+    expect((await settled(loadBootManifest())).error).toBeInstanceOf(Error);
+    const asked = invokeMock.mock.calls.length;
+    invokeMock.mockResolvedValue([row]);
+    expect((await settled(loadBootManifest())).value).toEqual([row]);
+    expect(invokeMock.mock.calls.length).toBe(asked + 1);
+  });
+
+  it("an empty list is a good answer and restores nothing", async () => {
+    invokeMock.mockResolvedValue([]);
+    const stage = stageWithPanels();
+    expect((await settled(resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []))).error).toBeUndefined();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(stage.addTerminal).not.toHaveBeenCalled();
+  });
+});
+
+describe("a terminal is restored once, however many windows are open", () => {
+  beforeEach(() => {
+    resetBootManifestForTests();
+    invokeMock.mockReset();
+  });
+
+  it("leaves alone a terminal that ended by itself and that the Runtime still knows", async () => {
+    // Its row stays in the list for a minute after it ends. The Runtime did not lose it, and its id is taken.
+    invokeMock.mockResolvedValue([
+      { id: "ended", harness: "claude", folder: "C:\\Projects\\Meridian", model: "opus", terminal_kind: "freeform" },
+      { id: "lost", harness: "claude", folder: "C:\\Projects\\Meridian", model: "opus", terminal_kind: "freeform" },
+    ]);
+    const stage = stageWithPanels();
+    await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], [
+      { id: "ended", harness: "claude", folder: "C:\\Projects\\Meridian", alive: false },
+    ]);
+    expect(stage.addTerminal.mock.calls.map((call) => (call[3] as { sessionId?: string }).sessionId)).toEqual(["lost"]);
+  });
+
+  it("starts each terminal under the id it had, which the Runtime gives to one start only", async () => {
+    const rows: ManifestEntry[] = [
+      { id: "free-1", harness: "claude", folder: "C:\\Projects\\Meridian", model: "opus", terminal_kind: "freeform" },
+      { id: "free-2", harness: "claude", folder: "C:\\Projects\\Meridian", model: "opus", terminal_kind: "freeform" },
+      { id: "old-1", harness: "grok", folder: "C:\\Projects\\Meridian-grok", model: "" },
+    ];
+    invokeMock.mockResolvedValue(rows);
+    // Two windows read the same list at the same moment and both find nothing running.
+    const windows = [stageWithPanels(), stageWithPanels()];
+    for (const stage of windows) {
+      resetBootManifestForTests();
+      await resurrectWorkspace(stage, "C:\\Projects\\Meridian", [meridian], []);
+    }
+    const started = windows.map((stage) => stage.addTerminal.mock.calls.map((call) => (call[3] as { sessionId?: string }).sessionId));
+    expect(started[0]).toEqual(["free-1", "free-2", "old-1"]);
+    expect(started[1]).toEqual(started[0]);
+  });
 });
