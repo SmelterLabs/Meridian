@@ -42,22 +42,22 @@ export interface DaemonRoute {
 }
 
 /**
- * Exact dispatcher arms: `(Method::Post, "/projects/delete") => {`
- * and gated twins `(Method::Get, "/some/path") if some_flag => {`.
+ * Exact dispatcher arms: `(&Method::POST, "/projects/delete") => {`
+ * and gated twins `(&Method::GET, "/some/path") if some_flag => {`.
  * Anchored to line start with the `=>` tail so the test module's own
- * `route(&Method::Get, "/tiles", …)` calls — which take `&Method` and have no
+ * `route(&Method::GET, "/tiles", …)` calls — which take `&Method` and have no
  * fat arrow — can never be mistaken for served routes.
  */
 const EXACT_ARM_RE =
-  /^[ \t]*\(Method::(Get|Post),\s*"([^"]+)"\)\s*(?:if\s+[A-Za-z_][A-Za-z0-9_]*\s*)?=>/gm;
+  /^[ \t]*\(&Method::(GET|POST),\s*"([^"]+)"\)\s*(?:if\s+[A-Za-z_][A-Za-z0-9_]*\s*)?=>/gm;
 
 /**
- * Prefix arms: `(Method::Get, p) if p.starts_with("/artifacts/") => {`.
+ * Prefix arms: `(&Method::GET, p) if p.starts_with("/artifacts/") => {`.
  * None exist in the dispatcher today; supported so one appearing later is
  * recorded as a prefix instead of vanishing from the scan.
  */
 const PREFIX_ARM_RE =
-  /^[ \t]*\(Method::(Get|Post),\s*(\w+)\)\s*if\s+\2\s*\.\s*starts_with\(\s*"([^"]+)"\s*\)\s*=>/gm;
+  /^[ \t]*\(&Method::(GET|POST),\s*(\w+)\)\s*if\s+\2\s*\.\s*starts_with\(\s*"([^"]+)"\s*\)\s*=>/gm;
 
 /** Pure parser: Rust dispatcher source text → the set of routes it serves. */
 export function parseDaemonRoutes(src: string): DaemonRoute[] {

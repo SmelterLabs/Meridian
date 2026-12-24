@@ -776,8 +776,8 @@ interrupted, refused or steered prompts as unavailable or unanswered.
 
 ### 9.7 Post to PR
 
-Completed round, open PR, not already posted, nothing active: `formatReviewPrComment` (mentions
-neutralised) is written to a temp file and posted with `gh pr comment --body-file` (≤60 000 chars);
+Completed round, open PR, not already posted, nothing active: `formatReviewPrComment` (an
+  invisible character after every `@` that could begin a mention, in code too, over the finished comment) is written to a temp file and posted with `gh pr comment --body-file` (≤60 000 chars);
 `postedAt`/`postedUrl` are persisted; duplicates answer 409.
 
 ### 9.8 Automation settings (storage and resolution only)

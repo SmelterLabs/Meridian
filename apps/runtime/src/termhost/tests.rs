@@ -1,7 +1,8 @@
 use super::*;
 use std::sync::Mutex;
 use super::health::{health_body_with, parse_lock_pid, tasklist_output_contains_pid};
-use super::admission::{MAX_IN_FLIGHT_REQUESTS, InFlightGuard, BoundedBodyRead, read_bounded_body, ROUTE_MAX_BODY_BYTES, read_route_body};
+use super::admission::{MAX_IN_FLIGHT_REQUESTS, InFlightGuard};
+use super::http::{Route, ROUTE_MAX_BODY_BYTES};
 use super::replay::{truncation_notice_frame, session_backlog_frame, STREAM_RESET};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -875,27 +876,6 @@ fn parse_client_ws_sub_and_ack_and_unknown() {
 }
 
 #[test]
-fn read_bounded_body_classifies_under_exact_and_over_limit() {
-    // Under the limit: full body returned.
-    match read_bounded_body(std::io::Cursor::new(vec![b'a'; 10]), 1024) {
-        BoundedBodyRead::Body(b) => assert_eq!(b.len(), 10),
-        _ => panic!("under-limit body should be accepted"),
-    }
-    // Exactly at the limit: still accepted, byte-for-byte.
-    match read_bounded_body(std::io::Cursor::new(vec![b'b'; 1024]), 1024) {
-        BoundedBodyRead::Body(b) => assert_eq!(b.len(), 1024),
-        _ => panic!("exact-limit body should be accepted"),
-    }
-    // One byte over the limit: rejected as oversize.
-    match read_bounded_body(std::io::Cursor::new(vec![b'c'; 1025]), 1024) {
-        BoundedBodyRead::TooLarge => {}
-        _ => panic!("over-limit body should be rejected"),
-    }
-}
-
-// ── Build identity on /health ──
-
-#[test]
 fn health_body_reports_unstamped_builds_without_inventing_identity() {
     let body = health_body_with("0.1.0", "127.0.0.1:8850", &BuildStamp::default());
     assert_eq!(body["service"], "meridian-runtime");
@@ -931,44 +911,41 @@ fn health_body_reports_the_build_stamp() {
     assert!(body["buildDate"].is_null() && body["dirty"].is_null());
 }
 
-// ── Ordinary routes: bounded body, 413 instead of silent truncation ──
+// ── HTTP: bounded bodies, and clients that must not be able to stop the Runtime ──
 
-#[test]
-fn route_body_accepts_the_limit_and_rejects_one_byte_more() {
-    let max = ROUTE_MAX_BODY_BYTES;
-    let at_limit = read_route_body(std::io::Cursor::new(vec![b'a'; max as usize]), max);
-    assert_eq!(at_limit.map(|b| b.len()), Ok(max as usize));
-    let over = read_route_body(std::io::Cursor::new(vec![b'a'; max as usize + 1]), max);
-    assert_eq!(over.map_err(|(status, _)| status), Err(413));
-    let not_utf8 = read_route_body(std::io::Cursor::new(vec![0xff, 0xfe]), max);
-    assert_eq!(not_utf8.map_err(|(status, _)| status), Err(400));
+/// The Runtime's own HTTP server on a port of its own, with the token `fixture`.
+fn spawn_http(route: Box<Route>) -> u16 {
+    let (port_tx, port_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            port_tx.send(port).unwrap();
+            super::http::serve(listener, Arc::new(HttpService {
+                port,
+                token: "fixture".to_string(),
+                health: Box::new(|| r#"{"ok":true}"#.to_string()),
+                route,
+                on_shutdown: Box::new(|| {}),
+            }))
+            .await;
+        });
+    });
+    port_rx.recv().unwrap()
 }
 
-/// A loopback tiny_http server whose handler reads bodies exactly like the
-/// ordinary routes do and answers `<path> <len>`, or the route error JSON.
-fn spawn_body_echo_server() -> (Arc<Server>, u16) {
-    let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
-    let port = server.server_addr().to_ip().unwrap().port();
-    let worker = server.clone();
-    std::thread::spawn(move || {
-        for mut request in worker.incoming_requests() {
-            let path = request.url().to_string();
-            let response = match read_route_body(request.as_reader(), ROUTE_MAX_BODY_BYTES) {
-                Ok(body) => Response::from_string(format!("{path} {}", body.len())),
-                Err((status, message)) => {
-                    Response::from_string(json!({ "error": message }).to_string())
-                        .with_status_code(status)
-                        .with_header(json_header())
-                }
-            };
-            let _ = request.respond(response);
-        }
-    });
-    (server, port)
+/// Answers `<path> <body length>`.
+fn spawn_echo() -> u16 {
+    spawn_http(Box::new(|_, url, body| Answer { status: 200, body: format!("{url} {}", body.len()), shutdown: false }))
 }
 
 /// Read one HTTP response (status, body); None when the connection closed first.
 fn read_http_response(stream: &mut TcpStream) -> Option<(u16, String)> {
+    let (head, body) = read_http_message(stream)?;
+    Some((head.split(' ').nth(1)?.parse().ok()?, body))
+}
+
+fn read_http_message(stream: &mut TcpStream) -> Option<(String, String)> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -978,7 +955,6 @@ fn read_http_response(stream: &mut TcpStream) -> Option<(u16, String)> {
         }
     }
     let head = String::from_utf8_lossy(&head).to_string();
-    let status = head.split(' ').nth(1)?.parse().ok()?;
     let length = head
         .lines()
         .find_map(|l| {
@@ -988,7 +964,7 @@ fn read_http_response(stream: &mut TcpStream) -> Option<(u16, String)> {
         .unwrap_or(0);
     let mut body = vec![0u8; length];
     stream.read_exact(&mut body).ok()?;
-    Some((status, String::from_utf8_lossy(&body).to_string()))
+    Some((head, String::from_utf8_lossy(&body).to_string()))
 }
 
 fn connect(port: u16) -> TcpStream {
@@ -997,104 +973,30 @@ fn connect(port: u16) -> TcpStream {
     stream
 }
 
-#[test]
-fn fleet_bus_opencode_models_post_requires_client_header() {
-    let server = Server::http("127.0.0.1:0").unwrap();
-    let port = server.server_addr().to_ip().unwrap().port();
-    let handler = std::thread::spawn(move || {
-        let sup = PtySupervisor::default();
-        let sink = Arc::new(WebSocketSink::new(DrainStateMachine::detached()));
-        for _ in 0..2 {
-            let request = server.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-            super::admission::handle_http_request(request, &sup, &sink, "", "fixture", port);
-        }
-    });
+const ALLOWED: &str = "Host: 127.0.0.1\r\nAuthorization: Bearer fixture\r\nX-Meridian-Client: cockpit\r\n";
 
-    // An invalid body lets the test observe admission without invoking a CLI.
-    for (header, want_status, want_error) in [
-        ("", 403, "missing X-Meridian-Client"),
-        ("X-Meridian-Client: cockpit\r\n", 400, "request body must be UTF-8"),
-    ] {
-        let mut stream = connect(port);
-        write!(
-            stream,
-            "POST /opencode/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture\r\n{header}Content-Length: 1\r\n\r\n"
-        )
-        .unwrap();
-        stream.write_all(&[0xff]).unwrap();
-        let (status, body) = read_http_response(&mut stream).unwrap();
-        assert_eq!(status, want_status, "{body}");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], want_error);
-    }
-    handler.join().unwrap();
+fn ask(port: u16, request: &str) -> Option<(u16, String)> {
+    let mut stream = connect(port);
+    stream.write_all(request.as_bytes()).unwrap();
+    read_http_response(&mut stream)
+}
+
+fn healthy(port: u16) -> bool {
+    ask(port, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n") == Some((200, r#"{"ok":true}"#.to_string()))
 }
 
 fn send_follow_up(stream: &mut TcpStream) -> Option<(u16, String)> {
-    stream
-        .write_all(b"GET /after HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
-        .ok()?;
+    stream.write_all(format!("GET /after HTTP/1.1\r\n{ALLOWED}\r\n").as_bytes()).ok()?;
     read_http_response(stream)
 }
 
-/// After a rejected body the server must end the connection: read to EOF
-/// (at most tiny_http's own 400 for the unparseable leftover may come first).
-/// A connection left open with unread body times out here and fails.
-fn assert_connection_closed(stream: &mut TcpStream) {
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut rest = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => rest.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset
-                || e.kind() == std::io::ErrorKind::ConnectionAborted => break,
-            Err(e) => panic!("connection still open after the 413 ({e}); read so far: {rest:?}"),
-        }
-    }
-    let rest = String::from_utf8_lossy(&rest);
-    assert!(
-        rest.is_empty() || rest.starts_with("HTTP/1.1 400"),
-        "unexpected bytes after the 413: {rest}"
-    );
-}
-
 fn post_with_length(stream: &mut TcpStream, len: usize) {
-    let head = format!("POST /bounded HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {len}\r\n\r\n");
-    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(format!("POST /bounded HTTP/1.1\r\n{ALLOWED}Content-Length: {len}\r\n\r\n").as_bytes()).unwrap();
     stream.write_all(&vec![b'a'; len]).unwrap();
 }
 
-#[test]
-fn route_body_at_the_limit_is_read_whole_over_http() {
-    let (server, port) = spawn_body_echo_server();
-    let mut stream = connect(port);
-    post_with_length(&mut stream, ROUTE_MAX_BODY_BYTES as usize);
-    let expected = format!("/bounded {ROUTE_MAX_BODY_BYTES}");
-    assert_eq!(read_http_response(&mut stream), Some((200, expected)));
-    assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
-    server.unblock();
-}
-
-#[test]
-fn route_body_one_byte_over_the_limit_is_413_not_truncated() {
-    let (server, port) = spawn_body_echo_server();
-    let mut stream = connect(port);
-    post_with_length(&mut stream, ROUTE_MAX_BODY_BYTES as usize + 1);
-    let (status, body) = read_http_response(&mut stream).expect("a response");
-    assert_eq!(status, 413, "{body}");
-    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(parsed["error"].as_str().unwrap().contains(&ROUTE_MAX_BODY_BYTES.to_string()));
-    // The server consumed exactly the declared length: one byte short or
-    // over and this follow-up would be misparsed instead of answered.
-    assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
-    server.unblock();
-}
-
 fn post_chunked(stream: &mut TcpStream, total: usize) {
-    stream
-        .write_all(b"POST /chunked HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n")
-        .unwrap();
+    stream.write_all(format!("POST /chunked HTTP/1.1\r\n{ALLOWED}Transfer-Encoding: chunked\r\n\r\n").as_bytes()).unwrap();
     let mut sent = 0;
     while sent < total {
         let n = (total - sent).min(16 * 1024);
@@ -1107,20 +1009,171 @@ fn post_chunked(stream: &mut TcpStream, total: usize) {
 }
 
 #[test]
-fn chunked_route_bodies_are_bounded_too() {
-    let (server, port) = spawn_body_echo_server();
+fn a_body_at_the_limit_is_read_whole_and_one_byte_more_is_413() {
+    let port = spawn_echo();
+    let mut stream = connect(port);
+    post_with_length(&mut stream, ROUTE_MAX_BODY_BYTES);
+    assert_eq!(read_http_response(&mut stream), Some((200, format!("/bounded {ROUTE_MAX_BODY_BYTES}"))));
+    assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
+
+    let mut stream = connect(port);
+    post_with_length(&mut stream, ROUTE_MAX_BODY_BYTES + 1);
+    let (status, body) = read_http_response(&mut stream).expect("a response");
+    assert_eq!(status, 413, "{body}");
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(parsed["error"].as_str().unwrap().contains(&ROUTE_MAX_BODY_BYTES.to_string()));
+    // All of the refused body was read past: one byte short or over and this would be misread.
+    assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
+}
+
+#[test]
+fn chunked_bodies_are_bounded_too() {
+    let port = spawn_echo();
     let mut stream = connect(port);
     post_chunked(&mut stream, 40_000);
     assert_eq!(read_http_response(&mut stream), Some((200, "/chunked 40000".to_string())));
     assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
 
     let mut stream = connect(port);
-    post_chunked(&mut stream, ROUTE_MAX_BODY_BYTES as usize + 4096);
+    post_chunked(&mut stream, ROUTE_MAX_BODY_BYTES + 4096);
     let (status, body) = read_http_response(&mut stream).expect("a response");
     assert_eq!(status, 413, "{body}");
-    // A chunked remainder is not drained, so the connection must close.
-    assert_connection_closed(&mut stream);
-    server.unblock();
+    assert_eq!(send_follow_up(&mut stream), Some((200, "/after 0".to_string())));
+}
+
+#[test]
+fn a_request_is_admitted_by_its_method_host_client_header_and_token() {
+    let port = spawn_echo();
+    let error = |text: &str| json!({ "error": text }).to_string();
+    for (request, want) in [
+        ("GET /x HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer fixture\r\n\r\n", (403, error("forbidden host"))),
+        ("POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture\r\n\r\n", (403, error("missing X-Meridian-Client"))),
+        ("POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Meridian-Client: cockpit\r\n\r\n", (401, String::new())),
+        ("GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\n\r\n", (401, String::new())),
+        ("GET /x?a=1&b=%2F HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer fixture\r\n\r\n", (200, "/x?a=1&b=%2F 0".to_string())),
+        ("OPTIONS /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", (204, String::new())),
+    ] {
+        assert_eq!(ask(port, request), Some(want), "{request}");
+    }
+    // The cockpit's own origin may read an answer, a refusal included. No other may.
+    for (origin, allowed) in [("http://127.0.0.1:8740", true), ("https://evil.example", false)] {
+        let mut stream = connect(port);
+        write!(stream, "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: {origin}\r\n\r\n").unwrap();
+        let (head, _) = read_http_message(&mut stream).unwrap();
+        assert_eq!(head.to_ascii_lowercase().contains(&format!("access-control-allow-origin: {origin}")), allowed, "{head}");
+    }
+}
+
+#[test]
+fn the_real_routes_answer_through_the_server() {
+    let sink = Arc::new(WebSocketSink::new(DrainStateMachine::detached()));
+    let service = http_service(0, "fixture".into(), "127.0.0.1:8850".into(), PtySupervisor::default(), sink);
+    let port = spawn_http(service.route);
+    assert_eq!(ask(port, &format!("GET /pty/list_sessions HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 200);
+    assert_eq!(ask(port, &format!("GET /nothing-here HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 400);
+    // Refused for its body before any program is started.
+    let mut stream = connect(port);
+    stream.write_all(format!("POST /opencode/models HTTP/1.1\r\n{ALLOWED}Content-Length: 1\r\n\r\n").as_bytes()).unwrap();
+    stream.write_all(&[0xff]).unwrap();
+    assert_eq!(read_http_response(&mut stream), Some((400, json!({ "error": "request body must be UTF-8" }).to_string())));
+}
+
+#[test]
+fn a_huge_declared_length_neither_allocates_nor_ends_the_runtime() {
+    let port = spawn_echo();
+    for head in ["GET /pty/list_sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n".to_string(), format!("POST /x HTTP/1.1\r\n{ALLOWED}"), "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n".into()] {
+        for length in ["1000000000000000", "4611686018427387904", "99999999999999999999999999"] {
+            let mut stream = connect(port);
+            write!(stream, "{head}Content-Length: {length}\r\n\r\n").unwrap();
+        }
+    }
+    assert!(healthy(port));
+}
+
+#[test]
+fn clients_that_never_finish_do_not_hold_up_anybody_else() {
+    let port = spawn_echo();
+    let mut held = Vec::new();
+    for _ in 0..(MAX_IN_FLIGHT_REQUESTS + 16) {
+        for start in [
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5000\r\n\r\n".to_string(),
+            format!("POST /x HTTP/1.1\r\n{ALLOWED}Content-Length: 5000\r\n\r\nsome"),
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n1111111111".to_string(),
+            "GET /unfinished".to_string(),
+            "GET / HTTP/2.0\r\n\r\n".to_string(),
+        ] {
+            let mut stream = connect(port);
+            stream.write_all(start.as_bytes()).unwrap();
+            held.push(stream);
+        }
+    }
+    let asked = std::time::Instant::now();
+    assert!(healthy(port));
+    assert_eq!(ask(port, &format!("GET /still HTTP/1.1\r\n{ALLOWED}\r\n")), Some((200, "/still 0".to_string())));
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+}
+
+#[test]
+fn endless_headers_are_refused() {
+    let port = spawn_echo();
+    let mut stream = connect(port);
+    stream.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Long: ").unwrap();
+    // The server stops reading and closes; a write into that fails.
+    let line = vec![b'a'; 64 * 1024];
+    assert!((0..1024).any(|_| stream.write_all(&line).is_err()), "64 MiB of one header were taken");
+    assert!(healthy(port));
+}
+
+#[test]
+fn a_full_house_is_503_and_a_failing_route_is_500() {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let port = spawn_http(Box::new(move |_, url, _| {
+        if url == "/wait" {
+            let _ = wait.lock().map(|wait| wait.recv());
+        }
+        assert!(url != "/fail", "a route that fails");
+        Answer { status: 200, body: url.to_string(), shutdown: false }
+    }));
+    assert_eq!(ask(port, &format!("GET /fail HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0, 500);
+    let mut waiting: Vec<_> = (0..MAX_IN_FLIGHT_REQUESTS).map(|_| {
+        let mut stream = connect(port);
+        stream.write_all(format!("GET /wait HTTP/1.1\r\n{ALLOWED}\r\n").as_bytes()).unwrap();
+        stream
+    }).collect();
+    let started = std::time::Instant::now();
+    while ask(port, &format!("GET /more HTTP/1.1\r\n{ALLOWED}\r\n")).unwrap().0 != 503 {
+        assert!(started.elapsed() < Duration::from_secs(10), "the slots never filled");
+    }
+    // Liveness is answered all the same.
+    assert!(healthy(port));
+    drop(release);
+    assert_eq!(read_http_response(&mut waiting[0]).unwrap().0, 200);
+}
+
+#[test]
+fn a_shutdown_is_answered_before_the_runtime_ends() {
+    let (ended_tx, ended_rx) = std::sync::mpsc::channel();
+    let (port_tx, port_rx) = std::sync::mpsc::channel();
+    let ended_tx = Mutex::new(ended_tx);
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+            super::http::serve(listener, Arc::new(HttpService {
+                port: 0,
+                token: "fixture".to_string(),
+                health: Box::new(String::new),
+                route: Box::new(|_, _, _| Answer { status: 200, body: "bye".to_string(), shutdown: true }),
+                on_shutdown: Box::new(move || ended_tx.lock().unwrap().send(()).unwrap()),
+            }))
+            .await;
+        });
+    });
+    let mut stream = connect(port_rx.recv().unwrap());
+    stream.write_all(format!("POST /daemon/shutdown HTTP/1.1\r\n{ALLOWED}\r\n").as_bytes()).unwrap();
+    assert_eq!(read_http_response(&mut stream), Some((200, "bye".to_string())));
+    ended_rx.recv_timeout(Duration::from_secs(5)).expect("the Runtime was told to end");
 }
 
 #[test]

@@ -20,7 +20,7 @@ fn opencode_models_command_refreshes_upstream_cache_on_cache_miss() {
 fn route_pty_start_unknown_harness_returns_error() {
     let sup = PtySupervisor::default();
     let (status, body, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/start",
         r#"{"id":"x","program":"calc.exe","cwd":"C:/tmp","model":"","effort":"","permission_mode":"","resume":"","rows":24,"cols":80,"kickoff":""}"#,
         &sup,
@@ -36,7 +36,7 @@ fn route_pty_start_unknown_harness_returns_error() {
 #[test]
 fn opencode_models_is_not_a_get_route() {
     let sup = PtySupervisor::default();
-    let (status, body, _) = route(&Method::Get, "/opencode/models", "", &sup);
+    let (status, body, _) = route(&Method::GET, "/opencode/models", "", &sup);
     assert_eq!(status, 400);
     assert_eq!(json_body(&body), json!({ "error": "unknown route" }));
 }
@@ -67,9 +67,9 @@ fn authorize_non_loopback_requires_correct_bearer() {
 #[test]
 fn authorize_health_exemption_is_caller_side() {
     // /health is open via is_open_health — authorize itself requires the bearer on loopback too
-    assert!(is_open_health(&Method::Get, "/health"));
-    assert!(is_open_health(&Method::Get, "/health?x=1"));
-    assert!(!is_open_health(&Method::Post, "/health"));
+    assert!(is_open_health(&Method::GET, "/health"));
+    assert!(is_open_health(&Method::GET, "/health?x=1"));
+    assert!(!is_open_health(&Method::POST, "/health"));
     assert!(!authorize(true, None, "secret"));
     assert!(!authorize(false, None, "secret"));
 }
@@ -216,7 +216,7 @@ fn route_list_sessions_returns_live_rows_without_buffers() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile-1", b"scrollback");
 
-    let (status, body, _) = route(&Method::Get, "/pty/list_sessions", "", &sup);
+    let (status, body, _) = route(&Method::GET, "/pty/list_sessions", "", &sup);
     assert_eq!(status, 200, "{body}");
     let rows = json_body(&body);
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
@@ -254,7 +254,7 @@ fn dashboard_and_app_proxy_routes_are_absent() {
         "/clickup/daily-todo",
         "/",
     ] {
-        let (status, _, _) = route(&Method::Get, path, "", &supervisor);
+        let (status, _, _) = route(&Method::GET, path, "", &supervisor);
         assert_eq!(status, 400, "unexpected route: {path}");
     }
 }
@@ -272,7 +272,7 @@ fn retired_kanban_event_routes_answer_like_unknown_routes() {
         "/kanban/run",
         "/kanban/cancel",
     ] {
-        let (status, _, effect) = route(&Method::Post, path, body, &supervisor);
+        let (status, _, effect) = route(&Method::POST, path, body, &supervisor);
         assert_eq!(status, 400, "retired route still served: {path}");
         assert!(matches!(effect, Effect::None), "retired route still emits: {path}");
     }
@@ -282,28 +282,28 @@ fn retired_kanban_event_routes_answer_like_unknown_routes() {
 fn retired_runtime_routes_return_unknown_without_side_effects() {
     let supervisor = PtySupervisor::default();
     for (method, path) in [
-        (Method::Get, "/projects/workers"),
-        (Method::Get, "/vault/search"),
-        (Method::Get, "/desk/projects"),
-        (Method::Post, "/desk/ensure"),
-        (Method::Post, "/projects/fleet"),
-        (Method::Post, "/projects/upsert"),
-        (Method::Get, "/tiles"),
-        (Method::Get, "/tiles/status"),
-        (Method::Get, "/tiles/folder-status"),
-        (Method::Post, "/tiles/send"),
-        (Method::Get, "/tiles/read"),
-        (Method::Post, "/tiles/spawn"),
-        (Method::Post, "/tiles/close"),
-        (Method::Get, "/pty/read_tail"),
-        (Method::Get, "/pty/list_tiles"),
-        (Method::Post, "/pty/send_submit"),
-        (Method::Get, "/seats/resume"),
-        (Method::Post, "/seats/resume"),
-        (Method::Get, "/mc/recents"),
-        (Method::Post, "/mc/recents"),
-        (Method::Get, "/kanban/board"),
-        (Method::Get, "/artifacts"),
+        (Method::GET, "/projects/workers"),
+        (Method::GET, "/vault/search"),
+        (Method::GET, "/desk/projects"),
+        (Method::POST, "/desk/ensure"),
+        (Method::POST, "/projects/fleet"),
+        (Method::POST, "/projects/upsert"),
+        (Method::GET, "/tiles"),
+        (Method::GET, "/tiles/status"),
+        (Method::GET, "/tiles/folder-status"),
+        (Method::POST, "/tiles/send"),
+        (Method::GET, "/tiles/read"),
+        (Method::POST, "/tiles/spawn"),
+        (Method::POST, "/tiles/close"),
+        (Method::GET, "/pty/read_tail"),
+        (Method::GET, "/pty/list_tiles"),
+        (Method::POST, "/pty/send_submit"),
+        (Method::GET, "/seats/resume"),
+        (Method::POST, "/seats/resume"),
+        (Method::GET, "/mc/recents"),
+        (Method::POST, "/mc/recents"),
+        (Method::GET, "/kanban/board"),
+        (Method::GET, "/artifacts"),
     ] {
         let (status, body, effect) = route(&method, path, "{}", &supervisor);
         assert_eq!(status, 400, "unexpected status for {method} {path}");
@@ -390,7 +390,7 @@ fn pty_close_reports_a_surviving_child_then_succeeds_on_retry() {
     );
     let body = json!({ "id": id }).to_string();
 
-    let (status, response, _) = route(&Method::Post, "/pty/close", &body, &sup);
+    let (status, response, _) = route(&Method::POST, "/pty/close", &body, &sup);
     assert_eq!(status, 500, "a running child after a denied kill is a failure: {response}");
     let failure = json_body(&response);
     assert_eq!(failure["code"], "close_failed");
@@ -400,13 +400,13 @@ fn pty_close_reports_a_surviving_child_then_succeeds_on_retry() {
     );
     assert!(sup.session_generation(&id).is_some(), "the process stays tracked");
 
-    let (status, response, _) = route(&Method::Post, "/pty/close", &body, &sup);
+    let (status, response, _) = route(&Method::POST, "/pty/close", &body, &sup);
     assert_eq!(status, 200, "{response}");
     assert_eq!(json_body(&response), json!({ "ok": true }));
     assert_eq!(kills.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(sup.session_generation(&id).is_none());
 
-    let (status, response, _) = route(&Method::Post, "/pty/close", &body, &sup);
+    let (status, response, _) = route(&Method::POST, "/pty/close", &body, &sup);
     assert_eq!((status, json_body(&response)), (200, json!({ "ok": true })), "idempotent");
 }
 
@@ -425,7 +425,7 @@ fn route_claim_assigns_owner_and_broadcasts_the_change() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (status, body, effect) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -443,7 +443,7 @@ fn route_claim_assigns_owner_and_broadcasts_the_change() {
     assert_eq!(payload.get("owner"), Some(&json!("viewer-a")));
     // Idempotent re-claim by the holder: still 200, no new epoch required.
     let (again, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -456,14 +456,14 @@ fn route_claim_conflict_reports_holder_and_epoch() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
     );
     assert_eq!(first, 200);
     let (status, body, effect) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-b", false),
         &sup,
@@ -487,7 +487,7 @@ fn route_takeover_transfers_and_emits() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (_, first_body, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -497,7 +497,7 @@ fn route_takeover_transfers_and_emits() {
         .and_then(|e| e.as_u64())
         .expect("epoch");
     let (status, body, effect) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-b", true),
         &sup,
@@ -517,14 +517,14 @@ fn route_release_frees_the_terminal_and_emits() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
     );
     assert_eq!(first, 200);
     let (status, body, effect) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/release",
         r#"{"id":"tile","viewer":"viewer-a"}"#,
         &sup,
@@ -535,20 +535,20 @@ fn route_release_frees_the_terminal_and_emits() {
     assert_eq!(payload.get("owner"), Some(&json!(Value::Null)));
     // A stranger's release is a no-op success that frees nobody.
     let (second, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
     );
     assert_eq!(second, 200);
     let (status, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/release",
         r#"{"id":"tile","viewer":"viewer-b"}"#,
         &sup,
     );
     assert_eq!(status, 200);
-    let (_, owner_body, _) = route(&Method::Get, "/pty/owner?id=tile", "", &sup);
+    let (_, owner_body, _) = route(&Method::GET, "/pty/owner?id=tile", "", &sup);
     assert_eq!(json_body(&owner_body).get("owner"), Some(&json!("viewer-a")));
 }
 
@@ -557,7 +557,7 @@ fn route_owner_reports_state_and_version() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (status, body, _) =
-        route(&Method::Get, "/pty/owner?id=tile", "", &sup);
+        route(&Method::GET, "/pty/owner?id=tile", "", &sup);
     assert_eq!(status, 200);
     let v = json_body(&body);
     assert_eq!(v.get("owner"), Some(&json!(Value::Null)));
@@ -566,7 +566,7 @@ fn route_owner_reports_state_and_version() {
         Some(&json!(crate::pty::VIEWER_PROTOCOL_VERSION))
     );
     let (missing, _, _) =
-        route(&Method::Get, "/pty/owner?id=ghost", "", &sup);
+        route(&Method::GET, "/pty/owner?id=ghost", "", &sup);
     assert_eq!(missing, 404);
 }
 
@@ -580,7 +580,7 @@ fn route_claim_version_mismatch_is_a_clear_400() {
         "version": crate::pty::VIEWER_PROTOCOL_VERSION + 7,
     }))
     .expect("body");
-    let (status, text, _) = route(&Method::Post, "/pty/claim", &body, &sup);
+    let (status, text, _) = route(&Method::POST, "/pty/claim", &body, &sup);
     assert_eq!(status, 400);
     let v = json_body(&text);
     assert_eq!(v.get("code"), Some(&json!("version_mismatch")));
@@ -597,7 +597,7 @@ fn route_claim_without_version_is_refused() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (status, text, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         r#"{"id":"tile","viewer":"viewer-a"}"#,
         &sup,
@@ -614,14 +614,14 @@ fn route_write_and_resize_from_an_observer_are_rejected() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
     );
     assert_eq!(first, 200);
     let (status, body, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/write",
         &format!(r#"{{"id":"tile","data":"x","viewer":"viewer-b","viewer_version":{}}}"#, crate::pty::VIEWER_PROTOCOL_VERSION),
         &sup,
@@ -629,7 +629,7 @@ fn route_write_and_resize_from_an_observer_are_rejected() {
     assert_eq!(status, 409);
     assert_eq!(json_body(&body).get("code"), Some(&json!("owner_conflict")));
     let (status, body, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/resize",
         &json!({"id":"tile","rows":30,"cols":100,"viewer":"viewer-b","viewer_version":crate::pty::VIEWER_PROTOCOL_VERSION}).to_string(),
         &sup,
@@ -638,7 +638,7 @@ fn route_write_and_resize_from_an_observer_are_rejected() {
     assert_eq!(json_body(&body).get("code"), Some(&json!("owner_conflict")));
     // The holder's own resize still lands.
     let (status, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/resize",
         &json!({"id":"tile","rows":30,"cols":100,"viewer":"viewer-a","viewer_version":crate::pty::VIEWER_PROTOCOL_VERSION}).to_string(),
         &sup,
@@ -651,7 +651,7 @@ fn route_untagged_writes_are_refused() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -663,7 +663,7 @@ fn route_untagged_writes_are_refused() {
         ("/pty/write", r#"{"id":"tile","data":"x","viewer":""}"#),
         ("/pty/resize", r#"{"id":"tile","rows":24,"cols":80}"#),
     ] {
-        let (status, text, _) = route(&Method::Post, path, body, &sup);
+        let (status, text, _) = route(&Method::POST, path, body, &sup);
         assert_eq!(status, 409, "{path} without a viewer must fail");
         let v = json_body(&text);
         assert_eq!(v.get("code"), Some(&json!("viewer_required")), "{v}");
@@ -674,7 +674,7 @@ fn route_untagged_writes_are_refused() {
             "refusal names viewer_required: {v}"
         );
     }
-    let (_, owner_body, _) = route(&Method::Get, "/pty/owner?id=tile", "", &sup);
+    let (_, owner_body, _) = route(&Method::GET, "/pty/owner?id=tile", "", &sup);
     assert_eq!(json_body(&owner_body).get("owner"), Some(&json!("viewer-a")));
 }
 
@@ -683,7 +683,7 @@ fn route_write_with_wrong_viewer_version_is_refused() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (first, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -696,7 +696,7 @@ fn route_write_with_wrong_viewer_version_is_refused() {
         "viewer_version": crate::pty::VIEWER_PROTOCOL_VERSION + 5,
     }))
     .expect("body");
-    let (status, text, _) = route(&Method::Post, "/pty/write", &body, &sup);
+    let (status, text, _) = route(&Method::POST, "/pty/write", &body, &sup);
     assert_eq!(status, 400);
     let v = json_body(&text);
     assert_eq!(v.get("code"), Some(&json!("version_mismatch")));
@@ -708,7 +708,7 @@ fn route_write_with_wrong_viewer_version_is_refused() {
     );
     // A normal viewer without negotiation fails closed with a clear 409.
     let (status, text, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/write",
         r#"{"id":"tile","data":"x","viewer":"viewer-a"}"#,
         &sup,
@@ -719,7 +719,7 @@ fn route_write_with_wrong_viewer_version_is_refused() {
         Some(&json!("viewer_version_required"))
     );
     let (status, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/write",
         &json!({"id":"tile","data":"x","viewer":"viewer-a","viewer_version":crate::pty::VIEWER_PROTOCOL_VERSION}).to_string(),
         &sup,
@@ -732,7 +732,7 @@ fn route_normal_viewers_need_a_supported_stamp_on_every_input_path() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("tile", b"buf");
     let (status, _, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/claim",
         &claim_body("tile", "viewer-a", false),
         &sup,
@@ -745,7 +745,7 @@ fn route_normal_viewers_need_a_supported_stamp_on_every_input_path() {
     ];
     for (path, body) in paths {
         let (status, text, _) = route(
-            &Method::Post,
+            &Method::POST,
             path,
             &body.to_string(),
             &sup,
@@ -763,7 +763,7 @@ fn route_normal_viewers_need_a_supported_stamp_on_every_input_path() {
 fn route_write_to_missing_session_keeps_its_legacy_shape() {
     let sup = PtySupervisor::default();
     let (status, body, _) = route(
-        &Method::Post,
+        &Method::POST,
         "/pty/write",
         &json!({"id":"ghost","data":"x","viewer":"viewer-a","viewer_version":crate::pty::VIEWER_PROTOCOL_VERSION}).to_string(),
         &sup,
@@ -799,7 +799,7 @@ fn pty_start_body(id: &str, cwd: &str, extra: serde_json::Value) -> String {
 }
 
 fn start_route(sup: &PtySupervisor, body: &str) -> (u16, serde_json::Value) {
-    let (status, body, _) = route(&Method::Post, "/pty/start", body, sup);
+    let (status, body, _) = route(&Method::POST, "/pty/start", body, sup);
     (status, json_body(&body))
 }
 

@@ -1501,7 +1501,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(formatted).toContain("`abcdef1`");
     expect(formatted).toContain("Clean implementation with passing UI checks.");
 
-    // Verify @mention neutralization (including Markdown punctuation, skipping code spans and emails)
+    // Verify @mention neutralization (including Markdown punctuation and code, leaving emails whole)
     // and multi-line detail indentation in formatReviewPrComment
     const formattedWithMentions = formatReviewPrComment({
       ...beforePost.latest!,
@@ -1521,10 +1521,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(formattedWithMentions).toContain("cc:@\u200Bbob");
     expect(formattedWithMentions).toContain("see,@\u200Bcarol");
     expect(formattedWithMentions).toContain("/@\u200Bdave");
-    expect(formattedWithMentions).toContain("`@types/node`");
+    expect(formattedWithMentions).toContain("`@\u200Btypes/node`");
     expect(formattedWithMentions).toContain("user@example.com");
     expect(formattedWithMentions).toContain("@\u200Beve");
     expect(formattedWithMentions).toContain("   Line one referencing @\u200Bfrank.\n   Line two with fix.");
+
+    // Text that only looks like code from here, in every part of a comment a reviewed change can write to.
+    const tricks = ["src/`` @team `x.ts", "a` @team `b.ts", "\\` @team \\`", "<select>@*team*", "&#64;team", "&#x40;team", "&commat;team", "&nbsp@team", "``\n\n@team ``"];
+    for (const trick of tricks) {
+      const comment = formatReviewPrComment({
+        ...beforePost.latest!, summary: trick, tamperWarnings: [trick], uiChecks: [trick], dirtyWarning: trick,
+        changeGroups: [{ title: trick, summary: `${trick} more`, files: [trick] }],
+        findings: [{ severity: "warning", file: trick, title: trick, detail: `${trick} detail`, suggestedFix: trick }],
+      });
+      expect(comment, trick).not.toMatch(/@(?!\u200B)/);
+      expect(comment, trick).not.toMatch(/&(?:#0*64|#x0*40|commat)/i);
+    }
 
     const posted = await runner.postToPr("proj", "sess-1", started.reviewId);
     expect(posted.ok).toBe(true);
