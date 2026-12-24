@@ -6,13 +6,19 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Fixed
 
-- **A missing coding tool is reported as missing.** When a tool's program was gone, for example after an update that did not finish, a chat, task, plan step or review failed with a path in Node's folder where the tool never belonged. It now says the program was not found and to install the tool again.
+- **Antigravity reviews give a verdict again.** Since reviews became look-only, a review by Antigravity (Gemini) could end after a few seconds with "No verdict: The reviewer returned no text". Gemini opened the task's files with its own file reader, Meridian refused every such read, and Gemini took the refusal for the end of the review. A reviewer's own file reader now works for text files inside the copy of the task under review, and nowhere else. The reviewer is told which tools to use first and that a refusal does not end the review, and one that still goes silent after a refusal is asked once to finish with its verdict. Reading a picture, font or media file with a reviewer's `read_file` tool is now refused, as a search already left such files out.
 - **A review of a large change gives its verdict.** A reviewer could end with no verdict, "The reviewer returned no text", when one of its looks at the change came back long: its tool kept the answer in a file that the reviewer was not allowed to open. Antigravity may now read that one file, and answers stay short enough for Claude Code and OpenCode to hand over whole.
 - **A large profiles file can be saved.** Saving profiles was refused above 64 KB, although the limit for that file is 1 MB.
 - **OpenCode settings reach the right folder for a path with an emoji.** When a project's path held an emoji or a similar character, Meridian wrote an OpenCode terminal's settings to a different folder than the one the terminal read, and a chat there did not share the terminal's session. Both now use the terminal's folder. Earlier OpenCode chat sessions in such a project stay in the old folder.
 - **The Tasks list shows the same projects as the other lists.** A hidden project could appear in it, and a permanent project could be pinned and unpinned there. It now leaves out what the terminal and Settings lists leave out, and protects what they protect.
 - **A ready pull request stays ready.** After a Bridge restart, an approved pull request that was ready to merge went back to **check PR** until its status was read again. It now keeps what GitHub last said, for the commit it said it of.
 - **A review that says nothing has failed, and says why.** It used to read **No verdict**. It now reads **Review failed** with the reason, such as what the reviewer asked for and was refused, and **Retry with** offers your next ranked reviewer. With automatic review on it is run again once, like any failed review.
+
+## [0.4.1] - 2026-12-24
+
+### Fixed
+
+- **A missing coding tool is reported as missing.** When a tool's program was gone, for example after an update that did not finish, a chat, task, plan step or review failed with a path in Node's folder where the tool never belonged. It now says the program was not found and to install the tool again.
 
 ### Security
 

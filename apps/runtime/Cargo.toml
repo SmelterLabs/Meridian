@@ -1,6 +1,6 @@
 [package]
 name = "meridian-runtime"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Standalone Meridian coding platform HTTP, WebSocket, and PTY runtime"
 build = "build.rs"

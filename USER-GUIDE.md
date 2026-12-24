@@ -380,7 +380,7 @@ The model then appears in the pickers like any other. Picking it stops the model
 
 ## Update Meridian itself
 
-For a first installation, follow the [Windows checkout instructions](README.md#start-from-source-on-windows). Keep the Git history and origin remote so Meridian can fetch releases. Existing installations can update directly from any v0.3 release to v0.4.0.
+For a first installation, follow the [Windows checkout instructions](README.md#start-from-source-on-windows). Keep the Git history and origin remote so Meridian can fetch releases. Existing installations can update directly from any v0.3 or v0.4 release to v0.4.1.
 
 1. Open **Settings → Updates → Meridian App Updates**. **Stable** follows published releases by default. **Main** follows the latest development commits. Select the channel, then **Check now**. Both rows show the relationship to that source when known.
 2. Open **Update available**. It appears in the title bar when the selected channel has something newer than the running app; Meridian looks every five minutes and whenever you come back to the page. A merged change to Meridian itself arrives this way too, on **Main**: nothing is pulled, rebuilt or restarted until you choose **Update now**. Compare the running version and target, notes or commits, possible restarts and work in progress. A suffix like `+3` means three commits past the underlying release. Do not confuse the workspace version with a coding tool's version.

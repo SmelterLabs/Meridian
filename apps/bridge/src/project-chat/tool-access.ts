@@ -8,7 +8,8 @@
  *   rules, hooks and servers that would start with it.
  * - `look`: a review. The tool reads the task's copy, searches it and sees its changes and history through
  *   Meridian's own tools (`look-only/tools.ts`), and has no shell and nothing that writes or fetches. Where a
- *   CLI cannot leave one of its tools out, its request is refused (`isLookOnlyRequest`).
+ *   CLI cannot leave one of its tools out, its request is refused (`isLookOnlyRequest`), except its own file
+ *   reader on a file of the copy (`isCopyRead`).
  *
  * Each CLI has its own way to say this. Where it is only a file in the CLI's home, the CLI gets a home of
  * Meridian's with that file and the person's sign-in, and the person's own settings are never written.
@@ -18,7 +19,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathS
 import { dirname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { replaceFileAtomicSync } from "../atomic-file.js";
-import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS } from "../look-only/tools.js";
+import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, readableOrAbsent } from "../look-only/tools.js";
 
 export type ToolAccess = "auto" | "ask" | "look";
 type Env = NodeJS.ProcessEnv;
@@ -78,6 +79,37 @@ export function isLookOnlyRequest(
   if (toolName === "call_mcp_tool") return input.ServerName === LOOK_ONLY_SERVER && lookOnlyNames.has(String(input.ToolName));
   const named = /^(?:mcp__)?([a-z]+)_{1,2}([a-z_]+)$/.exec(toolName);
   return named !== null && named[1] === LOOK_ONLY_SERVER && lookOnlyNames.has(named[2]!);
+}
+
+/** Antigravity's own file reader, as it names it in a permission request. */
+const COPY_READER = "read_file";
+
+/**
+ * Whether a reviewer's request is its CLI's own file reader, asked for a text file of the task's copy. A
+ * model reaches for the reader it knows best, and a refusal reads to it as the person's "no": it ends its
+ * turn without a verdict. So the reader is allowed where it gives nothing `read_file` does not give, by
+ * `read_file`'s own check (`readableFile`): inside this copy with every link followed, not Git's own folder,
+ * not media, not too large.
+ *
+ * The request is known by its tool's name, its kind and its input, never by its title. The shape is the one
+ * Antigravity sends, the only reviewing CLI that asks before reading: the tool `read_file`, kind `read`, a
+ * `Path`, and at most numbers beside it (a range of lines). A request with no name or another name (a tool of
+ * some server that calls itself a reader), with no such path, or with anything else in it, is refused.
+ */
+export async function isCopyRead(
+  req: { toolName?: string | undefined; toolKind?: string | undefined; input?: Record<string, unknown> | undefined },
+  folder: string | null | undefined,
+): Promise<boolean> {
+  const { Path: path, ...rest } = req.input ?? {};
+  if (req.toolName !== COPY_READER || req.toolKind !== "read") return false;
+  if (!folder || typeof path !== "string" || !path || path.length > 4096 || path.includes("\0")) return false;
+  if (Object.values(rest).some((value) => value !== undefined && value !== null && typeof value !== "number")) return false;
+  // A path that climbs is refused as written, wherever it would land.
+  if (path.split(/[\\/]/).includes("..")) return false;
+  try {
+    await readableOrAbsent(folder, path);
+    return true;
+  } catch { return false; }
 }
 
 /* ---------------------------------------------------------------- Claude Code */
