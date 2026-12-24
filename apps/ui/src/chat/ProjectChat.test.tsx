@@ -5175,4 +5175,17 @@ describe("the Tasks list shows projects as the server describes them", () => {
     expect(pins).toContain("Pin Alpha");
     expect(pins).not.toContain("Pin Kept");
   });
+
+  it("a hidden or retired project is left out, as the terminal and Settings lists leave it out", async () => {
+    const chat = await mountMainWorkspace({
+      projects: [
+        { key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha" },
+        { key: "gone", name: "Gone", folder: "C:/Projects/Gone", hidden: true },
+        { key: "old", name: "Old", folder: "C:/Projects/Old", retired: true },
+        { key: "kept", name: "Kept", folder: "C:/Projects/Kept", permanent: true, hidden: false },
+      ],
+      sessionsByProject: { alpha: [mkMain()], kept: [mkMain()], gone: [mkMain()], old: [mkMain()] },
+    });
+    expect(groupsOf(chat)).toEqual(["Alpha", "Kept"]);
+  });
 });

@@ -10,7 +10,7 @@ import { notifyTaskPreviewChanged, previewFailureMessage } from "./TaskPreview";
 import { meridianPath } from "../appPath";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
-import { normPath } from "../mc/projectModel";
+import { isListedProject, normPath } from "../mc/projectModel";
 import {
   ACTIVE_WORKSPACE_EVENT, ACTIVE_WORKSPACE_KEY, PROJECTS_CHANGED_EVENT, notifyProjectsChanged,
   readStoredActiveWorkspace, type ProjectsChangedDetail,
@@ -291,7 +291,8 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         const seen = new Set<string>();
         for (const row of rows) {
           const project = registeredProject(row);
-          if (!project || seen.has(project.key)) continue;
+          // The rule the terminal and Settings lists use: the registry says which rows are not shown.
+          if (!project || seen.has(project.key) || !isListedProject(row)) continue;
           seen.add(project.key);
           valid.push(project);
         }
