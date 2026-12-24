@@ -2,6 +2,9 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { ProjectChatPermission, ProjectChatPermissionDetail } from "../../../../shared/contracts/project-chat.js";
+import { LOOK_ONLY_SERVER, runLookOnlyTool } from "../look-only/tools.js";
+import { acpApproval, permissionDetail, toolApproval } from "./approval-prompt.js";
+import { accessOf, acpAccessMode, CODEX_LOOK_ONLY_TOOLS, codexAccess, lookOnlyServer, type ToolAccess } from "./tool-access.js";
 import type { TokenCounts } from "../../../../shared/contracts/diagnostics.js";
 import { CodexTurnUsage, turnCounts } from "../usage/cli-usage.js";
 import {
@@ -46,6 +49,9 @@ export interface ChatDriverCallbacks {
     toolId?: string | undefined;
     toolKind?: string | undefined;
     command?: string | undefined;
+    /** The tool as its CLI names it, and what it was given. */
+    toolName?: string | undefined;
+    input?: Record<string, unknown> | undefined;
     /** What the person is shown before answering: the request itself, uncut. */
     prompt?: { title: string; details: ProjectChatPermissionDetail[] } | undefined;
     options: ProjectChatPermission["options"];
@@ -81,8 +87,8 @@ export interface ChatSpawnRequest {
   resumeId?: string | undefined;
   readOnly?: boolean | undefined;
   /**
-   * False starts the CLI asking by its own rules: no "never ask" flag or mode, and its permission
-   * requests go to the person. Anything else is the no-prompt start every caller used to get.
+   * False starts the CLI asking before everything it does (`ask` in tool-access.ts), and its requests go to
+   * the person. Anything else is the no-prompt start every caller used to get.
    */
   autoApprove?: boolean | undefined;
 }
@@ -101,15 +107,25 @@ export function parseProviderModel(fullId: string): { provider: ChatProvider; mo
 export function defaultSpawnCli(req: ChatSpawnRequest): ChildProcessWithoutNullStreams {
   if (req.provider === "claude") return spawnClaude(req.cwd, req.env, req.modelId, req.resumeId, req.readOnly, req.effort, req.autoApprove);
   if (req.provider === "codex") return spawnCodex(req.cwd, req.env);
-  return spawnAcp(req.provider, req.cwd, req.env, req.autoApprove);
+  return spawnAcp(req.provider, req.cwd, req.env, accessOf(req));
 }
 
 const FRAME_BYTES = 12 * 1024 * 1024;
 const PROMPT_WAIT_MS = 6 * 60 * 60_000;
 
+/** A command on one line: when it is longer than that, its start and its end with a mark between them. */
+function shortCommand(command: string, limit: number): string {
+  const line = command.trim().replace(/\s+/g, " ");
+  if (line.length <= limit) return line;
+  const end = Math.floor(limit / 3);
+  return `${line.slice(0, limit - end - 3)} … ${line.slice(-end)}`;
+}
+
 function formatToolTitle(name: string, input: Fields): string {
   const cmd = typeof input.command === "string" ? input.command : typeof input.CommandLine === "string" ? input.CommandLine : "";
-  if (cmd) return `${name}: ${cmd.split(/\r?\n/)[0]!.slice(0, 140)}`;
+  if (cmd) return `${name}: ${shortCommand(cmd, 140)}`;
+  const url = typeof input.url === "string" ? input.url : "";
+  if (url) return `${name}: ${shortCommand(url, 140)}`;
   const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "";
   if (path) return `${name}: ${path}`;
   const pattern = typeof input.pattern === "string" ? input.pattern : "";
@@ -139,25 +155,15 @@ function extractTextContent(value: unknown): string {
   return parts.join("\n");
 }
 
-function cleanCodexShellCommand(command: string): string {
-  // Codex wraps shell commands in `"...bash.exe" -lc "..."` on Windows; show the inner command when present.
-  const match = command.match(/(?:bash(?:\.exe)?|cmd(?:\.exe)?|powershell(?:\.exe)?)"?\s+(?:-lc|-c|\/c)\s+([\s\S]+)$/i);
+/** What a transcript shows for a command Codex ran: the inner command, when the whole of it is one shell
+ *  started on one quoted command (`"...bash.exe" -lc "..."` on Windows). Anything before, after or around
+ *  that is part of what ran, so such a command is shown as it is. */
+export function cleanCodexShellCommand(command: string): string {
+  const match = /^\s*(?:"[^"]*?[\\/]?(?:bash|zsh|sh|cmd|powershell|pwsh)(?:\.exe)?"|(?:[^\s"'&|;<>()$`]*[\\/])?(?:bash|zsh|sh|cmd|powershell|pwsh)(?:\.exe)?)\s+(?:-lc|-c|\/c|-Command)\s+(["'])([\s\S]*)\1\s*$/i.exec(command);
   if (!match) return command;
-  const inner = match[1]!.trim();
-  if ((inner.startsWith("\"") && inner.endsWith("\"")) || (inner.startsWith("'") && inner.endsWith("'"))) {
-    return inner.slice(1, -1).replace(/\"/g, "\"");
-  }
-  return inner;
-}
-
-/** As long as the longest single argument Linux accepts (Windows accepts a quarter of it), so a command is
- *  shown whole. The limit only keeps one request from outgrowing the chat's stream. */
-const MAX_PERMISSION_DETAIL = 128 * 1024;
-
-function permissionDetail(label: string, value: unknown): ProjectChatPermissionDetail {
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  const omitted = text.length - MAX_PERMISSION_DETAIL;
-  return omitted > 0 ? { label, text: text.slice(0, MAX_PERMISSION_DETAIL), omitted } : { label, text };
+  const [, quote, inner] = match;
+  // A quote of the same kind inside, not escaped, ends the quoted command early.
+  return new RegExp(`(?:^|[^\\\\])${quote}`).test(inner!) ? command : inner!;
 }
 
 /** Every file a Codex `fileChange` item touches, one per line, with what happens to it. */
@@ -432,6 +438,9 @@ export class ClaudeDriver implements ChatDriver {
           title,
           toolKind,
           command,
+          toolName,
+          input,
+          prompt: toolApproval(toolName, input),
           options: [
             { id: "allow", label: "Allow once", kind: "allow_once" },
             { id: "deny", label: "Deny", kind: "reject_once" },
@@ -589,7 +598,9 @@ export class CodexDriver implements ChatDriver {
   private modelId: string;
   private extended: boolean;
   private effort: string | undefined;
-  private autoApprove = true;
+  private access: ToolAccess = "auto";
+  /** The person's own servers, which a review does without. */
+  private servers: string[] = [];
   private activeTurn: { turnId: string; resolve: (r: "finished" | "interrupted") => void; reject: (e: Error) => void; interrupted: boolean } | null = null;
   private streamedReplies = new Set<string>();
   /** Commands and edits that started and have not finished. An approval request for an edit names only the
@@ -645,20 +656,21 @@ export class CodexDriver implements ChatDriver {
     });
     const driver = new CodexDriver(child, cwd, modelId, cb);
     driver.effort = effort;
-    driver.autoApprove = autoApprove !== false;
+    driver.access = accessOf({ readOnly, autoApprove });
     try {
       await driver.rpc.request("initialize", {
         clientInfo: { name: "meridian", version: "0.1.0" },
         capabilities: { experimentalApi: true },
       });
       driver.rpc.notify("initialized", {});
+      if (driver.access === "look") {
+        const read = fields(await driver.rpc.request("config/read", { cwd, includeLayers: false }).catch(() => {
+          throw new ChatBackendError("Codex could not say which servers it starts, so the review was not started. Update Codex and try again.");
+        }));
+        driver.servers = Object.keys(fields(fields(read?.config)?.mcp_servers) ?? {});
+      }
       const resolved = resolveCodexModel(modelId);
-      const threadBase: Fields = {
-        cwd,
-        ...driver.accessPolicy(),
-        model: resolved.model,
-        ...(resolved.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
-      };
+      const threadBase = driver.threadFields(resolved);
       let threadRes: Fields | undefined;
       if (resumeId) {
         try {
@@ -668,7 +680,9 @@ export class CodexDriver implements ChatDriver {
         }
       }
       if (!threadRes) {
-        threadRes = fields(await driver.rpc.request("thread/start", threadBase));
+        threadRes = fields(await driver.rpc.request("thread/start", {
+          ...threadBase, ...(driver.access === "look" ? { environments: [], dynamicTools: CODEX_LOOK_ONLY_TOOLS } : {}),
+        }));
       }
       const thread = fields(threadRes?.thread);
       if (!limitedString(thread?.id, 256)) throw new Error("Codex did not return a thread id.");
@@ -715,7 +729,7 @@ export class CodexDriver implements ChatDriver {
         this.cb.onMessageDelta(item.id, item.text, "replace");
       } else if (item.type === "commandExecution") {
         const cmd = typeof item.command === "string" ? cleanCodexShellCommand(item.command) : "command";
-        const title = `shell: ${cmd.split(/\r?\n/)[0]!.slice(0, 140)}`;
+        const title = `shell: ${shortCommand(cmd, 140)}`;
         if (!done) {
           this.cb.onToolCall(item.id, title, "running", `$ ${cmd}`);
         } else {
@@ -787,7 +801,7 @@ export class CodexDriver implements ChatDriver {
       const isCmd = method === "item/commandExecution/requestApproval";
       const cmd = typeof params.command === "string" ? cleanCodexShellCommand(params.command) : "";
       const reason = typeof params.reason === "string" ? params.reason : "";
-      const title = isCmd ? (cmd ? `Run: ${cmd.slice(0, 200)}` : reason || "Approve command") : (reason || "Approve file edit");
+      const title = isCmd ? (cmd ? `Run: ${shortCommand(cmd, 200)}` : reason || "Approve command") : (reason || "Approve file edit");
       const toolId = limitedString(params.itemId, 256) ? params.itemId : undefined;
       const toolKind = isCmd ? "execute" : "edit";
       this.cb.onPermission({
@@ -804,6 +818,16 @@ export class CodexDriver implements ChatDriver {
         respond: (optionId) => {
           this.rpc.respond(id, { decision: optionId ?? "cancel" });
         },
+      });
+      return;
+    }
+    if (method === "item/tool/call" && this.access === "look" && params.threadId === this.threadId) {
+      const name = limitedString(params.tool, 100) ? params.tool : "";
+      const callId = limitedString(params.callId, 256) ? params.callId : name;
+      this.cb.onToolCall(callId, formatToolTitle(name, fields(params.arguments) ?? {}), "running", "");
+      void runLookOnlyTool(this.cwd, name, params.arguments).then(({ text, failed }) => {
+        this.cb.onToolCall(callId, "", failed ? "failed" : "completed", text);
+        this.rpc.respond(id, { contentItems: [{ type: "inputText", text }], success: !failed });
       });
       return;
     }
@@ -829,6 +853,8 @@ export class CodexDriver implements ChatDriver {
     void done.catch(() => {});
     const res = fields(await this.rpc.request("turn/start", {
       threadId: this.threadId, input, model: resolved.model, effort: this.effort,
+      // No environment is no shell, whatever the thread was opened with.
+      ...(this.access === "look" ? { environments: [] } : {}),
     }).catch((error: unknown) => {
       this.activeTurn = null;
       throw error;
@@ -865,13 +891,11 @@ export class CodexDriver implements ChatDriver {
     }).catch(() => {});
   }
 
-  /**
-   * With automatic approval the thread runs unsandboxed and asks only when the model requests it,
-   * and those requests are answered for the person. Without it neither field is sent, so Codex
-   * uses the approval policy and sandbox of its own configuration.
-   */
-  private accessPolicy(): Fields {
-    return this.autoApprove ? { approvalPolicy: "on-request", sandbox: "danger-full-access" } : {};
+  /** What every start and reopening of the thread says: the folder, the model, and what Codex may do by itself. */
+  private threadFields(resolved: { model: string; extended: boolean }): Fields {
+    const { thread, config } = codexAccess(this.access, this.cwd, this.servers);
+    const settings = { ...config, ...(resolved.extended ? { model_context_window: CODEX_900K_WINDOW } : {}) };
+    return { cwd: this.cwd, ...thread, model: resolved.model, ...(Object.keys(settings).length ? { config: settings } : {}) };
   }
 
   async setModel(modelId: string, effort?: string): Promise<void> {
@@ -880,10 +904,7 @@ export class CodexDriver implements ChatDriver {
     if (windowChanged && this.threadId) {
       await this.rpc.request("thread/resume", {
         threadId: this.threadId,
-        cwd: this.cwd,
-        ...this.accessPolicy(),
-        model: next.model,
-        ...(next.extended ? { config: { model_context_window: CODEX_900K_WINDOW } } : {}),
+        ...this.threadFields(next),
       });
     }
     this.modelId = modelId;
@@ -911,12 +932,19 @@ const ACP_MODES: Record<AcpProvider, readonly string[]> = {
   muse: ["allowAll"],
 };
 
+/** The fields a message about a tool call carries a value for: a later one names only what changed. */
+function given(call: Fields): Fields {
+  return Object.fromEntries(Object.entries(call).filter(([name, value]) => name !== "sessionUpdate" && value !== null && value !== undefined));
+}
+
 export class AcpDriver implements ChatDriver {
   private usage: TokenCounts | null = null;
   readonly exited: Promise<void>;
   private readonly rpc: JsonRpcStdio;
   private sessionId = "";
   private readonly steers = new Set<Promise<void>>();
+  /** What each tool call said about itself. A request for approval can name the call and nothing else. */
+  private readonly calls = new Map<string, Fields>();
   private replySegment = 0;
   private replyEmitted = false;
   /** Grok reports context its own way: a request's tokens in one notice, each model's window in another. */
@@ -962,13 +990,15 @@ export class AcpDriver implements ChatDriver {
       ...(autoApprove !== undefined ? { autoApprove } : {}),
     });
     const driver = new AcpDriver(provider, child, cb);
+    const access = accessOf({ readOnly, autoApprove });
+    const mcpServers = access === "look" ? [{ name: LOOK_ONLY_SERVER, ...lookOnlyServer(cwd), env: [] }] : [];
     try {
       const init = fields(await driver.rpc.request("initialize", { protocolVersion: 1, clientCapabilities: {} }));
       if (init?.protocolVersion !== 1) throw new Error("Unsupported ACP version.");
       let sid = "";
       if (resumeId) {
         try {
-          const loaded = fields(await driver.rpc.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }));
+          const loaded = fields(await driver.rpc.request("session/load", { cwd, mcpServers, sessionId: resumeId }));
           sid = resumeId;
           // A resumed session names its models here too; it may send no separate model notice.
           driver.grokWindows.update(loaded?.models);
@@ -977,17 +1007,25 @@ export class AcpDriver implements ChatDriver {
         }
       }
       if (!sid) {
-        const created = fields(await driver.rpc.request("session/new", { cwd, mcpServers: [] }));
+        const created = fields(await driver.rpc.request("session/new", { cwd, mcpServers }));
         if (!limitedString(created?.sessionId, 256)) throw new Error(`${ACP_LABELS[provider]} did not return a session id.`);
         sid = created.sessionId;
         driver.grokWindows.update(created.models);
       }
       driver.sessionId = sid;
       cb.onSessionId(sid);
-      // Without automatic approval the session stays in the mode the CLI starts in, and asks by its own rules.
-      for (const modeId of autoApprove === false ? [] : ACP_MODES[provider]) {
-        const ok = await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).then(() => true, () => false);
-        if (ok) break;
+      if (access === "auto") {
+        for (const modeId of ACP_MODES[provider]) {
+          const ok = await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).then(() => true, () => false);
+          if (ok) break;
+        }
+      } else {
+        const modeId = acpAccessMode(provider, access);
+        if (modeId) {
+          await driver.rpc.request("session/set_mode", { sessionId: sid, modeId }).catch(() => {
+            throw new ChatBackendError(`${ACP_LABELS[provider]} could not be set to ask first, so it was not started. Update it and try again.`);
+          });
+        }
       }
       await driver.setModel(modelId, effort);
       return driver;
@@ -1026,6 +1064,8 @@ export class AcpDriver implements ChatDriver {
     }
     if ((kind === "tool_call" || kind === "tool_call_update") && limitedString(update.toolCallId, 256)) {
       this.advanceReplySegment();
+      if (update.status === "completed" || update.status === "failed") this.calls.delete(update.toolCallId);
+      else this.calls.set(update.toolCallId, { ...this.calls.get(update.toolCallId), ...given(update) });
       const status = limitedString(update.status, 64) ? (update.status === "in_progress" ? "running" : update.status) : "running";
       const args = fields(update.args) ?? {};
       const name = limitedString(update.name, 256) ? update.name : "";
@@ -1075,7 +1115,9 @@ export class AcpDriver implements ChatDriver {
       this.rpc.respondError(id, -32601, "Unsupported ACP callback.");
       return;
     }
-    const toolCall = fields(params.toolCall);
+    const asked = fields(params.toolCall);
+    const known = typeof asked?.toolCallId === "string" ? this.calls.get(asked.toolCallId) : undefined;
+    const toolCall = asked && { ...known, ...given(asked) };
     const options: ProjectChatPermission["options"] = [];
     if (Array.isArray(params.options) && params.options.length <= 16) {
       for (const value of params.options) {
@@ -1099,6 +1141,9 @@ export class AcpDriver implements ChatDriver {
       toolId: limitedString(toolCall.toolCallId, 256) ? toolCall.toolCallId : undefined,
       toolKind: limitedString(toolCall.kind, 64) ? toolCall.kind : undefined,
       command,
+      toolName: limitedString(toolCall.name, 256) ? toolCall.name : undefined,
+      input: rawInput,
+      prompt: acpApproval(toolCall),
       options,
       respond: (optionId) => {
         const outcome = optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId };

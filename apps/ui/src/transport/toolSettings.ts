@@ -18,7 +18,6 @@ function parse(body: unknown): ToolSettings {
     // Anything the Bridge did not say is shown as asking: the page never claims more approval than is saved.
     approvals: Object.fromEntries(TOOL_IDS.map((id) => [id, approvals[id] === "auto" ? "auto" : "ask"])) as Record<ToolId, ToolApprovalMode>,
     passApiKeys: row.passApiKeys === true,
-    answerCostPrompt: row.answerCostPrompt === true,
   };
 }
 
@@ -36,4 +35,12 @@ export async function saveToolSettings(update: ToolSettingsUpdate): Promise<Tool
     body: JSON.stringify(update),
   });
   return parse(await res.json());
+}
+
+/** The one-time code another browser or phone signs in with. */
+export async function getSignInCode(): Promise<string> {
+  const res = await requestBridge(`${browserEndpoints().httpBase}/sign-in/code`, { method: "GET" });
+  const code = (await res.json() as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || !code) throw new Error("Meridian did not return a code.");
+  return code;
 }

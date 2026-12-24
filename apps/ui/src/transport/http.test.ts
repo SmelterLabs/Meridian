@@ -1526,36 +1526,16 @@ describe("bootstrapDaemonToken", () => {
     expect(token).toBeNull();
   });
 
-  it("returns null when hostname is not loopback", async () => {
+  it("asks its own origin wherever the page is served, and the Bridge there decides", async () => {
     Object.defineProperty(globalThis, "location", {
-      value: { hostname: "10.0.0.1", port: "8740" },
+      value: { protocol: "https:", host: "example.invalid", hostname: "example.invalid", port: "", pathname: "/", search: "", hash: "" },
       writable: true,
       configurable: true,
     });
-    const fetchMock = vi.fn();
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("returns null without fetching from an arbitrary non-loopback root page", async () => {
-    Object.defineProperty(globalThis, "location", {
-      value: {
-        protocol: "https:",
-        host: "example.invalid",
-        hostname: "example.invalid",
-        port: "",
-        pathname: "/",
-        search: "",
-        hash: "",
-      },
-      writable: true,
-      configurable: true,
-    });
-    const fetchMock = vi.fn();
-    const token = await bootstrapDaemonToken(fetchMock as any);
-    expect(token).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 403, json: async () => ({ error: "Forbidden" }) }));
+    expect(await bootstrapDaemonToken(fetchMock as any)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/token-bootstrap", { method: "GET" });
   });
 
   it("bootstraps from same-origin /chat/token-bootstrap on a Tailnet HTTPS mount", async () => {

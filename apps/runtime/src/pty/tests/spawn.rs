@@ -602,13 +602,6 @@ fn claude_pty_streams() {
 }
 
 #[test]
-fn test_is_cost_picker_prompt() {
-    let sample = "Resuming this conversation will cost $0.66 in inputs.\nAnswer (1-3):";
-    assert!(is_cost_picker_prompt(sample));
-    assert!(!is_cost_picker_prompt("something else"));
-}
-
-#[test]
 fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
     let sup = PtySupervisor::default();
     sup.insert_test_session("same", b"original");
@@ -630,7 +623,6 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             kickoff: String::new(),
             fast: false,
             pass_api_keys: false,
-            answer_cost_prompt: false,
             env: std::collections::HashMap::new(),
         })
         .expect_err("duplicate id must be refused before a process is spawned");
@@ -658,7 +650,6 @@ fn duplicate_session_id_is_refused_and_failed_spawn_releases_reservation() {
             kickoff: String::new(),
             fast: false,
             pass_api_keys: false,
-            answer_cost_prompt: false,
             env: std::collections::HashMap::new(),
         })
         .expect_err("unknown harness fails after the id is reserved");
@@ -1060,20 +1051,27 @@ fn passing_keys_still_prepares_the_environment() {
 }
 
 #[test]
-fn the_cost_question_is_answered_only_when_the_setting_says_so() {
-    // Never unasked, whatever the program or resume.
-    assert!(!answers_cost_prompt(false, "claude", "1234-uuid"));
-    assert!(!answers_cost_prompt(false, "claude", "latest"));
-    // Asked for: only a resumed Claude conversation has the question.
-    assert!(answers_cost_prompt(true, "claude", "1234-uuid"));
-    assert!(!answers_cost_prompt(true, "claude", ""));
-    assert!(!answers_cost_prompt(true, "codex", "1234-uuid"));
-}
-
-#[test]
 fn keys_are_removed_unless_the_request_says_to_pass_them() {
     let removed = spawn_env_with_inherited("codex", &[("OPENAI_API_KEY", "k")], &[]);
     assert!(removed.get_env("OPENAI_API_KEY").is_none());
     let passed = spawn_env_passing_keys("codex", &[("OPENAI_API_KEY", "k")], &[]);
     assert_eq!(passed.get_env("OPENAI_API_KEY").and_then(|v| v.to_str()), Some("k"));
+}
+
+#[test]
+fn a_cmd_shim_is_never_given_text_the_shell_would_act_on() {
+    let shim = || ("cmd.exe".to_string(), vec!["/c".to_string(), r"C:\R&D\opencode.cmd".to_string()]);
+    let with = |arg: &str| {
+        let (exe, mut args) = shim();
+        args.push(arg.to_string());
+        crate::harness::refuse_shell_text(&exe, &args)
+    };
+    for safe in ["--session", "ses_0123abc", "provider/model-7b:q4", "high", "1.2.3"] {
+        assert!(with(safe).is_ok(), "{safe}");
+    }
+    for unsafe_text in ["a&calc", "a|b", "a>b", "%PATH%", "a^b", "a\"b", "a!b!", "a\nb", "(a)", "a b"] {
+        assert!(with(unsafe_text).is_err(), "{unsafe_text}");
+    }
+    // A program that is not a shim takes its arguments as they are.
+    assert!(crate::harness::refuse_shell_text("codex.exe", &["a&b %c%".to_string()]).is_ok());
 }

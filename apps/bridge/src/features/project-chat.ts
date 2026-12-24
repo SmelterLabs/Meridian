@@ -43,7 +43,7 @@ export function createProjectChatFeature(
     findProcessesInFolder: options.findProcessesInFolder,
     taskHome: config.taskHome,
     log,
-    prepare: (projectFolder, taskFolder, harness) => prepareTask({ projectFolder, taskFolder, harness }),
+    prepare: (projectFolder, taskFolder) => prepareTask({ projectFolder, taskFolder }),
   });
   const handle: FeatureHandler = async (req, res, { path, method, url }) => {
     if (!requireAuth(req, res)) return true;
@@ -361,6 +361,10 @@ export function createProjectChatFeature(
           break;
         case "/project-chat/branch/return":
           await chat.returnToTaskBranch(project);
+          break;
+        case "/project-chat/checks/allow":
+          if (typeof body.stamp !== "string" || !/^[0-9a-f]{64}$/.test(body.stamp)) throw new ProjectChatError(400, "stamp is required.");
+          await chat.allowChecks(project, body.stamp);
           break;
         case "/project-chat/automation":
           sendJson(res, 200, { ...await chat.setTaskAutomation(key, session, body.automation) });

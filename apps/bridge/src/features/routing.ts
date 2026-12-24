@@ -1,7 +1,7 @@
 import { ACCOUNT_ACTION_PATHS, APP_UPDATE_PATHS, BRIDGE_NATIVE_ROUTES, DEPLOY_PATHS, GITHUB_PATHS, LOCAL_MODELS_PATHS, PREVIEW_PATHS, PROJECT_CHAT_PATHS, PROJECT_MUTATION_PATHS, REVIEW_PATHS, VISUAL_PROOF_PATHS, type BridgeRouteSpec } from "../routes-table.js";
 
 const claims = {
-  admission: ["/health", "/token-bootstrap"],
+  admission: ["/health", "/token-bootstrap", "/sign-in", "/sign-in/code"],
   accounts: ["/accounts", "/accounts/policy", ...ACCOUNT_ACTION_PATHS, "/usage", "/usage/refresh"],
   profiles: ["/profiles", "/models/policy", "/models/catalog", "/models/codex", "/models/inventory",
     "/models/inventory/refresh", "/models/defaults"],

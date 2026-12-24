@@ -45,7 +45,10 @@ export function createTerminalLaunch(
         }
         throw error;
       }
-      await ensureOpencodeTerminalConfig(forwarded, { log, ...(localProviders ? { localProviders } : {}) });
+      await ensureOpencodeTerminalConfig(forwarded, {
+        log, ...(localProviders ? { localProviders } : {}),
+        ...(options.toolSettings ? { autoApproves: () => options.toolSettings!.autoApproves("opencode") } : {}),
+      });
       await termhostProxy(req, res, pathWithSearch, forwarded);
       if (res.statusCode >= 200 && res.statusCode < 500) {
         definitive = true;

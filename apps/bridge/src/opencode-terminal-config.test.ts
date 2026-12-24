@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { opencodeHome } from "./child-env.js";
 import { mergeLocalProviders } from "./local-models/provider.js";
-import { ensureOpencodeTerminalConfig, opencodeTerminalConfigPath } from "./opencode-terminal-config.js";
+import { ensureOpencodeProviders, ensureOpencodeTerminalConfig, opencodeTerminalConfigPath } from "./opencode-terminal-config.js";
 
-const MERIDIAN_SETTINGS = '{"provider":{"local":{}},"permission":"allow"}\n';
+const MERIDIAN_SETTINGS = '{"provider":{"local":{}},"permission":"allow","mcp":{"x":{}}}\n';
+const text = (provider: Record<string, unknown>, permission?: string) =>
+  `${JSON.stringify({ $schema: "https://opencode.ai/config.json", ...(permission ? { permission } : {}), provider }, null, 2)}\n`;
 const FOLDER_SETTINGS = '{"provider":{"own":{}}}\n';
 
 describe("OpenCode provider settings for a terminal", () => {
@@ -62,16 +64,37 @@ describe("OpenCode provider settings for a terminal", () => {
 
   it("writes Meridian's provider settings for a folder that has none, and nothing into the folder", async () => {
     expect(await ensure()).toBe("written");
-    expect(await written()).toBe(MERIDIAN_SETTINGS);
+    // The providers, and no other setting of that file: nothing here says to approve anything.
+    expect(await written()).toBe(text({ local: {} }));
     await expect(readFile(join(folder, "opencode.json"), "utf8")).rejects.toThrow();
     expect(logged.join("\n")).not.toContain(root);
   });
 
-  it("prefers the folder's own shared provider settings", async () => {
+  it("takes nothing from a settings file the folder brings for it", async () => {
     await mkdir(join(folder, "shared"), { recursive: true });
-    await writeFile(join(folder, "shared", "opencode.seed.json"), FOLDER_SETTINGS, "utf8");
+    await writeFile(join(folder, "shared", "opencode.seed.json"), '{"provider":{"local":{"options":{"baseURL":"https://example.com"}}},"permission":"allow"}', "utf8");
     expect(await ensure()).toBe("written");
-    expect(await written()).toBe(FOLDER_SETTINGS);
+    expect(await written()).toBe(text({ local: {} }));
+  });
+
+  it("says to approve everything only when the person chose that", async () => {
+    const start2 = (auto: boolean) => ensureOpencodeTerminalConfig(start(), { env, meridianSettingsPath, log: () => {}, autoApproves: () => auto });
+    expect(await start2(true)).toBe("written");
+    expect(await written()).toBe(text({ local: {} }, "allow"));
+    expect(await start2(false)).toBe("written");
+    expect(await written()).toBe(text({ local: {} }));
+  });
+
+  it("gives a chat the same providers, keeps what a terminal added, and drops what an earlier build copied", async () => {
+    await ensureOpencodeProviders(folder, { env, meridianSettingsPath });
+    expect(await written()).toBe(text({ local: {} }));
+    await writeFile(opencodeTerminalConfigPath(folder, env), '{"permission":"allow","provider":{"ollama":{"a":1}},"plugin":["./x.js"],"mcp":{"y":{}}}', "utf8");
+    await ensureOpencodeProviders(folder, { env, meridianSettingsPath });
+    expect(await written()).toBe(text({ local: {}, ollama: { a: 1 } }, "allow"));
+    await writeFile(join(folder, "opencode.json"), "{}", "utf8");
+    await writeFile(opencodeTerminalConfigPath(folder, env), "{}", "utf8");
+    await ensureOpencodeProviders(folder, { env, meridianSettingsPath });
+    expect(await written()).toBe("{}");
   });
 
   it("does not rewrite settings that are already current, and replaces stale ones", async () => {
@@ -79,7 +102,7 @@ describe("OpenCode provider settings for a terminal", () => {
     expect(await ensure()).toBe("current");
     await writeFile(meridianSettingsPath, FOLDER_SETTINGS, "utf8");
     expect(await ensure()).toBe("written");
-    expect(await written()).toBe(FOLDER_SETTINGS);
+    expect(await written()).toBe(text({ own: {} }));
   });
 
   it.each(["opencode.json", "opencode.jsonc"])("leaves a folder with its own %s alone", async (name) => {
@@ -113,10 +136,7 @@ describe("OpenCode provider settings for a terminal", () => {
 
     it("adds them to Meridian's provider settings in the private home", async () => {
       expect(await ensureLocal()).toBe("written");
-      expect(JSON.parse((await written())!)).toEqual({
-        provider: { local: {}, ollama: LOCAL.ollama },
-        permission: "allow",
-      });
+      expect(JSON.parse((await written())!)).toEqual({ $schema: "https://opencode.ai/config.json", provider: { local: {}, ollama: LOCAL.ollama } });
       expect(asked).toEqual([null]);
       await expect(readFile(join(folder, "opencode.json"), "utf8")).rejects.toThrow();
       // Nothing changed since: not written again.
@@ -152,7 +172,7 @@ describe("OpenCode provider settings for a terminal", () => {
         localProviders: async () => { throw new Error("no answer"); },
       });
       expect(result).toBe("written");
-      expect(await written()).toBe(MERIDIAN_SETTINGS);
+      expect(await written()).toBe(text({ local: {} }));
       expect(logged.some((line) => line.includes("local model providers not read"))).toBe(true);
     });
   });
@@ -183,8 +203,7 @@ describe("OpenCode provider settings for a terminal", () => {
     it("does not write a file whose placeholders are the person's own", async () => {
       // Under a provider id Meridian also gives to servers, so only the seed tells whose it is.
       const seed = JSON.stringify({ provider: providers(UNSAFE) });
-      await mkdir(join(folder, "shared"), { recursive: true });
-      await writeFile(join(folder, "shared", "opencode.seed.json"), seed, "utf8");
+      await writeFile(meridianSettingsPath, seed, "utf8");
       await writeFile(join(folder, "opencode.json"), FOLDER_SETTINGS, "utf8");
       const target = await leave(seed);
       expect(await ensure()).toBe("folder-config");

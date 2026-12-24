@@ -6,7 +6,7 @@ import type { ProjectChatAttachment } from "../../../../shared/contracts/project
 import { scrubChildEnv, spawnBoundedProcess, type ProcessRunner } from "../bounded-spawn.js";
 import { meridianOpencodeSeedPath } from "../sessions/prepare-task.js";
 import {
-  JsonRpcStdio, acpCommand, claudeExecutable, codexCommand, configureAcpModel, fields, limitedString,
+  JsonRpcStdio, acpExecutable, claudeExecutable, codexCommand, configureAcpModel, fields, limitedString,
   spawnAcpProcess, type AcpCli, type Fields,
 } from "./acp.js";
 import { resolveCodexModel } from "./cli-drivers.js";
@@ -124,7 +124,7 @@ async function prepareAcpInvocation(
   const env: NodeJS.ProcessEnv = { ...baseEnv };
   delete env.PWD;
   const userHome = (env.USERPROFILE || env.HOME || "").trim();
-  const { exe } = acpCommand(provider, env);
+  const exe = acpExecutable(provider, env);
   if (provider === "antigravity") {
     return { exe, args: ["acp", "--include-default-customizations=false", "--sandbox", "--disable-telemetry"], env };
   }

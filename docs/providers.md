@@ -506,7 +506,9 @@ it, so they cannot disagree about a server.
 
 **No local provider is built in.** Meridian's OpenCode provider settings
 ([`shared/opencode.seed.json`](../shared/opencode.seed.json)) and the model catalogue name no server, port or
-model on anyone's computer. `llama.cpp` is listed under OpenCode's `retiredProviders` in `shared/models.json`
+model on anyone's computer. That file holds providers and nothing else; Meridian writes them into the private
+OpenCode home of the folder (`ensureOpencodeProviders`, [`opencode-terminal-config.ts`](../apps/bridge/src/opencode-terminal-config.ts)),
+never into the project, and a `shared/opencode.seed.json` in another project is not read. `llama.cpp` is listed under OpenCode's `retiredProviders` in `shared/models.json`
 because Meridian once configured a provider of that id: a saved profile or a terminal start that still names
 a `llama.cpp/<model>` id is moved to the OpenCode default by `legacyModelUpgrade` (the profile when it is
 loaded, the start with a `retired model … launches as …` line in the Bridge log). The provider id of a

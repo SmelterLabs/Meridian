@@ -326,7 +326,9 @@ searched by Quick Task's project knowledge, cannot be resumed, and go when the c
   next message.
 * Everything is staged (`stageAll`: `git add -A`, and in a copy that holds other repositories the steps that
   keep git out of them); commit only when `diff --cached --quiet` exits 1; message `<title> (work in progress)`;
-  hooks run. Remaining changes afterwards are reported as a failure.
+  hooks run, unless the task changed them (`changedChecks`): then nothing is staged until the person allows it. A local
+  file Meridian brought in that Git no longer ignores also stops the commit. Remaining changes afterwards are
+  reported as a failure.
 * The file count covers commits made during the turn: when the copy stayed on the same ref and only
   moved forward by commits no older than the turn, it is every file changed since the stand (so the
   CLI's own commits count); otherwise only Meridian's commit.
@@ -479,8 +481,8 @@ it runs `git checkout <branch>` and adds a notice. Nothing calls it but that rou
    A non-repository or a git that cannot answer fails here (409) before any row exists.
 2. `requireOpenTaskSlot` (64 open tasks; drafts count; done or landed do not).
 3. Save the row with `folder`, `branch`, `creating: true`; failure → 507 and nothing on disk.
-4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; [task preparation](../apps/bridge/src/sessions/prepare-task.ts) copies `.seatinclude` files, links configured directories and supplies the OpenCode seed when needed, with
-   failure logged, not fatal; `recordSeeded` hashes what was copied before any CLI runs.
+4. `git worktree add -b <branch> <folder> <HEAD of project folder>`; [task preparation](../apps/bridge/src/sessions/prepare-task.ts) copies `.seatinclude` files and links configured directories, leaving out what Git does not ignore or a link leads away, with
+   failure logged, not fatal and what was left out named in the transcript; `recordSeeded` hashes what was copied before any CLI runs.
 5. Clear `creating`, save (or throw 507).
 6. Any failure after step 3 re-marks the row and calls `settleInterrupted`, which undoes the create
    (`undoSessionWorktree`: forced delete of a folder known to be this create's, prune, `branch -D`) and
@@ -650,7 +652,7 @@ but listed), the task's requests in the person's words (first ≤4 000 chars, th
 ≤800 each; findings send-backs excluded), the coder's latest reply (≤2 500 chars head+tail), severity
 definitions and the verdict rule, at most `MAX_REVIEW_NITS` (3) nits, the deterministic tamper
 warnings, deep-mode directive when `effort: "deep"`, the global instructions and
-`.meridian/review-rules.md` (≤16 KiB), and the live UI check only when enabled and UI files changed
+`.meridian/review-rules.md` of the base (≤16 KiB), and the live UI check only when enabled and UI files changed
 (`review:ui` package script if present, else at most three improvised Playwright attempts).
 
 `assessReviewLane` classifies a task's diff into `fast`, `standard`, or `deep` (with optional path globs
@@ -658,7 +660,8 @@ under `## Review Lanes` in `.meridian/review-rules.md` and per-task override via
 `POST /project-chat/review/lane`): `deep` when any changed path matches a repo deep rule or built-in
 high-risk path (auth, billing, security, migrations, CI/hooks/gates) or changed source lines exceed 800;
 `fast` for non-empty diffs of docs/tests, styles/copy, repo fast rules, or small UI tweaks (≤150 source
-lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise. `assessSuggestedEffort`
+lines, ≤6 files, excluding transport/state/config plumbing); `standard` otherwise, and whenever the review rules,
+`.gitattributes` or a non-media file Git shows no lines for changed. `assessSuggestedEffort`
 still drives the deep-review prompt directive.
 
 On Round 2+, `buildReviewPrompt` emits a scope-locked re-review prompt (`### Re-review scope (locked)`)
@@ -716,11 +719,10 @@ the Review controls or jump straight there via the lane badge pill.
 
 ### 9.3 Running
 
-* `readOnly = !verifyUi`. Read-only Claude uses `--restricted --strict-mcp-config --permission-mode manual`
-  with Read, Glob, Grep, Bash and PowerShell. This excludes plan transitions, direct edits and MCP
-  tools. Meridian denies mutating prompts (`isMutatingPermissionRequest`) and allows other requests
-  once. Chat and live UI verification retain `acceptEdits`. Codex and
-  ACP reviewers start in their normal modes (Codex `sandbox: danger-full-access`).
+* `readOnly = !verifyUi`. A read-only reviewer is started with `look` access
+  ([tool-access.ts](../apps/bridge/src/project-chat/tool-access.ts)): Meridian's look-only tools and no shell.
+  Any other request is refused (`isLookOnlyRequest`). A live UI check keeps the tool's normal start, and is not
+  offered while the tool is set to ask.
 * Before the CLI starts: porcelain status (`--untracked-files=all`) and a refs snapshot of this
   worktree only (`HEAD` symbolic ref and commit, `refs/heads/<task branch>`).
 * `sendWithTimeout`: `DEFAULT_REVIEW_TIMEOUT_MS` (12 min; `MERIDIAN_REVIEW_TIMEOUT_MS` or

@@ -1,6 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "permission": "allow",
   "provider": {
     "nous": {
       "npm": "@ai-sdk/openai-compatible",

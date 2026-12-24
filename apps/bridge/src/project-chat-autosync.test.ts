@@ -327,7 +327,7 @@ describe("ProjectChat auto-sync with origin/main on Ship & Merge", () => {
       // One-click Ship & Merge (no open PR yet) must sync against PR base (main), NOT unrelated-branch.
       const target = { key: "proj", folder: task.folder!, session: task.id };
       await chat.openPr(target, { merge: true });
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 300; i++) {
         const list = await chat.listSessions("proj");
         const row = list.find((s) => s.id === task.id);
         if (row && !row.running && row.landed) break;

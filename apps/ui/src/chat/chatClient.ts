@@ -1182,6 +1182,11 @@ export async function returnChatTaskBranch(project: string, session: string): Pr
   await postSession("branch/return", { project, session }, "Couldn’t return the copy to the task branch.");
 }
 
+/** Allows the commit checks a task changed, exactly as `stamp` has them, and commits what waited for it. */
+export async function allowChatChecks(project: string, session: string, stamp: string): Promise<void> {
+  await postSession("checks/allow", { project, session, stamp }, "Couldn’t allow the changed checks.");
+}
+
 /** Starts a turn in which the task's CLI merges its base into its branch and resolves the conflicts. */
 export async function resolveChatPullRequestConflicts(project: string, session: string): Promise<void> {
   await postSession("pr", { project, session, resolveConflicts: true }, "Couldn’t start resolving the conflicts.");

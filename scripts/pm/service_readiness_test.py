@@ -83,7 +83,7 @@ function global:Get-Process { [CmdletBinding()] param([string]$Name, [int]$Id)
   $p = $global:Procs[$Id]
   if (-not $p -or $global:Dead.Contains($Id)) { Write-Error "no process $Id"; return }
   $p }
-function global:Invoke-WebRequest { [CmdletBinding()] param([string]$Uri, [switch]$UseBasicParsing, [int]$TimeoutSec)
+function global:Invoke-WebRequest { [CmdletBinding()] param([string]$Uri, [hashtable]$Headers, [switch]$UseBasicParsing, [int]$TimeoutSec)
   $global:Calls.Add("Invoke-WebRequest $Uri")
   if ($global:HealthHangs) { $global:Clock = $global:Clock.AddSeconds($TimeoutSec); throw "timed out after $TimeoutSec s: $Uri" }
   if (-not $global:RestartStarted -and $Uri -eq 'http://127.0.0.1:8740/health') {

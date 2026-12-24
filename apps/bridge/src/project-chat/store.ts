@@ -125,6 +125,10 @@ export interface PersistedSessionMeta {
   /** The end-of-reply commit that was refused, with everything it wrote. Removed when a later commit goes
    *  through or the copy has no changes left. */
   lastCommitFailure?: TaskCommitFailure;
+  /** What `outsideHooks` said when the task's copy was made. */
+  hooksAtStart?: string;
+  /** The changes to the project's own commit checks the person allowed, as `ChangedChecks.stamp` has them. */
+  allowedChecks?: string;
   /** A pull request for this branch merged outside Meridian without every commit on the branch. Removed
    *  when a later lookup no longer finds the gap or the task gets a pull request of its own. */
   outsideMerge?: TaskOutsideMerge;
@@ -590,13 +594,19 @@ export class ProjectChatStore {
                   if (obj.quickTitle === true) row.quickTitle = true;
                 }
               }
+              // "" is an answer of its own: the task began with no hooks outside its files.
+              if (typeof obj.hooksAtStart === "string" && /^(?:[0-9a-f]{64})?$/.test(obj.hooksAtStart)) row.hooksAtStart = obj.hooksAtStart;
+              if (typeof obj.allowedChecks === "string" && /^[0-9a-f]{64}$/.test(obj.allowedChecks)) row.allowedChecks = obj.allowedChecks;
               const refused = fields(obj.lastCommitFailure);
+              const checks = fields(refused?.checks);
               if (refused && limitedString(refused.at, 64) && limitedString(refused.reason, 4096) &&
-                  (refused.step === "pre-commit" || refused.step === "commit-msg" || refused.step === "left-changed" || refused.step === "other") &&
+                  (refused.step === "pre-commit" || refused.step === "commit-msg" || refused.step === "left-changed" || refused.step === "checks-changed" || refused.step === "other") &&
                   typeof refused.files === "number" && Number.isInteger(refused.files) && refused.files >= 0) {
                 row.lastCommitFailure = {
                   at: refused.at, step: refused.step, reason: refused.reason, files: refused.files,
                   ...(typeof refused.output === "string" && refused.output ? { output: clipCommitOutput(refused.output) } : {}),
+                  ...(checks && typeof checks.stamp === "string" && /^[0-9a-f]{64}$/.test(checks.stamp) && Array.isArray(checks.files)
+                    ? { checks: { stamp: checks.stamp, files: checks.files.filter((file): file is string => typeof file === "string").slice(0, 400) } } : {}),
                 };
               }
               const outside = fields(obj.outsideMerge);

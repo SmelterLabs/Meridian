@@ -37,6 +37,8 @@ export type MountTerminalTileOptions = LaunchProps & {
   setDeadLabel: (label: string) => void;
   setDead: (dead: boolean) => void;
   setSearchOpen: (open: boolean) => void;
+  /** Asks before text with line breaks goes to a program that would run each line. */
+  confirmPaste: (text: string) => Promise<boolean>;
   ownershipRef: MutableRefObject<TileOwnership>;
   heldRepliesRef: MutableRefObject<HeldTerminalReplies>;
   sendHeldRepliesRef: MutableRefObject<(() => void) | null>;
@@ -54,7 +56,7 @@ export function mountTerminalTile({
   id, program, cwd, model, effort, permissionMode, resume, terminalRole, profileId, accountId,
   fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
   terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
-  searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, ownershipRef, heldRepliesRef,
+  searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, confirmPaste, ownershipRef, heldRepliesRef,
   sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
   demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,
 }: MountTerminalTileOptions) {
@@ -247,7 +249,7 @@ export function mountTerminalTile({
 
   bindTerminalInput({
     id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef,
-    heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, markBackendDead,
+    heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, confirmPaste, markBackendDead,
   });
 
   // A reload or tab close never runs React cleanup, so the owner would

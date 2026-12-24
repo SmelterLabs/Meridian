@@ -150,10 +150,6 @@ impl std::fmt::Display for CloseError {
     }
 }
 
-pub(crate) fn is_cost_picker_prompt(output: &str) -> bool {
-    output.contains("Resuming this conversation will cost") && output.contains("Answer (1-3):")
-}
-
 #[derive(Clone)]
 pub(super) struct SessionLifecycle {
     /// Unique within the process; leases cannot cross a same-id restart.

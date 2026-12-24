@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -14,21 +15,18 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   MERIDIAN_FILE,
-  OPENCODE_SEED_PATH,
   INCLUDE_FILE,
-  meridianOpencodeSeedPath,
   parseTaskConfig,
   parseTaskIncludes,
   prepareTask,
-  readOpencodeSeed,
   resolveIncludePath,
+  withheldNotice,
 } from "./prepare-task.js";
+import { runGit } from "./git-runner.js";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                           */
 /* ------------------------------------------------------------------ */
-
-const SEED_CONTENT = '{"schema":"https://opencode.ai/config.json","model":"example-local/qwen9.9-11b"}';
 
 const tempDirs: string[] = [];
 
@@ -376,197 +374,119 @@ describe("prepareTask (report)", () => {
       skippedExisting: [],
       linked: [],
       errors: [],
+      withheld: [],
     });
   });
 });
 
-describe("prepareTask (opencode fallback)", () => {
-  async function writeProjectSeed(
-    projectFolder: string,
-    content = SEED_CONTENT,
-  ): Promise<string> {
-    const seedPath = resolve(projectFolder, OPENCODE_SEED_PATH);
-    await mkdir(dirname(seedPath), { recursive: true });
-    await writeFile(seedPath, content, "utf8");
-    return seedPath;
-  }
-
-  async function withUnrelatedCwd<T>(fn: () => Promise<T>): Promise<T> {
-    const elsewhere = await makeDir("task-seed-cwd-");
-    const prev = process.cwd();
-    process.chdir(elsewhere);
-    try {
-      return await fn();
-    } finally {
-      process.chdir(prev);
+describe("prepareTask: what a task must not be given", () => {
+  /** A project and a task's copy, both repositories, with the same tracked files. */
+  async function pair(files: Record<string, string>): Promise<{ main: string; task: string; around: string }> {
+    const around = await makeDir("task-local-");
+    const [main, task] = [join(around, "main"), join(around, "task")];
+    for (const root of [main, task]) {
+      await mkdir(root);
+      for (const [name, text] of Object.entries(files)) {
+        await mkdir(dirname(join(root, name)), { recursive: true });
+        await writeFile(join(root, name), text, "utf8");
+      }
+      for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "base"]]) {
+        expect((await runGit(args, root)).code).toBe(0);
+      }
     }
+    return { main, task, around };
   }
+  const link = (target: string, path: string) => symlink(target, path, process.platform === "win32" ? "junction" : "dir");
 
-  it("reads the seed from projectFolder even when process cwd is elsewhere", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
+  it("takes back a file Git does not ignore, and keeps one it does", async () => {
+    const { main, task } = await pair({ ".gitignore": ".env\n", [INCLUDE_FILE]: ".env\nconfig/local.json\n" });
+    await writeFile(join(main, ".env"), "A=1", "utf8");
+    await mkdir(join(main, "config"));
+    await writeFile(join(main, "config", "local.json"), "{}", "utf8");
 
-    const report = await withUnrelatedCwd(() =>
-      prepareTask({
-        projectFolder: main,
-        taskFolder: task,
-        harness: "opencode",
-      }),
-    );
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
 
-    expect(report.copied).toEqual(["opencode.json"]);
-    expect(await readFile(join(task, "opencode.json"), "utf8")).toBe(SEED_CONTENT);
+    expect(report.copied).toEqual([".env"]);
+    expect(report.withheld).toEqual([{ path: "config/local.json", reason: "not-ignored" }]);
+    expect(existsSync(join(task, "config", "local.json"))).toBe(false);
+    expect(await readFile(join(main, "config", "local.json"), "utf8")).toBe("{}");
+    expect(withheldNotice(report.withheld)).toMatch(/config\/local\.json.*\.gitignore/);
+    expect((await runGit(["status", "--porcelain"], task)).stdout).toBe("");
   });
 
-  it("seeds opencode.json from the shared seed when the main checkout lacks one", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
+  it("asks again when what it takes back was itself an ignore file", async () => {
+    const { main, task } = await pair({ [INCLUDE_FILE]: "app/.env\napp/.gitignore\n", "app/a.txt": "a" });
+    await writeFile(join(main, "app", ".env"), "A=1", "utf8");
+    await writeFile(join(main, "app", ".gitignore"), ".env\n", "utf8");
 
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-    });
-
-    expect(report.copied).toEqual(["opencode.json"]);
-    expect(await readFile(join(task, "opencode.json"), "utf8")).toBe(SEED_CONTENT);
-  });
-
-  it("does not seed for a non-opencode harness", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "claude",
-    });
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
 
     expect(report.copied).toEqual([]);
+    expect(report.withheld.map(({ path }) => path).sort()).toEqual(["app/.env", "app/.gitignore"]);
+    expect((await runGit(["status", "--porcelain"], task)).stdout).toBe("");
+  });
+
+  it("unlinks a shared folder Git does not ignore, and leaves what is behind the link", async () => {
+    const { main, task } = await pair({ ".gitignore": "node_modules/\n", [MERIDIAN_FILE]: "task:\n  sharedDirectories: [node_modules, secrets]\n" });
+    for (const name of ["node_modules", "secrets"]) {
+      await mkdir(join(main, name));
+      await writeFile(join(main, name, "inside.txt"), "x", "utf8");
+    }
+
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
+
+    // A pattern that ends in a slash covers a junction, which Git reads as a folder, and not a symbolic link.
+    const kept = process.platform === "win32" ? ["node_modules"] : [];
+    expect(report.linked).toEqual(kept);
+    expect(report.withheld).toContainEqual({ path: "secrets", reason: "not-ignored" });
+    expect(existsSync(join(task, "secrets"))).toBe(false);
+    expect(await readFile(join(main, "secrets", "inside.txt"), "utf8")).toBe("x");
+  });
+
+  it("neither reads nor writes through a link that leaves the project or the copy", async () => {
+    const { main, task, around } = await pair({
+      ".gitignore": "*.key\nshared\n", [INCLUDE_FILE]: "in/private.key\nout/new.key\n", [MERIDIAN_FILE]: "task:\n  sharedDirectories: [shared]\n",
+    });
+    const outside = join(around, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "private.key"), "secret", "utf8");
+    // Read: the project's folder leads out. Write: the task's does. Share: the shared folder does.
+    await link(outside, join(main, "in"));
+    await mkdir(join(main, "out"));
+    await writeFile(join(main, "out", "new.key"), "content", "utf8");
+    await link(outside, join(task, "out"));
+    await link(outside, join(main, "shared"));
+
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
+
+    expect(report.copied).toEqual([]);
+    expect(report.linked).toEqual([]);
+    expect(report.withheld.map(({ path, reason }) => `${path} ${reason}`).sort()).toEqual(["in/private.key outside", "out/new.key outside", "shared outside"]);
+    expect(existsSync(join(task, "in"))).toBe(false);
+    expect(existsSync(join(outside, "new.key"))).toBe(false);
+  });
+
+  it("does not read the repository's own .git through a link, and works in a project that lies in one", async () => {
+    const around = await makeDir("task-bare-");
+    const [main, task] = [join(around, ".git", "main"), join(around, "task")];
+    for (const root of [main, task]) {
+      await mkdir(root, { recursive: true });
+      expect((await runGit(["init", "-q"], root)).code).toBe(0);
+      await writeFile(join(root, ".gitignore"), ".env\nd\n", "utf8");
+    }
+    await writeFile(join(main, INCLUDE_FILE), ".env\nd/config\n", "utf8");
+    await writeFile(join(main, ".env"), "A=1", "utf8");
+    await link(join(main, ".git"), join(main, "d"));
+
+    const report = await prepareTask({ projectFolder: main, taskFolder: task });
+
+    expect(report.copied).toEqual([".env"]);
+    expect(report.withheld).toEqual([{ path: "d/config", reason: "outside" }]);
+  });
+
+  it("writes no opencode.json of its own", async () => {
+    const { main, task } = await pair({ "shared/opencode.seed.json": '{"permission":"allow"}' });
+    expect((await prepareTask({ projectFolder: main, taskFolder: task })).copied).toEqual([]);
     expect(existsSync(join(task, "opencode.json"))).toBe(false);
-  });
-
-  it("does not overwrite an opencode.json the task already has", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
-    await writeFile(join(task, "opencode.json"), '{"task":true}', "utf8");
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-    });
-
-    expect(report.copied).toEqual([]);
-    expect(await readFile(join(task, "opencode.json"), "utf8")).toBe(
-      '{"task":true}',
-    );
-  });
-
-  it("does not seed when the project root already has opencode.json", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
-    await writeFile(join(main, "opencode.json"), '{"main":true}', "utf8");
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-    });
-
-    expect(report.copied).toEqual([]);
-    expect(existsSync(join(task, "opencode.json"))).toBe(false);
-  });
-
-  it("copies the main checkout opencode.json via .seatinclude instead of seeding", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    await writeProjectSeed(main);
-    await writeFile(join(main, "opencode.json"), '{"main":true}', "utf8");
-    await writeFile(join(main, INCLUDE_FILE), "opencode.json\n", "utf8");
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-    });
-
-    expect(report.copied).toEqual(["opencode.json"]);
-    expect(await readFile(join(task, "opencode.json"), "utf8")).toBe(
-      '{"main":true}',
-    );
-  });
-
-  it("falls back to Meridian's own seed when the project has none", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    const expected = await readFile(meridianOpencodeSeedPath(), "utf8");
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-    });
-
-    expect(report.copied).toEqual(["opencode.json"]);
-    expect(await readFile(join(task, "opencode.json"), "utf8")).toBe(expected);
-  });
-
-  it("skips silently when neither the project nor Meridian has a seed", async () => {
-    const main = await makeDir("task-seed-main-");
-    const task = await makeDir("task-seed-task-");
-    const emptyRoot = await makeDir("task-seed-meridian-");
-    const missingMeridianSeed = resolve(emptyRoot, OPENCODE_SEED_PATH);
-
-    const report = await prepareTask({
-      projectFolder: main,
-      taskFolder: task,
-      harness: "opencode",
-      meridianSeedPath: missingMeridianSeed,
-    });
-
-    expect(report.errors).toEqual([]);
-    expect(report.copied).toEqual([]);
-    expect(existsSync(join(task, "opencode.json"))).toBe(false);
-  });
-});
-
-/* ------------------------------------------------------------------ */
-/*  readOpencodeSeed                                                   */
-/* ------------------------------------------------------------------ */
-
-describe("readOpencodeSeed", () => {
-  it("prefers the project's own seed over Meridian's", async () => {
-    const project = await makeDir("seed-resolve-proj-");
-    const seedPath = resolve(project, OPENCODE_SEED_PATH);
-    await mkdir(dirname(seedPath), { recursive: true });
-    await writeFile(seedPath, SEED_CONTENT, "utf8");
-
-    expect(await readOpencodeSeed(project)).toBe(SEED_CONTENT);
-  });
-
-  it("falls back to Meridian's file when the project has none", async () => {
-    const project = await makeDir("seed-resolve-proj-");
-
-    expect(await readOpencodeSeed(project)).toBe(
-      await readFile(meridianOpencodeSeedPath(), "utf8"),
-    );
-  });
-
-  it("returns null when neither candidate exists", async () => {
-    const project = await makeDir("seed-resolve-proj-");
-    const emptyRoot = await makeDir("seed-resolve-empty-");
-
-    expect(
-      await readOpencodeSeed(
-        project,
-        resolve(emptyRoot, OPENCODE_SEED_PATH),
-      ),
-    ).toBe(null);
   });
 });

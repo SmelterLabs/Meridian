@@ -20,7 +20,7 @@ export type { ProjectChatConflictResolution, ProjectChatStatus };
 import { bindAccountRuntime, launchAccountId, probeChildEnvironment, type AccountBindingRegistry } from "./account-auth.js";
 import type { AccountId, AccountManager, AccountPolicyDocument, PublicAccount } from "./account-types.js";
 import { cliChildEnvironment, opencodeHome, passApiKeyEnvironment } from "./child-env.js";
-import { cleanOpencodeTerminalConfig } from "./opencode-terminal-config.js";
+import { cleanOpencodeTerminalConfig, ensureOpencodeProviders } from "./opencode-terminal-config.js";
 import type { ToolSettingsStore } from "./tool-settings.js";
 import { recordTokenUsage } from "./usage/tokens.js";
 import { KnownContextWindows, type ContextReading } from "./usage/context-usage.js";
@@ -73,7 +73,7 @@ import {
 import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
-  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, isMergeConflict, mergePlanStepBranch, mergePullRequest,
+  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, NO_HOOKS, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
@@ -81,6 +81,9 @@ import {
   type TaskPlace, type TaskPullRequest, type TaskStand,
 } from "./sessions/worktree.js";
 import { nestedLooseWork } from "./sessions/nested-repos.js";
+import { withheldNotice, type WithheldPath } from "./sessions/prepare-task.js";
+import { changedChecks, outsideHooks, type ChangedChecks } from "./sessions/changed-checks.js";
+import { ReviewBaseReader } from "./project-chat/review-base.js";
 import { ensureVisualProofDropDir, VISUAL_PROOF_DIR_ENV } from "./project-chat/visual-proof.js";
 
 /** One chat: `session` names the task inside the project; `folder` is where its CLI works. */
@@ -282,7 +285,7 @@ export interface ProjectChatDeps {
   readonly taskHome?: string | undefined;
   /** Seeds a new task's worktree (Meridian's `prepareTask`: .seatinclude copies, shared
    *  folders, the OpenCode provider seed). A failure is reported to the log, never fatal. */
-  readonly prepare?: ((projectFolder: string, folder: string, harness: ChatProvider) => Promise<{ copied: string[]; linked: string[] }>) | undefined;
+  readonly prepare?: ((projectFolder: string, folder: string) => Promise<{ copied: string[]; linked: string[]; withheld?: readonly WithheldPath[] }>) | undefined;
   readonly log?: ((message: string) => void) | undefined;
   /** Told when a landing moved the project folder forward (post-merge builds). Must not throw. */
   readonly onLanded?: ((event: { folder: string; beforeSha: string; afterSha: string }) => void) | undefined;
@@ -907,6 +910,11 @@ function lineDiff(before: string, after: string): string {
     ...b.slice(head, b.length - tail).map((line) => "+ " + line),
     ...b.slice(b.length - tail, b.length - tail + 3).map((line) => "  " + line),
   ].join("\n");
+}
+
+/** What Meridian brought into a task's copy from the project's own folder: the person's, never the task's work. */
+function broughtIn(row: PersistedProject | undefined): string[] {
+  return [...(row?.seeded ?? []).map(({ path }) => path), ...(row?.linked ?? [])];
 }
 
 /** OpenCode keeps sessions and logins in a home Meridian derives from the working folder (runtime
@@ -2122,10 +2130,14 @@ export class ProjectChat {
   /**
    * OpenCode's environment with one provider per local model server running now, as inline configuration
    * (`OPENCODE_CONFIG_CONTENT`), which OpenCode merges with the folder's own. They are not written anywhere.
-   * A provider id the folder's own `opencode.json` defines is left to that file.
+   * A provider id the folder's own `opencode.json` defines is left to that file. The providers Meridian ships
+   * settings for go into the private home.
    */
   private async openCodeEnvironmentWithLocalModels(cwd: string): Promise<NodeJS.ProcessEnv> {
     const env = openCodeEnvironment(cwd);
+    await ensureOpencodeProviders(cwd, { env }).catch((error: unknown) => {
+      this.deps.log?.(`[project-chat] OpenCode provider settings were not written (${error instanceof Error ? error.message : String(error)})`);
+    });
     const catalog = this.deps.localModelCatalog;
     if (!catalog) return env;
     try {
@@ -2152,7 +2164,7 @@ export class ProjectChat {
   ): Promise<{ env: NodeJS.ProcessEnv; accountId: AccountId | undefined }> {
     if (provider === "opencode") return { env: await this.openCodeEnvironmentWithLocalModels(cwd), accountId: undefined };
     const bound = await this.resolveAccount(provider, settings);
-    if (!bound) return { env: cliChildEnvironment(), accountId: undefined };
+    if (!bound) return { env: cliChildEnvironment(process.env, provider === "claude"), accountId: undefined };
     const { home, accountId } = bound;
     return { env: probeChildEnvironment(bound.provider, home, process.env, accountId), accountId };
   }
@@ -2961,7 +2973,8 @@ export class ProjectChat {
               turn.resolveClosing = "committing";
               turn.resolveStep = "Committing this turn’s changes…";
             }
-            const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git);
+            const held = await this.checksToAllow(key, task);
+            const done = await commitTaskWork(task.folder, before.stand, commitMessage, this.deps.git, broughtIn(currentRowForCommit), { held });
             const notices: ProjectChatMessage[] = [];
             const say = (text: string, status?: "failed") => notices.push({ id: randomUUID(), role: "notice", text, ...(status ? { status } : {}) });
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
@@ -2998,7 +3011,7 @@ export class ProjectChat {
                   turn.resolveClosing = "pushing";
                   turn.resolveStep = `Pushing to PR #${open.number}…`;
                 }
-                const refused = await pushTaskBranch(task, this.deps.git);
+                const refused = held ? heldChecksReason(held) : await pushTaskBranch(task, this.deps.git);
                 if (refused) return say(`${first ? `${first} ` : ""}The task's branch could not be pushed to pull request #${open.number}: ${refused}`, "failed");
                 pushedOpen = true;
                 return say(`${first ? `${first} ` : ""}Pushed to pull request #${open.number}.`, failed ? "failed" : undefined);
@@ -3020,8 +3033,9 @@ export class ProjectChat {
                 // From here Stop is refused: the push and GitHub are not things to leave half done.
                 turn.publishing = true;
                 // What the model said last in this turn is the pull request.
-                const made = await openPullRequest(task, [...turn.replies.values()].at(-1)?.raw ?? "", task.title || "Task", this.deps.git, this.deps.gh,
-                  task.baseBranch ? { base: task.baseBranch } : undefined);
+                const made = held ? { failed: heldChecksReason(held) }
+                  : await openPullRequest(task, [...turn.replies.values()].at(-1)?.raw ?? "", task.title || "Task", this.deps.git, this.deps.gh,
+                    task.baseBranch ? { base: task.baseBranch } : undefined);
                 if ("failed" in made) {
                   say(`The pull request could not be opened: ${made.failed}`, "failed");
                 } else if (turn.merge) {
@@ -3349,7 +3363,8 @@ export class ProjectChat {
           // Without a base on record, a pull request is taken to go where a new one of this project does.
           const expected = await resolveSyncBaseBranch(task.root, pr.base || task.baseBranch, git);
           this.assertSameTarget(key, pr.number, expected, existing?.base);
-          const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
+          const heldPush = await this.checksToAllow(key, task);
+          const pushedBeforeSync = heldPush ? heldChecksReason(heldPush) : await pushTaskBranch(task, this.deps.git);
           if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
           const baseBranch = existing?.base || expected;
           const synced = baseBranch
@@ -3589,8 +3604,9 @@ export class ProjectChat {
             throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
           }
           this.claimTaskHomeOwnership();
-          await this.prepareWorktree(conflictRow, place, parsed.provider);
+          const withheld = await this.prepareWorktree(conflictRow, place);
           this.trySave();
+          if (withheld) await this.note(conflictKey, withheld);
           const fileList = prepared.conflictingFiles.length > 0
             ? prepared.conflictingFiles.slice(0, 10).join(", ") + (prepared.conflictingFiles.length > 10 ? ` (+${prepared.conflictingFiles.length - 10} more)` : "")
             : "one or more files";
@@ -4929,6 +4945,65 @@ export class ProjectChat {
     if (off) throw new ProjectChatError(409, `${offBranchSentence(task.branch, off.on)} ${OFF_BRANCH_FIX}`);
   }
 
+  private readonly checkBases = new ReviewBaseReader(() => this.deps.git ?? runGit);
+
+  /** What a task changed in the project's own commit and push checks, while the person has not allowed it. */
+  private async checksToAllow(key: string, task: PersistedProject & TaskPlace): Promise<ChangedChecks | null> {
+    const newer = async () => {
+      const { root, folder, branch, base, baseBranch, pr } = task;
+      const read = await this.checkBases.read({ root, folder, branch, base, baseBranch, pr: pr ?? null, title: "", model: "", landed: false, running: false });
+      // Only a commit `origin` named: a branch of this repository is a name the task can move.
+      return read && /^[0-9a-f]{40,64}$/.test(read.ref) ? read.ref : null;
+    };
+    const base = task.base || await newer().catch(() => null);
+    const found = base ? await changedChecks(task, base, this.deps.git ?? runGit, newer, task.hooksAtStart) : null;
+    return found && found.stamp !== this.loadStore().get(key)?.allowedChecks ? found : null;
+  }
+
+  /** The person allows the checks a task changed, exactly as they are now, and the waiting work is committed. */
+  async allowChecks(project: Project, stamp: string): Promise<void> {
+    if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
+    if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
+      throw new ProjectChatError(400, "Only a task has commit checks to allow.");
+    }
+    this.assertNotMerged(project);
+    const key = storeKey(project.key, project.session);
+    const task = this.taskRow(project.key, project.session);
+    const live = this.projects.get(key);
+    if (live?.turn || live?.editing || this.merging.has(key) || this.closing.has(key) || this.hasParallelPlanWorkers(key)) {
+      throw new ProjectChatError(409, "Wait for the task's current work to finish before allowing its checks.");
+    }
+    const state = this.state(project);
+    state.editing = true;
+    try {
+      const held = await this.checksToAllow(key, task);
+      if (held && held.stamp !== stamp) {
+        throw new ProjectChatError(409, `The task's checks have changed since you looked (${held.files.slice(0, 5).join(", ")}). Read them again and allow them then.`);
+      }
+      if (held) task.allowedChecks = stamp;
+      const tip = await taskBranchTip(task, this.deps.git);
+      const done = await commitTaskWork(task.folder, await taskStand(task.folder, this.deps.git), `${task.title || "Task"} (work in progress)`, this.deps.git, broughtIn(task));
+      const row = this.taskRow(project.key, project.session);
+      if (held) row.allowedChecks = stamp;
+      if ("failed" in done) {
+        if (done.blocked) row.lastCommitFailure = { at: new Date().toISOString(), reason: done.failed, ...done.blocked };
+        await this.note(key, `You allowed the changed commit checks. This task's changes could still not be committed: ${done.failed}`, "failed");
+        return;
+      }
+      delete row.lastCommitFailure;
+      const now = await taskBranchTip(task, this.deps.git);
+      if (now && now !== tip) { row.lastCommitSha = now; this.countTips.delete(key); this.counted.delete(key); }
+      let said = `You allowed the changed commit checks.${done.files ? ` Committed ${done.files} file${done.files === 1 ? "" : "s"}.` : ""}`;
+      if (row.pr?.state === "open" && now && now !== tip) {
+        const refused = await pushTaskBranch(task, this.deps.git);
+        said += refused ? ` The branch could not be pushed to pull request #${row.pr.number}: ${refused}` : ` Pushed to pull request #${row.pr.number}.`;
+      }
+      await this.note(key, said);
+    } finally {
+      state.editing = false;
+    }
+  }
+
   /** Checks the task's own branch out again in its copy, when a person asks. It never happens by itself:
    *  whoever moved the copy may have had a reason, and what is checked out there is theirs to lose. Refused
    *  while the copy has any uncommitted change, and while a detached HEAD holds commits no branch or tag
@@ -4987,7 +5062,8 @@ export class ProjectChat {
     if (this.closing.has(key) || this.merging.has(key) || isTaskMerged(this.loadStore().get(key))) {
       throw new ProjectChatError(409, "The task started closing or merging meanwhile, so its branch was not changed.");
     }
-    const moved = await git(["checkout", task.branch], task.folder, 120_000);
+    const held = await this.checksToAllow(key, task);
+    const moved = await git([...(held ? NO_HOOKS : []), "checkout", task.branch], task.folder, 120_000);
     if (moved.code !== 0) {
       throw new ProjectChatError(409, `Git could not check out ${task.branch}: ${moved.stderr.trim().split(/\r?\n/).pop()?.slice(0, 300) || "no reason was given."}`);
     }
@@ -5188,23 +5264,27 @@ export class ProjectChat {
     this.compactLandedTranscript(key);
   }
 
-  private async createTaskCopy(row: PersistedProject, place: TaskPlace, provider: ChatProvider, baseBranch?: string) {
+  private async createTaskCopy(row: PersistedProject, place: TaskPlace, baseBranch?: string): Promise<string> {
     this.claimTaskHomeOwnership();
     if (baseBranch) row.baseBranch = baseBranch;
     row.base = await createSessionWorktree(place, this.deps.git, baseBranch).catch((error: unknown) => {
       throw new ProjectChatError(409, error instanceof Error ? error.message : "Could not create the task's copy.");
     });
-    await this.prepareWorktree(row, place, provider);
+    row.hooksAtStart = await outsideHooks(place.folder, this.deps.git ?? runGit);
+    return this.prepareWorktree(row, place);
   }
 
-  private async prepareWorktree(row: PersistedProject, place: TaskPlace, provider: ChatProvider): Promise<void> {
+  /** Answers what to say in the task about local files it did not get, or "". */
+  private async prepareWorktree(row: PersistedProject, place: TaskPlace): Promise<string> {
     let copied: string[] = [];
     let linked: string[] = [];
+    let said = "";
     if (this.deps.prepare) {
       try {
-        const report = await this.deps.prepare(place.root, place.folder, provider);
+        const report = await this.deps.prepare(place.root, place.folder);
         copied = report.copied;
         linked = report.linked;
+        said = withheldNotice(report.withheld ?? []);
       } catch (error) {
         const said = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
         this.deps.log?.(`[project-chat] task ${place.branch}: task preparation failed: ${said.slice(0, 300)}`);
@@ -5217,6 +5297,7 @@ export class ProjectChat {
     // Hashed now, before any CLI runs here: only a file still matching is Meridian's to delete at close.
     row.seeded = recordSeeded(place.folder, copied);
     row.linked = linked;
+    return said;
   }
 
   private readonly knowledge = new ProjectKnowledge();
@@ -5453,8 +5534,9 @@ export class ProjectChat {
       throw new ProjectChatError(507, "Chat history could not be saved (it may be too large). Close or clear old tasks first.");
     }
     this.creating.add(key);
+    let withheld = "";
     try {
-      await this.createTaskCopy(row, place, parsed.provider, settings.baseBranch);
+      withheld = await this.createTaskCopy(row, place, settings.baseBranch);
       delete row.creating;
       this.saveStoreOrThrow();
       this.creating.delete(key);
@@ -5466,6 +5548,7 @@ export class ProjectChat {
       throw error;
     }
     // The task exists from here on, whatever becomes of its opening turn.
+    if (withheld) this.appendPlanNotice(key, withheld);
     if (opts.start && row.plan) {
       this.dispatchPlanStep({ key: project.key, folder: place.folder, session: id }, key, 0, context);
     } else if (opening || attachments.length) {
@@ -5771,8 +5854,9 @@ export class ProjectChat {
     }
 
     this.creating.add(key);
+    let withheld = "";
     try {
-      await this.createTaskCopy(row, place, parsed.provider, settings.baseBranch);
+      withheld = await this.createTaskCopy(row, place, settings.baseBranch);
       delete row.draft;
       delete row.draftPrompt;
       delete row.draftFiles;
@@ -5802,6 +5886,7 @@ export class ProjectChat {
       throw error;
     }
 
+    if (withheld) this.appendPlanNotice(key, withheld);
     if (row.plan) {
       this.dispatchPlanWave({ key: project.key, folder: place.folder, session }, key, before.quickContext);
     } else if (finalPrompt.trim() || attachments.length) {
@@ -6130,12 +6215,10 @@ export class ProjectChat {
       const defaultModel = projectModel(settings.task, models, fleet);
       const chosenModel = offeredModel(models, row.model) ?? defaultModel;
       const parsed = parseProviderModel(chosenModel)!;
-      if (this.deps.prepare) {
-        await this.deps.prepare(root, subFolder, parsed.provider).catch((err) => {
-          const said = err instanceof Error ? err.message : String(err);
-          this.deps.log?.(`[project-chat] parallel step ${subBranch}: prepare failed: ${said.slice(0, 200)}`);
-        });
-      }
+      const prepared = await this.deps.prepare?.(root, subFolder).catch((err) => {
+        const said = err instanceof Error ? err.message : String(err);
+        this.deps.log?.(`[project-chat] parallel step ${subBranch}: prepare failed: ${said.slice(0, 200)}`);
+      });
       const beforeStand = await taskStand(subFolder, this.deps.git);
       resolvedProvider = parsed.provider;
       const account = await this.resolveAccountEnv(parsed.provider, subFolder, settings);
@@ -6229,7 +6312,10 @@ export class ProjectChat {
       }
 
       const commitMsg = planStepCommitMessage(row.title || "Task", plan, stepIndex);
-      const committed = await commitTaskWork(subFolder, beforeStand, commitMsg, this.deps.git);
+      // A step that changed the project's checks stays on this computer without running them. Its work ends up
+      // in the task, and there the next commit waits for the person.
+      const stepHeld = await this.checksToAllow(key, { ...row, root, folder: subFolder, branch: subBranch });
+      const committed = await commitTaskWork(subFolder, beforeStand, commitMsg, this.deps.git, prepared ? [...prepared.copied, ...prepared.linked] : [], { noHooks: stepHeld !== null });
       if ("failed" in committed) {
         step.status = "failed";
         // The step's own copy is removed below, so nothing stays blocked on the task: the step's error is
@@ -6244,7 +6330,8 @@ export class ProjectChat {
       }
 
       const merged = await this.enqueuePlanMerge(key, async () => {
-        const result = await mergePlanStepBranch(parentFolder, subBranch, commitMsg, this.deps.git);
+        const noHooks = stepHeld !== null || await this.checksToAllow(key, { ...row, root, folder: parentFolder, branch: parentBranch }) !== null;
+        const result = await mergePlanStepBranch(parentFolder, subBranch, commitMsg, this.deps.git, noHooks);
         if (!result.ok) return result;
         const current = this.loadStore().get(key);
         if (!this.isTask(key, current, project.key) || current.plan !== plan || current.closing || isTaskMerged(current)) return;

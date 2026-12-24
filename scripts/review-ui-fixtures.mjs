@@ -657,7 +657,7 @@ export function answerRequest(method, url, postData) {
     case "/projects": return { body: PROJECTS };
     case "/tools/settings": return { body: {
       approvals: { claude: "ask", codex: "auto", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
-      passApiKeys: false, answerCostPrompt: false,
+      passApiKeys: false,
     } };
     case "/clock/settings": return { body: { zones: ["UTC"] } };
     case "/projects/starter-docs": return { body: { existingFolders: false, files: ["AGENTS.md", ".gitignore"], custom: false } };

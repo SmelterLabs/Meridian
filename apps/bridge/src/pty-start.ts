@@ -32,6 +32,7 @@ import { isSccacheEnabled, resolveSccacheWrapper } from "./child-env.js";
 import { legacyModelUpgrade } from "./model-defaults-policy.js";
 import type { ProfilesDocument } from "./profiles.js";
 import type { ToolSettings } from "./tool-settings.js";
+import { opencodeTerminalAskEnv } from "./project-chat/tool-access.js";
 
 export class PtyAccountResolutionError extends Error {
   readonly status: number;
@@ -51,8 +52,8 @@ export interface PtyStartInjectionDeps {
   readonly log?: (message: string) => void;
   /** Override host `sccache` availability check (tests). */
   readonly sccacheAvailable?: boolean;
-  /** Approval prompts, key passing and the cost question, as the person set them. Absent: the body is
-   *  forwarded without them and the Runtime uses its own defaults (ask, remove keys, answer nothing). */
+  /** Approval prompts and key passing, as the person set them. Absent: the body is
+   *  forwarded without them and the Runtime uses its own defaults (ask, remove keys). */
   readonly toolSettings?: () => ToolSettings;
 }
 
@@ -62,13 +63,14 @@ const NO_PROMPT_TERMINAL_PROGRAMS: ReadonlySet<string> = new Set(["codex", "grok
 /**
  * The fields of a start request the person's settings decide. They are always written over whatever
  * the page sent, so a page cannot switch a tool's prompts off or ask for keys by itself.
- * A Claude Code terminal keeps the permission mode it was started with, and an OpenCode terminal
- * asks by its own configuration: neither has a no-prompt start here.
+ * A Claude Code terminal keeps the permission mode it was started with. An OpenCode terminal is told what to
+ * ask about in its environment (`opencodeTerminalEnv`).
  */
 export function toolSettingsForPtyStart(program: string, settings: ToolSettings): Record<string, unknown> {
   const fields: Record<string, unknown> = {
     pass_api_keys: settings.passApiKeys,
-    answer_cost_prompt: settings.answerCostPrompt,
+    // A Runtime from before 0.4.1 can still answer Claude's old cost question. It is never told to.
+    answer_cost_prompt: false,
   };
   if (NO_PROMPT_TERMINAL_PROGRAMS.has(program)) {
     const tool = program as keyof ToolSettings["approvals"];
@@ -125,7 +127,11 @@ export async function injectAccountIntoPtyStart(
     }
   }
   if (deps.toolSettings) {
-    parsed = { ...parsed, ...toolSettingsForPtyStart(program, deps.toolSettings()) };
+    const settings = deps.toolSettings();
+    parsed = { ...parsed, ...toolSettingsForPtyStart(program, settings) };
+    if (program === "opencode" && settings.approvals.opencode === "ask") {
+      parsed = { ...parsed, env: { ...(isPlainObject(parsed.env) ? parsed.env : {}), ...opencodeTerminalAskEnv() } };
+    }
     changed = parsed;
   }
   if (program === "claude") {

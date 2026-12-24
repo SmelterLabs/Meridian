@@ -602,7 +602,6 @@ fn spawn_freeform(
         kickoff: String::new(),
         fast: false,
         pass_api_keys: false,
-        answer_cost_prompt: false,
         env: std::collections::HashMap::new(),
     })
 }

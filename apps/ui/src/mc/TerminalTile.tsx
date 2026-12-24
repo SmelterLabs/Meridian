@@ -8,6 +8,7 @@ import { HeldTerminalReplies } from "./heldTerminalReplies";
 import { TerminalChrome, readBufferCells, searchSelectingTiles, type TerminalScanTarget } from "./terminal/TerminalChrome";
 import { mountTerminalTile, TERMINAL_SCROLLBACK } from "./terminal/mountTerminalTile";
 import { transport } from "./terminal/terminalConnection";
+import { useConfirmDialog } from "../components/ConfirmDialog";
 import "@xterm/xterm/css/xterm.css";
 
 /** Optional Dockview panel API — used only to drop the heavy serialized seed after paint. */
@@ -246,12 +247,26 @@ export function TerminalTile({
     }
   };
 
+  const { confirm, dialog: pasteDialog } = useConfirmDialog();
+  const confirmPaste = (text: string) => {
+    const lines = text.replace(/[\r\n]+$/, "").split(/\r\n|\r|\n/);
+    const one = lines.length === 1;
+    return confirm({
+      title: one ? "Paste and run this line?" : `Paste and run ${lines.length} lines?`,
+      detail: `This terminal runs ${one ? "a line that ends in a line break" : "each line"} as soon as it is pasted.`,
+      path: lines.slice(0, 12).map((line) => line.length > 300 ? `${line.slice(0, 300)}… (${line.length} characters)` : line).join("\n") +
+        (lines.length > 12 ? `\n… and ${lines.length - 12} more lines` : ""),
+      confirmLabel: "Paste and run",
+      tone: "danger",
+    });
+  };
+
   useEffect(() => {
     return mountTerminalTile({
       id, program, cwd, model, effort, permissionMode, resume, terminalRole, profileId, accountId,
       fast, kickoff, attach, serialized, panelApi, onAutoClose, onStatusChange,
       terminalKind, onNotice, hostRef, hasStartedRef, generationRef, termRef,
-      searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, ownershipRef, heldRepliesRef,
+      searchOpen, setScanEpoch, setDeadLabel, setDead, setSearchOpen, confirmPaste, ownershipRef, heldRepliesRef,
       sendHeldRepliesRef, reportColorSchemeRef, reconcileRef, reclaimRef, applyOwnership,
       demoteOnConflict, blockWithReason, isReadOnly, isObservingOnly,
     });
@@ -269,21 +284,24 @@ export function TerminalTile({
   ]);
 
   return (
-    <TerminalChrome
-      ownership={ownership}
-      hostRef={hostRef}
-      searchOpen={searchOpen}
-      getScanTarget={getScanTarget}
-      scanEpoch={scanEpoch}
-      revealSearchMatch={revealSearchMatch}
-      exportTranscript={exportTranscript}
-      closeSearch={closeSearch}
-      onTileKeyDown={onTileKeyDown}
-      takeOver={takeOver}
-      retryOwnership={retryOwnership}
-      dead={dead}
-      deadLabel={deadLabel}
-      onRespawn={onRespawn}
-    />
+    <>
+      <TerminalChrome
+        ownership={ownership}
+        hostRef={hostRef}
+        searchOpen={searchOpen}
+        getScanTarget={getScanTarget}
+        scanEpoch={scanEpoch}
+        revealSearchMatch={revealSearchMatch}
+        exportTranscript={exportTranscript}
+        closeSearch={closeSearch}
+        onTileKeyDown={onTileKeyDown}
+        takeOver={takeOver}
+        retryOwnership={retryOwnership}
+        dead={dead}
+        deadLabel={deadLabel}
+        onRespawn={onRespawn}
+      />
+      {pasteDialog}
+    </>
   );
 }

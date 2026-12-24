@@ -52,7 +52,9 @@ vi.mock("./transport", () => ({
     });
   },
   detectEnvironment: () => "browser",
+  needsSignIn: () => false,
 }));
+vi.mock("./SignIn", () => ({ SignIn: () => null }));
 
 vi.mock("./Shell", () => ({ Shell: () => null }));
 vi.mock("./bootChrome", () => ({

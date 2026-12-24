@@ -13,6 +13,7 @@ import { type ModelFleet } from "./model-fleet.js";
 import type { ModelsCatalog } from "./models-catalog.js";
 import { type ProfilesStore } from "./profiles.js";
 import { type RegistryRouteDeps } from "./registry-routes.js";
+import { SignInCode } from "./sign-in-code.js";
 import { createStaticUiHandler, isUiServed, resolveUiDir } from "./static-ui.js";
 import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js";
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
@@ -57,7 +58,7 @@ export interface BridgeServerOptions {
   readonly usageRoster: UsageRosterService;
   readonly modelsCatalog: ModelsCatalog;
   readonly registryRouteDeps?: RegistryRouteDeps;
-  /** Approval prompts, key passing and the cost question (Settings → Permissions). Absent: no
+  /** Approval prompts and key passing (Settings → Permissions). Absent: no
    *  `/tools/settings` to change, and tools are started as before these were settings. */
   readonly toolSettings?: ToolSettingsStore;
   /** The extra time zones in the title bar. Absent: no `/clock/settings`, and the interface shows local time only. */
@@ -231,6 +232,8 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
    * Every bearer route: the token first (401), then the same origin admission
    * (403) — the direct loopback cockpit or the configured served origin.
    */
+  const signIn = new SignInCode(config.appDataDir);
+
   function requireAuth(req: IncomingMessage, res: ServerResponse): boolean {
     if (!authorizeBearer(req.headers.authorization, token)) {
       sendJson(res, 401, { error: "Unauthorized" });
@@ -292,11 +295,16 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
     }
 
     if (method === "GET" && path === "/health") {
+      // Anybody who can reach the port may ask whether the Bridge is up. Where it is installed, which build it
+      // is and what it is doing are for the cockpit, which signs in to ask.
+      const known = req.headers.authorization !== undefined;
+      if (known && !requireAuth(req, res)) return;
+      if (!authorizeApiOrigin(originInput(req))) { sendJson(res, 403, { error: "Forbidden" }); return; }
+      const about = { service: SERVICE_NAME, version: SERVICE_VERSION, ready: true };
+      if (!known) { sendJson(res, 200, about); return; }
       sendJson(res, 200, {
-        service: SERVICE_NAME,
-        version: SERVICE_VERSION,
+        ...about,
         ...BUILD_IDENTITY,
-        ready: true,
         chatTurns: activeWork(),
         restartBlocking: restartBlockerTotal(restartBlockers()),
         ui: { served: isUiServed(uiDir), dir: uiDir },
@@ -315,7 +323,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       req = replay as IncomingMessage;
     }
 
-    if (method === "GET" && path === "/token-bootstrap") {
+    if ((method === "GET" && path === "/token-bootstrap") || (method === "POST" && path === "/sign-in")) {
       const secFetchSiteRaw = req.headers["sec-fetch-site"];
       const allowed = authorizeTokenBootstrap({
         ...originInput(req),
@@ -325,7 +333,25 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
         sendJson(res, 403, { error: "Forbidden" });
         return;
       }
-      sendJson(res, 200, { token });
+      if (path === "/token-bootstrap") {
+        // The page asks this first. Its headers are no proof of who it is, so the answer is how to sign in.
+        sendJson(res, 401, { error: "Sign in with the code from this computer.", signIn: true });
+        return;
+      }
+      const body = await readBodyBuffer(req, 1024);
+      if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
+      let code = "";
+      try { code = String((JSON.parse(body.toString("utf8")) as { code?: unknown } | null)?.code ?? ""); } catch { /* wrong, below */ }
+      const answer = signIn.use(code);
+      if (answer === "ok") sendJson(res, 200, { token });
+      else if (answer === "wait") sendJson(res, 429, { error: "Too many wrong codes. Wait a minute and try again." });
+      else sendJson(res, 403, { error: "That code is not right. Each code works once, so look it up again." });
+      return;
+    }
+
+    if (method === "GET" && path === "/sign-in/code") {
+      if (!requireAuth(req, res)) return;
+      sendJson(res, 200, { code: signIn.current() });
       return;
     }
 

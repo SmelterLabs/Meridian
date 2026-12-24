@@ -79,6 +79,28 @@ export function pickContextMenuAction(hasSelection: boolean): "copy" | "paste" {
   return hasSelection ? "copy" : "paste";
 }
 
+/**
+ * Clipboard text as a terminal may have it. A web page can put anything on the clipboard, and an escape
+ * character in it could end the marks a program uses to tell pasted text from typed, so that the rest runs as
+ * if typed. Every control character but tab and the line breaks goes; the two Unicode line separators, which
+ * some prompts take for Enter, become ordinary line breaks.
+ */
+export function cleanPastedText(text: string): string {
+  return text.replace(/[\u2028\u2029\u0085]/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+}
+
+/** Whether pasting would run something by itself: the text has a line break, and the program did not ask for
+ *  pasted text to be marked, so it takes each one for Enter. */
+export function pasteRunsLines(text: string, bracketedPaste: boolean): boolean {
+  return !bracketedPaste && /[\r\n]/.test(text);
+}
+
+/** Text a phone's keyboard put in whole, a clipboard suggestion for one, which arrives as if it were typed.
+ *  Keys and the terminal's own answers are one character, or begin with an escape. */
+export function isInsertedText(data: string): boolean {
+  return data.length > 1 && !data.startsWith("\u001b") && /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(data);
+}
+
 /** Try the primary clipboard writer; if it fails, use the fallback writer. */
 export async function writeClipboardText(
   text: string,

@@ -77,6 +77,14 @@ try {
     # waited for. A Bridge built before that count existed reports only chatTurns, every turn in flight.
     Write-RestartLog 'Deferred Bridge restart started. Waiting up to ten minutes for Project Chat, review and pull request turns.'
     $healthUrl = $script:MeridianServices.bridge.HealthUrl
+    # The Bridge tells what it is doing only to a caller with its token.
+    $dataDir = if ($env:MERIDIAN_APP_DATA) { $env:MERIDIAN_APP_DATA } elseif ($env:APPDATA) { Join-Path $env:APPDATA 'com.smelterlabs.meridian' } else { $null }
+    $headers = @{}
+    try {
+      if ($dataDir) { $headers['Authorization'] = 'Bearer ' + (Get-Content -LiteralPath (Join-Path $dataDir 'daemon-token') -Raw -ErrorAction Stop).Trim() }
+    } catch {
+      Write-RestartLog 'The Bridge token could not be read, so the work in flight may be unknown.'
+    }
     $chatDeadline = (Get-Date).AddMinutes(10)
     $reason = 'the ten-minute wait expired'
     $timedOutWithActiveWork = $false
@@ -87,7 +95,7 @@ try {
         break
       }
       try {
-        $response = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec ([Math]::Min(3, $remaining))
+        $response = Invoke-WebRequest -Uri $healthUrl -Headers $headers -UseBasicParsing -TimeoutSec ([Math]::Min(3, $remaining))
         $health = $response.Content | ConvertFrom-Json
       } catch {
         $reason = 'Bridge health is unavailable'
