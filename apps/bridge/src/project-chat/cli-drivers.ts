@@ -163,7 +163,7 @@ export function cleanCodexShellCommand(command: string): string {
   if (!match) return command;
   const [, quote, inner] = match;
   // A quote of the same kind inside, not escaped, ends the quoted command early.
-  return new RegExp(`(?:^|[^\\\\])${quote}`).test(inner!) ? command : inner!;
+  return (quote === "'" ? /(?:^|[^\\])'/ : /(?:^|[^\\])"/).test(inner!) ? command : inner!;
 }
 
 /** Every file a Codex `fileChange` item touches, one per line, with what happens to it. */
