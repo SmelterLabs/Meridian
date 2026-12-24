@@ -2358,12 +2358,14 @@ it("asks before running the commit checks a task changed when its tool asks firs
     expect(said).not.toMatch(/could not be committed|refused|blocked/i);
     expect(first.reason).toMatch(/^Waiting for your OK: this task changed a script that runs on your computer when you commit \(\.githooks\/pre-commit\)/);
     // The person can read what changed in it before allowing, and only in a file that waits.
-    expect(await chat.checksDiff(inTask, ".githooks/pre-commit")).toMatch(/^-exit 0$[\s\S]*^\+echo first > /m);
-    await expect(chat.checksDiff(inTask, "a.txt")).rejects.toMatchObject({ status: 404 });
+    expect(await chat.checksDiff(inTask, ".githooks/pre-commit", first.checks!.stamp)).toMatch(/^-exit 0$[\s\S]*^\+echo first > /m);
+    await expect(chat.checksDiff(inTask, "a.txt", first.checks!.stamp)).rejects.toMatchObject({ status: 404 });
 
     // What was looked at is what is allowed: a later version is asked about again.
     await hook(task.folder!, "second");
     await expect(chat.allowChecks(inTask, first.checks!.stamp)).rejects.toMatchObject({ status: 409 });
+    // Nor is the newer version shown under the older question.
+    await expect(chat.checksDiff(inTask, ".githooks/pre-commit", first.checks!.stamp)).rejects.toMatchObject({ status: 409 });
     expect(existsSync(join(root, "second"))).toBe(false);
     work = async () => {};
     await say("anything else?");

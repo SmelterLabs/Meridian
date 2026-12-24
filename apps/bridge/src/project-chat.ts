@@ -5058,14 +5058,17 @@ export class ProjectChat {
     }
   }
 
-  /** What a task changed in one of the scripts its commit waits with, for the person to read before allowing. */
-  async checksDiff(project: Project, file: string): Promise<string> {
+  /** What a task changed in one of the scripts its commit waits with, for the person to read before allowing.
+   *  `stamp` is the one the question on screen has: when the files have changed since, the answer is a refusal
+   *  and not the newer changes under the older question. */
+  async checksDiff(project: Project, file: string, stamp: string): Promise<string> {
     if (this.disposed) throw new ProjectChatError(503, UNAVAILABLE);
     if (!project.session || project.session === MAIN_SESSION || this.projectChatRow(project.key, project.session)) {
       throw new ProjectChatError(400, "Only a task has commit checks to show.");
     }
     const task = this.taskRow(project.key, project.session);
     const held = await this.checksToAllow(storeKey(project.key, project.session), task);
+    if (held && held.stamp !== stamp) throw new ProjectChatError(409, "The task has changed these files since this was shown. Wait a moment for the list to refresh, then look again.");
     if (!held?.files.includes(file) || !existsOrTracked(file)) throw new ProjectChatError(404, "That file is not one of the changed scripts waiting for your OK.");
     const git = this.deps.git ?? runGit;
     // Nothing of the copy's own is run to show it: no diff program and no text converter it could name.

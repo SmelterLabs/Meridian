@@ -34,7 +34,8 @@ function HeldFile({ file, line, onShowDiff }: { file: string; line: string; onSh
         <details className="project-chat-commit-blocked-output">
           <summary
             onClick={() => {
-              if (diff) return;
+              // A read that failed is tried again; one that worked is what this version of the file is.
+              if (diff && !diff.failed) return;
               setDiff({ text: "Reading…" });
               onShowDiff(file).then((text) => setDiff({ text }), (error: unknown) => setDiff({ text: error instanceof Error ? error.message : "Couldn’t read the changes.", failed: true }));
             }}
@@ -63,13 +64,16 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
   failure: TaskCommitFailure;
   onSendToTask?: ((text: string) => void) | undefined;
   onAllow?: ((stamp: string) => void) | undefined;
-  /** Reads what the task changed in one of the listed files. */
-  onShowDiff?: ((file: string) => Promise<string>) | undefined;
+  /** Reads what the task changed in one of the listed files, as `stamp` has them. */
+  onShowDiff?: ((file: string, stamp: string) => Promise<string>) | undefined;
   allowing?: boolean;
   disabled?: boolean;
 }) {
-  const checks = isCommitHold(failure) ? failure.checks : undefined;
-  if (checks) {
+  if (isCommitHold(failure)) {
+    // The task list's own entry says a commit waits before the files are read: the question is shown at once,
+    // and the files and the buttons that act on them when they are known. It is never shown as a refusal.
+    const checks = failure.checks ?? { files: [], stamp: "" };
+    const known = failure.checks !== undefined;
     // A record saved before the lines were kept has them in its output, one for each file.
     const written = commitFailureOutput(failure).split("\n");
     const lines = checks.lines ?? (written.length === checks.files.length ? written : checks.files);
@@ -82,12 +86,19 @@ export function CommitBlockedCallout({ failure, onSendToTask, onAllow, onShowDif
             <span>{commitFailureSentence(failure)}</span>
           </div>
         </div>
+        {/* Keyed by the stamp too: when the task changes a listed file again, what was read of it before is
+            thrown away with the row, so Allow never stands beside an older version's changes. */}
         <ul className="project-chat-commit-hold-files">
           {checks.files.map((file, index) => (
-            <HeldFile key={file} file={file} line={lines[index] ?? file} onShowDiff={file.startsWith("Git's hooks") ? undefined : onShowDiff} />
+            <HeldFile
+              key={`${checks.stamp}:${file}`}
+              file={file}
+              line={lines[index] ?? file}
+              onShowDiff={file.startsWith("Git's hooks") || !onShowDiff ? undefined : (name) => onShowDiff(name, checks.stamp)}
+            />
           ))}
         </ul>
-        {(onSendToTask || onAllow) && (
+        {known && (onSendToTask || onAllow) && (
           <div className="project-chat-pr-actions">
             {onAllow && (
               <button

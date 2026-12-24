@@ -83,6 +83,18 @@ describe("the package scripts a command line runs", () => {
     expect(runs("pnpm -C ../api lint", false, "apps/ui")).toEqual(["apps/api: lint"]);
     expect(runs("npm run lint", false, null)).toEqual(["*: lint"]);
   });
+
+  it("reads a folder that picks packages from where the command runs, not from the top", () => {
+    expect(runs("pnpm --filter ./ui test", false, "apps")).toEqual(["apps/ui: test"]);
+    expect(runs("pnpm --filter ./apps test")).toEqual(["apps/ui,apps/api: test"]);
+    expect(runs("pnpm --filter ../api test", false, "apps/ui")).toEqual(["apps/api: test"]);
+    // From a package's own folder, `./apps/ui` is not the top's `apps/ui`.
+    expect(runs("pnpm --filter ./apps/ui test", false, "apps/api")).toEqual(["*: test"]);
+    expect(runs("npm --workspace apps/ui run test", false, "apps/api")).toEqual(["*: test"]);
+    expect(runs("pnpm --filter ./apps/ui test", false, null)).toEqual(["*: test"]);
+    expect(runs("cd apps && pnpm --filter ./ui test")).toEqual(["*: test"]);
+    expect(runs("pnpm --filter ../elsewhere test")).toEqual(["*: test"]);
+  });
 });
 
 describe("the package scripts a program runs", () => {

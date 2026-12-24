@@ -233,8 +233,13 @@ export function commandsIn(source: string, program: boolean, cwd: string | null,
       read.byName = true;
       return named;
     }
-    const path = value.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-    return packages.dirs.has(path) ? [path] : null;
+    // Not a name, so a folder: read from where the command runs, like any other path, and standing for every
+    // package in it. Where the command runs is not known, neither is the folder.
+    if (here === null || /^(?:\/|[A-Za-z]:)/.test(value)) return null;
+    const at = posix.normalize(posix.join(here, value)).replace(/\/$/, "");
+    if (at.startsWith("..")) return null;
+    const inside = [...packages.dirs].filter((dir) => at === "." || dir === at || dir.startsWith(`${at}/`));
+    return inside.length ? inside : null;
   };
 
   const manager = (pm: string, words: string[]): void => {

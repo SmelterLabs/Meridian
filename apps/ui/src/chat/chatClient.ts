@@ -1190,8 +1190,8 @@ export async function allowChatChecks(project: string, session: string, stamp: s
 }
 
 /** What a task changed in one of the scripts its commit waits with. */
-export async function fetchChecksDiff(project: string, session: string, file: string): Promise<string> {
-  const reply = await postSession("checks/diff", { project, session, file }, "Couldn’t read the changes.");
+export async function fetchChecksDiff(project: string, session: string, file: string, stamp: string): Promise<string> {
+  const reply = await postSession("checks/diff", { project, session, file, stamp }, "Couldn’t read the changes.");
   return object(reply) && typeof reply.diff === "string" ? reply.diff : "";
 }
 

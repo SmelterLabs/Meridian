@@ -471,8 +471,8 @@ export interface TaskCommitFailure {
   /** With `checks-changed`: the changed files, for each the check that leads to it (`lines`, in the same
    *  order; absent on a record saved before it was kept), and what stands for them as they are now.
    *  POST /project-chat/checks/allow takes { project, session, stamp }: allows exactly these and commits.
-   *  POST /project-chat/checks/diff takes { project, session, file } with one of `files` and answers
-   *  { ok, diff }: what the task changed in it. */
+   *  POST /project-chat/checks/diff takes { project, session, file, stamp } with one of `files` and answers
+   *  { ok, diff }: what the task changed in it. Refused (409) when `stamp` is no longer the current one. */
   checks?: { files: string[]; lines?: string[]; stamp: string };
 }
 /** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: New session. The
