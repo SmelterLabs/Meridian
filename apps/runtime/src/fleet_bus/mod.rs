@@ -2,7 +2,7 @@ use crate::pty::PtySupervisor;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
-use tiny_http::Method;
+use hyper::Method;
 mod auth;
 pub(crate) use auth::{
     authorize, authorize_ws_upgrade, ensure_daemon_token, is_allowed_cors_origin,
@@ -217,31 +217,31 @@ pub(crate) fn route(
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     match (method, path) {
         // A cache miss starts the CLI. POST uses the Runtime's mutation admission check.
-        (Method::Post, "/opencode/models") => misc_routes::opencode_models(),
+        (&Method::POST, "/opencode/models") => misc_routes::opencode_models(),
         // Desktop-app launcher (the Mission Control rail buttons). The browser tab
         // cannot launch a local app; the daemon can. Input is the app NAME only —
         // `resolve_app`'s closed match is the allowlist, and no path, argument or
         // working directory is ever taken from the request body.
-        (Method::Post, "/external-apps/open") => misc_routes::external_apps_open(body),
+        (&Method::POST, "/external-apps/open") => misc_routes::external_apps_open(body),
         // Which of those apps are installed here. Reads folder names only.
-        (Method::Get, "/external-apps") => misc_routes::external_apps_list(),
-        (Method::Get, "/projects/recent-sessions") => projects_routes::recent_sessions(query),
-        (Method::Post, "/pty/start") => pty_routes::start(body, sup),
-        (Method::Post, "/pty/write") => pty_routes::write(body, sup),
-        (Method::Post, "/pty/resize") => pty_routes::resize(body, sup),
-        (Method::Post, "/pty/claim") => pty_routes::claim(body, sup),
-        (Method::Post, "/pty/release") => pty_routes::release(body, sup),
-        (Method::Get, "/pty/owner") => pty_routes::owner(query, sup),
-        (Method::Get, "/pty/size") => pty_routes::size(query, sup),
-        (Method::Post, "/pty/close") => pty_routes::close(body, sup),
-        (Method::Post, "/daemon/shutdown") => misc_routes::daemon_shutdown(query, sup),
-        (Method::Get, "/pty/list_sessions") => pty_routes::list_sessions(sup),
-        (Method::Get, "/fleet/manifest") => misc_routes::fleet_manifest(),
+        (&Method::GET, "/external-apps") => misc_routes::external_apps_list(),
+        (&Method::GET, "/projects/recent-sessions") => projects_routes::recent_sessions(query),
+        (&Method::POST, "/pty/start") => pty_routes::start(body, sup),
+        (&Method::POST, "/pty/write") => pty_routes::write(body, sup),
+        (&Method::POST, "/pty/resize") => pty_routes::resize(body, sup),
+        (&Method::POST, "/pty/claim") => pty_routes::claim(body, sup),
+        (&Method::POST, "/pty/release") => pty_routes::release(body, sup),
+        (&Method::GET, "/pty/owner") => pty_routes::owner(query, sup),
+        (&Method::GET, "/pty/size") => pty_routes::size(query, sup),
+        (&Method::POST, "/pty/close") => pty_routes::close(body, sup),
+        (&Method::POST, "/daemon/shutdown") => misc_routes::daemon_shutdown(query, sup),
+        (&Method::GET, "/pty/list_sessions") => pty_routes::list_sessions(sup),
+        (&Method::GET, "/fleet/manifest") => misc_routes::fleet_manifest(),
         // Native folder picker for the browser cockpit's "Browse for a folder…".
         // Body carries no picker input, so it is only validated as empty/JSON —
         // the chooser script (PICK_FOLDER_PS) is a fixed constant with nothing
         // interpolated from the request.
-        (Method::Post, "/dialog/pick-folder") => misc_routes::pick_folder(body),
+        (&Method::POST, "/dialog/pick-folder") => misc_routes::pick_folder(body),
         _ => (
             400,
             json_response(json!({ "error": "unknown route" })),

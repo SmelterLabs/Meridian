@@ -1977,15 +1977,18 @@ export function isFallbackEligibleReviewError(error: string | null | undefined):
   return FALLBACK_ERROR_PATTERN.test(error);
 }
 
-function neutralizeGitHubMentions(text: string): string {
-  // Insert a zero-width space after bare `@` mentions outside code spans so model-generated text
-  // never pings GitHub accounts (preserving emails like user@example.com and code inside backticks).
-  return text
-    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
-    .map((segment, idx) => (idx % 2 === 1
-      ? segment
-      : segment.replace(/(^|[^A-Za-z0-9])@([A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9._-]+)?)/g, "$1@\u200B$2")))
-    .join("");
+/** Keeps a finished comment from pinging anybody: an invisible character goes after every `@` that could begin a
+ *  mention. Code is treated like any other text, because telling what GitHub will show as code from the outside
+ *  goes wrong on a stray backtick, and one in a file name is enough. An address such as `user@example.com` is
+ *  left whole. An `@` written as a character reference is broken up, and one after a reference (`&nbsp@name`) is
+ *  not taken for an address. */
+function neutralizeGitHubMentions(comment: string): string {
+  return comment
+    .replace(/&(?=#0*64\b|#x0*40\b|commat\b)/gi, "&\u200B")
+    .replace(/@/g, (at, index: number) => {
+      const before = /(&?)[A-Za-z0-9]+$/.exec(comment.slice(Math.max(0, index - 64), index));
+      return before && !before[1] ? at : `${at}\u200B`;
+    });
 }
 
 /** Formats a completed `TaskReviewRun` as a clean GitHub PR Markdown comment. */
@@ -2010,13 +2013,13 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
   }
 
   if (run.summary.trim()) {
-    lines.push("", neutralizeGitHubMentions(run.summary.trim()));
+    lines.push("", run.summary.trim());
   }
 
   if (run.tamperWarnings && run.tamperWarnings.length > 0) {
     lines.push("", "### Test & Gate Integrity Warnings");
     for (const warning of run.tamperWarnings) {
-      lines.push(`- ${neutralizeGitHubMentions(warning)}`);
+      lines.push(`- ${warning}`);
     }
   }
 
@@ -2026,8 +2029,8 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
       const filesSuffix = group.files && group.files.length > 0
         ? ` (${group.files.map((f) => `\`${f}\``).join(", ")})`
         : "";
-      const title = neutralizeGitHubMentions(group.title.trim());
-      const summary = neutralizeGitHubMentions(group.summary.trim());
+      const title = group.title.trim();
+      const summary = group.summary.trim();
       if (summary && summary !== title) {
         lines.push(`- **${title}:** ${summary}${filesSuffix}`);
       } else {
@@ -2046,7 +2049,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
     }
     if (run.uiChecks && run.uiChecks.length > 0) {
       for (const check of run.uiChecks) {
-        lines.push(`- ${neutralizeGitHubMentions(check)}`);
+        lines.push(`- ${check}`);
       }
     }
   }
@@ -2057,25 +2060,26 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
       const loc = finding.file
         ? ` (\`${finding.file}${finding.line ? `:${finding.line}` : ""}\`)`
         : "";
-      lines.push(`${idx + 1}. **[${finding.severity.toUpperCase()}]**${loc} **${neutralizeGitHubMentions(finding.title)}**`);
+      lines.push(`${idx + 1}. **[${finding.severity.toUpperCase()}]**${loc} **${finding.title}**`);
       if (finding.detail.trim() && finding.detail.trim() !== finding.title.trim()) {
-        const indented = neutralizeGitHubMentions(finding.detail.trim())
+        const indented = finding.detail.trim()
           .split(/\r?\n/)
           .map((line) => (line.length > 0 ? `   ${line}` : ""))
           .join("\n");
         lines.push(indented);
       }
-      if (finding.suggestedFix) lines.push(`   Suggested fix: ${neutralizeGitHubMentions(finding.suggestedFix)}`);
+      if (finding.suggestedFix) lines.push(`   Suggested fix: ${finding.suggestedFix}`);
     });
   } else if (run.verdict === "approve") {
     lines.push("", "_No issues found._");
   }
 
   if (run.dirtyWarning) {
-    lines.push("", `> Note: ${neutralizeGitHubMentions(run.dirtyWarning)}`);
+    lines.push("", `> Note: ${run.dirtyWarning}`);
   }
 
-  return lines.join("\n");
+  // The whole comment at once: text from one part can change how the next is read.
+  return neutralizeGitHubMentions(lines.join("\n"));
 }
 
 function collectScreenshots(dir: string): TaskReviewScreenshot[] {

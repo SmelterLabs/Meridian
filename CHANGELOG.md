@@ -7,6 +7,10 @@ All notable user-facing changes to Meridian are documented here, newest first.
 ### Security
 
 - **A repository inside a task's copy can no longer run a program through Meridian.** Git follows the settings of every repository it goes into, and those can name programs to run. A task could leave one in its copy, and Meridian's own look at the copy, when a reply ended, while the task was listed or open, at a review, a merge or a close, would start that program with your rights. Meridian's git now never goes into such a repository. Unsaved work inside a submodule still stops a task from being closed and is still reported at the end of a reply.
+- **Another program on your computer can no longer stop your terminals.** One request that claimed to be huge ended the terminal service, and every terminal with it. About seventy that were never finished made it stop answering. Neither needed Meridian's token. The service now runs on a different web library and gives up on clients that never finish.
+- **More secrets are kept from tools in terminals.** Names that contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, such as `PGPASSWORD`, are now removed before a coding tool starts in a terminal, as they already were for most of them in chats. **Settings → Permissions** still lets you pass keys on.
+- **A review posted to a pull request pings nobody.** An `@name` could get through where the text only looked like code, or in a file's name. If you copy code with an `@` out of such a comment, an invisible character comes with it.
+- **Merge PR checks where a pull request goes in every project.** The check for a pull request pointed at another branch needed a base branch on record, so in a project without one the first press could bring that branch's commits into your task. It now compares with the project's default branch, and **Ship & Merge** does the same when the branch already had a pull request.
 
 ### Changed
 

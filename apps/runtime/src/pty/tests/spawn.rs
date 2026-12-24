@@ -83,7 +83,7 @@ fn start_shell(sup: &PtySupervisor, program: &str, cwd: &std::path::Path) -> (u1
         "rows": 24, "cols": 80, "kickoff": ""
     });
     let (status, result, _) = crate::fleet_bus::route(
-        &tiny_http::Method::Post, "/pty/start", &body.to_string(), sup,
+        &hyper::Method::POST, "/pty/start", &body.to_string(), sup,
     );
     (status, result)
 }

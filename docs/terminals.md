@@ -6,7 +6,7 @@ A tile is a browser view of a host process. A panel, a pseudoterminal (PTY), its
 
 | Process | Owns | Listens |
 |---|---|---|
-| Runtime ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) | PTYs (ConPTY through `portable-pty`), the replay buffer, one input owner per PTY, flow control, the session manifest, CLI launch arguments | HTTP `127.0.0.1:8750` (tiny_http, one thread per request), WebSocket `127.0.0.1:8850` (tokio-tungstenite). Loopback only. |
+| Runtime ([`termhost/mod.rs`](../apps/runtime/src/termhost/mod.rs)) | PTYs (ConPTY through `portable-pty`), the replay buffer, one input owner per PTY, flow control, the session manifest, CLI launch arguments | HTTP `127.0.0.1:8750` ([`http.rs`](../apps/runtime/src/termhost/http.rs), hyper), WebSocket `127.0.0.1:8850` (tokio-tungstenite). Loopback only. |
 | Bridge | The only door the browser uses: serves the UI, checks the browser's token and origin, adds the Runtime token, rewrites `POST /pty/start` | HTTP 8740, WebSocket `/termhost-ws` |
 | Cockpit | xterm.js tiles in Dockview floating groups, one shared WebSocket for all tiles | — |
 
@@ -14,14 +14,16 @@ The browser never talks to 8750 or 8850. The Bridge forwards the prefixes in `TE
 
 ### Admission, checked once at the door
 
-Runtime HTTP ([`termhost/admission.rs`](../apps/runtime/src/termhost/admission.rs), [`fleet_bus/auth.rs`](../apps/runtime/src/fleet_bus/auth.rs)), in this order:
+Runtime HTTP ([`termhost/http.rs`](../apps/runtime/src/termhost/http.rs), [`fleet_bus/auth.rs`](../apps/runtime/src/fleet_bus/auth.rs)), in this order:
 
 1. `OPTIONS` answers 204 with CORS headers for `http://localhost:8740`, `http://127.0.0.1:8740` and the Runtime's own port.
 2. `Host` must name loopback (`localhost`, `127.0.0.1`, `::1`), or 403. This is the DNS-rebinding guard.
 3. `POST`/`PUT`/`PATCH`/`DELETE` must carry a non-empty `X-Meridian-Client` header, or 403. A plain cross-site form cannot set it.
 4. Every route except `GET /health` needs `Authorization: Bearer *** token>`. Loopback is not a credential.
 5. The body is read up to 1 MiB (`ROUTE_MAX_BODY_BYTES`): over is 413, unreadable or non-UTF-8 is 400. Never truncated.
-6. At most 64 requests in flight (`MAX_IN_FLIGHT_REQUESTS`); the 65th gets 503 with `Retry-After: 1`.
+6. Only then does the request take one of 64 slots (`MAX_IN_FLIGHT_REQUESTS`), held while its route runs; the 65th gets 503 with `Retry-After: 1`.
+
+Any process on the computer can connect here without the token, and this process owns every terminal. So a request's declared length allocates nothing, no wait on a client holds a slot or the accept loop, and every such wait ends: 30 seconds for headers, 60 for an admitted body. `/health` never reads a body. The library this replaced allocated the declared length of any body it had not read, which let one request without a token end the Runtime.
 
 Runtime WebSocket: an `Origin`, when present, must be one of the allowed origins (403 otherwise); the daemon token comes as `?token=` or a bearer header (401 otherwise). The Bridge presents its own origin as `http://127.0.0.1:8750` and the daemon token in the query.
 
@@ -45,7 +47,7 @@ The daemon token is `daemon-token` (64 hex characters) in the roaming app-data f
 
 **Launch arguments** come from one function, `spawn_command`: base program, Fast-lane args, model, effort, permission, resume, then id-dependent args (Claude and Grok get `--session-id <tile id>`). A Claude kickoff up to 25,000 characters is appended to argv; a longer one is logged and dropped, and the caller must deliver it.
 
-**Environment**: every adapter first prepares the merged environment (`prepare_env`: Claude's parent-session markers removed, OpenCode's per-folder home and generated configuration set). Then, unless the start request says `pass_api_keys`, keys are removed: request env keys whose names look like API keys (`API_KEY`, `_TOKEN`, `_SECRET`, …) are refused for every program, Claude keeps `CLAUDE_CODE_OAUTH_TOKEN`, and each adapter strips its own keys (`strip_api_keys`). A plain shell or a literal program strips nothing either way. With `pass_api_keys` nothing is refused or stripped. `TERM=xterm-256color`, `COLORTERM=truecolor`, and `NO_COLOR` removed.
+**Environment**: every adapter first prepares the merged environment (`prepare_env`: Claude's parent-session markers removed, OpenCode's per-folder home and generated configuration set). Then, unless the start request says `pass_api_keys`, keys are removed: request env keys whose names look like API keys (`API_KEY`, `_TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, …) are refused for every program, Claude keeps `CLAUDE_CODE_OAUTH_TOKEN`, and each adapter strips its own keys (`strip_api_keys`). A plain shell or a literal program strips nothing either way. With `pass_api_keys` nothing is refused or stripped. `TERM=xterm-256color`, `COLORTERM=truecolor`, and `NO_COLOR` removed.
 
 ### Stream
 
@@ -151,7 +153,7 @@ The `copilot` adapter is a stub and is not offered by the launcher. Runtime-only
 | Ack wait per chunk | 500 ms, so a stalled viewer caps one session near 128 KiB/s | `ACK_WAIT_MAX` |
 | Broadcast channel | 1,024 frames, lag triggers resync | `WebSocketSink::new` |
 | Subscription | 256 ids, 128-byte ids and control fields | [`admission.rs`](../apps/runtime/src/termhost/admission.rs) |
-| HTTP | 64 in flight, 1 MiB body | `admission.rs` |
+| HTTP | 64 in flight, 1 MiB body, 64 KiB headers | `admission.rs`, `http.rs` |
 | Bridge `/pty/start` body | 256 KiB | `MAX_PTY_START_BODY_BYTES` |
 | Bridge → Runtime proxy | 10 s; folder picker 10 min (Runtime gives up at 180 s) | [`termhost-proxy.ts`](../apps/bridge/src/termhost-proxy.ts) |
 | Close | 5 s budget + 0.5 s grace; 300 ms confirm after every kill failed | [`pty/types.rs`](../apps/runtime/src/pty/types.rs) |

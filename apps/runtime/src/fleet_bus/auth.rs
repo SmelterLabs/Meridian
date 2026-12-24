@@ -123,7 +123,7 @@ pub(crate) fn is_allowed_cors_origin(origin: &str, http_port: u16) -> bool {
 /// True when the request is open GET /health (liveness, no auth).
 pub(crate) fn is_open_health(method: &Method, url: &str) -> bool {
     let path = url.split('?').next().unwrap_or(url);
-    *method == Method::Get && path == "/health"
+    *method == Method::GET && path == "/health"
 }
 
 /// Ensure `<dir>/daemon-token` exists (32 random bytes as hex). Returns the token.

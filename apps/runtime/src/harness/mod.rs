@@ -112,10 +112,12 @@ const API_KEY_ENV_PATTERNS: &[&str] = &[
     "APIKEY",
     "AUTH_TOKEN",
     "ACCESS_TOKEN",
-    "SECRET_KEY",
-    "_SECRET",
+    "SECRET",
     "_TOKEN",
     "BEARER",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
 ];
 
 /// Pure decision: should this env var name be stripped from a harness spawn?
@@ -469,6 +471,10 @@ mod tests {
             "GROK_API_KEY",
             "XAI_API_KEY",
             "AWS_SECRET_ACCESS_KEY",
+            "CLIENTSECRET",
+            "PGPASSWORD",
+            "DB_PASSWD",
+            "AZURE_CREDENTIALS",
         ] {
             assert!(should_strip_env(name, empty), "expected strip for {name}");
         }

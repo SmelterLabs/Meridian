@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +14,6 @@ use std::time::Duration;
 const WS_SUB_GRACE: Duration = Duration::from_millis(100);
 
 use futures_util::{SinkExt, StreamExt};
-use tiny_http::{Header, Method, Response, Server};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
@@ -25,7 +24,8 @@ pub use health::{BuildStamp, BUILD_STAMP, health_body, SingleInstanceDecision, s
 use health::{locked_daemon_pid_in, existing_health_from_discovery};
 mod admission;
 pub use admission::{MAX_SUB_IDS, MAX_SESSION_ID_LEN, MAX_CONTROL_METADATA_LEN, ParsedClientMessage, parse_client_ws_text};
-use admission::{run_http_loop};
+mod http;
+use http::{Answer, HttpService};
 mod replay;
 pub use replay::{build_full_legacy_snapshot};
 use replay::{scoped_replay_frames, recover_skipped_output, resync_after_lag, write_term_frames, remember_sent_exit};
@@ -233,7 +233,38 @@ pub fn run_blocking() -> Result<(), String> {
         sup.clone(),
         token.clone(),
     ));
-    run_http_loop(&data_dir, sup, ws_sink, &ws_addr, &token)
+
+    let (port, listener) = runtime.block_on(bind_first_available())?;
+    write_lock_file(&data_dir)?;
+    write_discovery(&data_dir, port, &ws_addr)?;
+    eprintln!("[termhost] http listening on {HOST}:{port}");
+    runtime.block_on(http::serve(listener, Arc::new(http_service(port, token, ws_addr, sup, ws_sink))));
+    Ok(())
+}
+
+/// The routes behind the HTTP server.
+fn http_service(port: u16, token: String, ws_addr: String, sup: PtySupervisor, ws_sink: Arc<WebSocketSink>) -> HttpService {
+    let sessions = sup.clone();
+    HttpService {
+        port,
+        token,
+        health: Box::new(move || {
+            serde_json::to_string(&health_body(env!("CARGO_PKG_VERSION"), &ws_addr))
+                .unwrap_or_else(|_| r#"{"service":"meridian-runtime"}"#.to_string())
+        }),
+        route: Box::new(move |method, url, body| {
+            let (status, body, effect) = crate::fleet_bus::route(method, url, body, &sup);
+            if let crate::fleet_bus::Effect::Emit { event, payload } = &effect {
+                let payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_string());
+                ws_sink.broadcast_event(event, payload);
+            }
+            Answer { status, body, shutdown: matches!(effect, crate::fleet_bus::Effect::Shutdown) }
+        }),
+        on_shutdown: Box::new(move || {
+            sessions.close_all_sessions();
+            std::process::exit(0);
+        }),
+    }
 }
 
 async fn serve_ws(
@@ -555,10 +586,10 @@ async fn serve_ws(
     }
 }
 
-fn bind_first_available() -> Result<(u16, Server), String> {
+async fn bind_first_available() -> Result<(u16, TcpListener), String> {
     for port in PORT_RANGE {
-        match Server::http(format!("{HOST}:{port}")) {
-            Ok(server) => return Ok((port, server)),
+        match TcpListener::bind((HOST, port)).await {
+            Ok(listener) => return Ok((port, listener)),
             Err(err) => eprintln!("[termhost] {HOST}:{port} unavailable: {err}"),
         }
     }
@@ -592,11 +623,6 @@ fn token_data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("com.smelterlabs.meridian")
-}
-
-fn json_header() -> Header {
-    Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-        .expect("static json header is valid")
 }
 
 #[cfg(test)]

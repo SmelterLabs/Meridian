@@ -3033,7 +3033,14 @@ export class ProjectChat {
                   }
                   await this.withProjectMergeLock(project.key, async () => {
                     const prInfo = await pullRequestState(task.root, made.url, this.deps.gh);
-                    const baseBranch = await resolveSyncBaseBranch(task.root, prInfo?.base || made.base, git);
+                    const expected = await resolveSyncBaseBranch(task.root, made.base || task.baseBranch, git);
+                    if (prInfo?.base && expected && prInfo.base !== expected) {
+                      // The branch already had a pull request, made elsewhere, that goes somewhere else.
+                      opened = { ...made, base: prInfo.base };
+                      say(`Pull request #${made.number} is open (${made.url}), but was not merged: it goes into ${prInfo.base}, not ${expected}. Press Merge PR to merge it there.`, "failed");
+                      return;
+                    }
+                    const baseBranch = prInfo?.base || expected;
                     let syncedCleanly = false;
                     if (baseBranch) {
                       const synced = await syncBranchWithBase(task.folder, baseBranch, this.deps.git, task.branch);
@@ -3307,7 +3314,7 @@ export class ProjectChat {
       if (task.pr?.state !== "open") throw new ProjectChatError(409, "This task has no open pull request.");
       await this.assertOnTaskBranch(task);
       busy();
-      const base = task.pr.base || "main";
+      const base = task.pr.base || task.baseBranch || "main";
       this.send(project, `Resolving merge conflicts with ${base}…`, [], {
         instruction: conflictBrief(base, task.branch),
         notice: true,
@@ -3338,11 +3345,13 @@ export class ProjectChat {
             await this.landMergedTask(project.key, key, mergedPr);
             return;
           }
-          this.assertSameTarget(key, pr, existing?.base);
+          const git = this.deps.git ?? runGit;
+          // Without a base on record, a pull request is taken to go where a new one of this project does.
+          const expected = await resolveSyncBaseBranch(task.root, pr.base || task.baseBranch, git);
+          this.assertSameTarget(key, pr.number, expected, existing?.base);
           const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
           if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
-          const git = this.deps.git ?? runGit;
-          const baseBranch = await resolveSyncBaseBranch(task.root, existing?.base || pr.base, git);
+          const baseBranch = existing?.base || expected;
           const synced = baseBranch
             ? await syncBranchWithBase(task.folder, baseBranch, this.deps.git, task.branch)
             : { synced: false };
@@ -3610,15 +3619,13 @@ export class ProjectChat {
 
   /** Refuses a merge once when the pull request has been pointed at another branch since Meridian last saw
    *  it. A review covers the task against the branch it was going into, and so did whoever pressed Merge. */
-  private assertSameTarget(key: string, pr: TaskPullRequest, base: string | undefined): void {
-    if (!base || base === pr.base) return;
+  private assertSameTarget(key: string, number: number, expected: string | null, base: string | undefined): void {
     const row = this.loadStore().get(key);
-    if (row?.pr?.state !== "open") return;
-    const before = pr.base ?? row.baseBranch;
+    if (!base || row?.pr?.state !== "open" || base === row.pr.base) return;
     row.pr = { ...row.pr, base };
     this.trySave();
-    if (!before || before === base) return;
-    throw new ProjectChatError(409, `Pull request #${pr.number} now goes into ${base}, not ${before}, so it was not merged. Check the review again before merging it there.`);
+    if (!expected || expected === base) return;
+    throw new ProjectChatError(409, `Pull request #${number} now goes into ${base}, not ${expected}, so it was not merged. Check the review again before merging it there.`);
   }
 
   /** Runs `gh pr merge --squash`, retrying once after a short wait when a clean base-branch sync was
