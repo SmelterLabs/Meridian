@@ -51,6 +51,7 @@ import {
   TaskReviewRunner,
   type TaskReviewInfo,
 } from "./review.js";
+import { antigravityLookHome } from "./tool-access.js";
 
 const tempDirs: string[] = [];
 
@@ -4637,5 +4638,138 @@ describe("Standard / Deep review effort", () => {
     } finally {
       await bridge.close();
     }
+  });
+});
+
+describe("a reviewer whose CLI keeps a long answer in a file", () => {
+  // What Antigravity 1.6 was recorded asking for on a change of 150 files: a look-only tool, whose answer it
+  // kept in a file of its own session, and then that file. Refused, it ended the turn without a word.
+  const AGY = `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const sessionId = process.env.FAKE_AGY_SESSION;
+const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+const ask = (id, toolCall) => send({ id, method: "session/request_permission", params: { sessionId, toolCall, options } });
+let prompt;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return send({ id: msg.id, result: { sessionId } });
+  if (msg.method === "session/set_mode" || msg.method === "session/set_model") return send({ id: msg.id, result: {} });
+  if (msg.method === "session/prompt") {
+    prompt = msg.id;
+    return ask("tool", { toolCallId: "call_1", title: "MCP Tool git_log", kind: "execute", name: "call_mcp_tool", rawInput: { ServerName: "meridian", ToolName: "git_log", Arguments: { max: 50 } } });
+  }
+  if (msg.id === "tool") {
+    if (msg.result?.outcome?.optionId !== "allow") return send({ id: prompt, result: { stopReason: "end_turn" } });
+    return ask("saved", { toolCallId: "call_2", title: "File " + process.env.FAKE_AGY_SAVED, kind: process.env.FAKE_AGY_KIND || "read", name: "read_file", rawInput: { Path: process.env.FAKE_AGY_SAVED } });
+  }
+  if (msg.id === "saved") {
+    if (msg.result?.outcome?.optionId === "allow") {
+      const text = "Read the whole answer.\\n\\n\`\`\`meridian-review\\n" + JSON.stringify({ verdict: "approve", summary: "Read all of it.", findings: [] }) + "\\n\`\`\`";
+      send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    }
+    send({ id: prompt, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+  const sessionId = "0a1b2c3d-1111-4222-8333-444455556666";
+
+  async function review(saved: (lookHome: string) => string, kind = "read") {
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-saved-answer-");
+    const userHome = makeTempDir("meridian-home-saved-answer-");
+    const env = { ...process.env, USERPROFILE: userHome, HOME: userHome };
+    const lookHome = antigravityLookHome(env);
+    const path = saved(lookHome);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "commit 1\n".repeat(2000));
+    const script = join(dataDir, "fake-agy.mjs");
+    writeFileSync(script, AGY, "utf8");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["antigravity:gemini-2.5-pro", "claude:claude-opus-4-6"], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+    const task: TaskReviewInfo = { root: taskDir, folder: taskDir, branch: "task/large", base: "base123", title: "A large change", model: "codex:gpt-5.4", landed: false, running: false };
+    const git: GitRunner = async (args) => {
+      if (args[0] === "rev-parse") return { code: 0, stdout: "head150\n", stderr: "" };
+      if (args[0] === "rev-list") return { code: 0, stdout: "1\n", stderr: "" };
+      if (args[0] === "diff") return { code: 0, stdout: "src/x.ts\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? task : null),
+      getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }, { id: "claude:claude-opus-4-6", label: "Claude · Opus" }],
+      resolveAccountEnv: async () => ({ env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [script], {
+        cwd: taskDir, env: { ...process.env, FAKE_AGY_SESSION: sessionId, FAKE_AGY_SAVED: path, FAKE_AGY_KIND: kind }, stdio: ["pipe", "pipe", "pipe"],
+      }),
+      git,
+    });
+    await runner.start("proj", "sess-1", { verifyUi: false });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 200 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    await runner.dispose();
+    return { snap, path };
+  }
+  const answerOf = (session: string) => (lookHome: string) => join(lookHome, "antigravity-cli", "brain", session, ".system_generated", "steps", "7", "output.txt");
+
+  it("lets the review read the answer of its own session, and it gives its verdict", async () => {
+    const { snap } = await review(answerOf(sessionId));
+    expect(snap.latest?.status).toBe("completed");
+    expect(snap.latest?.verdict).toBe("approve");
+    expect(snap.latest?.summary).toBe("Read all of it.");
+  });
+
+  it.each([
+    ["another session's answer", answerOf("9f8e7d6c-1111-4222-8333-444455556666"), "read"],
+    ["a file outside its home", (lookHome: string) => join(lookHome, "..", "..", "..", "notes", "output.txt"), "read"],
+    ["its own answer, to change it", answerOf(sessionId), "edit"],
+  ])("refuses %s, and a review that then says nothing has failed, with the reason and the next model", async (_what, saved, kind) => {
+    const { snap, path } = await review(saved, kind);
+    expect(snap.latest?.status).toBe("failed");
+    expect(snap.latest?.verdict ?? null).toBeNull();
+    expect(snap.latest?.error).toBe(`The review gave no answer: the reviewer asked for something a review may not do (File ${path}) and stopped when it was refused.`);
+    expect(isFallbackEligibleReviewError(snap.latest?.error)).toBe(true);
+    expect(snap.nextFallbackModel).toBe("claude:claude-opus-4-6");
+  });
+
+  it("says so when a reviewer ends its turn without a word and was refused nothing", async () => {
+    expect(isFallbackEligibleReviewError("The review gave no answer: the reviewer ended its turn without writing anything.")).toBe(true);
+    const dataDir = makeTempDir();
+    const taskDir = makeTempDir("meridian-task-silent-");
+    const script = join(dataDir, "silent-acp.mjs");
+    writeFileSync(script, `
+import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === "session/new") return send({ id: msg.id, result: { sessionId: "silent-1" } });
+  if (msg.method === "session/prompt") return send({ id: msg.id, result: { stopReason: "end_turn" } });
+  send({ id: msg.id, result: {} });
+});
+`, "utf8");
+    const settingsStore = new ReviewSettingsStore(dataDir);
+    settingsStore.save({ rankedModels: ["antigravity:gemini-2.5-pro"], excludeAuthorProvider: false, verifyUiByDefault: false, instructions: "" });
+    const task: TaskReviewInfo = { root: taskDir, folder: taskDir, branch: "task/silent", base: "base123", title: "A silent review", model: "codex:gpt-5.4", landed: false, running: false };
+    const runner = new TaskReviewRunner(dataDir, settingsStore, {
+      getTask: (p, s) => (p === "proj" && s === "sess-1" ? task : null),
+      getAvailableModels: async () => [{ id: "antigravity:gemini-2.5-pro", label: "Antigravity · Gemini" }],
+      resolveAccountEnv: async () => ({ env: process.env, accountId: undefined }),
+      spawnCli: () => spawn(process.execPath, [script], { cwd: taskDir, stdio: ["pipe", "pipe", "pipe"] }),
+      git: async (args) => ({ code: 0, stdout: args[0] === "rev-parse" ? "head1\n" : args[0] === "rev-list" ? "1\n" : args[0] === "diff" ? "src/x.ts\n" : "", stderr: "" }),
+    });
+    await runner.start("proj", "sess-1", { verifyUi: false });
+    let snap = await runner.snapshot("proj", "sess-1");
+    for (let i = 0; i < 200 && snap.latest?.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      snap = await runner.snapshot("proj", "sess-1");
+    }
+    await runner.dispose();
+    expect(snap.latest?.status).toBe("failed");
+    expect(snap.latest?.error).toBe("The review gave no answer: the reviewer ended its turn without writing anything.");
+    expect(snap.nextFallbackModel).toBeNull();
   });
 });

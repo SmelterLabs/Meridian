@@ -16,7 +16,15 @@ export const MEDIA_EXTENSIONS = [
 ] as const;
 export const NO_MEDIA_PATHS: readonly string[] = MEDIA_EXTENSIONS.map((ext) => `:(top,glob,icase,exclude)**/*.${ext}`);
 
-const MAX_OUTPUT = 60_000;
+/**
+ * The most one answer holds. A CLI hands a longer one to its model as a file, and a reviewer has no tool that
+ * opens it: OpenCode past 2,000 lines or 50 KiB, Claude Code past 50,000 characters. The note that says where
+ * the answer was cut has to fit below those as well.
+ */
+const MAX_OUTPUT_BYTES = 48_000;
+const MAX_OUTPUT_LINES = 1_900;
+/** What a tool tells Claude Code about the length of its answers, so that none is kept from the model. */
+export const MAX_ANSWER_CHARS = 100_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 type Input = Record<string, unknown>;
@@ -88,9 +96,21 @@ function paths(folder: string, input: Input): string[] {
   return named.length ? ["--", ...named.map((path) => `:(top,literal)${path}`)] : [];
 }
 
+/** An answer short enough to be handed over whole. A long one is cut after a whole line where it has lines,
+ *  never inside a letter, and says how much is missing and how to ask for it. */
 function clip(output: string): string {
-  if (output.length <= MAX_OUTPUT) return output || "(nothing)";
-  return `${output.slice(0, MAX_OUTPUT)}\n[Cut here: ${output.length - MAX_OUTPUT} more characters. Ask for fewer files, or for a range of lines.]`;
+  if (!output) return "(nothing)";
+  // `read` is how much of the text fits: whole letters only.
+  let end = new TextEncoder().encodeInto(output, new Uint8Array(MAX_OUTPUT_BYTES)).read;
+  for (let at = -1, lines = 0; lines < MAX_OUTPUT_LINES; lines++) {
+    at = output.indexOf("\n", at + 1);
+    if (at < 0 || at >= end) break;
+    if (lines === MAX_OUTPUT_LINES - 1) end = at + 1;
+  }
+  if (end >= output.length) return output;
+  const line = output.lastIndexOf("\n", end - 1) + 1;
+  if (line > 0) end = line;
+  return `${output.slice(0, end)}${line > 0 ? "" : "\n"}[Cut here: ${output.length - end} more characters. Ask for fewer files, or for a range of lines.]`;
 }
 
 async function answer(git: GitRunner, folder: string, args: string[]): Promise<string> {

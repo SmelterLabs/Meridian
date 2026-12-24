@@ -95,7 +95,26 @@ describe("what a reviewer cannot do", () => {
 
   it("cuts a very long answer and says so", async () => {
     writeFileSync(join(repo, "ignored.txt"), "x".repeat(70_000));
-    expect((await use("read_file", { path: "ignored.txt" })).text).toMatch(/\[Cut here: 10002 more characters\./);
+    expect((await use("read_file", { path: "ignored.txt" })).text).toMatch(/\[Cut here: 22002 more characters\. Ask for fewer files, or for a range of lines\.\]$/);
+  });
+
+  // A CLI keeps a longer answer in a file of its own, which a reviewer cannot open: OpenCode past 2,000 lines
+  // or 50 KiB, Claude Code past 50,000 characters.
+  it.each([
+    ["long lines", `${"x".repeat(199)}\n`.repeat(400)],
+    ["many short lines", "y\n".repeat(30_000)],
+    ["letters of several bytes", "é漢😀\n".repeat(20_000)],
+  ])("keeps an answer of %s short enough for a CLI to hand over whole", async (_what, content) => {
+    writeFileSync(join(repo, "ignored.txt"), content);
+    const { text } = await use("read_file", { path: "ignored.txt" });
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(49_000);
+    expect(text.length).toBeLessThan(50_000);
+    expect(text.split("\n").length).toBeLessThanOrEqual(1_950);
+    expect(text).toMatch(/\[Cut here: \d+ more characters\./);
+    expect(text).not.toContain("\uFFFD");
+    // What was cut can be asked for: the answer ends on a whole line, and its number says where to go on.
+    const next = Number(text.split("\n").at(-2)!.split("\t")[0]) + 1;
+    expect((await use("read_file", { path: "ignored.txt", start_line: next, end_line: next })).text).toBe(`${next}\t${content.split("\n")[next - 1]}`);
   });
 });
 
@@ -119,7 +138,10 @@ it("serves the tools to a CLI over the Model Context Protocol", async () => {
   await all;
   const by = Object.fromEntries(answers.map((answer) => [answer.id, answer]));
   expect(by[1]).toMatchObject({ result: { protocolVersion: "2025-06-18", serverInfo: { name: "meridian" } } });
-  expect((by[2]!.result as { tools: unknown[] }).tools).toHaveLength(7);
+  const listed = (by[2]!.result as { tools: Record<string, unknown>[] }).tools;
+  expect(listed).toHaveLength(7);
+  // Claude Code hands over an answer of this length whole only when the tool says it may be this long.
+  for (const tool of listed) expect((tool._meta as Record<string, number>)["anthropic/maxResultSizeChars"]).toBeGreaterThanOrEqual(50_000);
   expect(by[3]).toMatchObject({ error: { code: -32601 } });
   expect(by[4]).toMatchObject({ result: { isError: false, content: [{ type: "text", text: "1\tone" }] } });
   expect(by[5]).toMatchObject({ result: { isError: true } });

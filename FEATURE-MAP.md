@@ -139,9 +139,9 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Capture Meridian's own cockpit states by hand with `pnpm review:ui` ([script](scripts/review-ui.mjs), [fixtures](scripts/review-ui-fixtures.mjs)); look at the PNG files it writes.
 - Request a headless or visible UI check for frontend work; inspect verification evidence.
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
-- Retry eligible failures with an alternative reviewer.
+- Retry eligible failures with an alternative reviewer. A review that gave no answer is one: it reads **Review failed** with what the reviewer asked for and was refused ([rules](TECHNICAL-GUIDE.md#review-verdicts-and-findings), [tests](apps/bridge/src/project-chat/review.test.ts)).
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
-- A review [looks and does nothing else](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool): it reads, searches and sees changes and history with Meridian's own tools, and has no shell ([tools](apps/bridge/src/look-only/tools.test.ts), [starts](apps/bridge/src/project-chat/tool-access.test.ts), [lanes and integrity](apps/bridge/src/project-chat/review-integrity.test.ts)).
+- A review [looks and does nothing else](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool): it reads, searches and sees changes and history with Meridian's own tools, and has no shell. It gets each tool's answer whole, however its CLI treats a long one ([tools](apps/bridge/src/look-only/tools.test.ts), [starts](apps/bridge/src/project-chat/tool-access.test.ts), [lanes and integrity](apps/bridge/src/project-chat/review-integrity.test.ts)).
 - [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved decisions repeated or confirmed after a denied tool. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
 - Get an update prompt when Claude Code rejects required read-only review options.
 - See why a review returned no verdict, including a withdrawn approval, and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).

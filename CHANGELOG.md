@@ -7,6 +7,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 ### Fixed
 
 - **A missing coding tool is reported as missing.** When a tool's program was gone, for example after an update that did not finish, a chat, task, plan step or review failed with a path in Node's folder where the tool never belonged. It now says the program was not found and to install the tool again.
+- **A review of a large change gives its verdict.** A reviewer could end with no verdict, "The reviewer returned no text", when one of its looks at the change came back long: its tool kept the answer in a file that the reviewer was not allowed to open. Antigravity may now read that one file, and answers stay short enough for Claude Code and OpenCode to hand over whole.
+- **A review that says nothing has failed, and says why.** It used to read **No verdict**. It now reads **Review failed** with the reason, such as what the reviewer asked for and was refused, and **Retry with** offers your next ranked reviewer. With automatic review on it is run again once, like any failed review.
 
 ### Security
 
