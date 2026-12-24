@@ -50,7 +50,7 @@ import { nestedLooseWork } from "../sessions/nested-repos.js";
 import { neutralizeGitHubText } from "../sessions/github-text.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
-import { isLookOnlyRequest } from "./tool-access.js";
+import { antigravityLookHome, isCopyRead, isLookOnlyRequest } from "./tool-access.js";
 import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
 import { settleToolDuration } from "./store.js";
 import {
@@ -59,6 +59,8 @@ import {
 } from "./review-resolution.js";
 import { BASE_MAX_AGE_MS, ReviewBaseReader, type ReviewBase } from "./review-base.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
+import { CLI_DISPLAY_NAMES } from "../cli-update-providers.js";
+import { CliHoldAbortedError, heldText, type CliUseRegistry } from "../cli-use.js";
 import {
   ClaudeReviewOptionsError,
   createChatDriver,
@@ -83,6 +85,8 @@ const MAX_SUMMARY_CACHE_ENTRIES = 512;
 const MAX_MESSAGE_CHARS = 64 * 1024;
 const MAX_TOOL_TEXT_CHARS = 16 * 1024;
 const MAX_MESSAGES = 400;
+/** Why a review whose reviewer wrote more than its record holds has no verdict. */
+const MESSAGE_LIMIT = "The reviewer output reached the message limit. The decision may be cut off.";
 /** Largest diff put in the review prompt. A bigger one is left for the reviewer to read file by file. */
 const MAX_PROMPT_DIFF_CHARS = 120_000;
 const MAX_PROMPT_STAT_CHARS = 8_000;
@@ -1037,7 +1041,7 @@ export function parseReviewVerdictBlock(output: string | readonly string[]): Par
     summary: [...replies].reverse().find(text => !acknowledgesReview(text))?.trim() ?? last,
   });
   if (replies.length >= MAX_MESSAGES || replies.some(reply => reply.length >= MAX_MESSAGE_CHARS)) {
-    return missing("The reviewer output reached the message limit. The decision may be cut off.");
+    return missing(MESSAGE_LIMIT);
   }
   if (!last) return missing("The reviewer returned no text.");
   const marker = /```\s*meridian-review/i;
@@ -1255,7 +1259,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
       "4. **Commands:** combine related read-only commands into one invocation instead of running them one at a time.",
     ] : [
       "3. **Looking is all you can do:** there is no shell, and nothing can be run, tests included. Read the tests that cover the change and judge whether they would catch what worries you. Say in your summary what somebody should run.",
-      `4. **Your tools:** ${LOOK_ONLY_NAMES}, from the \`${LOOK_ONLY_SERVER}\` server. If you do not have them, use your own tools for reading and searching files. Asking for anything else ends the review early.`,
+      `4. **Your tools:** ${LOOK_ONLY_RULE}`,
     ]),
     "5. **Verdict block:** your final reply MUST end with the fenced `meridian-review` JSON block specified under **Required Final Output** below — do not stop after prose findings or add text after the closing fence.",
   ];
@@ -1471,6 +1475,27 @@ export function buildReviewVerdictRepairPrompt(opts: {
   ].join("\n");
 }
 
+/** What a read-only reviewer is told about its tools, in the review prompt and in a question to it. Its own
+ *  file reader is answered by `isCopyRead`; a reviewer with no `meridian` server (Muse) has only its own. */
+const LOOK_ONLY_RULE = `Look with ${LOOK_ONLY_NAMES}, from the \`${LOOK_ONLY_SERVER}\` server, first. A file reader of your own also works, but only for text files inside the task's copy. Everything else is refused: a shell, a write, the network, another server, any path outside the copy. A refusal does not end the review: carry on with the tools above and still give your answer. Only if you have no \`${LOOK_ONLY_SERVER}\` tools at all, use your own tools for reading and searching files.`;
+
+/**
+ * Builds the single prompt sent when a read-only reviewer was refused a request and then ended its turn
+ * without writing anything: it took the refusal for the end of the review. It is asked once to finish.
+ */
+export function buildReviewAfterRefusalPrompt(opts: { readonly refused: number; readonly verifyUi: boolean }): string {
+  return [
+    "[Meridian Review: Finish After a Refused Request]",
+    `Your turn ended without a reply, after ${opts.refused === 1 ? "one of your requests was" : `${opts.refused} of your requests were`} refused. Nobody stopped the review: those requests were for something a review may not do, and were refused automatically.`,
+    LOOK_ONLY_RULE,
+    "Do not ask again for what was refused. Finish the review now, with what you have and what those tools show you, and end your reply with the fenced `meridian-review` JSON block matching this exact schema:",
+    "```meridian-review",
+    reviewOutputSchemaJson(opts.verifyUi),
+    "```",
+    "If you could not look at enough to judge the change, use the verdict `comment` and say in the summary what you could not look at. Never approve what you could not look at.",
+  ].join("\n");
+}
+
 function fencedBlock(text: string, lang: string): string {
   // A fence longer than any backtick run in the text, so diff content cannot close it early.
   const longest = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
@@ -1674,7 +1699,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
   const sections: string[] = [
     "[Meridian Review Follow-Up]",
     "You are continuing a read-only code review. Answer in text without entering plan mode or requesting plan approval. NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
-    `There is no shell and nothing can be run. Look things up with ${LOOK_ONLY_NAMES} (the \`${LOOK_ONLY_SERVER}\` server), or with your own tools for reading and searching files.`,
+    `There is no shell and nothing can be run. ${LOOK_ONLY_RULE}`,
   ];
 
   if (opts.staleHeadSha && opts.staleHeadSha !== opts.run.commitSha) {
@@ -1726,10 +1751,22 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
 const FALLBACK_ERROR_PATTERN =
   /quota|rate.?limit|usage.?limit|limit reached|too many requests|\b429\b|insufficient.?balance|billing|resource package|out of credits|credit limit|exhausted|overloaded|\b529\b|\b503\b|enoent|failed to start|could not start|could not spawn|spawn .* (?:enoent|eacces|eperm)|connection closed|closed its connection|process exited|exited with code|was stopped by|could not be started|cli .* refused|unauthorized|\b401\b|\b403\b|sign.?in required|authentication (?:failed|required|error)|not logged in|model.*not.*(found|available|supported)/i;
 
-/** Returns true when a review failure message indicates a provider quota, rate limit, or CLI startup refusal. */
+const NO_ANSWER = "The review gave no answer: ";
+
+/** Why a review that wrote nothing has failed. A reviewer that is refused something can end its turn there,
+ *  and what it asked for is the reason a person can act on. */
+function noAnswerError(refused: readonly string[]): string {
+  const asked = refused.at(-1);
+  return `${NO_ANSWER}${asked
+    ? `the reviewer asked for something a review may not do (${asked}) and stopped when it was refused.`
+    : "the reviewer ended its turn without writing anything."}`;
+}
+
+/** Returns true when a review failure message indicates a provider quota, rate limit, or CLI startup refusal,
+ *  or a reviewer that gave no answer: another model may give one. */
 export function isFallbackEligibleReviewError(error: string | null | undefined): boolean {
   if (!error || !error.trim()) return false;
-  return FALLBACK_ERROR_PATTERN.test(error);
+  return error.startsWith(NO_ANSWER) || FALLBACK_ERROR_PATTERN.test(error);
 }
 
 /** Formats a completed `TaskReviewRun` as a clean GitHub PR Markdown comment. */
@@ -1981,6 +2018,8 @@ export interface TaskReviewRunnerDeps {
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
   /** Optional hard timeout per review / follow-up run in ms (defaults to `DEFAULT_REVIEW_TIMEOUT_MS`). */
   readonly reviewTimeoutMs?: number | undefined;
+  /** Counts each reviewer's CLI as Meridian's own, and holds a new one while that CLI updates. */
+  readonly cliUse?: CliUseRegistry | undefined;
 }
 
 interface ActiveReview {
@@ -1990,11 +2029,17 @@ interface ActiveReview {
   /** When each tool row was first seen, for the duration its row records. */
   readonly toolStarts: WeakMap<ProjectChatMessage, number>;
   readonly children: Set<ChildProcessWithoutNullStreams>;
+  /** What the reviewer asked for and was refused, as its CLI titled each request. */
+  readonly refused: string[];
+  /** Something the reviewer wrote could not be kept. A decision read from the rest could be one it took back. */
+  wordsDropped?: boolean;
   driver: ChatDriver | null;
   cancelEscalationTimer: ReturnType<typeof setTimeout> | null;
   canceling: boolean;
   timedOut: boolean;
   done: Promise<void>;
+  /** Ends this review's wait for a CLI that is being updated. */
+  holdAbort?: AbortController | undefined;
 }
 
 /** The newest finished review a re-review can build on. A conflict check that ended without a decision
@@ -2002,6 +2047,13 @@ interface ActiveReview {
 function lastDecidedReview(history: readonly TaskReviewRun[]): TaskReviewRun | undefined {
   return history.find((entry) => entry.status === "completed" &&
     !(entry.kind === "conflict_check" && (!entry.verdict || entry.verdict === "comment")));
+}
+
+/** Where a reviewing CLI keeps the long answers of the look-only tools, when it keeps them in a home of
+ *  Meridian's: Antigravity only. */
+function lookHomeOf(provider: ChatProvider, env: NodeJS.ProcessEnv): string | null {
+  if (provider !== "antigravity") return null;
+  try { return antigravityLookHome(env); } catch { return null; }
 }
 
 function taskKey(projectKey: string, sessionId: string): string {
@@ -3202,6 +3254,7 @@ export class TaskReviewRunner {
         tools: new Map(),
         toolStarts: new WeakMap(),
         children: new Set(),
+        refused: [],
         driver: null,
         cancelEscalationTimer: null,
         canceling: false,
@@ -3251,6 +3304,48 @@ export class TaskReviewRunner {
     };
   }
 
+  /** Starts a reviewer's CLI. While that CLI is waiting to update or updating, the start waits (the review's
+   *  time limit has not begun) and the review says so; the CLI counts as Meridian's own until it is gone. */
+  private async startReviewDriver(
+    active: ActiveReview, key: string, run: TaskReviewRun, ctx: { provider: ChatProvider; modelId: string; task: TaskReviewInfo },
+    req: Parameters<typeof createChatDriver>[0], readOnly: boolean,
+  ): Promise<ChatDriver> {
+    const abort = new AbortController();
+    active.holdAbort = abort;
+    // A cancel or a stop that came before this point had no wait to end: the review must not start one now,
+    // nor say it is waiting for an update.
+    if (active.canceling || this.disposed) throw new CliHoldAbortedError();
+    const use = await this.deps.cliUse?.begin(ctx.provider, {
+      kind: "review",
+      signal: abort.signal,
+      onHeld: (reason) => {
+        const message: ProjectChatMessage = {
+          id: randomUUID(), role: "notice",
+          text: `${heldText(CLI_DISPLAY_NAMES[ctx.provider], reason)}. This review starts when the update is done.`,
+        };
+        run.messages.push(message);
+        this.publish(key, { type: "message", reviewId: run.id, message: { ...message }, mode: "replace" });
+      },
+    });
+    const spawn = this.spawnTracked(active);
+    try {
+      const driver = this.gated(await createChatDriver(
+        req,
+        (request) => {
+          const child = spawn(request);
+          use?.track(child);
+          return child;
+        },
+        this.driverCallbacks(key, active, readOnly, readOnly ? lookHomeOf(ctx.provider, req.env) : null),
+      ), key, run, ctx);
+      if (use) void driver.exited.then(() => use.end(), () => use.end());
+      return driver;
+    } catch (error) {
+      use?.end();
+      throw error;
+    }
+  }
+
   private clearCancelEscalation(active: ActiveReview): void {
     if (!active.cancelEscalationTimer) return;
     clearTimeout(active.cancelEscalationTimer);
@@ -3291,6 +3386,7 @@ export class TaskReviewRunner {
     const active = this.active.get(key);
     if (!active) throw new ProjectChatError(409, "No review is currently running for this task.");
     active.canceling = true;
+    active.holdAbort?.abort();
     active.driver?.cancel();
     // If a wedged CLI ignores session/cancel or hangs during startup, escalate to process-tree kill.
     if (!active.cancelEscalationTimer) {
@@ -3375,6 +3471,7 @@ export class TaskReviewRunner {
       tools: new Map(),
       toolStarts: new WeakMap(),
       children: new Set(),
+      refused: [],
       driver: null,
       cancelEscalationTimer: null,
       canceling: false,
@@ -3451,7 +3548,8 @@ export class TaskReviewRunner {
     }
   }
 
-  private driverCallbacks(key: string, active: ActiveReview, readOnly: boolean): ChatDriverCallbacks {
+  /** `lookHome`: the home of Meridian's a reviewing Antigravity runs in, where it keeps its long answers. */
+  private driverCallbacks(key: string, active: ActiveReview, readOnly: boolean, lookHome: string | null = null): ChatDriverCallbacks {
     const { run } = active;
     return {
       onUsage: (counts) => recordTokenUsage(this.dataDir, key.split("\u0000")[0]!, run.model, counts, this.deps.log),
@@ -3460,7 +3558,20 @@ export class TaskReviewRunner {
         const bounded = chunk.slice(0, MAX_MESSAGE_CHARS);
         let reply = active.replies.get(replyKey);
         if (!reply) {
-          if (active.replies.size >= MAX_MESSAGES || run.messages.length >= MAX_MESSAGES) return;
+          // The reviewer's words come before its tool calls: a full record gives up its oldest tool row for
+          // a new message, so a verdict, or a withdrawal after it, is never the row left out. A review of a
+          // large change can make hundreds of tool calls before its first word.
+          if (run.messages.length >= MAX_MESSAGES && active.replies.size < MAX_MESSAGES) {
+            const oldest = run.messages.findIndex((message) => message.role === "tool");
+            if (oldest >= 0) {
+              const [gone] = run.messages.splice(oldest, 1);
+              for (const [toolId, row] of active.tools) if (row === gone) active.tools.delete(toolId);
+            }
+          }
+          if (active.replies.size >= MAX_MESSAGES || run.messages.length >= MAX_MESSAGES) {
+            active.wordsDropped = true;
+            return;
+          }
           reply = { id: randomUUID(), raw: "" };
           active.replies.set(replyKey, reply);
         }
@@ -3521,8 +3632,20 @@ export class TaskReviewRunner {
         const pick = (...kinds: string[]) => kinds.flatMap((kind) => req.options.filter((option) => option.kind === kind))[0]?.id ?? null;
         // A review looks and does nothing else. A live UI check runs the project, which the person asked for.
         if (!readOnly) req.respond(pick("allow_always", "allow_once"));
-        else if (isLookOnlyRequest(req)) req.respond(pick("allow_once", "allow_always"));
-        else req.respond(pick("reject_once", "reject_always"));
+        else if (isLookOnlyRequest(req, lookHome && run.cliSessionId ? { home: lookHome, sessionId: run.cliSessionId } : undefined)) {
+          req.respond(pick("allow_once", "allow_always"));
+        } else {
+          // The CLI's own file reader may read what `read_file` may: a text file of this task's copy. Only this
+          // one file was checked, so only this one read is allowed: a CLI that offers nothing but a lasting
+          // permission is refused, or its later reads would never be asked about.
+          const [projectKey = "", sessionId = ""] = key.split("\u0000");
+          const once = pick("allow_once");
+          void isCopyRead(req, this.deps.getTask(projectKey, sessionId)?.folder).catch(() => false).then((inCopy) => {
+            if (inCopy && once) return req.respond(once);
+            if (active.refused.length < MAX_MESSAGES) active.refused.push(req.title.replace(/\s+/g, " ").trim().slice(0, 300) || "a tool");
+            req.respond(pick("reject_once", "reject_always"));
+          });
+        }
       },
       onSessionId: (sid) => {
         run.cliSessionId = sid;
@@ -3573,6 +3696,25 @@ export class TaskReviewRunner {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  /**
+   * A read-only reviewer that is refused a request can end its turn there without a word: the refusal reads
+   * to it as the person stopping the review. It is asked once, on the same session and within the time the
+   * review has left, to finish with what it has. Answers with how that turn ended, or null when nothing was
+   * asked. Silence after it stays silence: it is never read as a verdict.
+   */
+  private async askOnceAfterRefusal(
+    active: ActiveReview,
+    driver: ChatDriver,
+    outcome: "finished" | "interrupted" | "cut-short",
+    verifyUi: boolean,
+    remainingMs: number,
+  ): Promise<"finished" | "interrupted" | "cut-short" | null> {
+    if (outcome !== "finished" || active.canceling || active.timedOut || this.disposed || remainingMs <= 0) return null;
+    if (!active.refused.length || initialReplies(active.run.messages).length) return null;
+    active.replies.clear();
+    return this.sendWithTimeout(active, driver, buildReviewAfterRefusalPrompt({ refused: active.refused.length, verifyUi }), remainingMs);
   }
 
   private async executeReview(
@@ -3640,17 +3782,13 @@ export class TaskReviewRunner {
       if (tamperWarnings.length > 0) run.tamperWarnings = tamperWarnings;
 
       const readOnly = !ctx.shouldVerifyUi;
-      driver = this.gated(await createChatDriver(
-        {
-          provider: ctx.provider,
-          cwd: ctx.task.folder,
-          env,
-          modelId: ctx.modelId,
-          readOnly,
-        },
-        this.spawnTracked(active),
-        this.driverCallbacks(key, active, readOnly),
-      ), key, run, ctx);
+      driver = await this.startReviewDriver(active, key, run, ctx, {
+        provider: ctx.provider,
+        cwd: ctx.task.folder,
+        env,
+        modelId: ctx.modelId,
+        readOnly,
+      }, readOnly);
       active.driver = driver;
 
       if (active.canceling || this.disposed) {
@@ -3682,22 +3820,35 @@ export class TaskReviewRunner {
 
       const reviewTimeoutMs = resolveReviewTimeoutMs(this.deps.reviewTimeoutMs);
       const reviewStartedAtMs = Date.now();
-      const outcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
+      const firstOutcome = await this.sendWithTimeout(active, driver, prompt, reviewTimeoutMs);
+      const askedAgain = await this.askOnceAfterRefusal(active, driver, firstOutcome, ctx.shouldVerifyUi, reviewTimeoutMs - (Date.now() - reviewStartedAtMs));
+      const outcome = askedAgain ?? firstOutcome;
       if (active.canceling || this.disposed || outcome === "interrupted") {
         finalStatus = "canceled";
+      } else if (!initialReplies(run.messages).length) {
+        // Nothing to read is not a review with an unclear verdict: it failed, and another model may not.
+        finalStatus = "failed";
+        run.error = noAnswerError(active.refused);
       } else if (outcome === "cut-short") {
         finalStatus = "failed";
         run.error = "The reviewer stopped before finishing the review. Re-review for a complete decision.";
       } else {
         const initialMessages = initialReplies(run.messages);
         let parsed = parseReviewVerdictBlock(initialMessages);
+        // Never a verdict from part of what the reviewer wrote.
+        if (active.wordsDropped && parsed.resultIssue !== MESSAGE_LIMIT) {
+          parsed = { verdict: null, resultIssue: MESSAGE_LIMIT, findings: [], summary: parsed.summary };
+        }
         const hitMessageLimit =
+          Boolean(active.wordsDropped) ||
           run.messages.length >= MAX_MESSAGES ||
           initialMessages.length >= MAX_MESSAGES ||
           initialMessages.some((reply) => reply.length >= MAX_MESSAGE_CHARS);
         const remainingMs = reviewTimeoutMs - (Date.now() - reviewStartedAtMs);
         if (
           outcome === "finished" &&
+          // At most one extra turn per review: a reviewer that was asked to finish is not asked for a repair.
+          askedAgain === null &&
           !active.canceling &&
           !active.timedOut &&
           !this.disposed &&
@@ -3872,18 +4023,14 @@ export class TaskReviewRunner {
       }
       attemptedResume = Boolean(resumeId);
 
-      const driver = this.gated(await createChatDriver(
-        {
-          provider: ctx.provider,
-          cwd: ctx.task.folder,
-          env,
-          modelId: ctx.modelId,
-          resumeId,
-          readOnly: true,
-        },
-        this.spawnTracked(active),
-        this.driverCallbacks(key, active, true),
-      ), key, run, ctx);
+      const driver = await this.startReviewDriver(active, key, run, ctx, {
+        provider: ctx.provider,
+        cwd: ctx.task.folder,
+        env,
+        modelId: ctx.modelId,
+        resumeId,
+        readOnly: true,
+      }, true);
       active.driver = driver;
       if (active.canceling || this.disposed) return "interrupted";
 
@@ -4002,6 +4149,7 @@ export class TaskReviewRunner {
     const pending: Promise<void>[] = [];
     for (const active of this.active.values()) {
       active.canceling = true;
+      active.holdAbort?.abort();
       this.clearCancelEscalation(active);
       active.driver?.cancel();
       active.driver?.close();

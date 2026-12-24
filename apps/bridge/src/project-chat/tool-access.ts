@@ -8,17 +8,18 @@
  *   rules, hooks and servers that would start with it.
  * - `look`: a review. The tool reads the task's copy, searches it and sees its changes and history through
  *   Meridian's own tools (`look-only/tools.ts`), and has no shell and nothing that writes or fetches. Where a
- *   CLI cannot leave one of its tools out, its request is refused (`isLookOnlyRequest`).
+ *   CLI cannot leave one of its tools out, its request is refused (`isLookOnlyRequest`), except its own file
+ *   reader on a file of the copy (`isCopyRead`).
  *
  * Each CLI has its own way to say this. Where it is only a file in the CLI's home, the CLI gets a home of
  * Meridian's with that file and the person's sign-in, and the person's own settings are never written.
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { replaceFileAtomicSync } from "../atomic-file.js";
-import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS } from "../look-only/tools.js";
+import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, readableOrAbsent } from "../look-only/tools.js";
 
 export type ToolAccess = "auto" | "ask" | "look";
 type Env = NodeJS.ProcessEnv;
@@ -83,15 +84,77 @@ export function lookOnlyServer(folder: string): { command: string; args: string[
 /** Where Antigravity writes down the look-only tools it was given, and reads them from before it calls one. */
 const AGY_TOOL_FILE = new RegExp(String.raw`[\\/]\.meridian[\\/]tool-homes[\\/]antigravity-look-[0-9a-f]{8}[\\/]antigravity-cli[\\/]mcp[\\/]${LOOK_ONLY_SERVER}[\\/][a-z_]+\.json$`);
 
+/** One review's own session of Antigravity: the home it was started in and the session it was given there. */
+export interface LookOnlySession { home: string; sessionId: string }
+
+/**
+ * Whether a path is the answer of a look-only tool that Antigravity kept in a file. It hands a short answer to
+ * the model and keeps a long one (from about ten thousand characters) at
+ * `<home>/antigravity-cli/brain/<session>/.system_generated/steps/<number>/output.txt`, then asks to read it.
+ * A reviewer that is refused ends its turn without a verdict, so that one file may be read: the text is what
+ * a look-only tool already answered, and nothing else is written there, because a reviewer has no tool that
+ * writes. It is this review's home and session and no other, named without `..`, an ordinary file with one
+ * name, and no link on the way to it leads elsewhere.
+ */
+function isSavedLookAnswer(path: string, { home, sessionId }: LookOnlySession): boolean {
+  const parts = path.split(/[\\/]/);
+  const step = parts.at(-2) ?? "";
+  if (!isAbsolute(path) || parts.includes("..") || parts.at(-1) !== "output.txt" || !/^\d{1,9}$/.test(step)) return false;
+  if (!home || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(sessionId)) return false;
+  const same = (one: string, other: string) => process.platform === "win32" ? one.toLowerCase() === other.toLowerCase() : one === other;
+  const below = (root: string) => join(root, "antigravity-cli", "brain", sessionId, ".system_generated", "steps", step, "output.txt");
+  if (!same(normalize(path), below(home))) return false;
+  try {
+    const file = lstatSync(below(home));
+    return file.isFile() && file.nlink === 1 && same(realpathSync(below(home)), below(realpathSync(home)));
+  } catch { return false; }
+}
+
 /** Whether a reviewer's request is one of the look-only tools. Everything else a reviewer asks for is refused:
- *  the tool is known by the name its CLI gives it, never by a title, which can be a command's own text. */
-export function isLookOnlyRequest(req: { toolName?: string | undefined; toolKind?: string | undefined; input?: Record<string, unknown> | undefined }): boolean {
+ *  the tool is known by the name its CLI gives it, never by a title, which can be a command's own text.
+ *  `session` is the review's own session of Antigravity, when it has one (`isSavedLookAnswer`). */
+export function isLookOnlyRequest(
+  req: { toolName?: string | undefined; toolKind?: string | undefined; input?: Record<string, unknown> | undefined },
+  session?: LookOnlySession,
+): boolean {
   const { toolName = "", toolKind, input = {} } = req;
   const path = typeof input.Path === "string" ? input.Path : "";
   if (toolKind === "read" && AGY_TOOL_FILE.test(path) && !path.split(/[\\/]/).includes("..")) return true;
+  if (toolKind === "read" && session && isSavedLookAnswer(path, session)) return true;
   if (toolName === "call_mcp_tool") return input.ServerName === LOOK_ONLY_SERVER && lookOnlyNames.has(String(input.ToolName));
   const named = /^(?:mcp__)?([a-z]+)_{1,2}([a-z_]+)$/.exec(toolName);
   return named !== null && named[1] === LOOK_ONLY_SERVER && lookOnlyNames.has(named[2]!);
+}
+
+/** Antigravity's own file reader, as it names it in a permission request. */
+const COPY_READER = "read_file";
+
+/**
+ * Whether a reviewer's request is its CLI's own file reader, asked for a text file of the task's copy. A
+ * model reaches for the reader it knows best, and a refusal reads to it as the person's "no": it ends its
+ * turn without a verdict. So the reader is allowed where it gives nothing `read_file` does not give, by
+ * `read_file`'s own check (`readableFile`): inside this copy with every link followed, not Git's own folder,
+ * not media, not too large.
+ *
+ * The request is known by its tool's name, its kind and its input, never by its title. The shape is the one
+ * Antigravity sends, the only reviewing CLI that asks before reading: the tool `read_file`, kind `read`, a
+ * `Path`, and at most numbers beside it (a range of lines). A request with no name or another name (a tool of
+ * some server that calls itself a reader), with no such path, or with anything else in it, is refused.
+ */
+export async function isCopyRead(
+  req: { toolName?: string | undefined; toolKind?: string | undefined; input?: Record<string, unknown> | undefined },
+  folder: string | null | undefined,
+): Promise<boolean> {
+  const { Path: path, ...rest } = req.input ?? {};
+  if (req.toolName !== COPY_READER || req.toolKind !== "read") return false;
+  if (!folder || typeof path !== "string" || !path || path.length > 4096 || path.includes("\0")) return false;
+  if (Object.values(rest).some((value) => value !== undefined && value !== null && typeof value !== "number")) return false;
+  // A path that climbs is refused as written, wherever it would land.
+  if (path.split(/[\\/]/).includes("..")) return false;
+  try {
+    await readableOrAbsent(folder, path);
+    return true;
+  } catch { return false; }
 }
 
 /* ---------------------------------------------------------------- Claude Code */
@@ -187,12 +250,17 @@ export interface AcpStart {
   ended?: () => void;
 }
 
-/** A home of Meridian's for one CLI, kept between starts so that its sessions can be opened again. */
-function ownHome(env: Env, cli: string, access: ToolAccess, source: string): string {
+/** Where a home of Meridian's for one CLI is. */
+function ownHomePath(env: Env, cli: string, access: ToolAccess, source: string): string {
   const user = userHome(env);
   if (!user) throw new Error(`${cli} cannot be started safely: the user folder is unknown.`);
   const key = createHash("sha256").update(source.toLowerCase()).digest("hex").slice(0, 8);
-  const home = join(user, ".meridian", "tool-homes", `${cli}-${access}-${key}`);
+  return join(user, ".meridian", "tool-homes", `${cli}-${access}-${key}`);
+}
+
+/** A home of Meridian's for one CLI, kept between starts so that its sessions can be opened again. */
+function ownHome(env: Env, cli: string, access: ToolAccess, source: string): string {
+  const home = ownHomePath(env, cli, access, source);
   mkdirSync(home, { recursive: true });
   return home;
 }
@@ -241,8 +309,15 @@ function grokStart(env: Env, access: "ask" | "look"): AcpStart {
 
 const AGY_ACTIONS = ["command(*)", "unsandboxed(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
 
+const antigravitySource = (env: Env) => join(userHome(env), ".gemini", "antigravity-cli");
+
+/** The home a reviewing Antigravity is started in, given the environment it is started with. */
+export function antigravityLookHome(env: Env): string {
+  return ownHomePath(env, "antigravity", "look", antigravitySource(env));
+}
+
 function antigravityStart(env: Env, access: "ask" | "look"): AcpStart {
-  const source = join(userHome(env), ".gemini", "antigravity-cli");
+  const source = antigravitySource(env);
   const home = ownHome(env, "antigravity", access, source);
   const own = join(home, "antigravity-cli");
   mkdirSync(own, { recursive: true });

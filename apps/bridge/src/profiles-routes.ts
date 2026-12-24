@@ -15,7 +15,8 @@ interface RouteMatch {
   path: string;
 }
 
-const MAX_PROFILES_BODY_BYTES = 1024 * 1024;
+/** The most a saved profiles document may hold. The server reads the body up to this before the route sees it. */
+export const MAX_PROFILES_BODY_BYTES = 1024 * 1024;
 
 function documentBody(doc: ProfilesDocument): Record<string, unknown> {
   return {

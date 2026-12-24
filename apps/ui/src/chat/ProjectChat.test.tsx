@@ -2,7 +2,7 @@ import { act, Children, isValidElement, type ReactElement, type ReactNode } from
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import Markdown from "react-markdown";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatEvent } from "../../../../shared/contracts/project-chat";
 import { Shell } from "../Shell";
 import { Titlebar } from "../Titlebar";
@@ -1078,7 +1078,7 @@ async function mountMainWorkspace(opts: {
   tasks?: object[];
   tasksByProject?: Record<string, object[]>;
   status?: object | ((projectKey: string, sessionId: string) => object);
-  projects?: Array<{ key: string; name: string; folder: string; pinned?: boolean; order?: number; protected?: boolean }>;
+  projects?: Array<{ key: string; name: string; folder: string; pinned?: boolean; order?: number; permanent?: boolean; hidden?: boolean; retired?: boolean }>;
   sessionsByProject?: Record<string, object[]>;
   initialStorage?: Record<string, string>;
   pickFolder?: string | null;
@@ -5149,4 +5149,43 @@ it("brings back a new task that was being written when the page was discarded", 
   await after.click(after.find(byLabel("New task in Beta"))!);
   expect((after.find(byLabel("Task prompt")) as unknown as { value?: string }).value).toBe("");
   drafts.clear();
+});
+
+describe("the Tasks list shows projects as the server describes them", () => {
+  const mkMain = () => ({
+    id: "main", title: "Project chat", model: "claude:claude-opus-4-8", provider: "claude", kind: "project-chat",
+    branch: "main", folder: "C:/Projects/X", running: false, commits: 0, pr: null, landed: false,
+    createdAt: "2026-12-06T00:00:00.000Z", updatedAt: "2026-12-06T00:00:00.000Z",
+  });
+  const groupsOf = (chat: { findAll: (match: (node: TestNode) => boolean) => TestNode[] }) =>
+    chat.findAll((node) => node.nodeName === "SECTION" && (node.attributes.get("class") ?? "").includes("project-chat-group"))
+      .map((node) => node.attributes.get("aria-label")).sort();
+
+  it("a permanent project is protected: it cannot be pinned or unpinned there", async () => {
+    const chat = await mountMainWorkspace({
+      // The registry's own name is `permanent`.
+      projects: [
+        { key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha" },
+        { key: "kept", name: "Kept", folder: "C:/Projects/Kept", permanent: true },
+      ],
+      sessionsByProject: { alpha: [mkMain()], kept: [mkMain()] },
+    });
+    expect(groupsOf(chat)).toEqual(["Alpha", "Kept"]);
+    const pins = chat.findAll((node) => /^(?:Pin|Unpin) /.test(node.attributes.get("aria-label") ?? "")).map((node) => node.attributes.get("aria-label"));
+    expect(pins).toContain("Pin Alpha");
+    expect(pins).not.toContain("Pin Kept");
+  });
+
+  it("a hidden or retired project is left out, as the terminal and Settings lists leave it out", async () => {
+    const chat = await mountMainWorkspace({
+      projects: [
+        { key: "alpha", name: "Alpha", folder: "C:/Projects/Alpha" },
+        { key: "gone", name: "Gone", folder: "C:/Projects/Gone", hidden: true },
+        { key: "old", name: "Old", folder: "C:/Projects/Old", retired: true },
+        { key: "kept", name: "Kept", folder: "C:/Projects/Kept", permanent: true, hidden: false },
+      ],
+      sessionsByProject: { alpha: [mkMain()], kept: [mkMain()], gone: [mkMain()], old: [mkMain()] },
+    });
+    expect(groupsOf(chat)).toEqual(["Alpha", "Kept"]);
+  });
 });

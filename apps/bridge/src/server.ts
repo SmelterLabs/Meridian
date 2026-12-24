@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable } from "node:stream";
 import { authorizeApiOrigin, authorizeBearer, authorizeTokenBootstrap, type RequestOriginInput } from "./auth.js";
 import { readBodyBuffer, sendJson } from "./http-util.js";
+import { MAX_PROFILES_BODY_BYTES } from "./profiles-routes.js";
 import { allowedMethodsFor, isTermhostProxyPath } from "./routes-table.js";
 import type { AccountBindingRegistry } from "./account-auth.js";
 import type { AccountManager } from "./account-types.js";
@@ -19,6 +20,7 @@ import { createTermhostProxy, resolveTermhostOrigin } from "./termhost-proxy.js"
 import { createTermhostWsHandler, type TermhostWsHandler } from "./termhost-ws.js";
 import type { UsageRosterService } from "./usage/roster.js";
 import { CliUpdatesManager, createProductionCliUpdatesManager, type CliUpdatesManagerDeps } from "./cli-updates.js";
+import { CliUseRegistry } from "./cli-use.js";
 import { detectInstalledClis } from "./cli-update-providers.js";
 import type { FeatureContext } from "./features/context.js";
 import { createCliUpdates } from "./features/cli-updates.js";
@@ -145,7 +147,7 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
   const errors = new DiagnosticErrors();
   const context: FeatureContext = {
     options: { ...options, projectChatSpawn: errors.watchLaunches(options.projectChatSpawn) },
-    config, token, termhostOrigin, log, requireAuth, isClosing: () => closing,
+    config, token, termhostOrigin, log, requireAuth, isClosing: () => closing, cliUse: new CliUseRegistry(),
   };
   const cliUpdates = createCliUpdates(context);
   const { cliUpdatesManager } = cliUpdates;
@@ -313,10 +315,11 @@ export function createBridgeServer(options: BridgeServerOptions): BridgeServer {
       return;
     }
 
-    // Existing JSON handlers consume a replay of this bounded buffer.
+    // Existing JSON handlers consume a replay of this bounded buffer. Each is bounded by its own limit: a
+    // profiles document may be larger than the general limit the account routes keep.
     if ((method === "POST" || method === "PUT") && (path === "/profiles" || path.startsWith("/accounts/"))) {
       if (!requireAuth(req, res)) return;
-      const body = await readBodyBuffer(req, config.maxBodyBytes);
+      const body = await readBodyBuffer(req, path === "/profiles" ? MAX_PROFILES_BODY_BYTES : config.maxBodyBytes);
       if (!Buffer.isBuffer(body)) { sendJson(res, body.status, { error: body.message }); return; }
       const replay = Readable.from([body]);
       Object.assign(replay, { headers: req.headers, method: req.method, url: req.url, socket: req.socket });

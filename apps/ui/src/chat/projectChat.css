@@ -5262,6 +5262,21 @@ a.project-chat-pill-btn { text-decoration: none; }
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+}
+
+/* The reason a CLI cannot be updated yet is read in full, never cut off. */
+.project-chat-updates-item-detail {
+  overflow-wrap: anywhere;
+}
+
+.project-chat-updates-item-pid {
+  opacity: 0.7;
+}
+
+.project-chat-updates-run-btn,
+.project-chat-updates-status {
+  white-space: nowrap;
 }
 
 .project-chat-updates-run-btn {

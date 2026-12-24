@@ -449,7 +449,7 @@ export class ClaudeDriver implements ChatDriver {
             const response = optionId === "allow"
               ? { behavior: "allow", updatedInput: input }
               : { behavior: "deny", message: this.readOnly
-                  ? "Denied by Meridian for a read-only review. Finish in text without requesting plan approval."
+                  ? `Denied by Meridian: a review may only look. Carry on with the ${LOOK_ONLY_SERVER} tools and finish what you were asked for in text, without requesting plan approval.`
                   : optionId === null ? "Denied by Meridian." : "Denied by user." };
             this.write(child, { type: "control_response", response: { subtype: "success", request_id: requestId, response } });
           },

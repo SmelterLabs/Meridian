@@ -10,7 +10,7 @@ import { notifyTaskPreviewChanged, previewFailureMessage } from "./TaskPreview";
 import { meridianPath } from "../appPath";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { persistProjectOrder, reorderPinnedProjects, type DropPlacement } from "../mc/projectActions";
-import { normPath } from "../mc/projectModel";
+import { isListedProject, normPath } from "../mc/projectModel";
 import {
   ACTIVE_WORKSPACE_EVENT, ACTIVE_WORKSPACE_KEY, PROJECTS_CHANGED_EVENT, notifyProjectsChanged,
   readStoredActiveWorkspace, type ProjectsChangedDetail,
@@ -60,7 +60,7 @@ import {
   attachmentError, ProjectChatTabs, RESUME_INTERRUPTED_PROMPT, SELECTED_TASK_KEY, SESSIONS_OPEN_KEY,
   SESSION_KEY_PREFIX, SESSION_POLL_MS, TASK_DETAILS_OPEN_KEY, TASK_SIDEBAR_WIDTH_KEY, WIDE_KEY, WIDTH_KEY,
   canMoveProjectBy, closeTaskAsking, draftFiles, draftStartBusyKey, draftStartConfirmation, drafts, isInterruptedNotice, nextProjectChatTitle, prefersReducedMotion,
-  readAttachments, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
+  readAttachments, registeredProject, retileStage, selectedFolder, shortModel, sortRegisteredProjects, subscribeReducedMotion,
   subscribeSelection,
   type RegisteredProject,
 } from "./chatShared";
@@ -291,16 +291,11 @@ function AllProjectsWorkspace({ onOpenTerminals }: { onOpenTerminals: () => void
         const valid: RegisteredProject[] = [];
         const seen = new Set<string>();
         for (const row of rows) {
-          if (row && typeof row.key === "string" && row.key && typeof row.name === "string" && typeof row.folder === "string" && !seen.has(row.key)) {
-            seen.add(row.key);
-            valid.push({
-              key: row.key, name: row.name, folder: row.folder,
-              pinned: Boolean(row.pinned),
-              order: typeof row.order === "number" ? row.order : undefined,
-              protected: Boolean(row.protected),
-              previewCommand: typeof row.preview_command === "string" && row.preview_command.trim() ? row.preview_command : undefined,
-            });
-          }
+          const project = registeredProject(row);
+          // The rule the terminal and Settings lists use: the registry says which rows are not shown.
+          if (!project || seen.has(project.key) || !isListedProject(row)) continue;
+          seen.add(project.key);
+          valid.push(project);
         }
         if (controller.signal.aborted) return;
         const sorted = sortRegisteredProjects(valid);
@@ -1385,18 +1380,8 @@ function SelectedProjectChat({ folder, onClose, wide, onToggleWide }: {
         const [row] = matches;
         const key = row?.key;
         if (controller.signal.aborted) return;
-        if (matches.length !== 1 || typeof key !== "string" || !key ||
-            rows.filter((candidate) => candidate?.key === key).length !== 1 || typeof row.name !== "string") {
-          setProject("unavailable");
-        } else {
-          setProject({
-            key,
-            name: row.name,
-            folder: row.folder,
-            pinned: Boolean(row.pinned),
-            protected: Boolean(row.protected),
-          });
-        }
+        const found = matches.length === 1 && rows.filter((candidate) => candidate?.key === key).length === 1 ? registeredProject(row) : null;
+        setProject(found ?? "unavailable");
       } catch {
         if (!controller.signal.aborted) setProject("error");
       }

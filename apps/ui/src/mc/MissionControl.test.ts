@@ -84,10 +84,6 @@ vi.mock("./reattach", () => ({
   reattachOnMount: vi.fn().mockResolvedValue([]),
 }));
 
-vi.mock("./resurrect", () => ({
-  resurrectWorkspace: vi.fn().mockResolvedValue(undefined),
-}));
-
 const useTerminalLifecycleSpy = vi.fn();
 vi.mock("./useTerminalLifecycle", () => ({
   useTerminalLifecycle: (props: any) => {
@@ -361,15 +357,14 @@ describe("MissionControl workspace refresh seam", () => {
   });
 
   describe("stage bootstrap", () => {
-    it("reattaches live sessions and restores the manifest for a project", async () => {
+    it("reattaches live sessions for a project and opens nothing else", async () => {
       const { reattachOnMount } = await import("./reattach");
-      const { resurrectWorkspace } = await import("./resurrect");
       const project = {
         name: "Meridian",
         folder: MERIDIAN_FOLDER,
       };
       vi.mocked(reattachOnMount).mockClear();
-      vi.mocked(resurrectWorkspace).mockClear();
+      invokeMock.mockClear();
       updateProjects([project]);
       localStore.set("meridian.activeWorkspace", MERIDIAN_FOLDER);
 
@@ -386,20 +381,15 @@ describe("MissionControl workspace refresh seam", () => {
         [project],
         MERIDIAN_FOLDER,
       );
-      expect(resurrectWorkspace).toHaveBeenCalledWith(
-        handle,
-        MERIDIAN_FOLDER,
-        [project],
-        [],
-        expect.any(Function),
-      );
-      // Boot opens nothing on its own: reattach and resurrect own the tiles.
+      // Boot opens nothing on its own: only what is still running is attached. After a restart of the
+      // Runtime or the PC nothing is, and no list of earlier terminals is asked for or started from.
       expect(addTerminal).not.toHaveBeenCalled();
+      expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain("fleet_manifest");
+      expect(invokeMock.mock.calls.map(([command]) => command)).not.toContain("pty_start");
     });
 
     it("Notes desk boots the same way", async () => {
       const { reattachOnMount } = await import("./reattach");
-      const { resurrectWorkspace } = await import("./resurrect");
       const LEGACY_FOLDER = "C:\\dev\\Legacy";
       const project = {
         name: "Legacy",
@@ -408,7 +398,6 @@ describe("MissionControl workspace refresh seam", () => {
         permanent: true,
       };
       vi.mocked(reattachOnMount).mockClear();
-      vi.mocked(resurrectWorkspace).mockClear();
       updateProjects([project]);
       localStore.set("meridian.activeWorkspace", LEGACY_FOLDER);
 
@@ -424,20 +413,11 @@ describe("MissionControl workspace refresh seam", () => {
         [project],
         LEGACY_FOLDER,
       );
-      expect(resurrectWorkspace).toHaveBeenCalledWith(
-        handle,
-        LEGACY_FOLDER,
-        [project],
-        [],
-        expect.any(Function),
-      );
     });
 
     it("a superseded bootstrap stops after reattach", async () => {
       const { reattachOnMount } = await import("./reattach");
-      const { resurrectWorkspace } = await import("./resurrect");
       vi.mocked(reattachOnMount).mockClear();
-      vi.mocked(resurrectWorkspace).mockClear();
       updateProjects([{ name: "Meridian", folder: MERIDIAN_FOLDER }]);
 
       const handle = { getApi: () => ({ panels: [] }), addTerminal: vi.fn() };
@@ -446,7 +426,7 @@ describe("MissionControl workspace refresh seam", () => {
       await bootstrapFor(tree, MERIDIAN_FOLDER)(handle, { isCurrent: () => false });
 
       expect(reattachOnMount).toHaveBeenCalledTimes(1);
-      expect(resurrectWorkspace).not.toHaveBeenCalled();
+      expect(handle.addTerminal).not.toHaveBeenCalled();
     });
   });
 

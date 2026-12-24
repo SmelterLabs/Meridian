@@ -3,7 +3,14 @@ import { HttpTransportError } from "./types";
 import { resolveBridgeUrl, type BridgeLocation } from "../settings/bridgeClient";
 
 export type CliId = "claude" | "codex" | "opencode" | "grok" | "antigravity" | "muse";
-export type CliUpdateState = "ready" | "missing" | "unsupported" | "busy" | "queued" | "running" | "updated" | "current" | "failed";
+/** `waiting`: the update is armed and runs when Meridian's own replies and reviews on the CLI have finished. */
+export type CliUpdateState = "ready" | "missing" | "unsupported" | "busy" | "waiting" | "queued" | "running" | "updated" | "current" | "failed";
+/** What stops an update that Meridian will not close itself. */
+export interface CliUpdateBlocker {
+  readonly kind: "tile" | "outside" | "unknown";
+  readonly program?: string;
+  readonly pid?: number;
+}
 export interface CliUpdateRow {
   readonly id: CliId;
   readonly name: string;
@@ -16,6 +23,9 @@ export interface CliUpdateRow {
   readonly detail: string;
   readonly canUpdate: boolean;
   readonly activeSessions: number | null;
+  readonly blocker?: CliUpdateBlocker;
+  /** Meridian's own replies or reviews are running on this CLI: an update waits for them, then runs. */
+  readonly whenFree?: boolean;
 }
 export interface CliUpdatesSnapshot {
   readonly schema: "meridian-cli-updates/v1";
@@ -29,7 +39,11 @@ export interface CliUpdatesSnapshot {
 }
 
 export const CLI_IDS: readonly CliId[] = ["claude", "codex", "opencode", "grok", "antigravity", "muse"];
-const STATES: readonly CliUpdateState[] = ["ready", "missing", "unsupported", "busy", "queued", "running", "updated", "current", "failed"];
+const STATES: readonly CliUpdateState[] = ["ready", "missing", "unsupported", "busy", "waiting", "queued", "running", "updated", "current", "failed"];
+const BLOCKERS: readonly CliUpdateBlocker["kind"][] = ["tile", "outside", "unknown"];
+const validBlocker = (v: unknown) => v === undefined || (record(v) && BLOCKERS.includes(v.kind as CliUpdateBlocker["kind"]) &&
+  (v.program === undefined || typeof v.program === "string") &&
+  (v.pid === undefined || (typeof v.pid === "number" && Number.isSafeInteger(v.pid))));
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const nullableString = (v: unknown) => v === null || typeof v === "string";
 
@@ -46,6 +60,7 @@ export function parseCliUpdatesSnapshot(value: unknown): CliUpdatesSnapshot {
         !["version", "previousVersion", "installation"].every((key) => nullableString(row[key])) ||
         (row.latestVersion !== undefined && !nullableString(row.latestVersion)) ||
         (row.updateAvailable !== undefined && typeof row.updateAvailable !== "boolean") ||
+        (row.whenFree !== undefined && typeof row.whenFree !== "boolean") || !validBlocker(row.blocker) ||
         !(row.activeSessions === null || (typeof row.activeSessions === "number" && Number.isSafeInteger(row.activeSessions) && row.activeSessions >= 0))) throw invalid();
     seen.add(row.id as string);
   }
@@ -60,7 +75,7 @@ export interface CliUpdatesOptions {
   readonly signal?: AbortSignal;
 }
 
-async function request(options: CliUpdatesOptions, action: "" | "/refresh" | "/run", ids?: readonly CliId[]): Promise<CliUpdatesSnapshot> {
+async function request(options: CliUpdatesOptions, action: "" | "/refresh" | "/run" | "/cancel", ids?: readonly CliId[]): Promise<CliUpdatesSnapshot> {
   const headers: Record<string, string> = {};
   if (action) headers["Content-Type"] = "application/json";
   let response: Response;
@@ -88,9 +103,17 @@ async function request(options: CliUpdatesOptions, action: "" | "/refresh" | "/r
 
 export const getCliUpdates = (options: CliUpdatesOptions = {}) => request(options, "");
 export const refreshCliUpdates = (options: CliUpdatesOptions = {}) => request(options, "/refresh");
-export function runCliUpdates(options: CliUpdatesOptions = {}, ids?: readonly CliId[]) {
+function checkIds(ids?: readonly CliId[]): void {
   if (ids && (!ids.length || new Set(ids).size !== ids.length || !ids.every((id) => CLI_IDS.includes(id)))) {
     throw new Error("Select unique supported CLI IDs.");
   }
+}
+export function runCliUpdates(options: CliUpdatesOptions = {}, ids?: readonly CliId[]) {
+  checkIds(ids);
   return request(options, "/run", ids);
+}
+/** Stops waiting for the given CLIs' armed updates (all of them when none are named). */
+export function cancelCliUpdates(options: CliUpdatesOptions = {}, ids?: readonly CliId[]) {
+  checkIds(ids);
+  return request(options, "/cancel", ids);
 }

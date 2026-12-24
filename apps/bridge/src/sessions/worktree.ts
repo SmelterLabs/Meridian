@@ -437,9 +437,10 @@ export interface TaskPullRequest {
   base?: string;
   /** Head commit SHA of the PR as reported by GitHub (used to verify an externally squash-merged branch has no post-merge local commits). */
   headSha?: string;
-  /** GitHub reported the open pull request cannot merge cleanly into its base. */
-  /** Ephemeral mergeability evidence from the last open PR status read. */
+  /** The head commit GitHub called mergeable at the last status read of the open pull request. It is saved
+   *  with the row and means something only for that commit: a reader compares it with the reviewed one. */
   mergeableHead?: string;
+  /** GitHub reported the open pull request cannot merge cleanly into its base. */
   conflicted?: boolean;
   /** Why the last merge attempt was refused, as `gh` said it. */
   mergeError?: string;

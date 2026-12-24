@@ -57,6 +57,8 @@ import {
 import { recoverSeriesTitles } from "./project-chat/recover-titles.js";
 import { editedFileText } from "./project-chat/edit-text.js";
 import { keepStreamAlive } from "./project-chat/stream-heartbeat.js";
+import { CLI_DISPLAY_NAMES } from "./cli-update-providers.js";
+import { CliHoldAbortedError, CliUseRegistry, heldText, type CliHoldReason, type CliUse } from "./cli-use.js";
 import type { LocalModelProgress } from "../../../shared/contracts/local-model-lifecycle.js";
 import { gateLocalTurns, turnRefusalText, type LocalTurnGate } from "./local-models/turn-gate.js";
 import { LocalModelLifecycleError } from "./local-models/lifecycle.js";
@@ -108,6 +110,9 @@ type Turn = {
   permission: PendingPermission | null;
   replies: Map<string, { id: string; raw: string }>;
   steers: Set<Promise<void>>;
+  /** What the turn was sent, as the transcript shows it. A turn that has to wait for a CLI update puts it
+   *  in the transcript at once, so it is on screen and saved while it waits. */
+  waiting?: ProjectChatMessage | undefined;
   /** The turn in which the task's model writes its pull request, which is opened when the turn ends. */
   pr: boolean;
   /** Whether to also merge the pull request right after opening it (Ship & Merge). */
@@ -187,7 +192,30 @@ type ProjectState = {
   editing: boolean;
   turn: Turn | null;
   streams: Set<ServerResponse>;
+  /** Set while this chat's start waits for its CLI to be updated: what the chat shows meanwhile, and the
+   *  way to end the wait (Stop, or the Bridge closing). */
+  held?: { messages: ProjectChatMessage[]; models: ProjectChatModel[]; model: string; effort: string | undefined; abort: AbortController } | undefined;
 };
+
+/** A CLI that could not be started is no longer in use. */
+async function startedOrEnded<T>(use: CliUse, made: T | Promise<T>): Promise<T> {
+  try {
+    return await made;
+  } catch (error) {
+    use.end();
+    throw error;
+  }
+}
+
+/** The id of the one line a chat shows while its CLI is waiting to update or updating. */
+const CLI_HOLD_NOTICE_ID = "cli-update-hold";
+
+function cliHoldNotice(provider: ChatProvider, reason: CliHoldReason): ProjectChatMessage {
+  return {
+    id: CLI_HOLD_NOTICE_ID, role: "notice",
+    text: `${heldText(CLI_DISPLAY_NAMES[provider], reason)}. Anything you send is kept and goes to it when the update is done.`,
+  };
+}
 type PersistedProject = PersistedSessionMeta;
 
 export interface ChatSessionSummary extends ProjectChatSessionSummary {
@@ -281,6 +309,9 @@ export interface ProjectChatDeps {
   readonly quickPlanRunner?: ProcessRunner | undefined;
   readonly quickPlanAcpSpawn?: QuickPlanAcpSpawn | undefined;
   readonly spawnCli?: ChatSpawnFn | undefined;
+  /** Counts each chat's and plan step's CLI as Meridian's own, and holds a new one while that CLI updates.
+   *  Absent: nothing is ever held. */
+  readonly cliUse?: CliUseRegistry | undefined;
   readonly git?: GitRunner | undefined;
   /** GitHub's command line. Default: `gh` on the PATH, with the sign-in it holds. */
   readonly gh?: GitRunner | undefined;
@@ -959,6 +990,11 @@ export class ProjectChat {
   private readonly operations = new Set<Promise<void>>();
   private readonly children = new Set<Promise<void>>();
   private readonly spawnCli: ChatSpawnFn;
+  private readonly cliUse: CliUseRegistry;
+  /** Chats shown from their saved transcript because their CLI was held for an update when they were opened. */
+  private readonly rested = new Map<string, { project: Project; provider: ChatProvider }>();
+  /** Ends every wait for a held CLI when the Bridge closes. */
+  private readonly disposing = new AbortController();
   /** The one folder every new task's copy is made under. */
   readonly taskHome: string;
   private readonly chatStore: ProjectChatStore;
@@ -1886,6 +1922,90 @@ export class ProjectChat {
     this.spawnCli = deps.spawnCli ?? defaultSpawnCli;
     this.taskHome = deps.taskHome ?? join(dataDir, "tasks");
     this.chatStore = new ProjectChatStore(dataDir, { log: deps.log });
+    this.cliUse = deps.cliUse ?? new CliUseRegistry();
+    this.cliUse.onRelease((cli) => this.reopenRested(cli));
+  }
+
+  /** The CLI a chat with no live process would start, when that CLI is held for an update. */
+  private heldProvider(key: string): { provider: ChatProvider; reason: CliHoldReason } | undefined {
+    const row = this.loadStore().get(key);
+    const provider = row && (parseProviderModel(row.model ?? "")?.provider ?? row.provider);
+    const reason = provider ? this.cliUse.held(provider) : null;
+    return provider && reason ? { provider, reason } : undefined;
+  }
+
+  /** The update is over: every chat that was shown resting while its CLI was held gets its CLI started,
+   *  which replaces the line about the update with the live conversation. */
+  private reopenRested(cli: ChatProvider): void {
+    for (const [key, rested] of [...this.rested]) {
+      if (rested.provider !== cli) continue;
+      this.rested.delete(key);
+      const state = this.projects.get(key);
+      if (this.disposed || !state || !state.streams.size || state.conversation || state.opening || this.closing.has(key)) continue;
+      void this.open(rested.project, state).catch(() => {
+        // The chat stays as it is shown; its next message starts it, and says why if it cannot.
+      });
+    }
+  }
+
+  /** Puts a waiting turn's message into the saved transcript without touching the rest of the chat's row:
+   *  the session the row names is still the one to resume. */
+  private keepWaitingMessage(key: string, conversation: Conversation, message: ProjectChatMessage): void {
+    const cached = this.evictedTranscripts.get(key);
+    if (cached && !cached.messages.some(({ id }) => id === message.id)) cached.messages.push(message);
+    const row = this.loadStore().get(key);
+    // A chat that has never been saved has no row yet; its message is kept by the turn that is waiting.
+    if (!row) return;
+    const messages: PersistedMessage[] = conversation.messages.slice(-MAX_PERSISTED_MESSAGES).map((item) => {
+      const imageOrder = conversation.imageOrder.get(item);
+      return imageOrder === undefined ? { ...item } : { ...item, imageOrder };
+    });
+    const stats = summarizeMessages(messages);
+    row.messageCount = stats.messageCount;
+    row.lastAssistantMessageId = stats.lastAssistantMessageId;
+    if (!this.chatStore.trySaveMessages(key, messages)) {
+      this.deps.log?.("[project-chat] a chat's transcript could not be saved just now; the next save writes it");
+    }
+    this.trySave();
+  }
+
+  /** What a chat shows while its CLI is held for an update and it has no live process: its transcript, the
+   *  line about the update, and the turn that is waiting, if one is. The chat is opened when the hold ends. */
+  private async restingSnapshot(
+    project: Project, key: string, state: ProjectState, resting: { provider: ChatProvider; reason: CliHoldReason },
+  ): Promise<Snapshot> {
+    const held = state.held;
+    const row = this.loadStore().get(key);
+    const models = held?.models ?? await this.buildModels();
+    const model = held?.model ?? offeredModel(models, row?.model) ?? models[0]?.id ?? "";
+    const messages: ProjectChatMessage[] = held?.messages
+      ?? this.evictedTranscripts.get(key)?.messages
+      ?? this.chatStore.getMessages(key).map(({ imageOrder: _order, ...message }) => message);
+    this.rested.set(key, { project, provider: resting.provider });
+    return {
+      type: "snapshot",
+      messages: [...messages.filter(({ id }) => id !== CLI_HOLD_NOTICE_ID), cliHoldNotice(resting.provider, resting.reason)],
+      models,
+      model,
+      effort: held ? held.effort : resolveEffort(models, model, undefined, row?.effort),
+      turnId: state.turn?.id ?? null,
+      interrupting: state.turn?.interrupting ?? false,
+      permission: null,
+      ...(row?.earlier?.length ? { earlier: [...row.earlier] } : {}),
+      context: null,
+    };
+  }
+
+  /** Closes the CLI of a chat whose turn is about to start while that CLI is held for an update, the way an
+   *  idle chat's is closed: the transcript and the session id are kept, and the turn starts a new process
+   *  that resumes the session once the update is done. */
+  private detachForUpdate(key: string, state: ProjectState, conversation: Conversation): void {
+    if (state.conversation !== conversation) return;
+    this.cancelIdleDriverTimer(key);
+    this.persistConversation(key, conversation);
+    this.keepTranscript(key, conversation);
+    state.conversation = undefined;
+    conversation.driver.close();
   }
 
   private checkedSeries = false;
@@ -2498,15 +2618,35 @@ export class ProjectChat {
         }
       }
 
+      // A CLI that is waiting to update, or updating, starts no new process: the start waits here, for
+      // every way a chat can be opened. The chat says so meanwhile, with the waiting turn's message.
+      const abort = new AbortController();
+      const use = await this.cliUse.begin(parsed.provider, {
+        kind: "chat",
+        // Starting, replying or changing counts as running work; a chat already let go of is on its way out.
+        busy: () => !conversation.driver || (state.conversation === conversation && Boolean(state.turn || state.editing || state.opening)),
+        signal: AbortSignal.any([abort.signal, this.disposing.signal]),
+        onHeld: (reason) => {
+          state.held = { messages: conversation.messages, models, model: chosenModel, effort, abort };
+          const waiting = state.turn?.waiting;
+          if (waiting && !conversation.messages.some(({ id }) => id === waiting.id)) {
+            conversation.messages.push(waiting);
+            this.keepWaitingMessage(exitKey, conversation, waiting);
+            publish(state, { type: "message", message: waiting, mode: "replace" });
+          }
+          publish(state, { type: "message", message: cliHoldNotice(parsed.provider, reason), mode: "replace" });
+        },
+      }).finally(() => { state.held = undefined; });
       // Every child is tracked from the moment it is spawned, so one that fails during start-up is waited
       // for by a close just like one that ran.
       const spawnTracked: ChatSpawnFn = (req) => {
         const child = this.spawnCli(req);
         this.trackChild(exitKey, child);
+        use.track(child);
         return child;
       };
       this.recordToolAccess(exitKey, parsed.provider, project.folder, env);
-      const driver = gateLocalTurns(await createChatDriver(
+      const driver = gateLocalTurns(await startedOrEnded(use, createChatDriver(
         { provider: parsed.provider, cwd: project.folder, env, modelId: parsed.modelId, effort, resumeId, autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
         {
@@ -2545,7 +2685,7 @@ export class ProjectChat {
             publish(state, { type: "error", message: reason || "Chat connection closed." });
           },
         },
-      ), this.deps.localTurnGate, {
+      )), this.deps.localTurnGate, {
         modelId: parsed.modelId,
         label: () => isTaskSession ? this.loadStore().get(exitKey)?.title || "A task" : `Project Chat of ${project.key}`,
         // One line in the chat per model change; it is rewritten as the change goes.
@@ -2563,6 +2703,9 @@ export class ProjectChat {
         },
       });
       conversation.driver = driver;
+      // Counted as Meridian's own until its process is gone; an idle one is closed for an update.
+      use.closeIfIdle = () => state.conversation === conversation && this.projects.get(exitKey) === state && this.evictIdleDriver(exitKey);
+      void driver.exited.then(() => use.end(), () => use.end());
       this.children.add(driver.exited);
       this.trackExit(exitKey, driver.exited);
       void driver.exited.then(() => this.children.delete(driver.exited));
@@ -2588,9 +2731,9 @@ export class ProjectChat {
       }
       return conversation;
     })().catch((error: unknown) => {
-      if (error instanceof ProjectChatError) throw error;
+      // A wait for a CLI update that was stopped is not a CLI that failed to start.
+      if (error instanceof ProjectChatError || error instanceof CliHoldAbortedError) throw error;
       // What the CLI said as it failed to start (not found, not signed in, a crash) is the useful part.
-      if (error instanceof ProjectChatError) throw error;
       const said = error instanceof ChatBackendError ? failureReason(error) : "";
       throw new ProjectChatError(503, said ? `${UNAVAILABLE.slice(0, -1)}: ${said}` : UNAVAILABLE);
     }).finally(() => { state.opening = undefined; });
@@ -2611,7 +2754,11 @@ export class ProjectChat {
     const draft = !merged && project.session && project.session !== MAIN_SESSION
       ? this.draftRow(project.key, project.session)
       : undefined;
-    if (!merged && !draft) await this.open(project, state);
+    // A chat with no live CLI, whose CLI is waiting to update or updating, is shown as it was saved with a
+    // line saying so: opening it must not wait for the update, and must not start the CLI under it.
+    const streamKey = storeKey(project.key, project.session);
+    const resting = !merged && !draft && !state.conversation ? this.heldProvider(streamKey) : undefined;
+    if (!merged && !draft && !resting) await this.open(project, state);
     if (res.destroyed || this.disposed) return;
     if (state.streams.size >= MAX_STREAMS) throw new ProjectChatError(429, "Too many project chat streams.");
     res.writeHead(200, {
@@ -2621,7 +2768,6 @@ export class ProjectChat {
     });
     res.socket?.setNoDelay(true);
     res.flushHeaders?.();
-    const streamKey = storeKey(project.key, project.session);
     res.once("close", () => {
       state.streams.delete(res);
       if (state.streams.size === 0 && state.conversation && !state.turn && !state.editing && !state.opening) {
@@ -2633,9 +2779,10 @@ export class ProjectChat {
     keepStreamAlive(res);
     // The catalog is the real one: the page takes the models it offers for a new task from the open chat.
     const passive = merged ?? draft;
+    const rested = resting ? await this.restingSnapshot(project, streamKey, state, resting) : undefined;
     const models = passive ? await this.buildModels() : [];
     const passiveModel = offeredModel(models, passive?.model) ?? models[0]?.id ?? "";
-    const shown: Snapshot = passive ? {
+    const shown: Snapshot = rested ?? (passive ? {
       type: "snapshot",
       messages: merged
         ? this.chatStore.getMessages(storeKey(project.key, project.session)).map(({ imageOrder: _order, ...message }) => message)
@@ -2648,8 +2795,10 @@ export class ProjectChat {
       permission: null,
       // No CLI session is open for a draft or a merged task, so there is nothing to read.
       context: null,
-    } : snapshot(state);
+    } : snapshot(state));
     res.write(JSON.stringify(shown) + "\n");
+    // The hold may have ended while the resting view was being put together.
+    if (resting && !this.cliUse.held(resting.provider)) this.reopenRested(resting.provider);
     if (opts.localModels) this.localModelStreams.add(res);
     if (opts.context) this.contextStreams.add(res);
     if (opts.planSteps) {
@@ -2718,7 +2867,10 @@ export class ProjectChat {
       pr: Boolean(opts.pr), merge: Boolean(opts.merge),
       ...(opts.resolvingConflicts ? { resolvingConflicts: true, resolveStep: opts.resolveStep ?? "Resolving conflicts…" } : {}),
       ...(opts.planStepIndex !== undefined ? { planStepIndex: opts.planStepIndex } : {}),
+      // Findings sent back are accepted by their own rules, so they are not shown before they are.
+      ...(opts.handoff ? {} : { waiting: { id: "", role: opts.notice ? "notice" as const : "user" as const, text } }),
     };
+    if (turn.waiting) turn.waiting.id = turn.id;
     state.turn = turn;
     const turnKey = storeKey(project.key, project.session);
     // Saved with the stamp below, so a Bridge that is killed mid-turn finds the mark when it starts again.
@@ -2749,7 +2901,35 @@ export class ProjectChat {
     let mergedPr: TaskPullRequest | undefined;
     const operation = (async () => {
       await this.waitForPendingPrune(turnKey);
-      conversation = await this.open(project, state);
+      /** Opens the chat's CLI, waiting for an update of it to end. Null: the person stopped the wait. */
+      const openHeld = async (): Promise<Conversation | null> => {
+        try {
+          return await this.open(project, state);
+        } catch (error) {
+          if (error instanceof CliHoldAbortedError && turn.interrupting) return null;
+          if (error instanceof CliHoldAbortedError && this.disposed) {
+            // The Bridge is stopping with this message saved but never sent. The chat's next prompt hands
+            // its CLI the transcript, so the message reaches it then.
+            const row = this.loadStore().get(turnKey);
+            if (row) {
+              row.needsHandoff = true;
+              this.trySave();
+            }
+          }
+          throw error;
+        }
+      };
+      let opened = await openHeld();
+      // A CLI that is waiting to update, or updating, takes no new turn, on a process that is already
+      // running either: without this a plan would start its next step the moment the last one ended, and
+      // the update would never get its turn. The chat's idle process is closed like any idle chat's, and
+      // the turn starts on a new one, resuming the same session, when the update is done.
+      while (opened && this.cliUse.held(opened.provider) && !turn.interrupting && !this.disposed) {
+        this.detachForUpdate(turnKey, state, opened);
+        opened = await openHeld();
+      }
+      if (!opened) { terminal = "interrupted"; return; }
+      conversation = opened;
       if (project.session && this.isTaskSession(project)) {
         const task = this.taskRow(project.key, project.session);
         before = {
@@ -2786,7 +2966,7 @@ export class ProjectChat {
       const files = attachments.filter(({ mediaType }) => !mediaType.startsWith("image/"))
         .map(({ name, mediaType }) => ({ name, mediaType }));
       const shouldAutoTitle = Boolean(
-        before && !turn.pr && !opts.notice && needsTaskTitle(before.task) && !conversation.messages.some((m) => m.role === "user"),
+        before && !turn.pr && !opts.notice && needsTaskTitle(before.task) && !conversation.messages.some((m) => m.role === "user" && m.id !== turn.id),
       );
       if (shouldAutoTitle) {
         turn.autoTitle = { key: storeKey(project.key, project.session), settled: false };
@@ -2810,7 +2990,10 @@ export class ProjectChat {
         ...(files.length ? { files } : {}),
       };
       if (images.length) conversation.imageOrder.set(message, this.chatStore.nextImageOrder());
-      conversation.messages.push(message);
+      // A turn that waited for a CLI update already put its message in the transcript; this is that message, whole.
+      const shownWaiting = conversation.messages.findIndex(({ id }) => id === message.id);
+      if (shownWaiting >= 0) conversation.messages[shownWaiting] = message;
+      else conversation.messages.push(message);
       publish(state, trimHistory(conversation) ? snapshot(state) : { type: "message", message, mode: "replace" });
       this.persistConversation(storeKey(project.key, project.session), conversation);
       commitHandoff?.(message.id);
@@ -3714,14 +3897,19 @@ export class ProjectChat {
 
   /** Records what is known of an open pull request's mergeability on the task's row and saves it at once,
    *  so the task list and the status rail both show it. Does nothing when nothing changes. */
-  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined }): boolean {
+  /** `headSha`: the pull request's head as GitHub just reported it. It is recorded with the mark, so the mark
+   *  and the known head never name different commits. */
+  private markPullRequest(key: string, seen: { conflicted: boolean; mergeError?: string | undefined; mergeableHead?: string | undefined; headSha?: string | undefined }): boolean {
     const row = this.loadStore().get(key);
     if (!row?.pr || row.pr.state !== "open") return false;
     const error = seen.conflicted ? seen.mergeError ?? row.pr.mergeError : seen.mergeError;
-    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === seen.mergeableHead) return false;
+    const head = seen.headSha ?? row.pr.headSha;
+    // A mark for another commit than the known head says nothing about the pull request as it is.
+    const mergeableHead = seen.mergeableHead && (!head || head === seen.mergeableHead) ? seen.mergeableHead : undefined;
+    if (Boolean(row.pr.conflicted) === seen.conflicted && row.pr.mergeError === error && row.pr.mergeableHead === mergeableHead && row.pr.headSha === head) return false;
     const becameConflicted = seen.conflicted && !row.pr.conflicted;
-    row.pr = { ...row.pr, conflicted: seen.conflicted };
-    if (seen.mergeableHead) row.pr.mergeableHead = seen.mergeableHead;
+    row.pr = { ...row.pr, conflicted: seen.conflicted, ...(head ? { headSha: head } : {}) };
+    if (mergeableHead) row.pr.mergeableHead = mergeableHead;
     else delete row.pr.mergeableHead;
     if (error) row.pr.mergeError = error;
     else delete row.pr.mergeError;
@@ -3743,6 +3931,8 @@ export class ProjectChat {
     turn.interrupting = true;
     this.forgetStoppedWork(storeKey(project.key, project.session), turn);
     publish(state, { type: "turn", turnId, state: "interrupting" });
+    // A turn still waiting for a CLI update stops waiting.
+    state.held?.abort.abort();
     turn.driver?.cancel();
     if (turn.permission) this.clearPermission(state, null);
   }
@@ -4509,6 +4699,7 @@ export class ProjectChat {
             this.markPullRequest(key, {
               conflicted: unknown ? Boolean(row.pr.conflicted) : seen.mergeable === "CONFLICTING",
               mergeableHead: seen.mergeable === "MERGEABLE" ? seen.headSha : undefined,
+              headSha: seen.headSha || undefined,
               mergeError: unknown || !row.pr.conflicted ? row.pr.mergeError : undefined,
             });
           }
@@ -5659,10 +5850,22 @@ export class ProjectChat {
         project.key, project.folder, accountId, target, effort, prompt, evidence, attachments,
       ])).digest("hex");
       const cached = draftKey ? this.draftPlans.get(draftKey) : undefined;
-      const plan = cached?.digest === digest ? cached.plan : await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
-        () => planQuickTask({
-          ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
-        }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
+      // Planning starts the CLI too: it waits like any other start while that CLI is updated, and counts
+      // as work an update waits for while it runs.
+      const planOnCli = async () => {
+        const use = await this.cliUse.begin(target.provider, {
+          kind: "plan-step", signal: AbortSignal.any([controller.signal, this.disposing.signal]),
+        });
+        try {
+          return await this.onLocalModel(target, `Quick Task in ${project.key}`, controller.signal,
+            () => planQuickTask({
+              ...target, effort, prompt, attachments, evidence, env, signal: controller.signal,
+            }, { run: this.deps.quickPlanRunner, spawnAcp: this.deps.quickPlanAcpSpawn }));
+        } finally {
+          use.end();
+        }
+      };
+      const plan = cached?.digest === digest ? cached.plan : await planOnCli();
       const current = await this.projectSettings(project.key);
       if ((await this.resolveAccount(target.provider, current))?.accountId !== accountId) {
         throw new ProjectChatError(409, "The account changed during planning. Retry Quick Task.");
@@ -6299,14 +6502,24 @@ export class ProjectChat {
       resolvedAccountId = account.accountId;
       const env = this.withVisualProofDir(account.env, project.key, project.session ?? "");
       const fullPrompt = context ? withProjectContext(framed, this.quickBrief({ key: project.key, folder: root }, framed, account.accountId)) : framed;
+      // A step's CLI waits like any other start while that CLI is waiting to update or updating.
+      const use = await this.cliUse.begin(parsed.provider, {
+        kind: "plan-step",
+        signal: this.disposing.signal,
+        onHeld: (reason) => this.recordPlanStepRow(key, stepIndex, (recorder) => recorder.upsert({
+          id: CLI_HOLD_NOTICE_ID, role: "notice",
+          text: `${heldText(CLI_DISPLAY_NAMES[parsed.provider], reason)}. This step starts when the update is done.`,
+        }, "replace")),
+      });
       const spawnTracked: ChatSpawnFn = (req) => {
         const child = this.spawnCli(req);
         this.trackChild(key, child);
+        use.track(child);
         return child;
       };
       let declinedNotice = false;
       this.recordToolAccess(key, parsed.provider, subFolder, env);
-      const driver = gateLocalTurns(await createChatDriver(
+      const driver = gateLocalTurns(await startedOrEnded(use, createChatDriver(
         { provider: parsed.provider, cwd: subFolder, env, modelId: parsed.modelId, effort: resolveEffort(models, chosenModel, undefined, row.effort ?? projectEffort(settings.task, chosenModel, fleet)), autoApprove: this.autoApproves(parsed.provider) },
         spawnTracked,
         {
@@ -6345,12 +6558,13 @@ export class ProjectChat {
           onSessionId: () => {},
           onClose: () => {},
         },
-      ), this.deps.localTurnGate, {
+      )), this.deps.localTurnGate, {
         modelId: parsed.modelId,
         label: () => `Step ${stepNum} of ${row.title || "a task"}`,
         notice: ({ id, text, failed }) => this.recordPlanStepRow(key, stepIndex, (recorder) =>
           recorder.upsert({ id, role: "notice", text, ...(failed ? { status: "failed" } : {}) }, "replace")),
       });
+      void driver.exited.then(() => use.end(), () => use.end());
       worker.driver = driver;
       if (worker.cancelled || this.disposed) {
         driver.close();
@@ -7267,6 +7481,9 @@ export class ProjectChat {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    // Nothing waits for a CLI update across a stop: a waiting turn ends here, with its message saved.
+    this.disposing.abort();
+    this.rested.clear();
     if (this.restartResumeTimer) {
       clearTimeout(this.restartResumeTimer);
       this.restartResumeTimer = null;

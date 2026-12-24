@@ -261,7 +261,7 @@ describe("CLI updates panel", () => {
     const opener = await open();
     expect(findAll(document.body as unknown as FakeNode, (el) => el.getAttribute("role") === "dialog")).toHaveLength(1);
     for (const id of CLI_IDS) { expect(bodyText()).toContain(`C:/very/long/path/${id}`); expect(buttonNamed(`Update ${id}`).disabled).toBe(false); }
-    expect(bodyText()).toContain("Updates apply to all projects on this host"); expect(bodyText()).toContain("Active tiles: 0");
+    expect(bodyText()).toContain("Updates apply to all projects on this computer"); expect(bodyText()).toContain("Open terminal tiles: 0");
     await fire(buttonNamed("Refresh versions"), "click"); await settle(); expect(client.refresh).toHaveBeenCalledTimes(1);
     await fire(document.activeElement as unknown as FakeElement, "keydown", { key: "Escape" }); expect(controller.getSnapshot().open).toBe(false); expect(document.activeElement).toBe(opener);
   });
@@ -325,8 +325,31 @@ describe("CLI updates panel", () => {
   it("shows skipped and unavailable states without enabling unsafe rows", async () => {
     const data = snapshot(); client.get.mockResolvedValue({ ...data, rows: data.rows.map((row, index) => ({ ...row,
       state: index === 0 ? "busy" : index === 1 ? "unsupported" : "missing", canUpdate: false, activeSessions: index === 0 ? 2 : null })) });
-    await open(); for (const label of ["In use", "Unsupported", "Not installed", "Active tiles: 2"]) expect(bodyText()).toContain(label);
+    await open(); for (const label of ["In use", "Unsupported", "Not installed", "Open terminal tiles: 2"]) expect(bodyText()).toContain(label);
     expect(buttonNamed("Update all").disabled).toBe(true); for (const id of CLI_IDS) expect(buttonNamed(`Update ${id}`).disabled).toBe(true);
+  });
+  it("offers Update when free for a CLI Meridian's own replies hold up, and Cancel while it waits", async () => {
+    const data = snapshot();
+    const cancel = vi.fn<NonNullable<CliUpdatesClient["cancel"]>>();
+    controller = new CliUpdatesController({ ...client, cancel });
+    const shown: CliUpdatesSnapshot = { ...data, rows: data.rows.map((row, index) => index === 0
+      ? { ...row, whenFree: true, detail: "In use by 2 Meridian chats (1 replying, 1 idle)." }
+      : index === 1 ? { ...row, state: "waiting", canUpdate: false, detail: "Waiting for 1 review to finish." }
+      // Nothing to install: "Up to date", whatever is running on it, and no update offered.
+      : index === 2 ? { ...row, latestVersion: "1.2", updateAvailable: false, state: "current", detail: "Up to date", canUpdate: false, activeSessions: 1 }
+      : row) };
+    client.get.mockResolvedValue(shown); cancel.mockResolvedValue(shown);
+    await open();
+    expect(bodyText()).toContain("In use by 2 Meridian chats (1 replying, 1 idle).");
+    expect(bodyText()).toContain("Waiting for 1 review to finish.");
+    expect(bodyText()).toContain("Up to date");
+    expect(bodyText()).not.toContain("External");
+    expect(buttonNamed(`Update when free ${CLI_IDS[0]}`).disabled).toBe(false);
+    expect(buttonNamed(`Update ${CLI_IDS[2]}`).disabled).toBe(true);
+    await fire(buttonNamed(`Cancel the ${CLI_IDS[1]} update`), "click"); await settle();
+    expect(cancel.mock.calls[0]).toEqual([[CLI_IDS[1]], expect.any(AbortSignal)]);
+    await fire(buttonNamed(`Update when free ${CLI_IDS[0]}`), "click"); await settle();
+    expect(client.run.mock.calls[0]).toEqual([[CLI_IDS[0]], expect.any(AbortSignal)]);
   });
   it("shows read failure and explicit reconciliation without trusting cached eligibility", async () => {
     await open(); client.refresh.mockRejectedValue(new Error("Safety unavailable")); await fire(buttonNamed("Refresh versions"), "click"); await settle();

@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { httpRouteTable } from "./http";
-import { BRIDGE_NATIVE_ROUTES } from "../../../bridge/src/routes-table";
+import { BRIDGE_NATIVE_ROUTES, isTermhostProxyDenied, isTermhostProxyPath } from "../../../bridge/src/routes-table";
 
 const FLEET_BUS_RS = fileURLToPath(
   new URL("../../../runtime/src/fleet_bus/mod.rs", import.meta.url),
@@ -155,6 +155,22 @@ describe("route contract — HTTP_ROUTES matches the daemon dispatcher", () => {
               offenders.join("\n")
           : undefined,
       ).toEqual([]);
+    });
+
+    // The page talks to the Bridge only. A route the Runtime serves is of no use to it unless the Bridge
+    // forwards it: unforwarded, the page is answered with itself and the caller reads that as nothing.
+    it("the Bridge answers or forwards every HTTP_ROUTES entry", () => {
+      const native = (method: string, path: string) => BRIDGE_NATIVE_ROUTES.some((spec) =>
+        (spec.methods as readonly string[]).includes(method) && (spec.path === path || (spec.prefix === true && path.startsWith(spec.path + "/"))));
+      const forwarded = (path: string) => isTermhostProxyPath(path) && !isTermhostProxyDenied(path);
+      const unreachable = [...table].flatMap(([command, spec]) => {
+        const path = pathOf(spec.path);
+        return native(spec.method, path) || forwarded(path) ? [] : [`${command} → ${spec.method} ${path}`];
+      });
+      expect(unreachable, "The Bridge neither serves nor forwards these, so the page never reaches them:\n" + unreachable.join("\n")).toEqual([]);
+      // The Runtime serves these too, and the page has no use for them: they stay out of a browser's reach.
+      expect(forwarded("/fleet/manifest")).toBe(false);
+      expect(forwarded("/daemon/shutdown")).toBe(false);
     });
 
     it("method mismatches are caught, not just missing paths", () => {

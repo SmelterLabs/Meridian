@@ -16,7 +16,7 @@ const SEND_LIMIT = 8 * 1024 * 1024;
 const STAMP = /^[0-9a-f]{64}$/;
 
 export function createProjectChatFeature(
-  { config, options, requireAuth, isClosing, log }: FeatureContext,
+  { config, options, requireAuth, isClosing, log, cliUse }: FeatureContext,
   onLanded?: ProjectChatDeps["onLanded"],
   onChatIdle?: ProjectChatDeps["onChatIdle"],
   onTaskDiskChanged?: ProjectChatDeps["onTaskDiskChanged"],
@@ -38,6 +38,7 @@ export function createProjectChatFeature(
     accountBindings: options.accountBindings,
     modelFleet: options.modelFleet ?? null,
     spawnCli: options.projectChatSpawn,
+    cliUse,
     quickPlanRunner: options.quickPlanRunner,
     quickPlanAcpSpawn: options.quickPlanAcpSpawn,
     findProcessesInFolder: options.findProcessesInFolder,

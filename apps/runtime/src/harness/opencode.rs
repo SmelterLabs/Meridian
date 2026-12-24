@@ -531,6 +531,21 @@ mod tests {
         )));
     }
 
+    /// The Bridge writes a terminal's settings into the home it names itself (`opencodeHome` in
+    /// apps/bridge/src/child-env.ts). Both sides are tested against the same list.
+    #[test]
+    fn folder_homes_are_named_as_the_bridge_names_them() {
+        const SHARED: &str = include_str!("../../../../shared/opencode-folder-names.json");
+        let shared: serde_json::Value = serde_json::from_str(SHARED).unwrap();
+        let samples = shared["samples"].as_array().unwrap();
+        assert!(samples.len() >= 12);
+        for sample in samples {
+            let (folder, name) = (sample[0].as_str().unwrap(), sample[1].as_str().unwrap());
+            let home = folder_home(Some(folder));
+            assert_eq!(home.file_name().unwrap().to_string_lossy(), name, "{folder:?}");
+        }
+    }
+
     #[test]
     fn apply_env_policy_isolates_config_and_auth_to_the_worktree() {
         let mut cmd = CommandBuilder::new("opencode");

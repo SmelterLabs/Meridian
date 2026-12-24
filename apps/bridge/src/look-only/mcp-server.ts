@@ -5,7 +5,7 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, runLookOnlyTool } from "./tools.js";
+import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MAX_ANSWER_CHARS, runLookOnlyTool } from "./tools.js";
 
 export function serveLookOnlyTools(folder: string, input: Readable, output: Writable): void {
   const send = (message: Record<string, unknown>) => output.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -20,7 +20,11 @@ export function serveLookOnlyTools(folder: string, input: Readable, output: Writ
     } else if (method === "ping") {
       send({ id, result: {} });
     } else if (method === "tools/list") {
-      send({ id, result: { tools: LOOK_ONLY_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema, annotations: { readOnlyHint: true, openWorldHint: false } })) } });
+      // Claude Code keeps an answer it finds long in a file, which a reviewer cannot open, unless the tool says
+      // how long its answers may be.
+      send({ id, result: { tools: LOOK_ONLY_TOOLS.map(({ name, description, inputSchema }) => ({
+        name, description, inputSchema, annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { "anthropic/maxResultSizeChars": MAX_ANSWER_CHARS },
+      })) } });
     } else if (method === "tools/call") {
       void runLookOnlyTool(folder, String(params?.name ?? ""), params?.arguments).then(({ text, failed }) =>
         send({ id, result: { content: [{ type: "text", text }], isError: failed } }));

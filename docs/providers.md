@@ -15,7 +15,7 @@ Written for `docs/`, so every link is relative to that folder.
 | Profiles | [`profiles.ts`](../apps/bridge/src/profiles.ts), [`profiles-routes.ts`](../apps/bridge/src/profiles-routes.ts), [`live-harness-models.ts`](../apps/bridge/src/live-harness-models.ts) | `GET /profiles`, `PUT /profiles` | No editor; read by the rail, New terminal and tile titles ([`transport/profiles.ts`](../apps/ui/src/transport/profiles.ts)) |
 | Models | [`model-defaults-policy.ts`](../apps/bridge/src/model-defaults-policy.ts), [`model-inventory.ts`](../apps/bridge/src/model-inventory.ts), [`model-family.ts`](../apps/bridge/src/model-family.ts), [`model-fleet.ts`](../apps/bridge/src/model-fleet.ts), [`model-defaults-apply.ts`](../apps/bridge/src/model-defaults-apply.ts), [`codex-models.ts`](../apps/bridge/src/codex-models.ts), [`models-catalog.ts`](../apps/bridge/src/models-catalog.ts) | `GET /models/inventory`, `POST /models/inventory/refresh`, `PUT /models/defaults`, `GET /models/catalog`, `GET /models/codex`, `GET\|PUT /models/policy` | Settings → Updates → Models and Defaults ([`fleet/FleetPanel.tsx`](../apps/ui/src/fleet/FleetPanel.tsx)); every model picker ([`models/registry.ts`](../apps/ui/src/models/registry.ts), [`chat/ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`models/ProviderModelPicker.tsx`](../apps/ui/src/models/ProviderModelPicker.tsx)) |
 | Local models | [`local-models/service.ts`](../apps/bridge/src/local-models/service.ts), [`local-models/adapters/`](../apps/bridge/src/local-models/adapters/), [`local-models/http.ts`](../apps/bridge/src/local-models/http.ts), [`local-models/endpoints.ts`](../apps/bridge/src/local-models/endpoints.ts) | `GET /models/local`, `PUT /models/local/endpoints`; [`local-models/lifecycle.ts`](../apps/bridge/src/local-models/lifecycle.ts), [`local-models/turn-gate.ts`](../apps/bridge/src/local-models/turn-gate.ts): `POST /models/local/plan`, `/apply`, `/cancel`, `GET /models/local/operations`, `GET`/`PUT /models/local/settings` | The Local group of every model picker and select ([`models/localModels.ts`](../apps/ui/src/models/localModels.ts), [`ChatModelPicker.tsx`](../apps/ui/src/chat/ChatModelPicker.tsx), [`ModelOptions.tsx`](../apps/ui/src/models/ModelOptions.tsx)); Settings → Local models ([`LocalModelsSettings.tsx`](../apps/ui/src/settings/LocalModelsSettings.tsx)) |
-| CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
+| CLI updates | [`cli-updates.ts`](../apps/bridge/src/cli-updates.ts), [`cli-update-providers.ts`](../apps/bridge/src/cli-update-providers.ts), [`cli-use.ts`](../apps/bridge/src/cli-use.ts) | `GET /cli-updates`, `POST /cli-updates/refresh`, `POST /cli-updates/run`, `POST /cli-updates/cancel` | Settings → Updates → Update CLIs ([`cliUpdates/CliUpdatesPanel.tsx`](../apps/ui/src/cliUpdates/CliUpdatesPanel.tsx)); the updates button in the Projects & Tasks sidebar foot ([`chat/UpdatesIndicator.tsx`](../apps/ui/src/chat/UpdatesIndicator.tsx)) |
 
 Every route is declared once in [`routes-table.ts`](../apps/bridge/src/routes-table.ts) and claimed by one
 feature in [`features/routing.ts`](../apps/bridge/src/features/routing.ts). All of them require the cockpit
@@ -170,8 +170,9 @@ The Bridge finds model servers running on the user's own computer and lists thei
 ([`local-models/`](../apps/bridge/src/local-models/), routes in
 [`features/local-models.ts`](../apps/bridge/src/features/local-models.ts), shapes in
 [`shared/contracts/local-models.d.ts`](../shared/contracts/local-models.d.ts)). Detection only reads. A
-model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below); nothing
-starts or stops a server, and no picker shows these models yet.
+model is loaded or unloaded only by the lifecycle engine ("Loading, swapping and unloading" below). Detection
+itself starts and stops nothing; a server is started or stopped only by a command the user saved for it
+("Start and stop commands" below). The models found are listed in every model picker ("In the cockpit").
 
 **What is asked.** Four loopback ports, each the published default of a supported runtime, on `127.0.0.1`
 only, plus every endpoint the user added. All are asked at once.
@@ -606,19 +607,108 @@ Six installations, each with a fixed location and update method (`CLI_PROVIDERS`
 Detection is Windows-only; any other platform reports every row `unsupported` ("Windows host only"). An
 `OPENCODE_BIN` or `MUSE_BIN` override marks that row unsupported for central updates.
 
-**Rules** ([`cli-updates.ts`](../apps/bridge/src/cli-updates.ts)):
+**Rules** ([`cli-updates.ts`](../apps/bridge/src/cli-updates.ts),
+[`cli-use.ts`](../apps/bridge/src/cli-use.ts)). Each rule is followed by its reason.
+
+*What a row says*
+
+- **"In use" is reported only when there is an update to install.** A row whose installed version is the
+  latest is `current`, "Up to date", with no blocker and no button, whatever is running on it: on a row that
+  needs nothing, a line about a running process sends the person looking for something to close for no gain.
+  When the latest version is not known (Grok, Antigravity and Muse never report one, and an npm lookup can
+  fail), what blocks is still said, because an update of that row would be refused for it.
+- **The pop-up lists a row only when there is something to do or to watch:** an update is available,
+  waiting, queued or running, or it failed. A CLI updated from the pop-up that is open stays as a result,
+  "Updated to <version>", with no button, until Recheck or until the pop-up is closed. The badge counts
+  exactly the rows with an update available, plus new models. So the list and the badge cannot disagree,
+  and a finished row can never look as if it needed updating again.
+- **A row that needs no update never has an Update button**, in the pop-up or in Settings.
+- **A failed update keeps its row, says why in plain words, and keeps Retry.** The reason is the step that
+  failed and how (an exit code, the time limit, the version that could not be read back), never the
+  updater's own output, which can hold paths and tokens.
+
+*Whose process it is*
+
+- **The Bridge knows its own processes; it never guesses from a name.** Every chat, task, plan step and
+  review asks the Bridge's record (`CliUseRegistry.begin`) before it starts a CLI and tells it when the CLI
+  is gone, and each process started is recorded by its id. In the process list, a process of a CLI is
+  Meridian's own when it is one of those, was started by one however far down, or descends from the Bridge
+  itself; a process that ended keeps counting for a minute, because a helper it started can outlive it.
+  Everything else is an outside program. Reason: a person who works in Meridian all day always has a CLI
+  process open, started by the Bridge, and a check that skipped only the Bridge's own id called it
+  "external" and blocked every update on a program that did not exist outside Meridian.
+- **Meridian's own processes are never called external, and never block.** The row says how many chats use
+  the CLI and how many of them are replying and idle ("In use by 2 Meridian chats (1 replying, 1 idle)"),
+  and plan steps and reviews by name.
+- **An outside program blocks and is named**: "In use by <program>, outside Meridian. Close it, then
+  update." The process id is carried beside the text (`blocker.pid`) and shown as a secondary detail. Only
+  the program's file name is used, never its path or command line.
+- **A Meridian terminal tile blocks and is named as one**, with its folder's name when the Runtime gives it.
+  A CLI started by hand inside a terminal (in a shell tile, say) is not the Bridge's own, so it blocks too,
+  and is worded "Running in a Meridian terminal": its process descends from the Runtime, which owns the
+  terminals. That one name only chooses the words; it decides nothing.
+  Meridian never closes a terminal tile or an outside program: what runs in them is the person's, with
+  unsaved state Meridian cannot see.
+- **A check that cannot be made blocks** (the Runtime's session list, or the process list): an update is
+  never started on a guess that nothing is running.
+
+*Updating while Meridian is in use*
+
+- **Idle chats do not block; they are closed.** The update closes an idle chat's CLI through the same path
+  that closes it after ten idle minutes (`evictIdleDriver`): its transcript and session id are kept, and its
+  next message starts a new process that resumes the session. Nothing is said in the chat, because nothing
+  was lost.
+- **Running replies, plan steps and reviews are never cut off.** With one running, the button reads
+  **Update when free**. One click arms the update (`waiting`): what is running finishes by itself, and then
+  the update runs.
+- **From the moment an update is asked for, no new turn starts on that CLI** until the update has finished,
+  failed or been cancelled. The hold is placed before anything is checked, so nothing can start between the
+  last process check and the updater. It covers every way a CLI is started (a message, a plan's next step, a
+  parallel plan step, a review, a review's follow-up, a chat being opened or switched to another model),
+  because they all go through the one `begin`; and a turn that would run on a chat's still open, idle
+  process closes that process first and waits like the rest. Reason: without the hold a plan would start
+  its next step the moment the last one ended and keep the CLI busy for ever. Other CLIs are not held.
+- **A held turn is accepted, shown and saved, never refused.** The message is put in the transcript at once
+  with one line saying the CLI is waiting to update or being updated, and is saved to disk; it is sent when
+  the hold ends, and the line goes. Stop ends the wait for that turn. A held review says so in its own
+  transcript, and its time limit has not started.
+- **Opening a chat on a held CLI does not wait and does not start the CLI.** The chat is shown from its saved
+  transcript with the same line, and is opened for real when the hold ends.
+- **The same hold covers the updater's own run.** Before this, nothing stopped a turn from starting a CLI
+  while npm was replacing its files: the turn failed, or ran a half-installed program. npm documents no
+  guarantee that a package can be started while it is being installed, so Meridian does not start one.
+- **What it waits for is shown, with Cancel.** The row reads what is still running and how many new turns
+  are waiting; the page reads again every three seconds. Cancel (`POST /cli-updates/cancel`) lets the held
+  turns start at once and installs nothing.
+- **Every way out releases the hold**: success, failure, the time limit, a blocker found late, Cancel, and
+  the Bridge closing. A turn is never left waiting on an update that will not run.
+- **An armed update that is found blocked when its turn comes is not kept armed.** A terminal tile opened
+  meanwhile, or an outside program, makes the row blocked and lets the held turns go: Meridian holds turns
+  only for its own running work and for the minutes the updater takes, never for something only the person
+  can close.
+- **A Bridge restart drops an armed update and its hold, and says so.** The armed CLIs are noted in a small
+  file (`cli-update-armed.json` beside the chat store) that is removed when nothing is armed. A Bridge that
+  finds it at start shows on those rows that the update was dropped and has to be chosen again, until the
+  next Recheck, update or cancel. A message that was waiting is in the transcript, and the chat's next prompt
+  hands its CLI the transcript so the message reaches it.
+- **Update all follows the same rules for each CLI**: the free ones update now, one after another, and each
+  one with running work waits for its own.
+- **Meridian never force-stops a process to update, and never replaces files under a running CLI.**
+
+*The run itself*
+
 - Updates run only on request, one CLI after another, host-wide. `POST /cli-updates/run` takes optional ids
-  (default: all) and answers 202 with the job snapshot; the UI polls `GET /cli-updates` every second.
+  (default: all) and answers 202 with the snapshot; the UI polls `GET /cli-updates` every second while a
+  CLI is being updated. An armed update is not a running one: `running` is true only while an updater runs.
 - A run is refused (409) while another run, a discovery, or a terminal start is in flight, and after any
   `/pty/start` whose outcome the Bridge could not confirm, until the Bridge restarts (`pty_start_uncertain`).
-- Per CLI, the update is skipped as `busy` when the Runtime reports a live tile of that harness, when the
-  Runtime's session list cannot be read, when another process runs from that installation (Windows process
-  scan), or when Muse's update lock exists. Subsequent `GET /cli-updates` reads re-check any cached `busy`
-  rows against live tiles, running processes and Muse's lock file so a finished process clears without
-  requiring a manual refresh.
-- While a run is active, `/pty/start`, `/models/catalog` and `POST /opencode/models` answer 503 and inventory
-  writes answer 409.
-- After each update the version is read again; an unchanged version is `current` ("No version change").
+- Subsequent `GET /cli-updates` reads look again at every blocked row (tiles, the process list, Muse's lock),
+  so something the person closed clears without a recheck. The process list is read at most every ten
+  seconds, because a page following an armed update reads often.
+- While an updater runs, `/pty/start`, `/models/catalog` and `POST /opencode/models` answer 503 and
+  inventory writes answer 409. While an update only waits, they answer as usual.
+- After each update the version is read again from the installation, and the result is reported from that:
+  a changed version is `updated`, an unchanged one `current` ("No version change").
 - For the three npm CLIs, the npm registry's `latest` is looked up (4-second timeout, cached 30 minutes,
   last known value kept on failure) to fill `latestVersion` and `updateAvailable`. Grok, Antigravity and Muse
   never report `updateAvailable`.
@@ -639,6 +729,9 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
   Open or Restart.
 - An absent usage window is unknown, never zero.
 - CLI updates never run while a terminal start is in flight or with a tile open on that installation.
+- A CLI update never stops a process and never runs under one: Meridian's own idle chats are closed
+  the way an idle chat is, its running work is waited for, and anything else blocks.
+- No turn is left held: every end of an update, and the Bridge closing, releases its hold.
 
 ## Gotchas
 
@@ -652,8 +745,8 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 - **The first inventory refresh supersedes nothing**; it only records what exists.
 - **One uncertain start blocks updates until restart.** A `/pty/start` that errored at the proxy leaves
   `pty_start_uncertain` set until the Bridge restarts.
-- **`PUT /profiles` is capped by the ingress body limit** (64 KiB by default, `MERIDIAN_BRIDGE_MAX_BODY_BYTES`),
-  not by the route's own 1 MiB limit.
+- **`PUT /profiles` takes up to 1 MiB**, the route's own limit. The general body limit
+  (`MERIDIAN_BRIDGE_MAX_BODY_BYTES`, 64 KiB by default) does not apply to it; the account routes keep it.
 - **Windows assumptions.** CLI update detection, Grok and Antigravity model reads, and the process scan are
   Windows-only; the app-data path needs `APPDATA` or `MERIDIAN_APP_DATA`.
 
@@ -667,4 +760,4 @@ Detection is Windows-only; any other platform reports every row `unsupported` ("
 | Models | `model-defaults-policy`, `model-defaults-apply`, `model-family`, `model-fleet`, `model-inventory`, `claude-models`, `codex-models`, `models-catalog`, `model-display`, `server.model-fleet` | `fleet/FleetPanel`, `fleet/controller`, `models/*`, `mc/modelDisplayName`, `chat/ChatModelPicker`, `transport/modelFleet` |
 | Local models (cockpit) | none | `models/localModels` (state words, forecast, plan and apply, confirmation), `chat/ChatModelPicker.local` (Local group, swap line, progress, refusal), `models/ProviderModelPicker.local`, `settings/LocalModelsSettings` (servers, add, edit, remove, unload, the switch, the empty state, grouped selects) |
 | Local models | `local-models/service` (each adapter against a fake HTTP server: running, not running, loaded state, malformed bodies, redirects, timeouts, two at once, keys, pinning), `local-models/endpoints` (URLs, address ranges, the saved list), `features/local-models` (routes), `local-models/lifecycle` (stateful fake servers per runtime: swap, load only, unload, state changed between plan and apply, a turn running, timeout, cancel, server dies mid-load, two servers at once), `local-models/turn-gate`, `features/local-model-lifecycle` (routes), `project-chat-local-models` (a chat turn through the gate) | none |
-| CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates` | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates` |
+| CLI updates | `cli-updates`, `cli-update-providers`, `server.cli-updates`, `cli-use` (the record and the hold), `cli-updates-in-use` (own, child, outside and tile processes; arm, wait, cancel, fail, restart), `project-chat-cli-update-hold` (a held message, plan step, Stop and shutdown against the stand-in CLI), `project-chat/review` (a held review) | `cliUpdates/CliUpdatesPanel`, `cliUpdates/controller`, `chat/UpdatesIndicator`, `transport/cliUpdates`; `pnpm review:ui cli-updates` (the pop-up in each state, clicked through in a real browser) |
