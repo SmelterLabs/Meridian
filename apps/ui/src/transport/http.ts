@@ -1,4 +1,4 @@
-import { MERIDIAN_CHAT_MOUNT, resolveMeridianBasePath, meridianPath } from "../appPath";
+import { resolveMeridianBasePath, meridianPath } from "../appPath";
 import { type Transport, HttpTransportError, TransportUnavailableError } from "./types";
 import { VIEWER_PROTOCOL_VERSION, getViewerId } from "../mc/viewerOwnership";
 import { onPageResume } from "../visibility";
@@ -188,22 +188,55 @@ function takeUrlToken(): string | null {
   }
 }
 
-async function fetchBootstrapToken(fetchImpl?: typeof fetch): Promise<string | null> {
+/** Where this page sends a question about signing in. */
+function signInUrl(path: "/token-bootstrap" | "/sign-in"): string {
   const loc = globalThis.location;
-  const loopback = isLoopbackHost(loc?.hostname || "localhost");
-  // Outside loopback, only the established same-origin /chat mount may bootstrap.
-  if (!loopback && resolveMeridianBasePath(loc?.pathname) !== MERIDIAN_CHAT_MOUNT) {
+  return isLoopbackHost(loc?.hostname || "localhost") && loc?.port !== "8740"
+    ? `http://127.0.0.1:8740${path}` : meridianPath(path, loc?.pathname);
+}
+
+/** The Bridge answered that this browser has to sign in. */
+let signInNeeded = false;
+export const needsSignIn = (): boolean => signInNeeded && !resolveDaemonToken();
+
+/** Signs this browser in with the one-time code. Answers with what went wrong, or null. */
+export async function signInWithCode(code: string, fetchImpl?: typeof fetch): Promise<string | null> {
+  const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
+  try {
+    const res = await fn(signInUrl("/sign-in"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    const body = (await res.json().catch(() => null)) as { token?: unknown; error?: unknown } | null;
+    if (res.ok && typeof body?.token === "string" && body.token) {
+      storeDaemonToken(body.token);
+      signInNeeded = false;
+      return resolveDaemonToken() ? null : "This browser did not keep the sign-in. Allow this site to store data, and try again.";
+    }
+    return typeof body?.error === "string" ? body.error : "Meridian did not accept that. Try again.";
+  } catch {
+    return "Meridian did not answer. Check that it is running on the computer, and try again.";
+  }
+}
+
+/** A code in the address (`#sign-in=…`), which the sign-in command opens the browser with. Taken out at once. */
+function takeUrlCode(): string | null {
+  try {
+    const loc = globalThis.location;
+    const found = /^#sign-in=([A-Za-z0-9-]{1,32})$/.exec(loc?.hash ?? "");
+    if (!found) return null;
+    globalThis.history?.replaceState(null, "", `${loc.pathname || ""}${loc.search || ""}`);
+    return found[1]!;
+  } catch {
     return null;
   }
+}
 
+async function fetchBootstrapToken(fetchImpl?: typeof fetch): Promise<string | null> {
   const fn = fetchImpl ?? globalThis.fetch?.bind(globalThis);
   if (!fn) return null;
-  const bootstrapUrl =
-    loopback && loc?.port !== "8740"
-      ? "http://127.0.0.1:8740/token-bootstrap"
-      : meridianPath("/token-bootstrap", loc?.pathname);
   try {
-    const res = await fn(bootstrapUrl, { method: "GET" });
+    const res = await fn(signInUrl("/token-bootstrap"), { method: "GET" });
+    if (res.status === 401) signInNeeded = ((await res.json().catch(() => null)) as { signIn?: unknown } | null)?.signIn === true;
     if (!res.ok) return null;
     const body = (await res.json()) as { token?: unknown } | null;
     return typeof body?.token === "string" ? body.token.trim() || null : null;
@@ -213,6 +246,8 @@ async function fetchBootstrapToken(fetchImpl?: typeof fetch): Promise<string | n
 }
 
 export async function bootstrapDaemonToken(fetchImpl?: typeof fetch): Promise<string | null> {
+  const code = takeUrlCode();
+  if (code && !resolveDaemonToken()) await signInWithCode(code, fetchImpl);
   const candidate = takeUrlToken();
   const existing = resolveDaemonToken();
   if (existing && !candidate) return existing;

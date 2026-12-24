@@ -1,8 +1,13 @@
-import { access, copyFile, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
-import { dirname, resolve as pathResolve } from "node:path";
+import { constants } from "node:fs";
+import { access, copyFile, lstat, mkdir, readFile, realpath, rm, symlink, unlink } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { runGit, type GitRunner } from "./git-runner.js";
+
 const exists = (path: string) => access(path).then(() => true, () => false);
+/** Whether anything has this name, a link that leads nowhere included. */
+const taken = (path: string) => lstat(path).then(() => true, () => false);
 
 export const INCLUDE_FILE = ".seatinclude";
 export const MERIDIAN_FILE = "meridian.yaml";
@@ -18,29 +23,6 @@ export function meridianOpencodeSeedPath(
   return pathResolve(moduleDir, "..", "..", "..", "..", OPENCODE_SEED_PATH);
 }
 
-/**
- * The seed content an opencode task gets, or null when none exists. Fallback
- * order: the project's own shared/opencode.seed.json, then
- * Meridian's own — the seed is Meridian-wide provider config, not project
- * content. A missing seed means "skip", never "fail the task".
- */
-export async function readOpencodeSeed(
-  projectFolder: string,
-  meridianSeed: string = meridianOpencodeSeedPath(),
-): Promise<string | null> {
-  for (const candidate of [
-    pathResolve(projectFolder, OPENCODE_SEED_PATH),
-    meridianSeed,
-  ]) {
-    try {
-      return await readFile(candidate, "utf8");
-    } catch {
-      // missing or unreadable — try the next candidate
-    }
-  }
-  return null;
-}
-
 export interface TaskConfig {
   sharedDirectories: string[];
   setup: string[];
@@ -52,14 +34,35 @@ export interface TaskSeedReport {
   skippedExisting: string[];
   linked: string[];
   errors: string[];
+  /** Listed files and folders the task did not get, each with the reason. */
+  withheld: WithheldPath[];
+}
+
+export interface WithheldPath {
+  path: string;
+  /** `outside`: a link carries it out of the project or out of the task's copy. `not-ignored`: Git does not
+   *  ignore it in the task's copy, so the task's first commit would publish it. */
+  reason: "outside" | "not-ignored";
+}
+
+/** The sentence a task's transcript gets about them, or "" when it got everything. */
+export function withheldNotice(withheld: readonly WithheldPath[]): string {
+  const names = (reason: WithheldPath["reason"]) => {
+    const paths = withheld.filter((entry) => entry.reason === reason).map((entry) => entry.path);
+    return paths.slice(0, 5).join(", ") + (paths.length > 5 ? ` and ${paths.length - 5} more` : "");
+  };
+  const open = names("not-ignored");
+  const outside = names("outside");
+  return [
+    open && `Not brought into this task, because Git does not ignore it here and it would be committed: ${open}. Add it to .gitignore on the base branch to have it in new tasks.`,
+    outside && `Not brought into this task, because a link leads out of the project or the task's copy: ${outside}.`,
+  ].filter(Boolean).join(" ");
 }
 
 export interface PrepareTaskOptions {
   projectFolder: string;
   taskFolder: string;
-  harness?: string;
-  /** Override where Meridian's own seed is read from (tests). */
-  meridianSeedPath?: string;
+  git?: GitRunner;
 }
 
 /* ------------------------------------------------------------------ */
@@ -223,6 +226,40 @@ export function resolveIncludePath(root: string, rel: string): string {
   return pathResolve(root, ...parts);
 }
 
+/** Where `path` really is with every link on the way followed; for one that is not there yet, where it would be
+ *  made. Throws on a link that leads nowhere. */
+async function realPlace(path: string): Promise<string> {
+  const missing: string[] = [];
+  let at = path;
+  while (!(await taken(at)) && dirname(at) !== at) {
+    missing.unshift(basename(at));
+    at = dirname(at);
+  }
+  return join(await realpath(at), ...missing);
+}
+
+/** Whether `path`, links followed, is inside `root` and not in the repository's own `.git` there. */
+async function reallyInside(root: string, path: string): Promise<boolean> {
+  try {
+    const rel = relative(await realpath(root), await realPlace(path));
+    return rel !== "" && !isAbsolute(rel) && !rel.split(/[\\/]/).some((part) => part === ".." || part.toLowerCase() === ".git");
+  } catch {
+    return false;
+  }
+}
+
+/** Those of `paths` that Git would add to the task's next commit. */
+export async function notIgnored(taskFolder: string, paths: readonly string[], git: GitRunner): Promise<string[]> {
+  if (!paths.length) return [];
+  const listed = await git(
+    ["ls-files", "--others", "--exclude-standard", "--directory", "-z", "--", ...paths.map((path) => `:(top,literal)${path}`)],
+    taskFolder, 60_000,
+  );
+  if (listed.code !== 0) return [];
+  const entries = listed.stdout.split("\0").filter(Boolean).map((entry) => entry.replace(/\/$/, ""));
+  return paths.filter((path) => entries.some((entry) => entry === path || entry.startsWith(`${path}/`) || path.startsWith(`${entry}/`)));
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -236,7 +273,9 @@ export async function prepareTask(
     skippedExisting: [],
     linked: [],
     errors: [],
+    withheld: [],
   };
+  const git = options.git ?? runGit;
   const fail = (message: string): never => {
     report.errors.push(message);
     const err = {
@@ -296,9 +335,13 @@ export async function prepareTask(
       report.skippedExisting.push(rel);
       continue; // never overwrite a file the task already has
     }
+    if (await taken(taskPath) || !(await reallyInside(options.projectFolder, mainPath)) || !(await reallyInside(options.taskFolder, taskPath))) {
+      report.withheld.push({ path: rel, reason: "outside" });
+      continue;
+    }
     try {
       await mkdir(dirname(taskPath), { recursive: true });
-      await copyFile(mainPath, taskPath);
+      await copyFile(mainPath, taskPath, constants.COPYFILE_EXCL);
     } catch (err) {
       return fail(`copy failed for "${rel}": ${errorMessage(err)}`);
     }
@@ -318,6 +361,10 @@ export async function prepareTask(
     // Leave both real directories and existing links intact.
     if (await exists(taskPath)) continue;
     if (!(await exists(mainPath))) continue; // nothing to link yet
+    if (await taken(taskPath) || !(await reallyInside(options.projectFolder, mainPath)) || !(await reallyInside(options.taskFolder, taskPath))) {
+      report.withheld.push({ path: dir, reason: "outside" });
+      continue;
+    }
     try {
       await mkdir(dirname(taskPath), { recursive: true });
       await symlink(mainPath, taskPath, process.platform === "win32" ? "junction" : "dir");
@@ -328,29 +375,26 @@ export async function prepareTask(
   }
 
   /*
-    opencode fallback seed: the main checkout's opencode.json is listed in
-    .seatinclude and copied above; when the project has no local
-    opencode.json at all, an opencode task still gets a seed — the project's
-    own shared/opencode.seed.json, else Meridian's own, else none (OpenCode
-    then uses its user-level config). A missing seed skips, never fails.
+    These are the person's local files. One that Git does not ignore in the task's copy would be committed
+    with the first reply and published with the pull request. Asked again after each round, because what is
+    taken out can itself be the ignore file that covered another.
   */
-  if (options.harness === "opencode") {
-    const taskConfig = pathResolve(options.taskFolder, OPENCODE_CONFIG_FILE);
-    const mainConfig = pathResolve(options.projectFolder, OPENCODE_CONFIG_FILE);
-    if (!(await exists(taskConfig)) && !(await exists(mainConfig))) {
-      const seedContent = await readOpencodeSeed(
-        options.projectFolder,
-        options.meridianSeedPath,
-      );
-      if (seedContent !== null) {
-        try {
-          await writeFile(taskConfig, seedContent, "utf8");
-        } catch (err) {
-          return fail(`could not write ${OPENCODE_CONFIG_FILE}: ${errorMessage(err)}`);
-        }
-        report.copied.push(OPENCODE_CONFIG_FILE);
+  for (;;) {
+    const open = await notIgnored(options.taskFolder, [...report.copied, ...report.linked], git);
+    if (!open.length) break;
+    for (const rel of open) {
+      const path = resolveIncludePath(options.taskFolder, rel);
+      try {
+        // A shared folder is a link: only the link goes.
+        if (report.linked.includes(rel)) await unlink(path);
+        else await rm(path);
+      } catch (err) {
+        return fail(`"${rel}" is not ignored by Git and could not be taken out of the task's copy: ${errorMessage(err)}`);
       }
+      report.withheld.push({ path: rel, reason: "not-ignored" });
     }
+    report.copied = report.copied.filter((rel) => !open.includes(rel));
+    report.linked = report.linked.filter((rel) => !open.includes(rel));
   }
 
   return report;

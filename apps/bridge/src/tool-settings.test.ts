@@ -11,10 +11,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ProjectChatEvent } from "../../../shared/contracts/project-chat.js";
 import { createAccountBindingRegistry } from "./account-auth.js";
 import { AccountStore, DurableAccountManager } from "./account-store.js";
+import { scrubChildEnv } from "./bounded-spawn.js";
+import { decideOnce, mayExist } from "./earlier-install.js";
 import { cliChildEnvironment, passApiKeyEnvironment } from "./child-env.js";
 import { ModelsCatalog } from "./models-catalog.js";
 import { ProfilesStore } from "./profiles.js";
-import { acpCommand, claudeArgs } from "./project-chat/acp.js";
+import { claudeArgs } from "./project-chat/acp.js";
 import type { ChatSpawnRequest } from "./project-chat/cli-drivers.js";
 import { injectAccountIntoPtyStart, toolSettingsForPtyStart } from "./pty-start.js";
 import { createBridgeServer, type BridgeServer } from "./server.js";
@@ -46,7 +48,6 @@ describe("tool settings", () => {
     expect(Object.keys(settings.approvals).sort()).toEqual([...TOOL_IDS].sort());
     expect(new Set(Object.values(settings.approvals))).toEqual(new Set(["ask"]));
     expect(settings.passApiKeys).toBe(false);
-    expect(settings.answerCostPrompt).toBe(false);
     // Reading alone writes nothing.
     expect(existsSync(file())).toBe(false);
   });
@@ -57,11 +58,10 @@ describe("tool settings", () => {
     expect(store.autoApproves("codex")).toBe(true);
     expect(store.autoApproves("claude")).toBe(false);
     store.set({ passApiKeys: true });
-    store.set({ answerCostPrompt: true, approvals: { muse: "auto" } });
+    store.set({ approvals: { muse: "auto" } });
     expect(new ToolSettingsStore(root).get()).toEqual({
       approvals: { ...NEW_INSTALL_TOOL_SETTINGS.approvals, codex: "auto", muse: "auto" },
       passApiKeys: true,
-      answerCostPrompt: true,
     });
   });
 
@@ -71,7 +71,7 @@ describe("tool settings", () => {
     const before = store.get();
     for (const bad of [
       null, [], "auto", { approvals: "auto" }, { approvals: { codex: "yes" } }, { approvals: { copilot: "auto" } },
-      { passApiKeys: "true" }, { answerCostPrompt: 1 }, { everything: "auto" },
+      { passApiKeys: "true" }, { answerCostPrompt: true }, { everything: "auto" },
       // One good part beside a bad one changes nothing either.
       { approvals: { grok: "auto" }, passApiKeys: "yes" },
     ]) {
@@ -92,12 +92,11 @@ describe("tool settings", () => {
   });
 
   describe("an install from before these settings", () => {
-    it("keeps approving everything and continuing past the cost question, as saved settings", async () => {
+    it("keeps approving everything, as a saved setting", async () => {
       const store = new ToolSettingsStore(root);
       expect(store.keepEarlierBehaviour(true)).toBe(true);
       expect(store.get()).toEqual(EARLIER_TOOL_SETTINGS);
       expect(new Set(Object.values(store.get().approvals))).toEqual(new Set(["auto"]));
-      expect(store.get().answerCostPrompt).toBe(true);
       // Keys were removed before and still are.
       expect(store.get().passApiKeys).toBe(false);
       expect(JSON.parse(await readFile(file(), "utf8"))).toEqual(EARLIER_TOOL_SETTINGS);
@@ -106,9 +105,25 @@ describe("tool settings", () => {
     it("is migrated once: what the person changes afterwards is never put back", () => {
       const store = new ToolSettingsStore(root);
       store.keepEarlierBehaviour(true);
-      store.set({ approvals: { codex: "ask" }, answerCostPrompt: false });
+      store.set({ approvals: { codex: "ask" } });
       expect(new ToolSettingsStore(root).keepEarlierBehaviour(true)).toBe(false);
-      expect(new ToolSettingsStore(root).get()).toMatchObject({ approvals: { codex: "ask", claude: "auto" }, answerCostPrompt: false });
+      expect(new ToolSettingsStore(root).get()).toMatchObject({ approvals: { codex: "ask", claude: "auto" } });
+    });
+
+    it("is decided at the first start only, so a new install still asks after its second", () => {
+      const start = (existing: boolean) => {
+        const store = new ToolSettingsStore(root);
+        const decided = decideOnce(root, () => { store.keepEarlierBehaviour(existing); });
+        return { decided, settings: store.get() };
+      };
+      expect(start(false)).toEqual({ decided: true, settings: NEW_INSTALL_TOOL_SETTINGS });
+      // It has projects now, like an earlier install.
+      expect(start(true)).toEqual({ decided: false, settings: NEW_INSTALL_TOOL_SETTINGS });
+    });
+
+    it("counts a settings file that cannot be looked at as there", () => {
+      expect(mayExist(join(root, "nothing"))).toBe(false);
+      expect(mayExist("bad\0name")).toBe(true);
     });
 
     it("a new install is left on the new-install values, with no file", () => {
@@ -131,25 +146,16 @@ describe("what a tool is started with", () => {
     expect(mode(claudeArgs("opus", undefined, true, undefined, false))).toBe("manual");
   });
 
-  it("Grok in a chat is told to approve everything only when approval is automatic", () => {
-    expect(acpCommand("grok", {}, false).args).toEqual(["agent", "stdio"]);
-    expect(acpCommand("grok", {}, true).args).toEqual(["agent", "--always-approve", "stdio"]);
-    expect(acpCommand("grok", {}).args).toEqual(["agent", "--always-approve", "stdio"]);
-    for (const cli of ["antigravity", "opencode", "muse"] as const) {
-      expect(acpCommand(cli, {}, false).args).toEqual(["acp"]);
-    }
-  });
-
   it("a terminal start carries the person's settings, over whatever the page sent", async () => {
     const ask = { ...NEW_INSTALL_TOOL_SETTINGS };
     const auto = { ...EARLIER_TOOL_SETTINGS, passApiKeys: true };
     for (const program of ["codex", "grok", "antigravity", "muse"]) {
       expect(toolSettingsForPtyStart(program, ask)).toEqual({ pass_api_keys: false, answer_cost_prompt: false, permission_mode: "default" });
-      expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: true, permission_mode: "bypassPermissions" });
+      expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: false, permission_mode: "bypassPermissions" });
     }
     // Claude Code keeps the mode its terminal was started with; OpenCode asks by its own configuration.
     for (const program of ["claude", "opencode", "pwsh"]) {
-      expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: true });
+      expect(toolSettingsForPtyStart(program, auto)).toEqual({ pass_api_keys: true, answer_cost_prompt: false });
     }
 
     const start = (program: string, extra: Record<string, unknown>, settings = ask) => injectAccountIntoPtyStart(
@@ -158,9 +164,9 @@ describe("what a tool is started with", () => {
     ).then((body) => JSON.parse(body.toString("utf8")) as Record<string, unknown>);
 
     // A page cannot switch prompts off or ask for keys by itself.
-    expect(await start("codex", { permission_mode: "bypassPermissions", pass_api_keys: true, answer_cost_prompt: true }))
+    expect(await start("codex", { permission_mode: "bypassPermissions", pass_api_keys: true, answer_cost_prompt: false }))
       .toMatchObject({ permission_mode: "default", pass_api_keys: false, answer_cost_prompt: false });
-    expect(await start("codex", {}, auto)).toMatchObject({ permission_mode: "bypassPermissions", pass_api_keys: true, answer_cost_prompt: true });
+    expect(await start("codex", {}, auto)).toMatchObject({ permission_mode: "bypassPermissions", pass_api_keys: true, answer_cost_prompt: false });
     expect(await start("claude", { permission_mode: "plan", answer_cost_prompt: true }))
       .toMatchObject({ permission_mode: "plan", pass_api_keys: false, answer_cost_prompt: false });
   });
@@ -178,6 +184,11 @@ describe("passing API keys to a tool", () => {
     OPENAI_API_KEY: "sk-openai",
     ANTHROPIC_API_KEY: "sk-anthropic",
     GITHUB_TOKEN: "gh-token",
+    GH_TOKEN: "gh-token-2",
+    NPM_TOKEN: "npm-token",
+    AWS_SESSION_TOKEN: "aws-session",
+    GITHUB_PAT: "gh-pat",
+    SSH_PRIVATE_KEY: "ssh-key",
     AWS_SECRET_ACCESS_KEY: "aws-secret",
     MERIDIAN_DAEMON_SECRET: "bridge-own",
     CLAUDE_CODE_OAUTH_TOKEN: "ambient-sign-in",
@@ -186,10 +197,22 @@ describe("passing API keys to a tool", () => {
 
   it("off: keys and tokens are removed from a tool's environment", () => {
     const env = cliChildEnvironment(base);
-    for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "MERIDIAN_DAEMON_SECRET"]) {
+    for (const name of [
+      "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "MERIDIAN_DAEMON_SECRET", "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN",
+      "AWS_SESSION_TOKEN", "GITHUB_PAT", "SSH_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+    ]) {
       expect(env[name], name).toBeUndefined();
     }
     expect(env.EDITOR).toBe("code");
+    // Claude Code's own sign-in is Claude Code's alone.
+    expect(cliChildEnvironment(base, true).CLAUDE_CODE_OAUTH_TOKEN).toBe("ambient-sign-in");
+    expect(cliChildEnvironment(base, true).GITHUB_TOKEN).toBeUndefined();
+  });
+
+  it("off: a name that only mentions a token is kept, here and for a preview", () => {
+    const named = { PATH: "x", TOKEN_COUNT: "3", NEXT_PUBLIC_TOKEN_ADDRESS: "0x0" };
+    expect(cliChildEnvironment(named)).toMatchObject({ TOKEN_COUNT: "3", NEXT_PUBLIC_TOKEN_ADDRESS: "0x0" });
+    expect(scrubChildEnv(named)).toMatchObject({ TOKEN_COUNT: "3", NEXT_PUBLIC_TOKEN_ADDRESS: "0x0" });
   });
 
   it("on: the removed keys come back, but never Meridian's own variables or an ambient Claude sign-in", () => {
@@ -294,7 +317,7 @@ describe("GET and PUT /tools/settings, and what a chat does with them", () => {
     expect(await (await fetch(base + "/tools/settings", { headers })).json()).toEqual(NEW_INSTALL_TOOL_SETTINGS);
     const saved = await put({ approvals: { grok: "auto" }, passApiKeys: true });
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toMatchObject({ approvals: { grok: "auto", claude: "ask" }, passApiKeys: true, answerCostPrompt: false });
+    expect(await saved.json()).toMatchObject({ approvals: { grok: "auto", claude: "ask" }, passApiKeys: true });
 
     expect((await fetch(base + "/tools/settings")).status).toBe(401);
     expect((await fetch(base + "/tools/settings", { method: "POST", headers, body: "{}" })).status).toBe(405);
@@ -312,7 +335,8 @@ describe("GET and PUT /tools/settings, and what a chat does with them", () => {
     // A new install: the request reaches the page and waits.
     await post("send", { text: "approval", attachments: [] });
     const asked = await chat.until("permission", ({ permission }) => permission !== null);
-    expect(asked.permission!.title).toContain("rm -rf tmp");
+    expect(asked.permission!.title).toBe("Asks to use Bash");
+    expect(asked.permission!.details).toContainEqual(expect.objectContaining({ label: "Command", text: expect.stringContaining("rm -rf tmp") }));
     expect(asked.permission!.options.map((option) => option.kind)).toEqual(["allow_once", "reject_once"]);
     // The CLI was started asking by its own rules.
     expect(spawns.at(-1)).toMatchObject({ provider: "claude", autoApprove: false });

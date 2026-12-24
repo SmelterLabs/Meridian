@@ -7,12 +7,12 @@
  * New terminal dialog names a provider OpenCode has never heard of and it
  * falls back to its own default model.
  *
- * Before such a start is forwarded, the provider settings (the folder's own
- * `shared/opencode.seed.json`, else Meridian's) are written as the global
- * config of the private OpenCode home the Runtime gives that folder. Nothing
- * is written into the folder itself, so a project's working tree stays clean,
- * and a folder that carries its own `opencode.json` is left to speak for
- * itself. The Runtime still adds the picked model and permissions on top.
+ * Before such a start is forwarded, Meridian's own provider settings are
+ * written as the global config of the private OpenCode home the Runtime gives
+ * that folder: the providers and nothing else, and with automatic approval the
+ * rule that says so. Nothing is written into the folder itself, so a project's
+ * working tree stays clean, and a folder that carries its own `opencode.json`
+ * is left to speak for itself. The Runtime still adds the picked model on top.
  *
  * The model servers running on this computer are added as providers of the
  * same file, generated from what detection finds at this start. That holds for
@@ -28,7 +28,7 @@ import { join, resolve as pathResolve } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file.js";
 import { opencodeHome } from "./child-env.js";
 import { cleanGeneratedModels, mergeLocalProviders, type OpencodeProviderConfig } from "./local-models/provider.js";
-import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE, OPENCODE_SEED_PATH } from "./sessions/prepare-task.js";
+import { meridianOpencodeSeedPath, OPENCODE_CONFIG_FILE } from "./sessions/prepare-task.js";
 
 export type OpencodeTerminalConfigResult =
   /** Not an OpenCode start, or the body names no folder. */
@@ -51,7 +51,25 @@ export interface OpencodeTerminalConfigDeps {
    * folder's own configuration text (null when it has none).
    */
   readonly localProviders?: (folderConfig: string | null) => Promise<Record<string, OpencodeProviderConfig>>;
+  /** Whether the person chose automatic approval for OpenCode. */
+  readonly autoApproves?: () => boolean;
   readonly log?: (message: string) => void;
+}
+
+/** The providers Meridian ships settings for, and nothing else of that file. */
+export function meridianProviders(path: string = meridianOpencodeSeedPath()): Record<string, unknown> | null {
+  try {
+    const provider = (JSON.parse(readFileSync(path, "utf8")) as { provider?: unknown } | null)?.provider;
+    return provider && typeof provider === "object" && !Array.isArray(provider) ? provider as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a folder has OpenCode settings of its own. */
+export async function hasOpencodeSettings(cwd: string): Promise<boolean> {
+  for (const name of [OPENCODE_CONFIG_FILE, "opencode.jsonc"]) if (await exists(pathResolve(cwd, name))) return true;
+  return false;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -87,12 +105,25 @@ function readText(path: string): string | null {
   }
 }
 
+/** What a terminal's settings may hold. An earlier build copied a project's whole settings file here, with
+ *  whatever servers, plugins and rules it named. */
+function onlyProviders(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "{}\n";
+    const kept = Object.entries(parsed).filter(([key, value]) => key === "$schema" || key === "provider" || (key === "permission" && value === "allow"));
+    return kept.length === Object.keys(parsed).length ? text : `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`;
+  } catch {
+    return "{}\n";
+  }
+}
+
 /**
- * Applies the placeholder rule for a server's model ids and names to the
- * settings already in the folder's private home. A terminal may have written
- * them under a build without that rule, and every OpenCode start in the folder
- * reads them, a chat's included. Throws when a file that has to be changed
- * cannot be replaced.
+ * Applies today's rules to the settings already in the folder's private home:
+ * the one for a server's model ids and names, and `onlyProviders`. A terminal
+ * may have written them under a build without those, and every OpenCode start
+ * in the folder reads them, a chat's included. Throws when a file that has to
+ * be changed cannot be replaced.
  */
 export function cleanOpencodeTerminalConfig(
   cwd: string,
@@ -101,10 +132,30 @@ export function cleanOpencodeTerminalConfig(
   const target = opencodeTerminalConfigPath(cwd, deps.env);
   const current = readText(target);
   if (current === null) return;
-  const seeds = [pathResolve(cwd, OPENCODE_SEED_PATH), deps.meridianSettingsPath ?? meridianOpencodeSeedPath()];
-  const cleaned = cleanGeneratedModels(current, seeds.map(readText));
+  const cleaned = cleanGeneratedModels(onlyProviders(current), [readText(deps.meridianSettingsPath ?? meridianOpencodeSeedPath())]);
   if (cleaned === current) return;
   replaceFileAtomicSync(target, cleaned, { description: "OpenCode's settings file", tmpPath: `${target}.${randomUUID()}.tmp` });
+}
+
+/**
+ * Puts the providers Meridian knows into the private home for a chat or a task in a folder without OpenCode
+ * settings of its own. What a terminal there added stays. They are too many to pass in the environment.
+ */
+export async function ensureOpencodeProviders(
+  cwd: string,
+  deps: Pick<OpencodeTerminalConfigDeps, "env" | "meridianSettingsPath"> = {},
+): Promise<void> {
+  const known = meridianProviders(deps.meridianSettingsPath);
+  if (!known || await hasOpencodeSettings(cwd)) return;
+  const target = opencodeTerminalConfigPath(cwd, deps.env);
+  const current = readText(target);
+  const held = JSON.parse(onlyProviders(current ?? "{}")) as { permission?: unknown; provider?: Record<string, unknown> };
+  const next = `${JSON.stringify({
+    $schema: "https://opencode.ai/config.json", ...(held.permission ? { permission: held.permission } : {}), provider: { ...known, ...held.provider },
+  }, null, 2)}\n`;
+  if (next === current) return;
+  await mkdir(join(target, ".."), { recursive: true });
+  replaceFileAtomicSync(target, next, { description: "OpenCode's settings file", tmpPath: `${target}.${randomUUID()}.tmp` });
 }
 
 /**
@@ -135,8 +186,7 @@ export async function ensureOpencodeTerminalConfig(
     // First, because not every start below writes the file anew.
     cleanOpencodeTerminalConfig(cwd, deps);
     const folderConfigs = [OPENCODE_CONFIG_FILE, "opencode.jsonc"].map((name) => pathResolve(cwd, name));
-    let hasFolderConfig = false;
-    for (const path of folderConfigs) hasFolderConfig ||= await exists(path);
+    const hasFolderConfig = await hasOpencodeSettings(cwd);
     let providers: Record<string, OpencodeProviderConfig> = {};
     try {
       providers = (await deps.localProviders?.(hasFolderConfig ? await readFirst(folderConfigs) : null)) ?? {};
@@ -146,14 +196,13 @@ export async function ensureOpencodeTerminalConfig(
     }
     const hasProviders = Object.keys(providers).length > 0;
     if (hasFolderConfig && !hasProviders) return "folder-config";
-    const seed = hasFolderConfig ? null : await readFirst([
-      pathResolve(cwd, OPENCODE_SEED_PATH),
-      deps.meridianSettingsPath ?? meridianOpencodeSeedPath(),
-    ]);
-    if (seed === null && !hasProviders) return "no-settings";
-    // Settings that are not a JSON object are written as they are, without the local providers.
-    const settings = mergeLocalProviders(seed, providers) ?? seed;
-    if (settings === null) return "no-settings";
+    const known = hasFolderConfig ? null : meridianProviders(deps.meridianSettingsPath);
+    const auto = !hasFolderConfig && deps.autoApproves?.() === true;
+    if (!known && !hasProviders && !auto) return "no-settings";
+    const own = `${JSON.stringify({
+      $schema: "https://opencode.ai/config.json", ...(auto ? { permission: "allow" } : {}), ...(known ? { provider: known } : {}),
+    }, null, 2)}\n`;
+    const settings = mergeLocalProviders(own, providers) ?? own;
     const target = opencodeTerminalConfigPath(cwd, deps.env);
     if ((await readFirst([target])) === settings) return "current";
     await mkdir(join(target, ".."), { recursive: true });

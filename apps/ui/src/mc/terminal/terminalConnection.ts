@@ -14,6 +14,9 @@ import {
   pickContextMenuAction,
   writeClipboardText,
   ALT_V,
+  cleanPastedText,
+  isInsertedText,
+  pasteRunsLines,
 } from "../respawn";
 import { terminateTerminal } from "../terminalClose";
 import { recordOutputBytes } from "../terminalRegistry";
@@ -314,10 +317,10 @@ export function subscribeTerminalOutput({
 
 export function bindTerminalInput({
   id, host, term, cleanups, reportColorScheme, reportColorSchemeRef, sendHeldRepliesRef,
-  heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, markBackendDead,
+  heldRepliesRef, ownershipRef, demoteOnConflict, isReadOnly, isObservingOnly, setSearchOpen, confirmPaste, markBackendDead,
 }: Pick<MountTerminalTileOptions,
   "id" | "reportColorSchemeRef" | "sendHeldRepliesRef" | "heldRepliesRef" | "ownershipRef" |
-  "demoteOnConflict" | "isReadOnly" | "isObservingOnly" | "setSearchOpen"
+  "demoteOnConflict" | "isReadOnly" | "isObservingOnly" | "setSearchOpen" | "confirmPaste"
 > & {
   host: HTMLDivElement;
   term: Terminal;
@@ -345,6 +348,20 @@ export function bindTerminalInput({
     heldRepliesRef.current.clear();
   });
 
+  /** While xterm hands over a paste, which comes back through `onData`. */
+  let pasting = false;
+  /** The one way pasted text gets to the program, whichever way it was pasted. */
+  const pasteText = async (raw: string) => {
+    const text = cleanPastedText(raw);
+    if (!text || isReadOnly()) return;
+    if (pasteRunsLines(text, term.modes.bracketedPasteMode) && !await confirmPaste(text)) return;
+    // The answer can come after another viewer has taken the terminal.
+    if (isReadOnly()) return;
+    pasting = true;
+    try { term.paste(text); } finally { pasting = false; }
+    term.focus();
+  };
+
   term.onData((data) => {
     // Read-only tiles send nothing (disableStdin normally stops this
     // upstream; this is the second lock for programmatic writes).
@@ -359,12 +376,27 @@ export function bindTerminalInput({
       }
       return;
     }
+    if (!pasting && isInsertedText(data)) {
+      void pasteText(data);
+      return;
+    }
     writeToPty(data);
   });
 
+  // Before xterm's own listener, which would send the text as it is.
+  const onPaste = (event: ClipboardEvent) => {
+    const text = event.clipboardData?.getData("text/plain") ?? "";
+    if (!text) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void pasteText(text);
+  };
+  host.addEventListener("paste", onPaste, true);
+  cleanups.push(() => host.removeEventListener("paste", onPaste, true));
+
   /**
    * `nativeTextPaste`: the browser's own `paste` event is about to deliver
-   * clipboard text to xterm (Ctrl+V), so this routine must not paste text a
+   * clipboard text (Ctrl+V), so this routine must not paste text a
    * second time and only covers the image case. Right-click paste has no
    * native event, so it pastes text here.
    */
@@ -388,7 +420,7 @@ export function bindTerminalInput({
         if (isReadOnly()) return;
         const action = pickPasteAction({ text, hasImage });
         if (action === "paste-text") {
-          if (!nativeTextPaste) term.paste(text);
+          if (!nativeTextPaste) void pasteText(text);
         } else if (action === "send-alt-v") {
           transport().call("pty_write", { id, data: ALT_V }).catch((e) => {
             if (!demoteOnConflict(e)) markBackendDead("write", e);
@@ -439,9 +471,8 @@ export function bindTerminalInput({
       !e.altKey &&
       (e.key === "v" || e.key === "V")
     ) {
-      // The browser turns this Ctrl+V into a native `paste` event on
-      // xterm's textarea, and xterm writes that text to the pty itself
-      // (no clipboard permission needed). Pasting the text here as well was
+      // The browser turns this Ctrl+V into a native `paste` event, whose
+      // text goes to the program from there (no clipboard permission needed). Pasting the text here as well was
       // the double paste, so this path only handles an
       // image on the clipboard (Alt+V to the CLI). Returning false keeps
       // xterm's keydown handling out of it without preventing the paste.

@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { standsInside, takeOutLinks } from "./links.js";
 import {
   matchesProcessInFolder,
   pruneIdleBuildCaches,
   readProjectCleanupPaths,
   readProjectPruneConfig,
+  removePlanStepWorktree,
+  removeSessionWorktree,
+  safeRemovePath,
 } from "./worktree.js";
 
 describe("matchesProcessInFolder", () => {
@@ -45,6 +49,104 @@ describe("pruneIdleBuildCaches", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+  });
+
+  describe("with links in the copy", () => {
+    let outside: string;
+    const link = (target: string, path: string) => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
+    const kept = () => readFileSync(join(outside, "dist", "mine.txt"), "utf8");
+
+    beforeEach(() => {
+      outside = mkdtempSync(join(tmpdir(), "meridian-prune-outside-"));
+      mkdirSync(join(outside, "dist"));
+      writeFileSync(join(outside, "dist", "mine.txt"), "mine");
+    });
+    afterEach(() => rmSync(outside, { recursive: true, force: true }));
+
+    /** A junction by the volume's number, which Node reports as an ordinary folder. */
+    const volumeLink = (target: string, path: string) => {
+      const volume = execFileSync("mountvol", [`${target.slice(0, 2)}\\`, "/L"]).toString().trim();
+      execFileSync("cmd", ["/d", "/c", "mklink", "/J", path, volume + target.slice(3)]);
+    };
+
+    it("never deletes a cache that is only there through a link", async () => {
+      writeFileSync(join(taskDir, ".gitignore"), "dist/\npkg/dist/\n");
+      link(outside, join(taskDir, "pkg"));
+      expect(await standsInside(taskDir, "pkg/dist")).toBe(false);
+      await pruneIdleBuildCaches(taskDir, { branch: "task/demo", isInUse: async () => false });
+      expect(kept()).toBe("mine");
+    });
+
+    it("leaves a copy alone whose own folder has become a link to another worktree", async () => {
+      const other = join(root, "other");
+      git(["worktree", "add", "-q", "-b", "task/other", other, "HEAD"]);
+      mkdirSync(join(other, "dist"));
+      writeFileSync(join(other, "dist", "a.js"), "a");
+      const disguised = join(root, "disguised");
+      link(other, disguised);
+      expect(await pruneIdleBuildCaches(disguised, { branch: "task/demo", isInUse: async () => false })).toMatchObject({ skipped: "not_worktree" });
+      expect(existsSync(join(other, "dist", "a.js"))).toBe(true);
+    });
+
+    it("deletes a cache and keeps what a link inside it leads to", async () => {
+      mkdirSync(join(taskDir, "target"));
+      link(outside, join(taskDir, "target", "x"));
+      expect((await pruneIdleBuildCaches(taskDir, { branch: "task/demo", isInUse: async () => false })).pruned).toEqual(["target"]);
+      expect(kept()).toBe("mine");
+    });
+
+    it.runIf(process.platform === "win32")("knows a link to a volume by its number for a link", async () => {
+      mkdirSync(join(taskDir, "target"));
+      const path = join(taskDir, "target", "x");
+      volumeLink(outside, path);
+      expect(existsSync(join(path, "dist", "mine.txt"))).toBe(true);
+      expect(await standsInside(taskDir, "target/x")).toBe(false);
+      expect(await safeRemovePath(join(taskDir, "target"))).toBe(true);
+      expect(kept()).toBe("mine");
+    });
+
+    it("takes every link out before git deletes a closed task's copy", async () => {
+      mkdirSync(join(taskDir, "node_modules", "pkg"), { recursive: true });
+      link(outside, join(taskDir, "node_modules", "pkg", "x"));
+      const seen: boolean[] = [];
+      const { runGit } = await import("./git-runner.js");
+      const removed = await removeSessionWorktree(root, taskDir, [], (args, cwd, timeout) => {
+        if (args[1] === "remove") seen.push(existsSync(join(taskDir, "node_modules", "pkg", "x")));
+        return runGit(args, cwd, timeout);
+      });
+      expect(removed).toEqual({ removed: true });
+      expect(seen).toEqual([false]);
+      expect(kept()).toBe("mine");
+    });
+
+    it("puts the links back when git keeps the copy, unless git was only stopped waiting for", async () => {
+      mkdirSync(join(taskDir, "node_modules"));
+      const path = join(taskDir, "node_modules", "x");
+      link(outside, path);
+      const { runGit } = await import("./git-runner.js");
+      const refusing = (stderr: string) => (args: string[], cwd: string, timeout?: number) =>
+        args[1] === "remove" ? Promise.resolve({ code: 1, stdout: "", stderr }) : runGit(args, cwd, timeout);
+      expect(await removeSessionWorktree(root, taskDir, [], refusing("fatal: contains modified files"))).toMatchObject({ removed: false });
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+      expect(await removeSessionWorktree(root, taskDir, [], refusing("git did not answer in time."))).toMatchObject({ removed: false });
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it("keeps what a plan step's copy links to", async () => {
+      link(outside, join(taskDir, "x"));
+      await removePlanStepWorktree(root, taskDir, "task/demo");
+      expect(existsSync(taskDir)).toBe(false);
+      expect(kept()).toBe("mine");
+    });
+
+    it("leaves tracked links to git when it is told to", async () => {
+      link(outside, join(taskDir, "a"));
+      link(outside, join(taskDir, "b"));
+      const { taken, stuck } = await takeOutLinks(taskDir, (path) => path === join(taskDir, "a"));
+      expect(stuck).toEqual([]);
+      expect(taken.map(({ path }) => path)).toEqual([join(taskDir, "b")]);
+      expect(existsSync(join(taskDir, "a"))).toBe(true);
+    });
   });
 
   it("prunes unambiguous build outputs while keeping node_modules, generic ignored dirs (out/coverage), and tracked files", async () => {

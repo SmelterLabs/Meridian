@@ -1,16 +1,15 @@
 /**
  * What Meridian decides for a person when it starts an AI tool: whether the tool's approval
- * prompts are answered for them, whether API keys and tokens in the environment reach the tool,
- * and whether a cost question is answered for them. Each differs from one person to the next, so
+ * prompts are answered for them, and whether API keys and tokens in the environment reach the tool. Each differs from one person to the next, so
  * each is a setting, saved in `tool-settings.json` in the Bridge's data folder.
  *
- * Until something is saved, a tool behaves as it does outside Meridian: it asks by its own rules,
- * and nothing is answered for the person. Keys stay removed, which is what every version has done.
+ * Until something is saved, every tool asks the person and nothing is answered for them. Keys stay removed, which is what every version has done.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolApprovalMode, ToolId, ToolSettings, ToolSettingsUpdate } from "../../../shared/contracts/tool-settings.js";
 import { replaceFileAtomicSync } from "./atomic-file.js";
+import { mayExist } from "./earlier-install.js";
 
 export type { ToolApprovalMode, ToolId, ToolSettings, ToolSettingsUpdate };
 
@@ -22,18 +21,16 @@ function everyTool(mode: ToolApprovalMode): Record<ToolId, ToolApprovalMode> {
   return Object.fromEntries(TOOL_IDS.map((id) => [id, mode])) as Record<ToolId, ToolApprovalMode>;
 }
 
-/** A new install: every tool asks by its own rules and nothing is answered for the person. */
+/** A new install: every tool asks, and nothing is answered for the person. */
 export const NEW_INSTALL_TOOL_SETTINGS: ToolSettings = {
   approvals: everyTool("ask"),
   passApiKeys: false,
-  answerCostPrompt: false,
 };
 
-/** What every version before these settings did: approve everything, and continue past the cost question. */
+/** What every version before these settings did: approve everything. */
 export const EARLIER_TOOL_SETTINGS: ToolSettings = {
   approvals: everyTool("auto"),
   passApiKeys: false,
-  answerCostPrompt: true,
 };
 
 export class ToolSettingsError extends Error {}
@@ -51,7 +48,6 @@ function fromStored(value: unknown): ToolSettings {
       id, approvals[id] === "auto" ? "auto" : approvals[id] === "ask" ? "ask" : NEW_INSTALL_TOOL_SETTINGS.approvals[id],
     ])) as Record<ToolId, ToolApprovalMode>,
     passApiKeys: stored.passApiKeys === true,
-    answerCostPrompt: stored.answerCostPrompt === true,
   };
 }
 
@@ -59,11 +55,11 @@ function fromStored(value: unknown): ToolSettings {
 function checkUpdate(value: unknown): ToolSettingsUpdate {
   if (!isRecord(value)) throw new ToolSettingsError("Send an object with the settings to change.");
   for (const key of Object.keys(value)) {
-    if (key !== "approvals" && key !== "passApiKeys" && key !== "answerCostPrompt") {
+    if (key !== "approvals" && key !== "passApiKeys") {
       throw new ToolSettingsError(`Unknown setting: ${key.slice(0, 64)}`);
     }
   }
-  const update: { approvals?: Partial<Record<ToolId, ToolApprovalMode>>; passApiKeys?: boolean; answerCostPrompt?: boolean } = {};
+  const update: { approvals?: Partial<Record<ToolId, ToolApprovalMode>>; passApiKeys?: boolean } = {};
   if (value.approvals !== undefined) {
     if (!isRecord(value.approvals)) throw new ToolSettingsError("approvals must be an object of tool to \"ask\" or \"auto\".");
     update.approvals = {};
@@ -73,10 +69,9 @@ function checkUpdate(value: unknown): ToolSettingsUpdate {
       update.approvals[tool as ToolId] = mode;
     }
   }
-  for (const key of ["passApiKeys", "answerCostPrompt"] as const) {
-    if (value[key] === undefined) continue;
-    if (typeof value[key] !== "boolean") throw new ToolSettingsError(`${key} must be true or false.`);
-    update[key] = value[key];
+  if (value.passApiKeys !== undefined) {
+    if (typeof value.passApiKeys !== "boolean") throw new ToolSettingsError("passApiKeys must be true or false.");
+    update.passApiKeys = value.passApiKeys;
   }
   return update;
 }
@@ -94,15 +89,6 @@ export class ToolSettingsStore {
       return JSON.parse(readFileSync(this.path, "utf8"));
     } catch {
       return undefined;
-    }
-  }
-
-  private exists(): boolean {
-    try {
-      readFileSync(this.path);
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -130,18 +116,17 @@ export class ToolSettingsStore {
     return this.write({
       approvals: { ...current.approvals, ...update.approvals },
       passApiKeys: update.passApiKeys ?? current.passApiKeys,
-      answerCostPrompt: update.answerCostPrompt ?? current.answerCostPrompt,
     });
   }
 
   /**
-   * Run once when the Bridge starts. An install from before these settings approved everything and
-   * continued past the cost question, so that is saved as its settings and it behaves as it did.
+   * Run at an install's first start with these settings. One from before them approved everything, so that
+   * is saved as its setting and it behaves as it did.
    * A new install, and any install that already has a settings file, is left alone. Returns true
    * when the earlier behaviour was saved.
    */
   keepEarlierBehaviour(existingInstall: boolean): boolean {
-    if (!existingInstall || this.exists()) return false;
+    if (!existingInstall || mayExist(this.path)) return false;
     this.write(EARLIER_TOOL_SETTINGS);
     return true;
   }

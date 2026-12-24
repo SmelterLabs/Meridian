@@ -571,7 +571,6 @@ fn closing_a_real_disposable_shell_confirms_it_exited() {
             kickoff: String::new(),
             fast: false,
             pass_api_keys: false,
-            answer_cost_prompt: false,
             env: std::collections::HashMap::new(),
         })
         .expect("spawn a disposable cmd.exe");

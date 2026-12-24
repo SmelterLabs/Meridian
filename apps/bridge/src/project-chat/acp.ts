@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { findOpenCodeProgram } from "../opencode-install.js";
 import { killProcessTreeAndWait } from "../bounded-spawn.js";
 import { programPath } from "../program-path.js";
+import { CLAUDE_ASK_ENV, accessOf, acpAccessStart, claudeAccessArgs, type AcpTool, type ToolAccess } from "./tool-access.js";
 
 export type RpcId = number | string;
 
@@ -224,19 +225,14 @@ export function terminateChildProcess(
  * `autoApprove` false starts Claude in its own default permission mode, which asks before an edit
  * as well as before a command; anything else accepts edits, as every chat used to.
  */
-export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean, effort?: string, autoApprove?: boolean): string[] {
+export function claudeArgs(modelId: string, resumeId?: string, readOnly?: boolean, effort?: string, autoApprove?: boolean, cwd = process.cwd(), env: NodeJS.ProcessEnv = process.env): string[] {
   const args = [
     "-p",
     "--input-format", "stream-json",
     "--output-format", "stream-json",
     "--verbose",
     "--include-partial-messages",
-    // Plan mode requires an approval handshake even when the deliverable is just text.
-    // Ignore ambient tool grants and expose only inspection and permission-checked shells.
-    ...(readOnly ? [
-      "--permission-mode", "manual", "--restricted", "--strict-mcp-config",
-      "--tools", "Read,Glob,Grep,Bash,PowerShell",
-    ] : ["--permission-mode", autoApprove === false ? "default" : "acceptEdits"]),
+    ...claudeAccessArgs(accessOf({ readOnly, autoApprove }), cwd, env),
     "--permission-prompt-tool", "stdio",
     "--model", modelId,
   ];
@@ -255,8 +251,9 @@ export function spawnClaude(
   autoApprove?: boolean,
 ): ChildProcessWithoutNullStreams {
   const exe = claudeExecutable(env);
-  const args = claudeArgs(modelId, resumeId, readOnly, effort, autoApprove);
-  return spawn(programPath(exe, env), args, { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
+  const args = claudeArgs(modelId, resumeId, readOnly, effort, autoApprove, cwd, env);
+  const childEnv = accessOf({ readOnly, autoApprove }) === "ask" ? { ...env, ...CLAUDE_ASK_ENV } : env;
+  return spawn(programPath(exe, env), args, { cwd, env: childEnv, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
 export function claudeExecutable(env: NodeJS.ProcessEnv): string {
@@ -310,27 +307,17 @@ export function openCodeBinary(env: NodeJS.ProcessEnv): string {
   return findOpenCodeProgram(lookup) ?? "opencode";
 }
 
-export type AcpCli = "antigravity" | "grok" | "opencode" | "muse";
+export type AcpCli = AcpTool;
 
-/**
- * The command line that serves the Agent Client Protocol over stdio, per CLI. `autoApprove` false
- * leaves out a CLI's "approve everything" flag, so it asks by its own rules.
- */
-export function acpCommand(cli: AcpCli, env: NodeJS.ProcessEnv, autoApprove?: boolean): { exe: string; args: string[] } {
+/** The program that serves the Agent Client Protocol over stdio, per CLI. */
+export function acpExecutable(cli: AcpCli, env: NodeJS.ProcessEnv): string {
   const localAppData = env.LOCALAPPDATA || process.env.LOCALAPPDATA || "";
   const userProfile = env.USERPROFILE || process.env.USERPROFILE || "";
   switch (cli) {
-    case "antigravity":
-      return { exe: firstExisting([localAppData ? join(localAppData, "agy", "bin", "agy.exe") : null]) ?? "agy", args: ["acp"] };
-    case "grok":
-      return {
-        exe: firstExisting([userProfile ? join(userProfile, ".grok", "bin", "grok.exe") : null]) ?? "grok",
-        args: autoApprove === false ? ["agent", "stdio"] : ["agent", "--always-approve", "stdio"],
-      };
-    case "opencode":
-      return { exe: openCodeBinary(env), args: ["acp"] };
-    case "muse":
-      return { exe: newestMuseBinary(env) ?? "muse", args: ["acp"] };
+    case "antigravity": return firstExisting([localAppData ? join(localAppData, "agy", "bin", "agy.exe") : null]) ?? "agy";
+    case "grok": return firstExisting([userProfile ? join(userProfile, ".grok", "bin", "grok.exe") : null]) ?? "grok";
+    case "opencode": return openCodeBinary(env);
+    case "muse": return newestMuseBinary(env) ?? "muse";
   }
 }
 
@@ -343,9 +330,12 @@ export function spawnAcpProcess(
   return spawn(programPath(exe, env), [...args], { cwd, env, shell: false, windowsHide: true, detached: DETACHED_NON_WINDOWS, stdio: "pipe" });
 }
 
-export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv, autoApprove?: boolean): ChildProcessWithoutNullStreams {
-  const { exe, args } = acpCommand(cli, env, autoApprove);
-  return spawnAcpProcess(exe, args, cwd, env);
+export function spawnAcp(cli: AcpCli, cwd: string, env: NodeJS.ProcessEnv, access: ToolAccess = "auto"): ChildProcessWithoutNullStreams {
+  const exe = acpExecutable(cli, env);
+  const start = acpAccessStart(cli, exe, env, access);
+  const child = spawnAcpProcess(exe, start.args, cwd, start.env);
+  if (start.ended) child.once("close", start.ended);
+  return child;
 }
 
 /** Model ids Meridian keeps only as a label: the CLI chooses its own model (Muse bills the subscription). */

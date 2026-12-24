@@ -8,6 +8,7 @@
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "preview": "pnpm --filter @meridian/ui exec vite --strictPort",
+    "sign-in": "node scripts/sign-in.mjs",
     "review:ui": "node scripts/review-ui.mjs",
     "gate": "node scripts/gate.mjs"
   }

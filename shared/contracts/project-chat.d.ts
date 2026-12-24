@@ -453,8 +453,9 @@ export interface ProjectChatStatus {
 }
 /** What stopped the commit Meridian makes when a task's reply ends. `pre-commit` and `commit-msg` are the
  *  project's own commit hooks; `left-changed` is a commit that went through and left files changed after it
- *  (a hook that rewrites files once they are staged); `other` is anything else git said. */
-export type TaskCommitFailureStep = "pre-commit" | "commit-msg" | "left-changed" | "other";
+ *  (a hook that rewrites files once they are staged); `checks-changed` is a commit that was not made, because
+ *  the task changed those checks and the person has not allowed it; `other` is anything else git said. */
+export type TaskCommitFailureStep = "pre-commit" | "commit-msg" | "left-changed" | "checks-changed" | "other";
 /** A refused end-of-reply commit, kept on the task until a later commit goes through or its copy has no
  *  changes left. */
 export interface TaskCommitFailure {
@@ -467,6 +468,9 @@ export interface TaskCommitFailure {
   files: number;
   /** Everything the commit wrote, standard output and error together, cut to a bounded length. */
   output?: string;
+  /** With `checks-changed`: the changed files, and what stands for them as they are now.
+   *  POST /project-chat/checks/allow takes { project, session, stamp }: allows exactly these and commits. */
+  checks?: { files: string[]; stamp: string };
 }
 /** POST /project-chat/new takes { project } and an optional Project Chat tab `session`: New session. The
  *  conversation is archived as an earlier session and the CLI starts with an empty context, followed by a

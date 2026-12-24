@@ -16,6 +16,7 @@ export default defineConfig({
           name: "bridge",
           testTimeout: process.platform === "win32" ? 15_000 : 5_000,
           environment: "node",
+          globalSetup: "./vitest.home.ts",
           include: ["src/**/*.test.ts"],
           exclude: [...configDefaults.exclude, ...slowTests],
         },
@@ -26,6 +27,7 @@ export default defineConfig({
           testTimeout: 60_000,
           hookTimeout: 60_000,
           environment: "node",
+          globalSetup: "./vitest.home.ts",
           include: slowTests,
           pool: "forks",
           // Keep these files in one worker even when the full gate passes --maxWorkers=2.

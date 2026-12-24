@@ -1207,3 +1207,24 @@ it("reads a pull request's checks, and never reads something it does not know as
   expect(await pullRequestChecks("/work/project", url, async () => ({ code: 0, stdout: "not json", stderr: "" }))).toEqual({ state: "unreadable" });
   expect(await pullRequestChecks("/work/project", url, async () => { throw new Error("spawn failed"); })).toEqual({ state: "unreadable" });
 });
+
+it("never commits a local file Meridian brought in, not even when its ignore rule goes away later", async () => {
+  git(["config", "user.name", "t"]);
+  git(["config", "user.email", "t@example.com"]);
+  const turn = async () => commitTaskWork(root, await taskStand(root), "work", runGit, [".env"]);
+  writeFileSync(join(root, ".env"), "SECRET=1");
+  writeFileSync(join(root, "work.txt"), "one");
+  expect(await turn()).toEqual({ files: 1 });
+
+  writeFileSync(join(root, ".gitignore"), "dist/\n");
+  writeFileSync(join(root, "work.txt"), "two");
+  expect(await turn()).toMatchObject({
+    failed: expect.stringMatching(/^\.env came from the project's own folder/), blocked: { step: "other", files: 3 },
+  });
+  expect(git(["diff", "--cached", "--name-only"])).toBe("");
+
+  // Put right, the work goes in and the local file still does not.
+  writeFileSync(join(root, ".gitignore"), "dist/\n.env\n");
+  expect(await turn()).toEqual({ files: 2 });
+  expect(git(["ls-files"])).not.toContain(".env");
+});

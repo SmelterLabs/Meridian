@@ -189,18 +189,18 @@ describe("tailnet served-origin bootstrap and API admission", () => {
   const sameOriginFetch = { ...served, "sec-fetch-site": "same-origin" };
   const bearer = { authorization: `Bearer ${TOKEN}` };
 
-  it("bootstraps a fresh client through both mounts, with or without Origin", async () => {
+  it("asks a fresh client for the sign-in code through both mounts, with or without Origin", async () => {
     const port = await serve(await startBridge(SERVED_ORIGIN));
     for (const path of ["/chat/token-bootstrap", "/token-bootstrap"]) {
       const noOrigin = await send(port, path, sameOriginFetch);
-      expect(noOrigin.status, `${path} same-origin fetch`).toBe(200);
-      expect(hasToken(noOrigin), path).toBe(true);
+      expect(noOrigin.status, `${path} same-origin fetch`).toBe(401);
+      expect(hasToken(noOrigin), path).toBe(false);
       const withOrigin = await send(port, path, { ...served, origin: SERVED_ORIGIN });
-      expect(withOrigin.status, `${path} with Origin`).toBe(200);
-      expect(hasToken(withOrigin), path).toBe(true);
+      expect(withOrigin.status, `${path} with Origin`).toBe(401);
+      expect(hasToken(withOrigin), path).toBe(false);
     }
     // Explicit default port names the same served host.
-    expect((await send(port, "/chat/token-bootstrap", { ...sameOriginFetch, host: `${SERVED_HOST}:443` })).status).toBe(200);
+    expect((await send(port, "/chat/token-bootstrap", { ...sameOriginFetch, host: `${SERVED_HOST}:443` })).status).toBe(401);
   });
 
   it("denies bootstrap to hostile origins, wrong hosts or ports, cross-site fetches and Funnel", async () => {
@@ -250,10 +250,10 @@ describe("tailnet served-origin bootstrap and API admission", () => {
       "tailscale-user-login": "someone@example.com",
     });
     expect(spoofed.status).toBe(403);
-    // Direct loopback cockpit still bootstraps.
+    // The direct loopback cockpit is asked for the code as well.
     const local = await send(bridgePort, "/token-bootstrap", { host: `127.0.0.1:${bridgePort}`, origin: "http://127.0.0.1:8740" });
-    expect(local.status).toBe(200);
-    expect(hasToken(local)).toBe(true);
+    expect(local.status).toBe(401);
+    expect(hasToken(local)).toBe(false);
   });
 
   it("admits the served page to the authenticated API through either mount", async () => {

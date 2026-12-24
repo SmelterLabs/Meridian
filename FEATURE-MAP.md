@@ -80,8 +80,10 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Copy text, code or tool output with its copy control or a right-click, and enlarge conversation images.
 - Read earlier messages without forced scrolling and jump to the latest reply.
 - Steer a running turn with text and surface refused delivery.
-- Answer a tool's permission requests in the chat, or have them [approved automatically per tool](USER-GUIDE.md#permissions-api-keys-and-the-cost-question) in Settings → Permissions ([rules](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool), [Bridge tests](apps/bridge/src/tool-settings.test.ts), [section tests](apps/ui/src/settings/PermissionsSettings.test.tsx)).
-- Choose whether API keys and tokens in the environment reach the tools, and whether a resumed conversation's cost question is answered for you (same section).
+- Answer a tool's permission requests in the chat, or have them [approved automatically per tool](USER-GUIDE.md#permissions-and-api-keys) in Settings → Permissions ([rules](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool), [Bridge tests](apps/bridge/src/tool-settings.test.ts), [section tests](apps/ui/src/settings/PermissionsSettings.test.tsx)).
+- Choose whether API keys and tokens in the environment reach the tools (same section).
+- Sign a new browser or phone in with a [one-time code](USER-GUIDE.md#sign-a-browser-in) from the data folder, `pnpm sign-in` or Settings → Permissions ([code](apps/bridge/src/sign-in-code.test.ts), [routes](apps/bridge/src/server.test.ts), [page](apps/ui/src/transport/signIn.test.ts)). Check by hand: open a private window, sign in, reload.
+- Read a tool's [whole request](apps/bridge/src/project-chat/approval-prompt.test.ts) before answering it.
 - Stop a turn with Stop or Escape and resume interrupted work explicitly.
 - Tasks and running Grouped Plan Runs cut off by a Bridge restart [resume once on their own](docs/chat.md#53-resume-after-a-bridge-restart); Project Chat, paused plans and pull request turns wait for the person ([tests](apps/bridge/src/project-chat-restart-resume.test.ts)).
 - Reconnect a failed session and recover from an unusable provider resume.
@@ -139,6 +141,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - Follow live review activity, cancel runs and surface timeouts or provider failures.
 - Retry eligible failures with an alternative reviewer.
 - Read grouped changes, test-integrity warnings, blocker-only verdicts, advisory warnings and folded nits.
+- A review [looks and does nothing else](TECHNICAL-GUIDE.md#what-meridian-decides-for-a-tool): it reads, searches and sees changes and history with Meridian's own tools, and has no shell ([tools](apps/bridge/src/look-only/tools.test.ts), [starts](apps/bridge/src/project-chat/tool-access.test.ts), [lanes and integrity](apps/bridge/src/project-chat/review-integrity.test.ts)).
 - [Inspect each round’s verdict and findings](TECHNICAL-GUIDE.md#review-verdicts-and-findings), including saved decisions repeated or confirmed after a denied tool. Copy earlier findings with the reviewed commit, or send current blockers and warnings to the task draft.
 - Get an update prompt when Claude Code rejects required read-only review options.
 - See why a review returned no verdict, including a withdrawn approval, and retry on the same commit. [Verify the selector, retry and draft](apps/ui/src/chat/TaskReviewPanel.test.tsx).
@@ -164,6 +167,7 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 
 - Attempt a task commit at turn end and report uncommitted work.
 - [See a refused commit](TECHNICAL-GUIDE.md#task-setup-and-preview) wherever it matters: a red **Commits blocked** callout in Pull Request naming the check that refused and the files left off the branch, the check's full output behind a disclosure, **Commit blocked** on the sidebar row, and **Nothing committed** in place of the empty commit and review wording. **Send to task** drafts the fix request in the composer without sending it, and the task is told about the refusal with your next message. It clears when a commit goes through or the copy has no changes left ([Bridge tests](apps/bridge/src/project-chat.test.ts), [hook detection](apps/bridge/src/sessions/worktree.test.ts), [callout tests](apps/ui/src/chat/TaskReviewPanel.test.tsx)).
+- [Allow the commit checks a task changed](TECHNICAL-GUIDE.md#task-setup-and-preview) before Meridian runs them, from the list of changed files in Pull Request ([detection](apps/bridge/src/sessions/changed-checks.test.ts)). Check by hand: have a task edit the project's `pre-commit` hook, then allow it.
 - In Celestial and Dusk, compare the frosted Projects pane, Details cards and composer with the [Quick Task pop-out](apps/ui/src/theme/glass.css).
 - Details cards sit flush against the right edge. Resize the rail by dragging its left edge or using arrow keys on the focused separator. Double-click to reset its width.
 - Inspect the branch, copy, commits, changed paths and outstanding edits inside a collapsible Git details section (collapsed by default behind a compact summary line).

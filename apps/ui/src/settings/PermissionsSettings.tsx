@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   TOOL_IDS,
+  getSignInCode,
   getToolSettings,
   saveToolSettings,
   type ToolApprovalMode,
@@ -18,13 +19,13 @@ const TOOL_NAMES: Record<ToolId, string> = {
   muse: "Muse",
 };
 
-/** Where a tool's setting reaches. A Claude Code or OpenCode terminal has no no-prompt start here. */
+/** Where a tool's setting reaches. A Claude Code terminal has no no-prompt start here. */
 const TOOL_REACH: Record<ToolId, string> = {
   claude: "Chats and tasks. A terminal uses the permission mode Claude Code starts in.",
   codex: "Chats, tasks and terminals.",
   antigravity: "Chats, tasks and terminals.",
   grok: "Chats, tasks and terminals.",
-  opencode: "Chats and tasks. A terminal follows OpenCode's own configuration.",
+  opencode: "Chats, tasks and terminals.",
   muse: "Chats, tasks and terminals.",
 };
 
@@ -37,12 +38,27 @@ function revert(current: ToolSettings, update: ToolSettingsUpdate): ToolSettings
   return {
     approvals,
     passApiKeys: update.passApiKeys === undefined ? current.passApiKeys : !update.passApiKeys,
-    answerCostPrompt: update.answerCostPrompt === undefined ? current.answerCostPrompt : !update.answerCostPrompt,
   };
 }
 
 function sentence(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function SignInCode() {
+  const [shown, setShown] = useState<{ code: string } | { error: string } | null>(null);
+  const show = () => void getSignInCode().then((code) => setShown({ code }), (error: unknown) => setShown({ error: sentence(error, "The code could not be read.") }));
+  return (
+    <div className="settings-sign-in">
+      {shown && "code" in shown && (
+        <p role="status"><code className="settings-sign-in-code" data-testid="settings-sign-in-code">{shown.code}</code> works once. Show a new one for each browser.</p>
+      )}
+      {shown && "error" in shown && <p className="settings-project-error" role="alert">{shown.error}</p>}
+      <button type="button" className="settings-project-button" data-testid="settings-sign-in-show" onClick={show}>
+        {shown && "code" in shown ? "Show the current code" : "Show code"}
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -106,10 +122,10 @@ export function PermissionsSection() {
       <section aria-labelledby={headingId}>
         <h3 className="settings-permissions-heading" id={headingId}>Approval prompts</h3>
         <p className="settings-note">
-          An AI tool can ask before it runs a command or changes a file. <strong>Ask me</strong> leaves that to the tool’s
-          own rules, and its questions appear in the chat or the terminal. <strong>Approve automatically</strong> answers
-          yes for you and, where the tool has one, starts it in its no-prompt mode: it then runs commands and edits files
-          on this computer without asking.
+          <strong>Ask me</strong>: in a chat or task the tool asks before every command, every file edit and any access
+          outside the project, whatever its own settings or the project’s files say. In a terminal its own screen asks, by
+          its own rules. <strong>Approve automatically</strong> answers yes for you: the tool then runs commands and edits
+          files on this computer without asking.
         </p>
         <div className="settings-permissions-tools">
           {TOOL_IDS.map((tool) => (
@@ -165,28 +181,11 @@ export function PermissionsSection() {
       </section>
 
       <section>
-        <h3 className="settings-permissions-heading">Cost question</h3>
-        <label className="settings-switch-row">
-          <span className="settings-switch-label">Continue for me when a resumed Claude Code conversation asks about its cost</span>
-          <span className="settings-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              checked={settings.answerCostPrompt}
-              data-testid="settings-answer-cost-prompt"
-              onChange={(event) => change(
-                { answerCostPrompt: event.currentTarget.checked },
-                { ...settings, answerCostPrompt: event.currentTarget.checked },
-                event.currentTarget.checked ? "Saved. The cost question is answered for you." : "Saved. The cost question is left for you to answer.",
-              )}
-            />
-            <span className="settings-switch-track" aria-hidden="true"><span className="settings-switch-thumb" /></span>
-          </span>
-        </label>
+        <h3 className="settings-permissions-heading">Browsers and phones</h3>
         <p className="settings-note">
-          When you resume a long conversation in a terminal, Claude Code can ask whether to continue at the cost it shows.
-          Off: the question stays on screen for you. On: Meridian chooses to continue.
+          A browser or phone that opens Meridian for the first time asks for a one-time code. This browser is signed in and can show it.
         </p>
+        <SignInCode />
       </section>
 
       <p className={status?.tone === "error" ? "settings-project-error" : "settings-note settings-permissions-status"}

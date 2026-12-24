@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { request as httpRequest } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -92,7 +92,7 @@ describe("Bridge server", () => {
   });
 
   it("reports an honest unstamped build identity", async () => {
-    const health = await (await fetch(base + "/health")).json();
+    const health = await (await fetch(base + "/health", { headers: { authorization: `Bearer ${TOKEN}` } })).json();
     expect(health).toMatchObject({ buildSha: "unstamped", buildDate: "unstamped", dirty: "unstamped" });
   });
   let root: string;
@@ -250,19 +250,41 @@ describe("Bridge server", () => {
   it("serves /health without a token and the UI shell at /", async () => {
     const health = await fetch(`${base}/health`);
     expect(health.status).toBe(200);
-    expect(await health.json()).toMatchObject({ service: "meridian-bridge", ready: true, ui: { served: true } });
+    // Nothing about where it is installed, which build it is or what it is doing.
+    expect(Object.keys(await health.json() as object).sort()).toEqual(["ready", "service", "version"]);
+    const known = await (await fetch(`${base}/health`, { headers: auth })).json();
+    expect(known).toMatchObject({ service: "meridian-bridge", ready: true, chatTurns: 0, ui: { served: true, dir: expect.any(String) } });
+    expect((await fetch(`${base}/health`, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    expect((await fetch(`${base}/health`, { headers: { origin: "https://other.invalid" } })).status).toBe(403);
     const shell = await fetch(`${base}/`);
     expect(await shell.text()).toBe("<html>cockpit</html>");
     const deep = await fetch(`${base}/some/client/route`);
     expect(await deep.text()).toBe("<html>cockpit</html>");
   });
 
-  it("hands the token to a same-origin loopback page and refuses everything else", async () => {
-    const allowed = await fetch(`${base}/token-bootstrap`, { headers: { origin: "http://127.0.0.1:8740" } });
-    expect(allowed.status).toBe(200);
-    expect(await allowed.json()).toEqual({ token: TOKEN });
-    const foreign = await fetch(`${base}/token-bootstrap`, { headers: { origin: "https://evil.example" } });
-    expect(foreign.status).toBe(403);
+  it("gives the token only for the code, once, to a page of its own", async () => {
+    const page = { origin: "http://127.0.0.1:8740", "content-type": "application/json" };
+    // What a browser would send is no proof: any program can send it.
+    const asked = await fetch(`${base}/token-bootstrap`, { headers: page });
+    expect(asked.status).toBe(401);
+    expect(await asked.json()).toEqual({ error: expect.any(String), signIn: true });
+    expect((await fetch(`${base}/token-bootstrap`, { headers: { origin: "https://evil.example" } })).status).toBe(403);
+
+    const code = (await readFile(join(root, "app", "sign-in-code.txt"), "utf8")).split("\n")[0]!;
+    const signIn = (given: unknown, headers: Record<string, string> = page) => fetch(`${base}/sign-in`, { method: "POST", headers, body: JSON.stringify({ code: given }) });
+    expect((await signIn(code, { ...page, origin: "https://evil.example" })).status).toBe(403);
+    expect((await signIn("AAAA-AAAA")).status).toBe(403);
+    expect((await fetch(`${base}/sign-in`, { method: "POST", headers: page, body: "not json" })).status).toBe(403);
+    const done = await signIn(code.toLowerCase());
+    expect(done.status).toBe(200);
+    expect(await done.json()).toEqual({ token: TOKEN });
+    expect((await signIn(code)).status).toBe(403);
+
+    // A browser that is signed in can show the next one.
+    expect((await fetch(`${base}/sign-in/code`)).status).toBe(401);
+    const next = await (await fetch(`${base}/sign-in/code`, { headers: auth })).json() as { code: string };
+    expect(next.code).not.toBe(code);
+    expect((await signIn(next.code)).status).toBe(200);
   });
 
   it("requires the bearer token on every other route", async () => {

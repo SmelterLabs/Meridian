@@ -208,7 +208,9 @@ it("does not start OpenCode on a model id it would expand in the settings a term
   const { project } = await openChat();
   await chat.edit(project, CLOUD);
   expect(join(spawns.at(-1)!.env.OPENCODE_CONFIG_DIR!, "opencode.json")).toBe(settings);
-  expect(await readFile(settings, "utf8")).toBe(mergeLocalProviders(seed, PROVIDERS));
+  const { provider } = JSON.parse(await readFile(settings, "utf8")) as { provider: Record<string, unknown> };
+  expect(provider).toMatchObject(JSON.parse(mergeLocalProviders(seed, PROVIDERS)!).provider);
+  expect(JSON.stringify(provider)).not.toContain("invented.txt");
 });
 
 it("fails a turn on a model whose server is off with a plain notice, and asks the CLI nothing", async () => {

@@ -10,7 +10,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { Shell } from "./Shell";
 import { ErrorBoundary } from "./ErrorBoundary";
-import { bootstrapDaemonToken, detectEnvironment } from "./transport";
+import { bootstrapDaemonToken, detectEnvironment, needsSignIn } from "./transport";
+import { SignIn } from "./SignIn";
 import { initTabTitle } from "./buildTag";
 import { initializeTheme } from "./theme/theme";
 import { installExternalLinkGuard, installZoomChrome } from "./bootChrome";
@@ -27,11 +28,13 @@ registerServiceWorker();
 installDingUnlock();
 
 await bootstrapDaemonToken();
+const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+if (needsSignIn()) await new Promise<void>((signedIn) => root.render(<SignIn onSignedIn={signedIn} />));
 // The live Codex model list; never rejects, and the static registry applies until it lands.
 void primeCodexModels();
 void primeFleetInventory();
 
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+root.render(
   <React.StrictMode>
     <ErrorBoundary
       fallback={

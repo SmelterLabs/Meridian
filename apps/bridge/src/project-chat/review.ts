@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -47,8 +47,11 @@ import { offeredModel } from "../offered-model.js";
 import type { ReviewSettings } from "../../../../shared/contracts/review.js";
 import { commentPullRequest, copyBranch, runGh, runGit, TRUE_HISTORY_ENV, type GitRunner, type TaskPullRequest } from "../sessions/worktree.js";
 import { nestedLooseWork } from "../sessions/nested-repos.js";
+import { neutralizeGitHubText } from "../sessions/github-text.js";
 import { OFF_BRANCH_FIX, offBranchSentence } from "../../../../shared/task-branch.js";
 import { ChatBackendError, terminateChildProcess } from "./acp.js";
+import { isLookOnlyRequest } from "./tool-access.js";
+import { LOOK_ONLY_SERVER, LOOK_ONLY_TOOLS, MEDIA_EXTENSIONS, NO_MEDIA_PATHS } from "../look-only/tools.js";
 import { settleToolDuration } from "./store.js";
 import {
   readChangesSinceReview, readResolutionSides, RESOLUTION_QUESTIONS, resolutionPromptSections,
@@ -94,6 +97,13 @@ export const REVIEW_DIFF_EXCLUDE_PATHSPECS: readonly string[] = [
   ":(glob,exclude)**/*.min.js",
   ":(glob,exclude)**/*.min.css",
 ];
+const MEDIA_FILE_RE = new RegExp(String.raw`\.(?:${MEDIA_EXTENSIONS.join("|")})$`, "i");
+/** Reads a diff as the files are, whatever the repository says: `.gitattributes` and Git's own settings can hide
+ *  a file's lines, and the task can write both. */
+const TRUE_DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--src-prefix=a/", "--dst-prefix=b/"];
+const DIFF_PATHS: readonly string[] = [
+  "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS, ...NO_MEDIA_PATHS,
+];
 const LOCKFILE_NAMES = String.raw`pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock`;
 const REVIEW_DIFF_NOISE_FILE_RE = new RegExp(String.raw`(?:^|\/)(?:${LOCKFILE_NAMES})$|\.min\.(?:js|css)$`, "i");
 
@@ -104,7 +114,7 @@ export function isReviewDiffNoiseFile(filePath: string): boolean {
 }
 /** The package.json script a project provides to exercise its own UI for a review. */
 export const UI_HARNESS_SCRIPT = "review:ui";
-/** Relative path inside a task worktree for optional per-repository review rules. */
+/** Path in a repository of its optional review rules. */
 export const REPO_REVIEW_RULES_PATH = ".meridian/review-rules.md";
 /** Maximum UTF-8 byte budget read from `.meridian/review-rules.md`. */
 export const MAX_REPO_REVIEW_RULES_BYTES = 16 * 1024;
@@ -164,6 +174,10 @@ function formatTimeoutDuration(ms: number): string {
 }
 
 const TEST_FILE_PATTERN = /(?:^|\/)(?:__tests__|tests?)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$/i;
+/** Names a test runner picks a file up by. A test renamed out of its runner's pattern no longer runs. */
+const RUNNER_NAMES: readonly RegExp[] = [
+  /\.(?:test|spec)\.[cm]?[jt]sx?$/i, /(?:^|\/)test_[^/]+\.py$|_test\.py$/i, /_test\.go$/i, /(?:_test|_spec)\.rb$/i, /(?:Test|Tests|Spec)\.(?:java|kt|cs)$/,
+];
 const PROTECTED_GATE_PATTERN = /^\.github\/workflows\/|^\.githooks\/|^scripts\/gate\.[^/]+$/i;
 const SKIP_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly re: RegExp }[] = [
   { label: "test skip (`it.skip` / `test.skip` / `describe.skip`)", re: /\b(?:it|test|describe)\.skip\s*\(/ },
@@ -180,29 +194,49 @@ function printablePath(path: string): string {
   return path.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => `\\u{${ch.codePointAt(0)!.toString(16)}}`);
 }
 
+function testStillRuns(from: string, to: string): boolean {
+  const runner = RUNNER_NAMES.find((name) => name.test(from));
+  if (runner) return runner.test(to);
+  // Known as a test by its folder alone: it must still be in one, as the same kind of file.
+  return TEST_FILE_PATTERN.test(to) && extname(from).toLowerCase() === extname(to).toLowerCase();
+}
+
 /**
  * Deterministic pre-review integrity scan over `git diff --name-status -z` and the unified diff.
- * Flags deleted test files, modified/deleted CI/hook/gate files, and newly added test-skip or
- * type-suppression directives. Returns concise plain-English warnings (empty when clean).
+ * Flags deleted test files and ones renamed so that their runner no longer finds them, added, modified and
+ * deleted CI/hook/gate files, changes to how Git shows files, and newly added test-skip or type-suppression
+ * directives. Returns concise plain-English warnings (empty when clean).
  */
 export function detectTestTampering(nameStatus: string, unifiedDiff: string): string[] {
   const warnings: string[] = [];
   const deletedTests: string[] = [];
+  const removedGates: string[] = [];
   const touchedGates: string[] = [];
+  const attributes: string[] = [];
+  const isTest = (path: string) => TEST_FILE_PATTERN.test(path) || RUNNER_NAMES.some((name) => name.test(path));
+  const field = (at: number) => (fields[at] ?? "").replace(/\\/g, "/").trimEnd();
 
   const fields = nameStatus.split("\0");
   for (let i = 0; i < fields.length; i += 1) {
     const status = fields[i]!;
     if (!status) continue;
     // One path follows the status; a rename or copy has two, the old one and then the new one.
+    const moved = status.startsWith("R") ? field(i + 1) : "";
     i += /^[RC]/.test(status) ? 2 : 1;
-    const filePath = (fields[i] ?? "").replace(/\\/g, "/").trimEnd();
-    if (!filePath) continue;
-    if (status === "D" && TEST_FILE_PATTERN.test(filePath)) {
-      deletedTests.push(printablePath(filePath));
-    } else if ((status === "M" || status === "D" || status.startsWith("R")) && PROTECTED_GATE_PATTERN.test(filePath)) {
-      touchedGates.push(`${status === "D" ? "deleted" : "modified"} ${printablePath(filePath)}`);
+    const path = field(i);
+    if (!path) continue;
+    const name = printablePath(path);
+    if (/(?:^|\/)\.gitattributes$/i.test(path) || /(?:^|\/)\.gitattributes$/i.test(moved)) attributes.push(name);
+    // A gate by either name: one moved away is gone, whatever its new name.
+    if (moved && PROTECTED_GATE_PATTERN.test(moved)) removedGates.push(`moved ${printablePath(moved)} to ${name}`);
+    else if (PROTECTED_GATE_PATTERN.test(path)) {
+      if (status === "D") removedGates.push(`deleted ${name}`);
+      else touchedGates.push(`${/^[ARC]/.test(status) ? "added" : "modified"} ${name}`);
     }
+    if (status === "D" && isTest(path)) deletedTests.push(name);
+    // A link or a nested repository now stands where the file was.
+    else if (status === "T" && isTest(path)) deletedTests.push(`${name} (replaced)`);
+    else if (moved && isTest(moved) && !testStillRuns(moved, path)) deletedTests.push(`${printablePath(moved)} (now ${name})`);
   }
 
   if (deletedTests.length > 0) {
@@ -210,10 +244,14 @@ export function detectTestTampering(nameStatus: string, unifiedDiff: string): st
       `Deleted ${deletedTests.length === 1 ? "test file" : `${deletedTests.length} test files`}: ${deletedTests.slice(0, 4).join(", ")}${deletedTests.length > 4 ? ", …" : ""}`,
     );
   }
-  if (touchedGates.length > 0) {
+  const gates = [...removedGates, ...touchedGates];
+  if (gates.length > 0) {
     warnings.push(
-      `Changed CI/hook/gate ${touchedGates.length === 1 ? "file" : "files"}: ${touchedGates.slice(0, 4).join(", ")}${touchedGates.length > 4 ? ", …" : ""}`,
+      `Changed ${gates.length === 1 ? "CI/hook/gate file" : `${gates.length} CI/hook/gate files`}: ${gates.slice(0, 4).join(", ")}${gates.length > 4 ? ", …" : ""}`,
     );
+  }
+  if (attributes.length > 0) {
+    warnings.push(`Changed how Git shows files, which can hide them on GitHub: ${attributes.slice(0, 3).join(", ")}${attributes.length > 3 ? ", …" : ""}`);
   }
 
   if (unifiedDiff) {
@@ -333,300 +371,6 @@ function evaluateReadOnlyIntegrity(
   };
 }
 
-const MUTATING_TOOL_KINDS = new Set([
-  "edit",
-  "write",
-  "delete",
-  "remove",
-  "create",
-  "move",
-  "rename",
-  "patch",
-  "file_change",
-  "switch_mode",
-]);
-
-const MUTATING_PERMISSION_TITLE_PATTERN = new RegExp(
-  [
-    // Explicit write / edit / delete / mode-switch tool names at the start of the permission title
-    String.raw`^(?:write|edit|multiedit|multi_edit|notebookedit|notebook_edit|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file|remove_file|unlink|apply_patch|patch|str_replace_editor|save_file|file_write|file_edit|file_delete|enterplanmode|enter_plan_mode|exitplanmode|exit_plan_mode)\b`,
-    // Descriptive file-mutation permission prompts (Codex, ACP, etc.)
-    String.raw`\b(?:approve\s+file\s+edit|file\s+(?:write|edit|delete|change|modify|create|remove)|(?:write|edit|modify|overwrite|delete|remove|create|patch)\s+(?:file|files|path|document)|apply_patch|apply\s+patch)\b`,
-  ].join("|"),
-  "i",
-);
-
-const SHELL_PERMISSION_TITLE_PREFIX = /^(?:bash|run|shell|terminal|execute|command|powershell|pwsh)\s*:\s*([\s\S]+)$/i;
-
-const MUTATING_SHELL_VERBS = new Set([
-  "rm",
-  "rmdir",
-  "unlink",
-  "remove-item",
-  "ri",
-  "del",
-  "erase",
-  "mv",
-  "move-item",
-  "mi",
-  "cp",
-  "copy-item",
-  "cpi",
-  "touch",
-  "mkdir",
-  "md",
-  "new-item",
-  "ni",
-  "set-content",
-  "sc",
-  "add-content",
-  "ac",
-  "out-file",
-  "clear-content",
-  "clc",
-  "tee",
-  "tee-object",
-  "truncate",
-  "wget", // Saves downloads to disk by default.
-]);
-
-const MUTATING_GIT_SUBCOMMANDS = new Set([
-  "add",
-  "am",
-  "apply",
-  "checkout",
-  "cherry-pick",
-  "clean",
-  "commit",
-  "merge",
-  "mv",
-  "pull",
-  "push",
-  "rebase",
-  "reset",
-  "restore",
-  "revert",
-  "rm",
-  "switch",
-]);
-
-const SHELL_PREFIX_KEYWORDS = new Set([
-  "sudo",
-  "env",
-  "command",
-  "builtin",
-  "exec",
-  "nohup",
-  "time",
-  "nice",
-  "if",
-  "then",
-  "else",
-  "elif",
-  "do",
-  "while",
-  "until",
-  "try",
-  "finally",
-  "catch",
-  "&",
-  "!",
-]);
-
-const INLINE_SCRIPT_WRITE_PATTERN = new RegExp(
-  [
-    // Node.js / JS fs mutations
-    String.raw`\b(?:writeFileSync|writeFile|appendFileSync|appendFile|rmSync|unlinkSync|rmdirSync|renameSync|copyFileSync|mkdirSync|truncateSync|createWriteStream)\s*\(`,
-    String.raw`\bfs\.promises\.(?:writeFile|appendFile|rm|unlink|rmdir|rename|copyFile|mkdir|truncate)\s*\(`,
-    // Python file mutations
-    String.raw`\bopen\s*\([^)]*,\s*['"][^'"]*[wax+][^'"]*['"]`,
-    String.raw`\b(?:write_text|write_bytes)\s*\(`,
-    String.raw`\b(?:os\.(?:remove|unlink|rename|replace|rmdir|makedirs|mkdir)|shutil\.(?:rmtree|copy|copy2|copytree|move))\s*\(`,
-    String.raw`\.unlink\s*\(`,
-  ].join("|"),
-);
-
-const SHELL_WRAPPER_PATTERN =
-  /\b(?:(?:ba|z|da|a)?sh|fish|powershell|pwsh|cmd)(?:\.exe)?\s+(?:(?:-[a-z]+|--[a-z-]+|\/[a-z]+)\s+)*(?:-[a-z]*c|-command|\/c|\/k)\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)"|([^\s;&|]+))/gi;
-
-const ENCODED_POWERSHELL_PATTERN =
-  /\b(?:powershell|pwsh)(?:\.exe)?\b[^\r\n;&|]*\s+-(?:e|ec|enc|encodedcommand)\b/i;
-
-function extractCommandSubstitutions(cmd: string): string[] {
-  const results: string[] = [];
-  // Extract $(...) allowing one level of balanced nested parens.
-  let i = 0;
-  while (i < cmd.length - 1) {
-    if (cmd[i] === "$" && cmd[i + 1] === "(") {
-      let depth = 1;
-      const start = i + 2;
-      let j = start;
-      while (j < cmd.length && depth > 0) {
-        if (cmd[j] === "(") depth += 1;
-        else if (cmd[j] === ")") depth -= 1;
-        j += 1;
-      }
-      if (depth === 0) {
-        results.push(cmd.slice(start, j - 1));
-        i = j;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  // Extract backtick command substitutions `...`.
-  for (const match of cmd.matchAll(/`([^`]+)`/g)) {
-    if (match[1]) results.push(match[1]);
-  }
-  return results;
-}
-
-function stripShellQuotes(cmd: string): string {
-  return cmd
-    .replace(/'[^']*'/g, " ")
-    .replace(/"(?:\\.|[^"\\])*"/g, " ");
-}
-
-function hasOutputRedirection(stripped: string): boolean {
-  const cleaned = stripped
-    .replace(/\b[0-9]*>&[0-9]+\b/g, " ")
-    .replace(/(?:^|\s)[0-9&]*>>?\s*(?:\/dev\/null|\$null|NUL)(?=\s|$|[;&|)])/gi, " ")
-    .replace(/(?:=>|->|>=|<=)/g, " ");
-  return /(?:^|[\s\w)])(?:[0-9&]*)>>?/.test(cleaned);
-}
-
-function isMutatingGitTokens(tokens: string[]): boolean {
-  let i = 1;
-  while (i < tokens.length) {
-    const tok = tokens[i]!;
-    if (!tok.startsWith("-")) break;
-    if (tok === "-C" || tok === "-c" || tok === "--git-dir" || tok === "--work-tree" || tok === "--namespace") {
-      i += 2;
-    } else {
-      i += 1;
-    }
-  }
-  const sub = tokens[i]?.toLowerCase();
-  if (!sub) return false;
-  if (MUTATING_GIT_SUBCOMMANDS.has(sub)) return true;
-  if (sub === "stash") {
-    const action = tokens[i + 1]?.toLowerCase() ?? "";
-    return action !== "list" && action !== "show";
-  }
-  return false;
-}
-
-function isMutatingTokens(tokens: string[]): boolean {
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i]!;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || SHELL_PREFIX_KEYWORDS.has(tok.toLowerCase())) {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  const rest = tokens.slice(i);
-  if (rest.length === 0) return false;
-  const verb = rest[0]!.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").toLowerCase();
-  if (MUTATING_SHELL_VERBS.has(verb)) return true;
-  if (verb === "git") return isMutatingGitTokens(rest);
-  // PowerShell also exposes web requests through aliases. Native curl can
-  // combine short flags (e.g. -sLo) or take the output path in the same token.
-  if (["invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl"].includes(verb)) {
-    if (rest.some(arg => /^-out(?:f|fi|fil|file)(?::|$)/i.test(arg))) return true;
-    if (verb === "curl") {
-      return rest.some(arg => /^-[a-zA-Z0-9#]*[oODc]/.test(arg) ||
-        /^--(?:output|output-dir|remote-name(?:-all)?|dump-header|cookie-jar|trace(?:-ascii)?|stderr|create-dirs)(?:=|$)/.test(arg));
-    }
-  }
-  if (verb === "sed") {
-    return rest.slice(1).some((arg) => /^(?:-[a-z]*i|--in-place(?:=|$))/i.test(arg));
-  }
-  if (verb === "perl") {
-    return rest.slice(1).some((arg) => /^-[a-z]*i/i.test(arg));
-  }
-  if (verb === "xargs") {
-    let j = 1;
-    while (j < rest.length) {
-      const arg = rest[j]!;
-      if (!arg.startsWith("-")) break;
-      if (/^-(?:n|I|L|P|s|d|E|a)$/.test(arg)) j += 2;
-      else j += 1;
-    }
-    return isMutatingTokens(rest.slice(j));
-  }
-  if (verb === "find") {
-    for (let j = 1; j < rest.length; j++) {
-      const arg = rest[j]!.toLowerCase();
-      if (arg === "-delete" || arg === "-ok" || arg === "-okdir" || arg === "-fprint" || arg === "-fprint0" || arg === "-fprintf" || arg === "-fls") {
-        return true;
-      }
-      if (arg === "-exec" || arg === "-execdir") {
-        const execTokens: string[] = [];
-        for (let k = j + 1; k < rest.length; k++) {
-          if (rest[k] === "+" || rest[k] === "\\;") break;
-          execTokens.push(rest[k]!);
-        }
-        if (isMutatingTokens(execTokens)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-function isMutatingShellSegment(segment: string): boolean {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
-  return isMutatingTokens(tokens);
-}
-
-function hasMutatingShellCommand(rawCommand: string, depth = 0): boolean {
-  if (depth > 4) return false;
-  if (ENCODED_POWERSHELL_PATTERN.test(rawCommand)) return true;
-  if (
-    /\b(?:node|python|python3|py)(?:\.exe)?\b[^\r\n;&|]*\s+(?:-e|--eval|-c)\b/i.test(rawCommand) &&
-    INLINE_SCRIPT_WRITE_PATTERN.test(rawCommand)
-  ) {
-    return true;
-  }
-  // Inspect inner commands passed to shell wrappers (bash -c, powershell -Command, cmd /c, etc.).
-  for (const match of rawCommand.matchAll(SHELL_WRAPPER_PATTERN)) {
-    const inner = match[1] ?? (match[2] ? match[2].replace(/\\(["\\])/g, "$1") : match[3]);
-    if (inner && hasMutatingShellCommand(inner, depth + 1)) return true;
-  }
-  // Inspect command substitutions $(...) and `...` anywhere in the command.
-  for (const sub of extractCommandSubstitutions(rawCommand)) {
-    if (hasMutatingShellCommand(sub, depth + 1)) return true;
-  }
-  const stripped = stripShellQuotes(rawCommand);
-  if (hasOutputRedirection(stripped)) return true;
-  const segments = stripped.split(/(?:\r?\n|&&|\|\||[;|(){}])/);
-  return segments.some((seg) => isMutatingShellSegment(seg));
-}
-
-/**
- * Returns true when a CLI permission prompt looks like a file write, edit, delete, mode switch
- * (e.g. ExitPlanMode), or mutating shell/git command so read-only reviews can deny it before the
- * worktree is modified.
- */
-export function isMutatingPermissionRequest(req: {
-  title: string;
-  toolKind?: string | undefined;
-  command?: string | undefined;
-}): boolean {
-  const kind = req.toolKind?.trim().toLowerCase();
-  if (kind && MUTATING_TOOL_KINDS.has(kind)) return true;
-  if (typeof req.command === "string" && req.command.trim() && hasMutatingShellCommand(req.command)) {
-    return true;
-  }
-  const title = req.title.trim();
-  if (!title) return false;
-  if (MUTATING_PERMISSION_TITLE_PATTERN.test(title)) return true;
-  const shellMatch = SHELL_PERMISSION_TITLE_PREFIX.exec(title);
-  if (shellMatch && hasMutatingShellCommand(shellMatch[1]!)) return true;
-  return false;
-}
-
 const UI_PATH_PATTERNS = [
   /(?:^|\/)apps\/ui\//i,
   /(?:^|\/)src\/components\//i,
@@ -728,6 +472,20 @@ export function parseNumstatChangedLines(numstatOutput: string): number {
   return total;
 }
 
+/** The files `git diff --numstat -z` gives no line counts for: binary ones, and ones marked as such. */
+export function numstatBinaryFiles(numstatOutput: string): string[] {
+  const fields = numstatOutput.split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const parts = fields[i]!.split("\t");
+    if (parts.length < 3) continue;
+    let path = parts.slice(2).join("\t");
+    if (!path) { i += 2; path = fields[i] ?? ""; }
+    if (parts[0] === "-" && path) files.push(path);
+  }
+  return files;
+}
+
 /**
  * Suggests `"deep"` review effort when any changed file (tests included) touches a high-risk path, or
  * the changed source lines exceed the threshold.
@@ -806,36 +564,38 @@ export function parseRepoLaneRules(markdown: string | undefined): RepoLaneRules 
   return { fast, standard, deep };
 }
 
-function globToRegExp(glob: string): RegExp {
-  let re = "^";
-  let i = 0;
-  while (i < glob.length) {
-    const ch = glob[i]!;
-    if (ch === "*" && glob[i + 1] === "*") {
-      // `[^]`, not `.`: a file name may hold a line break, which `**` must match too.
-      if (glob[i + 2] === "/") {
-        re += "(?:[^]*/)?";
-        i += 3;
-      } else {
-        re += "[^]*";
-        i += 2;
-      }
-    } else if (ch === "*") {
-      re += "[^/]*";
-      i += 1;
-    } else if (ch === "?") {
-      re += "[^/]";
-      i += 1;
-    } else {
-      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-      i += 1;
+/** Whether a path fits a lane pattern: `**` for any text, `*` and `?` within one folder name, capitals ignored.
+ *  Worked out one character at a time for every place the pattern can be at, so its cost grows with the length
+ *  of the two and never with the number of ways they could fit. */
+export function matchesLanePattern(pattern: string, path: string): boolean {
+  const tokens = pattern.toLowerCase().match(/\*\*\/|\*\*|[^]/g) ?? [];
+  const optional = (token: string | undefined) => token === "**/" || token === "**" || token === "*";
+  /** `at[i]`: the first `i` tokens fit what has been read so far. */
+  let at = new Array<boolean>(tokens.length + 1).fill(false);
+  /** For a `**` with a slash: it has begun, and has read text that does not end in one. */
+  let inside = new Array<boolean>(tokens.length + 1).fill(false);
+  const settle = () => { for (let i = 0; i < tokens.length; i++) if (at[i] && optional(tokens[i])) at[i + 1] = true; };
+  at[0] = true;
+  settle();
+  for (const char of path.toLowerCase()) {
+    const next = new Array<boolean>(tokens.length + 1).fill(false);
+    const still = new Array<boolean>(tokens.length + 1).fill(false);
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!;
+      if (token === "**/") {
+        if (!at[i] && !inside[i]) continue;
+        still[i] = true;
+        if (char === "/") next[i + 1] = true;
+      } else if (!at[i]) continue;
+      else if (token === "**") next[i] = true;
+      else if (token === "*") { if (char !== "/") next[i] = true; }
+      else if (token === "?" ? char !== "/" : token === char) next[i + 1] = true;
     }
+    at = next;
+    inside = still;
+    settle();
   }
-  return new RegExp(re + "$", "i");
-}
-
-function compileLanePatterns(patterns: readonly string[]): RegExp[] {
-  return patterns.map(globToRegExp);
+  return at[tokens.length]!;
 }
 
 const FAST_LANE_STYLE_OR_COPY_EXTENSIONS = new Set([
@@ -866,23 +626,22 @@ function isFastLaneUiFile(filePath: string): boolean {
  * - `"fast"`: non-empty diff with no deep/standard trigger where every file is docs/tests, styles/copy,
  *   repo fast-lane matched, or a small UI-only tweak within `FAST_LANE_LINE_THRESHOLD` and
  *   `FAST_LANE_MAX_FILES`.
- * - `"standard"`: everything else.
+ * - `"standard"`: everything else, and any change to the review rules, to how Git shows files, or to a file
+ *   other than a picture, font or recording that Git shows no lines for (`binaryFiles`).
  */
 export function assessReviewLane(
   files: readonly string[],
   changedSourceLines: number,
-  opts: { repoLaneRules?: RepoLaneRules | undefined } = {},
+  opts: { repoLaneRules?: RepoLaneRules | undefined; binaryFiles?: readonly string[] | undefined } = {},
 ): { suggestedLane: TaskReviewLane; suggestedLaneReason: string | null } {
   const normalizedFiles = files
     .map((raw) => raw.replace(/\\/g, "/").trim())
     .filter((path) => path.length > 0);
   const rules = opts.repoLaneRules ?? EMPTY_REPO_LANE_RULES;
-  const deepRes = compileLanePatterns(rules.deep);
-  const standardRes = compileLanePatterns(rules.standard);
-  const fastRes = compileLanePatterns(rules.fast);
+  const fits = (patterns: readonly string[], file: string) => patterns.some((pattern) => matchesLanePattern(pattern, file));
 
   const effort = assessSuggestedEffort(normalizedFiles, changedSourceLines);
-  const repoDeepHit = deepRes.length > 0 && normalizedFiles.some((f) => deepRes.some((re) => re.test(f)));
+  const repoDeepHit = normalizedFiles.some((f) => fits(rules.deep, f));
   if (effort.suggestedEffort === "deep" || repoDeepHit) {
     const reasons: string[] = [];
     if (repoDeepHit) reasons.push("Matches repo deep-lane rule");
@@ -897,7 +656,17 @@ export function assessReviewLane(
     return { suggestedLane: DEFAULT_REVIEW_LANE, suggestedLaneReason: null };
   }
 
-  if (standardRes.length > 0 && normalizedFiles.some((f) => standardRes.some((re) => re.test(f)))) {
+  // What decides how a change is looked at is never waved through by its own say-so.
+  const deciding = normalizedFiles.find((f) => f.toLowerCase() === REPO_REVIEW_RULES_PATH || /(?:^|\/)\.gitattributes$/i.test(f));
+  if (deciding) {
+    return { suggestedLane: "standard", suggestedLaneReason: `Changes how work is reviewed (${printablePath(deciding)})` };
+  }
+  const unreadable = opts.binaryFiles?.find((f) => !MEDIA_FILE_RE.test(f));
+  if (unreadable) {
+    return { suggestedLane: "standard", suggestedLaneReason: `Git shows no lines for ${printablePath(unreadable)}` };
+  }
+
+  if (normalizedFiles.some((f) => fits(rules.standard, f))) {
     return { suggestedLane: "standard", suggestedLaneReason: "Matches repo standard-lane rule" };
   }
 
@@ -906,7 +675,7 @@ export function assessReviewLane(
     return { suggestedLane: "fast", suggestedLaneReason: "Docs/tests only" };
   }
 
-  const isRepoFast = (f: string) => fastRes.length > 0 && fastRes.some((re) => re.test(f));
+  const isRepoFast = (f: string) => fits(rules.fast, f);
   if (changedSourceLines <= FAST_LANE_LINE_THRESHOLD) {
     if (normalizedFiles.every((f) => isNonSource(f) || isRepoFast(f))) {
       return { suggestedLane: "fast", suggestedLaneReason: "Matches repo fast-lane rule" };
@@ -1460,8 +1229,13 @@ const WHAT_TO_REPORT: readonly string[] = [
   "- Verdict: `changes_requested` ONLY when at least one `blocker` is open; otherwise `approve` (advisory warnings and nits do not block approval). Use `comment` only when you could not complete the review, and say why in the summary.",
 ];
 
+const LOOK_ONLY_NAMES = LOOK_ONLY_TOOLS.map(({ name }) => `\`${name}\``).join(", ");
+
 export function buildReviewPrompt(opts: ReviewPromptOptions): string {
   const baseName = opts.baseName ?? opts.baseRef;
+  /** How this reviewer reads a range: it has a shell only while it checks the live UI. */
+  const diffOf = (range: string, path = false) => opts.verifyUi
+    ? `\`git diff ${range}${path ? " -- <path>" : ""}\`` : `\`git_diff\` from \`${range}\`${path ? " with paths" : ""}`;
   const sections: string[] = [
     `[Meridian Automated PR Review]`,
     `You are performing a read-only code review of task "${opts.title}" on branch \`${opts.branch}\` against \`${baseName}\`.`,
@@ -1469,15 +1243,20 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     "### Rules",
     "This review ends with one meridian-review block. Stop there. Do not enter plan mode, call ExitPlanMode, request approval or implement changes.",
     opts.previous && opts.conflictCheck
-      ? `1. This is a conflict check, not a review of the whole task. Follow "Conflict check scope" below. The whole task is \`git diff ${opts.baseRef}...HEAD\` if you need it for context.`
+      ? `1. This is a conflict check, not a review of the whole task. Follow "Conflict check scope" below. The whole task is ${diffOf(`${opts.baseRef}...HEAD`)} if you need it for context.`
       : opts.previous
-      ? `1. This is a re-review. Follow "Re-review scope" below. The whole task is \`git diff ${opts.baseRef}...HEAD\` if you need it for context.`
+      ? `1. This is a re-review. Follow "Re-review scope" below. The whole task is ${diffOf(`${opts.baseRef}...HEAD`)} if you need it for context.`
       : opts.diff
-        ? `1. The diff under review (\`git diff ${opts.baseRef}...HEAD\`) is included below: do not fetch it again. Read surrounding files as needed to verify correctness, edge cases, types, security, and tests.`
-        : `1. Inspect \`git diff ${opts.baseRef}...HEAD\` file by file and read surrounding files as needed to verify correctness, edge cases, types, security, and tests.`,
+        ? `1. The diff under review (${diffOf(`${opts.baseRef}...HEAD`)}) is included below: do not fetch it again. Read surrounding files as needed to verify correctness, edge cases, types, security, and tests.`
+        : `1. Inspect ${diffOf(`${opts.baseRef}...HEAD`)} file by file and read surrounding files as needed to verify correctness, edge cases, types, security, and tests.`,
     "2. **Read-only:** NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
-    "3. **Tests:** do not run whole-repository test suites, full builds or cold compiles. Run a test only when it settles a specific doubt about this change, and then only the test files that cover the changed code. Say in your summary which tests you ran and which you did not.",
-    "4. **Commands:** combine related read-only commands into one invocation instead of running them one at a time.",
+    ...(opts.verifyUi ? [
+      "3. **Tests:** do not run whole-repository test suites, full builds or cold compiles. Run a test only when it settles a specific doubt about this change, and then only the test files that cover the changed code. Say in your summary which tests you ran and which you did not.",
+      "4. **Commands:** combine related read-only commands into one invocation instead of running them one at a time.",
+    ] : [
+      "3. **Looking is all you can do:** there is no shell, and nothing can be run, tests included. Read the tests that cover the change and judge whether they would catch what worries you. Say in your summary what somebody should run.",
+      `4. **Your tools:** ${LOOK_ONLY_NAMES}, from the \`${LOOK_ONLY_SERVER}\` server. If you do not have them, use your own tools for reading and searching files. Asking for anything else ends the review early.`,
+    ]),
     "5. **Verdict block:** your final reply MUST end with the fenced `meridian-review` JSON block specified under **Required Final Output** below — do not stop after prose findings or add text after the closing fence.",
   ];
 
@@ -1526,8 +1305,8 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     const shortSha = prev.commitSha.slice(0, 7);
     const roundLabel = opts.round && opts.round > 1 ? `Round ${opts.round}` : "this re-review";
     const readWith = prev.ranges && prev.ranges.length > 0
-      ? prev.ranges.map((range) => `\`git diff ${range.from.slice(0, 7)} ${range.to.slice(0, 7)} -- <path>\``).join(", ")
-      : `\`git diff ${prev.commitSha} HEAD -- <path>\``;
+      ? prev.ranges.map((range) => diffOf(opts.verifyUi ? `${range.from.slice(0, 7)} ${range.to.slice(0, 7)}` : `${range.from.slice(0, 7)}..${range.to.slice(0, 7)}`, true)).join(", ")
+      : diffOf(opts.verifyUi ? `${prev.commitSha} HEAD` : `${prev.commitSha}..HEAD`, true);
     const verify = `(1) whether each earlier open blocker listed below is now fixed, superseded by newer commits already merged on \`${baseName}\`, or explicitly deferred to the user in the coder's latest reply; and (2) whether the fix commits since \`${shortSha}\` introduced a direct regression`;
     sections.push(
       "",
@@ -1578,7 +1357,7 @@ export function buildReviewPrompt(opts: ReviewPromptOptions): string {
     if (opts.excludedDiffFiles && opts.excludedDiffFiles.length > 0) {
       sections.push(
         "",
-        `Note: Lockfiles and minified assets were excluded from the preloaded diff (${opts.excludedDiffFiles.map((f) => `\`${f}\``).join(", ")}). Inspect them with \`git diff ${opts.baseRef}...HEAD -- <path>\` if needed.`,
+        `Note: Lockfiles and minified assets were excluded from the preloaded diff (${opts.excludedDiffFiles.map((f) => `\`${f}\``).join(", ")}). Inspect them with ${diffOf(`${opts.baseRef}...HEAD`, true)} if needed.`,
       );
     }
     if (opts.diff) sections.push("", "### Diff", fencedBlock(opts.diff, "diff"));
@@ -1714,43 +1493,18 @@ export function detectUiHarnessCommand(folder: string): string | undefined {
 }
 
 /**
- * Reads optional per-repository review rules from `<folder>/.meridian/review-rules.md`,
- * bounded safely to `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB) of UTF-8. Missing, empty,
- * non-file, or unreadable paths return `undefined` without failing the review.
+ * Reads optional per-repository review rules, `.meridian/review-rules.md`, as the branch the task goes into has
+ * them: a task that could write its own would choose how it is reviewed. Bounded to
+ * `MAX_REPO_REVIEW_RULES_BYTES` (16 KiB) of UTF-8. Missing, empty or unreadable rules are `undefined` and
+ * never fail the review.
  */
-export function readRepoReviewRules(folder: string): string | undefined {
-  const filePath = join(folder, ".meridian", "review-rules.md");
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, "r");
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size === 0) return undefined;
-    const toRead = Math.min(st.size, MAX_REPO_REVIEW_RULES_BYTES);
-    const buf = Buffer.alloc(toRead);
-    let offset = 0;
-    while (offset < toRead) {
-      const n = readSync(fd, buf, offset, toRead - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    const raw = buf.subarray(0, offset);
-    const truncated = st.size > MAX_REPO_REVIEW_RULES_BYTES;
-    const decoded = truncated
-      ? new StringDecoder("utf8").write(raw)
-      : raw.toString("utf8");
-    const trimmed = decoded.replace(/^\uFEFF/, "").trim();
-    return trimmed || undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
+export async function readRepoReviewRules(folder: string, baseRef: string, git: GitRunner = runGit): Promise<string | undefined> {
+  const read = await git(["cat-file", "blob", `${baseRef}:${REPO_REVIEW_RULES_PATH}`], folder, 15_000).catch(() => null);
+  if (!read || read.code !== 0) return undefined;
+  const raw = Buffer.from(read.stdout, "utf8");
+  const text = raw.length > MAX_REPO_REVIEW_RULES_BYTES
+    ? new StringDecoder("utf8").write(raw.subarray(0, MAX_REPO_REVIEW_RULES_BYTES)) : read.stdout;
+  return text.replace(/^\uFEFF/, "").trim() || undefined;
 }
 
 export interface ReviewDiffContext {
@@ -1783,7 +1537,7 @@ export async function gatherReviewDiffContext(
     return res && res.code === 0 ? res.stdout : null;
   };
   const clip = (text: string | null, max: number): string | undefined =>
-    text && text.trim() && text.length <= max ? text : undefined;
+    text && text.trim() && text.length <= max ? text.replaceAll("\0", "\uFFFD") : undefined;
   const listExcluded = async (rangeArgs: string[]): Promise<string[]> => {
     const names = await out(["diff", "--name-only", "-z", ...rangeArgs]);
     if (!names) return [];
@@ -1799,7 +1553,7 @@ export async function gatherReviewDiffContext(
     const parts = await Promise.all(since.commitRanges.map(async (range) => {
       const [stat, rawDiff, excluded] = await Promise.all([
         out(["diff", "--stat", range.from, range.to]),
-        out(["diff", "--no-ext-diff", "--no-color", range.from, range.to, "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS]),
+        out([...TRUE_DIFF, range.from, range.to, ...DIFF_PATHS]),
         listExcluded([range.from, range.to]),
       ]);
       return stat === null || rawDiff === null ? null : { stat, rawDiff, excluded };
@@ -1831,7 +1585,7 @@ export async function gatherReviewDiffContext(
       const stat = await out(["diff", "--stat", prev, "HEAD"]);
       if (stat && stat.trim()) {
         const [rawDiff, excludedDiffFiles] = await Promise.all([
-          out(["diff", "--no-ext-diff", "--no-color", prev, "HEAD", "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS]),
+          out([...TRUE_DIFF, prev, "HEAD", ...DIFF_PATHS]),
           listExcluded([prev, "HEAD"]),
         ]);
         return {
@@ -1852,7 +1606,7 @@ export async function gatherReviewDiffContext(
   if (stat && stat.trim()) {
     context.diffStat = stat.slice(0, MAX_PROMPT_STAT_CHARS);
     const [rawDiff, excludedDiffFiles] = await Promise.all([
-      out(["diff", "--no-ext-diff", "--no-color", `${baseRef}...HEAD`, "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS]),
+      out([...TRUE_DIFF, `${baseRef}...HEAD`, ...DIFF_PATHS]),
       listExcluded([`${baseRef}...HEAD`]),
     ]);
     const diff = clip(rawDiff, MAX_PROMPT_DIFF_CHARS);
@@ -1881,7 +1635,7 @@ export async function readFullDiffForTamperCheck(
   maxChars: number = MAX_TAMPER_DIFF_CHARS,
 ): Promise<TamperDiffReadResult> {
   const res = await git(
-    ["diff", "--no-ext-diff", "--no-color", "--unified=0", `${baseRef}...HEAD`, "--", ".", ...REVIEW_DIFF_EXCLUDE_PATHSPECS],
+    [...TRUE_DIFF, "--unified=0", `${baseRef}...HEAD`, ...DIFF_PATHS],
     folder,
     60_000,
   ).catch(() => null);
@@ -1920,6 +1674,7 @@ export function buildReviewFollowUpPrompt(opts: ReviewFollowUpPromptOptions): st
   const sections: string[] = [
     "[Meridian Review Follow-Up]",
     "You are continuing a read-only code review. Answer in text without entering plan mode or requesting plan approval. NEVER modify tracked files, create untracked files inside the repository, commit, or push.",
+    `There is no shell and nothing can be run. Look things up with ${LOOK_ONLY_NAMES} (the \`${LOOK_ONLY_SERVER}\` server), or with your own tools for reading and searching files.`,
   ];
 
   if (opts.staleHeadSha && opts.staleHeadSha !== opts.run.commitSha) {
@@ -1975,20 +1730,6 @@ const FALLBACK_ERROR_PATTERN =
 export function isFallbackEligibleReviewError(error: string | null | undefined): boolean {
   if (!error || !error.trim()) return false;
   return FALLBACK_ERROR_PATTERN.test(error);
-}
-
-/** Keeps a finished comment from pinging anybody: an invisible character goes after every `@` that could begin a
- *  mention. Code is treated like any other text, because telling what GitHub will show as code from the outside
- *  goes wrong on a stray backtick, and one in a file name is enough. An address such as `user@example.com` is
- *  left whole. An `@` written as a character reference is broken up, and one after a reference (`&nbsp@name`) is
- *  not taken for an address. */
-function neutralizeGitHubMentions(comment: string): string {
-  return comment
-    .replace(/&(?=#0*64\b|#x0*40\b|commat\b)/gi, "&\u200B")
-    .replace(/@/g, (at, index: number) => {
-      const before = /(&?)[A-Za-z0-9]+$/.exec(comment.slice(Math.max(0, index - 64), index));
-      return before && !before[1] ? at : `${at}\u200B`;
-    });
 }
 
 /** Formats a completed `TaskReviewRun` as a clean GitHub PR Markdown comment. */
@@ -2079,7 +1820,7 @@ export function formatReviewPrComment(run: TaskReviewRun): string {
   }
 
   // The whole comment at once: text from one part can change how the next is read.
-  return neutralizeGitHubMentions(lines.join("\n"));
+  return neutralizeGitHubText(lines.join("\n"));
 }
 
 function collectScreenshots(dir: string): TaskReviewScreenshot[] {
@@ -2219,6 +1960,8 @@ export interface TaskReviewRunnerDeps {
   readonly projectSettings?: (key: string) => Promise<ProjectSettings>;
   readonly getTask: (projectKey: string, sessionId: string) => TaskReviewInfo | null;
   readonly getAvailableModels: () => Promise<ProjectChatModel[]>;
+  /** False when the person wants this tool to ask first (Settings → Permissions). */
+  readonly autoApproves?: ((provider: ChatProvider) => boolean) | undefined;
   readonly resolveAccountEnv: (
     provider: ChatProvider,
     cwd: string,
@@ -3154,14 +2897,16 @@ export class TaskReviewRunner {
     // Without -z git quotes and escapes a name with non-ASCII or control characters, and no path rule matches it.
     const [countRes, diffRes, numstatRes] = await Promise.all([
       git(["rev-list", "--count", `${base.ref}..HEAD`], task.folder),
-      git(["diff", "--name-only", "-z", `${base.ref}...HEAD`], task.folder),
-      git(["diff", "--numstat", "-z", `${base.ref}...HEAD`], task.folder),
+      // Both names of a renamed file: a rule for the old one still holds.
+      git(["diff", "--name-only", "--no-renames", "-z", `${base.ref}...HEAD`], task.folder),
+      git(["diff", "--numstat", "--no-textconv", "-z", `${base.ref}...HEAD`], task.folder),
     ]);
     const commitCount = countRes.code === 0 ? Number(countRes.stdout.trim()) || 0 : 0;
     const files = diffRes.code === 0 ? diffRes.stdout.split("\0").filter(Boolean) : [];
+    const binaryFiles = numstatRes.code === 0 ? numstatBinaryFiles(numstatRes.stdout) : [];
     const changedSourceLines = numstatRes.code === 0 ? parseNumstatChangedLines(numstatRes.stdout) : 0;
-    const repoLaneRules = parseRepoLaneRules(readRepoReviewRules(task.folder));
-    const { suggestedLane, suggestedLaneReason } = assessReviewLane(files, changedSourceLines, { repoLaneRules });
+    const repoLaneRules = parseRepoLaneRules(await readRepoReviewRules(task.folder, base.ref, git));
+    const { suggestedLane, suggestedLaneReason } = assessReviewLane(files, changedSourceLines, { repoLaneRules, binaryFiles });
     const baseEffort = assessSuggestedEffort(files, changedSourceLines);
     const suggestedEffort: TaskReviewEffort = suggestedLane === "deep" ? "deep" : baseEffort.suggestedEffort;
     const suggestedEffortReason = suggestedLane === "deep"
@@ -3392,7 +3137,13 @@ export class TaskReviewRunner {
         (max, entry, idx) => Math.max(max, entry.round && entry.round > 0 ? entry.round : existingHistory.length - idx),
         0,
       );
-      const shouldVerifyUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
+      const wantsUi = (opts.verifyUi ?? settings.verifyUiByDefault) && gitState.uiFilesTouched;
+      // The live check starts the project and runs commands, and a review has nobody to ask about them.
+      const asksFirst = this.deps.autoApproves?.(parsedModel.provider) === false;
+      if (wantsUi && asksFirst && opts.verifyUi) {
+        throw new ProjectChatError(409, "The live UI check runs commands, and this reviewer's tool is set to ask you first. Untick the live check, or choose automatic approval for the tool in Settings → Permissions.");
+      }
+      const shouldVerifyUi = wantsUi && !asksFirst;
       const uiVerifyMode: TaskReviewBrowserMode = opts.uiVerifyMode ?? settings.uiVerifyMode ?? DEFAULT_UI_VERIFY_MODE;
       const requestedLane = opts.lane ?? reviewLane(project, latestTask);
       const effectiveLane: TaskReviewLane = requestedLane ?? gitState.suggestedLane;
@@ -3767,18 +3518,11 @@ export class TaskReviewRunner {
         this.publish(key, { type: "message", reviewId: run.id, message: { ...message }, mode: "replace" });
       },
       onPermission: (req) => {
-        if (readOnly && isMutatingPermissionRequest(req)) {
-          const reject = req.options.find(({ kind }) => kind === "reject_once") ??
-            req.options.find(({ kind }) => kind === "reject_always");
-          req.respond(reject ? reject.id : null);
-          return;
-        }
-        const allow = readOnly
-          ? (req.options.find(({ kind }) => kind === "allow_once") ??
-            req.options.find(({ kind }) => kind === "allow_always"))
-          : (req.options.find(({ kind }) => kind === "allow_always") ??
-            req.options.find(({ kind }) => kind === "allow_once"));
-        req.respond(allow ? allow.id : null);
+        const pick = (...kinds: string[]) => kinds.flatMap((kind) => req.options.filter((option) => option.kind === kind))[0]?.id ?? null;
+        // A review looks and does nothing else. A live UI check runs the project, which the person asked for.
+        if (!readOnly) req.respond(pick("allow_always", "allow_once"));
+        else if (isLookOnlyRequest(req)) req.respond(pick("allow_once", "allow_always"));
+        else req.respond(pick("reject_once", "reject_always"));
       },
       onSessionId: (sid) => {
         run.cliSessionId = sid;
@@ -3915,7 +3659,7 @@ export class TaskReviewRunner {
         return;
       }
 
-      const repoReviewRules = readRepoReviewRules(ctx.task.folder);
+      const repoReviewRules = await readRepoReviewRules(ctx.task.folder, ctx.baseRef, git);
 
       const prompt = buildReviewPrompt({
         ...diffContext,

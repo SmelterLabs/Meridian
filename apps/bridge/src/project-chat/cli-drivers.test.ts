@@ -43,7 +43,7 @@ describe("claudeArgs", () => {
     const roArgs = claudeArgs("claude-opus-4-6", "sess-ro", true);
     expect(roArgs[roArgs.indexOf("--permission-mode") + 1]).toBe("manual");
     expect(roArgs).toEqual(expect.arrayContaining(["--restricted", "--strict-mcp-config"]));
-    expect(roArgs[roArgs.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Bash,PowerShell");
+    expect(roArgs[roArgs.indexOf("--tools") + 1]).toBe("");
     expect(claudeArgs("opus")).not.toContain("--restricted");
     expect(roArgs[roArgs.indexOf("--model") + 1]).toBe("claude-opus-4-6");
     expect(roArgs[roArgs.indexOf("--resume") + 1]).toBe("sess-ro");
@@ -113,7 +113,7 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
     expect(seenPerms).toEqual([
       { title: "Write: src/a.ts", toolKind: "edit", command: undefined },
       { title: "ExitPlanMode", toolKind: "switch_mode", command: undefined },
-      { title: "PowerShell: git status", toolKind: undefined, command: "git status\nSet-Content src/a.ts x" },
+      { title: "PowerShell: git status Set-Content src/a.ts x", toolKind: undefined, command: "git status\nSet-Content src/a.ts x" },
       { title: "Read: src/a.ts", toolKind: undefined, command: undefined },
     ]);
 
@@ -134,8 +134,14 @@ describe("createChatDriver readOnly propagation and permission toolKind", () => 
         "  const msg = JSON.parse(line);",
         "  if (msg.method === 'initialize') { send({ id: msg.id, result: {} }); return; }",
         "  if (msg.method === 'initialized') return;",
-        "  if (msg.method === 'thread/start') { send({ id: msg.id, result: { thread: { id: 'thr-1' } } }); return; }",
+        "  if (msg.method === 'config/read') { send({ id: msg.id, result: { config: { mcp_servers: { mail: {} } } } }); return; }",
+        "  if (msg.method === 'thread/start') {",
+        "    const p = msg.params;",
+        "    const look = p.environments?.length === 0 && p.sandbox === 'read-only' && p.approvalPolicy === 'untrusted' && p.config.mcp_servers.mail.enabled === false && p.dynamicTools.length === 7;",
+        "    send({ id: msg.id, result: { thread: { id: look ? 'thr-1' : '' } } }); return;",
+        "  }",
         "  if (msg.method === 'turn/start') {",
+        "    if (msg.params.environments?.length !== 0) return;",
         "    send({ id: msg.id, result: { turn: { id: 'turn-1' } } });",
         "    send({ id: 'p-1', method: 'item/fileChange/requestApproval', params: { itemId: 'fc-1', reason: 'Apply patch' } });",
         "    return;",

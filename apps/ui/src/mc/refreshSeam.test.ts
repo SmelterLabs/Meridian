@@ -156,6 +156,7 @@ const setOrientationSpy = vi.fn();
 const setOwnershipSpy = vi.fn();
 let effectCallback: any = null;
 
+vi.mock("../components/ConfirmDialog", () => ({ useConfirmDialog: () => ({ confirm: async () => true, dialog: null }) }));
 vi.mock("react", async (importOriginal) => {
   const original = await importOriginal<typeof import("react")>();
   return {

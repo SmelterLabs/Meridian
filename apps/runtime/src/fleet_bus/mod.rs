@@ -26,50 +26,6 @@ pub enum Effect {
 }
 
 const PORT_RANGE: std::ops::RangeInclusive<u16> = 8750..=8750;
-const FIRST_ENTER_DELAY_MS: u64 = 400;
-const SECOND_ENTER_DELAY_MS: u64 = 600;
-
-/// Two-write submit used by the Claude cost-picker auto-answer in `pty/spawn.rs`.
-/// With `enter`, the PTY gets four separate writes: text, ESC, then two lone `\r`
-/// keypresses spaced so TUI agents treat Enter as a discrete submit rather than
-/// pasted multi-line content.
-pub(crate) fn send_two_write(
-    sup: &PtySupervisor,
-    id: &str,
-    text: &str,
-    enter: bool,
-) -> Result<(), String> {
-    send_two_write_with(
-        |chunk| sup.send_text(id, chunk),
-        text,
-        enter,
-        |millis| {
-            std::thread::sleep(std::time::Duration::from_millis(millis));
-        },
-    )
-}
-
-fn send_two_write_with<F, P>(
-    mut send: F,
-    text: &str,
-    enter: bool,
-    mut pause_before_enter: P,
-) -> Result<(), String>
-where
-    F: FnMut(&str) -> Result<(), String>,
-    P: FnMut(u64),
-{
-    send(text)?;
-    if enter {
-        let _ = send("\x1b");
-        pause_before_enter(50);
-        pause_before_enter(FIRST_ENTER_DELAY_MS);
-        let _ = send("\r");
-        pause_before_enter(SECOND_ENTER_DELAY_MS);
-        let _ = send("\r");
-    }
-    Ok(())
-}
 
 /// Max age of last PTY output to still count as busy during graceful shutdown.
 const BUSY_RECENCY_MS: u64 = 2000;

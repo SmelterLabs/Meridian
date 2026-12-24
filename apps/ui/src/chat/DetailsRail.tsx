@@ -14,7 +14,7 @@ import {
   UNCOMMITTED_EXPANDED_KEY,
 } from "./DetailsDisclosureList";
 import {
-  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
+  cleanupNotice, retainedFiles, isOffBranch, isOutsideMerge, allowChatChecks, returnChatTaskBranch, taskStatus, taskStatusTone, fetchChatStatus, isTaskMerged, openChatPullRequest, resolveChatPullRequestConflicts,
   revertChatPullRequest, setChatSessionModel, shipChatPullRequest, taskProgress,
   type ChatSessionSummary, type ProjectChatStatus,
 } from "./chatClient";
@@ -47,14 +47,15 @@ import {
   type RegisteredProject,
 } from "./chatShared";
 
-type PrAction = "ship" | "open" | "merge" | "resolve" | "return";
+type PrAction = "ship" | "open" | "merge" | "resolve" | "return" | "allow";
 
-const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string) => Promise<void>; busy: string; failed: string }> = {
+const PR_ACTIONS: Record<PrAction, { run: (project: string, session: string, stamp: string) => Promise<void>; busy: string; failed: string }> = {
   ship: { run: (project, session) => shipChatPullRequest(project, session), busy: "Shipping…", failed: "Couldn’t ship and merge the task." },
   open: { run: (project, session) => openChatPullRequest(project, session), busy: "Opening…", failed: "Couldn’t open the pull request." },
   merge: { run: (project, session) => shipChatPullRequest(project, session), busy: "Merging…", failed: "Couldn’t merge the pull request." },
   resolve: { run: (project, session) => resolveChatPullRequestConflicts(project, session), busy: "Starting…", failed: "Couldn’t start resolving the conflicts." },
   return: { run: (project, session) => returnChatTaskBranch(project, session), busy: "Returning…", failed: "Couldn’t return the copy to the task branch." },
+  allow: { run: (project, session, stamp) => allowChatChecks(project, session, stamp), busy: "Allowing…", failed: "Couldn’t allow the changed checks." },
 };
 
 type ActivePrAction = { action: PrAction; queued: boolean; seq: number };
@@ -485,9 +486,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
   const showRecommendationInReview = Boolean(recommendation && recommendation.action !== "decide" && recSection === "review" && !reviewCollapsed && isWorktreeTask && task);
   const showRecommendationAtRailTop = Boolean(!advisory && recommendation && !showRecommendationInPr && !showRecommendationInReview);
 
-  async function act(action: PrAction) {
+  async function act(action: PrAction, stamp = "") {
     // Resolving conflicts neither opens nor merges a pull request, so it is not asked about.
-    if (planIncomplete && action !== "resolve" && action !== "return" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
+    if (planIncomplete && action !== "resolve" && action !== "return" && action !== "allow" && !(await confirmPr(planGapConfirm(planIncomplete, action)))) return;
     if (isMergePrAction(action) && (effectiveReviewSummary?.status === "running" || effectiveReviewSummary?.followUpRunning ||
       ((task?.latestReview?.status === "running" || task?.latestReview?.followUpRunning) && (!effectiveReviewSummary || !olderReview(task.latestReview, effectiveReviewSummary))))) {
       const ok = await confirmPr({
@@ -512,7 +513,7 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
       return next;
     });
     try {
-      await PR_ACTIONS[action].run(targetProjectKey, targetSessionId);
+      await PR_ACTIONS[action].run(targetProjectKey, targetSessionId, stamp);
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : PR_ACTIONS[action].failed;
       setActionErrorBySession((prev) => ({ ...prev, [targetKey]: message }));
@@ -840,6 +841,9 @@ export function TaskDetailsDrawer({ project, sessionId, task, models = [], subag
               {commitFailure && (
                 <CommitBlockedCallout
                   failure={commitFailure}
+                  onAllow={(stamp) => void act("allow", stamp)}
+                  allowing={currentActing?.action === "allow"}
+                  disabled={!canAct}
                   onSendToTask={onInsertComposerText ? (text) => onInsertComposerText(text) : undefined}
                 />
               )}

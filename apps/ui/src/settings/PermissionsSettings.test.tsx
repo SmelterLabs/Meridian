@@ -13,12 +13,10 @@ let root: Root | null = null;
 const ASK_ALL: ToolSettings = {
   approvals: { claude: "ask", codex: "ask", antigravity: "ask", grok: "ask", opencode: "ask", muse: "ask" },
   passApiKeys: false,
-  answerCostPrompt: false,
 };
 const AUTO_ALL: ToolSettings = {
   approvals: { claude: "auto", codex: "auto", antigravity: "auto", grok: "auto", opencode: "auto", muse: "auto" },
   passApiKeys: false,
-  answerCostPrompt: true,
 };
 
 const selects = () => findAll(doc.body, (node) => node.tagName === "SELECT");
@@ -64,7 +62,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("a new install shows every tool asking, keys removed and the cost question left to the person", async () => {
+it("a new install shows every tool asking and keys removed", async () => {
   vi.spyOn(transport, "getToolSettings").mockResolvedValue(ASK_ALL);
   await mount();
   expect(selects().map((node) => node.getAttribute("aria-label"))).toEqual([
@@ -73,7 +71,6 @@ it("a new install shows every tool asking, keys removed and the cost question le
   ]);
   expect(selects().map((node) => node.value)).toEqual(["ask", "ask", "ask", "ask", "ask", "ask"]);
   expect((toggle("settings-pass-api-keys") as unknown as { checked: boolean }).checked).toBe(false);
-  expect((toggle("settings-answer-cost-prompt") as unknown as { checked: boolean }).checked).toBe(false);
   // The page says what "automatic" means and what is removed, in words.
   expect(doc.body.textContent).toContain("runs commands and edits files on this computer without asking");
   expect(doc.body.textContent).toContain("OPENAI_API_KEY");
@@ -85,7 +82,6 @@ it("an install that kept its earlier behaviour shows automatic approval for ever
   vi.spyOn(transport, "getToolSettings").mockResolvedValue(AUTO_ALL);
   await mount();
   expect(selects().map((node) => node.value)).toEqual(["auto", "auto", "auto", "auto", "auto", "auto"]);
-  expect((toggle("settings-answer-cost-prompt") as unknown as { checked: boolean }).checked).toBe(true);
 });
 
 it("saves one tool's choice the moment it changes, and only that", async () => {
@@ -101,18 +97,14 @@ it("saves one tool's choice the moment it changes, and only that", async () => {
   expect(status()).toContain("Codex is approved for automatically");
 });
 
-it("saves the two switches one at a time", async () => {
+it("saves the switch for keys", async () => {
   vi.spyOn(transport, "getToolSettings").mockResolvedValue(ASK_ALL);
   const save = vi.spyOn(transport, "saveToolSettings")
-    .mockResolvedValueOnce({ ...ASK_ALL, passApiKeys: true })
-    .mockResolvedValueOnce({ ...ASK_ALL, passApiKeys: true, answerCostPrompt: true });
+    .mockResolvedValueOnce({ ...ASK_ALL, passApiKeys: true });
   await mount();
   await flip("settings-pass-api-keys", true);
   expect(save).toHaveBeenLastCalledWith({ passApiKeys: true });
   expect(status()).toContain("Keys and tokens are passed");
-  await flip("settings-answer-cost-prompt", true);
-  expect(save).toHaveBeenLastCalledWith({ answerCostPrompt: true });
-  expect((toggle("settings-answer-cost-prompt") as unknown as { checked: boolean }).checked).toBe(true);
 });
 
 it("a refused save puts the control back to what is really saved and says so", async () => {
@@ -136,4 +128,20 @@ it("says so when the settings cannot be read, and offers no controls to guess wi
   await mount();
   expect(alerts()).toEqual(["The permission settings could not be read. Tool settings are unavailable."]);
   expect(selects()).toEqual([]);
+});
+
+it("shows the code a new browser signs in with, when asked", async () => {
+  vi.spyOn(transport, "getToolSettings").mockResolvedValue(ASK_ALL);
+  const code = vi.spyOn(transport, "getSignInCode").mockResolvedValueOnce("ABCD-EFGH").mockRejectedValueOnce(new Error("unreachable"));
+  await mount();
+  expect(code).not.toHaveBeenCalled();
+  expect(doc.body.textContent).not.toContain("ABCD-EFGH");
+  const press = async () => {
+    act(() => (reactProps(toggle("settings-sign-in-show")) as unknown as { onClick: () => void }).onClick());
+    await flush();
+  };
+  await press();
+  expect(toggle("settings-sign-in-code").textContent).toBe("ABCD-EFGH");
+  await press();
+  expect(alerts()).toEqual(["unreachable"]);
 });

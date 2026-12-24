@@ -964,7 +964,7 @@
 .settings-projects-folder .settings-project-button { justify-self: start; overflow-wrap: anywhere; text-align: left; }
 .settings-projects-folder .settings-project-preview-row .settings-project-button { white-space: nowrap; }
 
-/* Settings → Permissions: approval prompts per tool, key passing and the cost question. */
+/* Settings → Permissions: approval prompts per tool, and key passing. */
 .settings-permissions { display: grid; gap: 22px; }
 .settings-permissions-heading { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
 .settings-permissions-tools { margin: 0 0 10px; }
@@ -983,3 +983,8 @@
 .settings-permissions .settings-switch-row + .settings-note { margin-top: 2px; }
 .settings-permissions code { font-family: var(--font-mono); font-size: 12px; }
 .settings-permissions-status { margin: 0; }
+
+/* Settings → Permissions → Browsers and phones: the one-time code. */
+.settings-sign-in { display: grid; gap: 8px; justify-items: start; }
+.settings-sign-in p { margin: 0; color: var(--text-dim); font-size: 13px; }
+.settings-sign-in-code { padding: 4px 8px; color: var(--text); background: var(--panel-subtle); border: 1px solid var(--panel-border); border-radius: 6px; font-family: var(--font-mono); font-size: 16px; letter-spacing: 0.1em; }

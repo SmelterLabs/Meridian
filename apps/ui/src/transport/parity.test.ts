@@ -116,12 +116,11 @@ function parseSource(fileName: string, text: string): ts.SourceFile {
 // Bounded to this slice's ownership. The API callers outside transport/ need
 // to move onto requestBridge with their owners. The bundle probe reads public HTML.
 const FETCH_SITES = {
-  "Titlebar.tsx": 1, // The Bridge build identity read.
   "models/catalogClient.ts": 1,
   "models/codexModelsClient.ts": 1,
   "settings/accountClient.ts": 1,
   "staleBundle.ts": 1,
-  "transport/http.ts": 2, // Token bootstrap and requestBridge.
+  "transport/http.ts": 3, // The two sign-in calls and requestBridge.
 };
 
 function directFetchSites(file: string, text: string): number {

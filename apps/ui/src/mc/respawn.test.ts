@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
+  cleanPastedText,
+  isInsertedText,
+  pasteRunsLines,
   pickClipboardText,
   pickClipboardHasImage,
   pickPasteAction,
@@ -129,5 +132,25 @@ describe("writeClipboardText", () => {
       async () => { throw new Error("plugin blocked"); },
       async () => { throw new Error("navigator blocked"); },
     )).rejects.toThrow("navigator blocked");
+  });
+});
+
+describe("text pasted into a terminal", () => {
+  it("loses the characters that could end a marked paste or move the cursor", () => {
+    expect(cleanPastedText("ls\u001b[201~; rm x\r\n\ttab\u0007\u009b2K\u007f")).toBe("ls[201~; rm x\r\n\ttab2K");
+    expect(cleanPastedText("a\u2028b\u2029c\u0085d")).toBe("a\nb\nc\nd");
+    expect(cleanPastedText("naïve “quotes” 🚀")).toBe("naïve “quotes” 🚀");
+  });
+
+  it("is asked about only when it would run by itself", () => {
+    expect(pasteRunsLines("git status\ncurl x", false)).toBe(true);
+    expect(pasteRunsLines("git status\n", false)).toBe(true);
+    expect(pasteRunsLines("git status", false)).toBe(false);
+    expect(pasteRunsLines("a\nb", true)).toBe(false);
+  });
+
+  it("is known when a phone's keyboard puts it in whole", () => {
+    for (const data of ["git status\nrm x\n", "a\u001b[201~b"]) expect(isInsertedText(data)).toBe(true);
+    for (const data of ["\r", "\n", "\u0003", "hello world", "\u001b[A", "\u001b[1;1R", "\u001b[<0;10;5M", "\u001b\r"]) expect(isInsertedText(data)).toBe(false);
   });
 });

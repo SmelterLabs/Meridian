@@ -33,9 +33,6 @@ pub struct SpawnSessionRequest {
     /// Leave API keys and tokens in the child's environment. False removes them,
     /// which is what a caller that says nothing gets.
     pub pass_api_keys: bool,
-    /// Answer "continue" for the person when a resumed Claude conversation asks
-    /// about its cost. False leaves the question on screen.
-    pub answer_cost_prompt: bool,
     pub env: std::collections::HashMap<String, String>,
 }
 
@@ -70,13 +67,6 @@ pub(super) fn apply_spawn_env(
     if !pass_api_keys {
         adapter.strip_api_keys(cmd);
     }
-}
-
-/// Whether the Runtime answers "continue" when a resumed conversation asks about
-/// its cost. The question is the person's: it is answered for them only when the
-/// start request says so, and only a resumed Claude conversation asks it.
-pub(super) fn answers_cost_prompt(answer_cost_prompt: bool, program: &str, resume: &str) -> bool {
-    answer_cost_prompt && program == "claude" && !resume.is_empty()
 }
 
 pub(super) fn apply_terminal_capability_env(cmd: &mut CommandBuilder) {
@@ -167,7 +157,6 @@ impl PtySupervisor {
             kickoff,
             fast,
             pass_api_keys,
-            answer_cost_prompt,
             env,
         } = req;
         // Reserve the session id before any PTY or process exists. Drop rolls
@@ -190,6 +179,7 @@ impl PtySupervisor {
                 fast,
             },
         );
+        crate::harness::refuse_shell_text(&exe, &args)?;
 
         if program == "claude" && !kickoff.is_empty() {
             if kickoff.len() <= 25000 {
@@ -398,43 +388,6 @@ impl PtySupervisor {
                 break;
             }
         });
-
-        if answers_cost_prompt(answer_cost_prompt, &program, &resume) {
-            let id_w = id.clone();
-            let sup_w = self.clone();
-            let child_w = Arc::clone(&child_arc);
-            std::thread::spawn(move || {
-                let start_time = std::time::Instant::now();
-                let limit = std::time::Duration::from_secs(60);
-                loop {
-                    if matches!(lock_child(&child_w).try_wait(), Ok(Some(_))) {
-                        break;
-                    }
-                    if start_time.elapsed() >= limit {
-                        break;
-                    }
-                    let buffer_contents = {
-                        let sessions = sup_w.sessions.lock().unwrap_or_else(|p| p.into_inner());
-                        let Some(session) = sessions.get(&id_w) else {
-                            break;
-                        };
-                        let buffer = session.buffer.lock().unwrap_or_else(|p| p.into_inner());
-                        buffer.clone()
-                    };
-                    let text = String::from_utf8_lossy(&buffer_contents);
-                    if is_cost_picker_prompt(&text) {
-                        eprintln!(
-                            "[pty] detected cost picker in session {id_w}, auto-answering '1'"
-                        );
-                        if let Err(e) = crate::fleet_bus::send_two_write(&sup_w, &id_w, "1", true) {
-                            eprintln!("[pty] failed to send auto-answer to picker: {e}");
-                        }
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-            });
-        }
 
         Ok(id)
     }

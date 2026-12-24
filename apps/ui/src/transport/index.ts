@@ -2,7 +2,7 @@ import { HttpTransport } from "./http";
 import { type Transport, TransportUnavailableError } from "./types";
 
 export { HttpTransport } from "./http";
-export { bootstrapDaemonToken, requestBridge } from "./http";
+export { bootstrapDaemonToken, needsSignIn, requestBridge, signInWithCode } from "./http";
 export { type Transport, TransportUnavailableError } from "./types";
 
 /** Meridian is browser-served (the Bridge owns the origin), so the transport

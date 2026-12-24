@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { recommendNextAction } from "../../../../shared/review-recommendation.js";
 import type { TaskReviewRun } from "../../../../shared/contracts/review.js";
 import { ReviewSettingsStore } from "../review-settings.js";
@@ -14,6 +14,9 @@ import { formatReviewPrComment, TaskReviewRunner, type TaskReviewInfo } from "./
 /** A re-review after the base was merged into an approved task looks at how the merge was resolved, and
  *  at nothing else. Every repository here is a real temporary one; the reviewer is a stand-in that
  *  saves the prompt it was sent and answers with the verdict the test chose. */
+
+// Dozens of git calls per test: about ten seconds for the longest on an idle Windows computer.
+vi.setConfig({ testTimeout: 60_000 });
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {

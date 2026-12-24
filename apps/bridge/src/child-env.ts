@@ -436,11 +436,15 @@ function hasNonEmptyEnv(env: NodeJS.ProcessEnv, targetName: string): boolean {
   return false;
 }
 
-/** Strip subscription-bypass / metered API keys from a CLI child env, and inject
+/** Strip API keys, tokens and every other credential-shaped name from a CLI child env
+ *  (Claude Code keeps `CLAUDE_CODE_OAUTH_TOKEN`, its sign-in; no other tool gets it), and inject
  *  `RUSTC_WRAPPER` when opted in (`MERIDIAN_USE_SCCACHE=1`), sccache is
  *  installed, and no wrapper is already set. */
-export function cliChildEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function cliChildEnvironment(base: NodeJS.ProcessEnv = process.env, forClaude = false): NodeJS.ProcessEnv {
   const env = stripSecretEnvironment(childPathEnv(base));
+  // Wider than what `stripSecretEnvironment` removes for previews, model servers and CLI updates: this is
+  // the environment a model can read.
+  for (const name of Object.keys(env)) if (isRemovedSecretName(name) && !(forClaude && CHILD_ENV_KEEP_KEYS.has(name))) delete env[name];
   if (isSccacheEnabled(env) && !hasNonEmptyEnv(env, "RUSTC_WRAPPER")) {
     const wrapper = resolveSccacheWrapper(env);
     if (wrapper) env.RUSTC_WRAPPER = wrapper;

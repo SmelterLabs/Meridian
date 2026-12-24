@@ -1,0 +1,223 @@
+/**
+ * What a reviewer may do: read the files of the task's copy, search them, and look at its changes and history.
+ * A reviewer has no shell, because no list of safe commands stays complete. These tools take its place, and
+ * Meridian runs them itself: nothing in them writes, starts a program the repository names, or leaves the copy.
+ */
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
+import { runGit, type GitRunner } from "../sessions/git-runner.js";
+
+export const LOOK_ONLY_SERVER = "meridian";
+
+/** Pictures, fonts and media: files with nothing in them to read as text. Any other file is read as text,
+ *  because a repository can mark any file of its own as binary. */
+export const MEDIA_EXTENSIONS = [
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "icns", "bmp", "woff", "woff2", "ttf", "otf", "eot", "mp3", "mp4", "webm", "ogg", "wav", "mov",
+] as const;
+export const NO_MEDIA_PATHS: readonly string[] = MEDIA_EXTENSIONS.map((ext) => `:(top,glob,icase,exclude)**/*.${ext}`);
+
+const MAX_OUTPUT = 60_000;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+type Input = Record<string, unknown>;
+interface LookTool {
+  name: string;
+  description: string;
+  inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[]; additionalProperties: false };
+  run: (folder: string, input: Input, git: GitRunner) => Promise<string>;
+}
+
+/** A request that cannot be answered, said so that the model can correct it. */
+export class LookError extends Error {}
+
+const text = (description: string) => ({ type: "string", description });
+const number = (description: string) => ({ type: "integer", minimum: 1, description });
+const flag = (description: string) => ({ type: "boolean", description });
+const PATHS = { type: "array", items: { type: "string" }, maxItems: 50, description: "Only these files or folders, relative to the repository root." };
+
+function string(input: Input, name: string, required = false): string {
+  const value = input[name];
+  if (value === undefined || value === null || value === "") {
+    if (required) throw new LookError(`${name} is required.`);
+    return "";
+  }
+  if (typeof value !== "string" || value.length > 4096 || value.includes("\0")) throw new LookError(`${name} must be a short text.`);
+  return value;
+}
+
+function count(input: Input, name: string, fallback: number, most: number): number {
+  const value = input[name];
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new LookError(`${name} must be a whole number from 1.`);
+  return Math.min(value, most);
+}
+
+/** A commit, branch, tag or range, never an option. */
+function revision(input: Input, name: string, fallback = ""): string {
+  const value = string(input, name) || fallback;
+  if (value && !/^[A-Za-z0-9_][A-Za-z0-9_./~^@{}+-]*$/.test(value)) throw new LookError(`${name} is not a commit, branch or range.`);
+  return value;
+}
+
+/** A path inside the copy, written with forward slashes. Not in Git's own folder, whose files hold settings and
+ *  addresses that are not the task's work. */
+function inside(folder: string, given: string): string {
+  const rel = (isAbsolute(given) ? relative(folder, given) : given).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  const parts = rel.split("/");
+  if (isAbsolute(rel) || parts.some((part) => part === ".." || /^\.git$/i.test(part) || /^git~\d$/i.test(part) || part.includes(":"))) {
+    throw new LookError(`${given} is outside the task's copy.`);
+  }
+  return rel === "." ? "" : rel;
+}
+
+/** The same path with every link followed: a link in the repository can point anywhere. */
+async function realFile(folder: string, rel: string): Promise<string> {
+  const path = join(folder, rel);
+  let real: string;
+  try { real = await realpath(path); } catch { throw new LookError(`${rel} does not exist.`); }
+  const at = relative(await realpath(folder), real).replace(/\\/g, "/");
+  if (isAbsolute(at) || at.split("/").some((part) => part === ".." || /^\.git$/i.test(part))) throw new LookError(`${rel} is a link that leaves the task's copy.`);
+  return real;
+}
+
+function paths(folder: string, input: Input): string[] {
+  const given = input.paths;
+  if (given === undefined || given === null) return [];
+  if (!Array.isArray(given) || given.length > 50 || given.some((path) => typeof path !== "string" || path.length > 4096)) throw new LookError("paths must be a list of up to 50 paths.");
+  const named = given.map((path: string) => inside(folder, path)).filter(Boolean);
+  return named.length ? ["--", ...named.map((path) => `:(top,literal)${path}`)] : [];
+}
+
+function clip(output: string): string {
+  if (output.length <= MAX_OUTPUT) return output || "(nothing)";
+  return `${output.slice(0, MAX_OUTPUT)}\n[Cut here: ${output.length - MAX_OUTPUT} more characters. Ask for fewer files, or for a range of lines.]`;
+}
+
+async function answer(git: GitRunner, folder: string, args: string[]): Promise<string> {
+  const done = await git(args, folder, 60_000);
+  // `git grep` and `git diff --exit-code` answer 1 for "nothing found".
+  if (done.code !== 0 && !(args[0] === "grep" && done.code === 1 && !done.stderr)) {
+    throw new LookError(done.stderr.trim().split("\n").at(-1)?.slice(0, 300) || "Git could not answer that.");
+  }
+  return clip(done.stdout.replaceAll("\0", "\uFFFD"));
+}
+
+const DIFF = ["--no-ext-diff", "--no-textconv", "--no-color"];
+
+export const LOOK_ONLY_TOOLS: readonly LookTool[] = [
+  {
+    name: "read_file",
+    description: "Read a text file of the task's copy, with line numbers. Give a range for a long file.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["path"],
+      properties: { path: text("Path relative to the repository root."), start_line: number("First line, from 1."), end_line: number("Last line.") },
+    },
+    run: async (folder, input) => {
+      const rel = inside(folder, string(input, "path", true));
+      const real = await realFile(folder, rel);
+      const info = await stat(real);
+      if (!info.isFile()) throw new LookError(`${rel || "."} is not a file. Use list_files for a folder.`);
+      if (info.size > MAX_FILE_BYTES) throw new LookError(`${rel} is too large to read (${info.size} bytes).`);
+      const lines = (await readFile(real, "utf8")).replaceAll("\0", "\uFFFD").split(/\r?\n/);
+      const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
+      const end = Math.min(count(input, "end_line", lines.length, Number.MAX_SAFE_INTEGER), lines.length);
+      if (start > lines.length) throw new LookError(`${rel} has ${lines.length} lines.`);
+      return clip(lines.slice(start - 1, end).map((line, at) => `${start + at}\t${line}`).join("\n"));
+    },
+  },
+  {
+    name: "list_files",
+    description: "List the files of the task's copy that Git knows or does not ignore, below a folder or by pattern (such as src/**/*.test.ts).",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: text("Folder relative to the repository root."), pattern: text("Glob pattern relative to the repository root.") } },
+    run: async (folder, input, git) => {
+      const under = inside(folder, string(input, "path"));
+      const pattern = string(input, "pattern");
+      const spec = [...(under ? [`:(top,literal)${under}`] : []), ...(pattern ? [`:(top,glob)${inside(folder, pattern)}`] : [])];
+      // Two path rules would add up, so a pattern below a folder is matched on its own.
+      const listed = await answer(git, folder, ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...(pattern ? spec.slice(-1) : spec)]);
+      return under && pattern ? clip(listed.split("\n").filter((line) => line.startsWith(`${under}/`)).join("\n")) : listed;
+    },
+  },
+  {
+    name: "search_text",
+    description: "Search the files of the task's copy for a regular expression (extended syntax), or for exact text. Answers with file, line number and line.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["pattern"],
+      properties: { pattern: text("What to look for."), exact: flag("Take the pattern as exact text."), ignore_case: flag("Ignore capitals."), context: number("Lines of context around each match."), paths: PATHS },
+    },
+    run: (folder, input, git) => answer(git, folder, [
+      "grep", "-n", "--text", "--no-color", "--untracked", "--no-textconv", input.exact === true ? "-F" : "-E", ...(input.ignore_case === true ? ["-i"] : []),
+      ...(input.context === undefined ? [] : [`-C${count(input, "context", 1, 20)}`]), "-e", string(input, "pattern", true),
+      ...(paths(folder, input).length ? paths(folder, input) : ["--", ":(top)"]), ...NO_MEDIA_PATHS,
+    ]),
+  },
+  {
+    name: "git_diff",
+    description: "Show changes: between two commits, from one commit to the task's current one, or for a range such as main...HEAD.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["from"],
+      properties: { from: text("A commit, a branch or a range."), to: text("The commit to compare with. Not with a range."), stat: flag("Only the list of files with their sizes."), context: number("Lines of context."), paths: PATHS },
+    },
+    run: (folder, input, git) => {
+      const from = revision(input, "from");
+      if (!from) throw new LookError("from is required.");
+      const to = revision(input, "to", from.includes("..") ? "" : "HEAD");
+      return answer(git, folder, [
+        "diff", ...DIFF, ...(input.stat === true ? ["--stat"] : ["--text"]), ...(input.context === undefined ? [] : [`-U${count(input, "context", 3, 200)}`]),
+        "--end-of-options", from, ...(to ? [to] : []), ...paths(folder, input),
+      ]);
+    },
+  },
+  {
+    name: "git_log",
+    description: "List commits, newest first.",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: { range: text("A branch, commit or range. The task's branch when left out."), max: number("How many, up to 200."), patch: flag("With each commit's changes."), paths: PATHS },
+    },
+    run: (folder, input, git) => answer(git, folder, [
+      "log", ...DIFF, `--max-count=${count(input, "max", 20, 200)}`, "--date=iso", ...(input.patch === true ? ["-p"] : ["--stat"]),
+      "--end-of-options", revision(input, "range", "HEAD"), ...paths(folder, input),
+    ]),
+  },
+  {
+    name: "git_show",
+    description: "Show one commit with its changes, or a file as it was at a commit.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["commit"],
+      properties: { commit: text("A commit, branch or tag."), path: text("A file, to show it as it was then.") },
+    },
+    run: async (folder, input, git) => {
+      const commit = revision(input, "commit");
+      if (!commit || commit.includes("..")) throw new LookError("commit must name one commit.");
+      const path = inside(folder, string(input, "path"));
+      if (path) return answer(git, folder, ["cat-file", "blob", `${commit}:${path}`]);
+      return answer(git, folder, ["show", ...DIFF, "--stat", "--patch", "--end-of-options", commit]);
+    },
+  },
+  {
+    name: "git_blame",
+    description: "Say which commit last changed each line of a file.",
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["path"],
+      properties: { path: text("Path relative to the repository root."), start_line: number("First line, from 1."), end_line: number("Last line.") },
+    },
+    run: (folder, input, git) => {
+      const path = inside(folder, string(input, "path", true));
+      const start = count(input, "start_line", 1, Number.MAX_SAFE_INTEGER);
+      return answer(git, folder, ["blame", "--date=short", `-L${start},+${Math.max(1, Math.min(400, count(input, "end_line", start + 199, Number.MAX_SAFE_INTEGER) - start + 1))}`, "HEAD", "--", path]);
+    },
+  },
+];
+
+/** Runs one of the tools. A refusal is an answer like any other, so the model can try something else. */
+export async function runLookOnlyTool(folder: string, name: string, input: unknown, git: GitRunner = runGit): Promise<{ text: string; failed: boolean }> {
+  const tool = LOOK_ONLY_TOOLS.find((entry) => entry.name === name);
+  if (!tool) return { text: `There is no tool named ${name.slice(0, 100)}.`, failed: true };
+  try {
+    const given = input && typeof input === "object" && !Array.isArray(input) ? input as Input : {};
+    return { text: await tool.run(folder, given, git), failed: false };
+  } catch (error) {
+    return { text: error instanceof LookError ? error.message : "That could not be read.", failed: true };
+  }
+}

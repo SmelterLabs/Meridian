@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   callbacks: new Map<string, (payload?: unknown) => void>(),
   writes: [] as unknown[],
 }));
+vi.mock("../components/ConfirmDialog", () => ({ useConfirmDialog: () => ({ confirm: async () => true, dialog: null }) }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useState: (initial: unknown) => [initial, vi.fn()],

@@ -32,6 +32,9 @@ export function commitFailureSentence(failure) {
   if (failure.step === "left-changed") {
     return `The last commit went through, but files were still changed after it (a commit hook may have rewritten them), so ${left}.`;
   }
+  if (failure.step === "checks-changed") {
+    return `This task changed the project's own commit checks, so ${left} until you allow it.`;
+  }
   return `The last commit was refused, so ${left}.`;
 }
 
@@ -46,6 +49,9 @@ function instruction(step) {
   }
   if (step === "left-changed") {
     return "Find what changes the files after a commit and fix the cause; do not edit or bypass the project's checks (no --no-verify).";
+  }
+  if (step === "checks-changed") {
+    return "Only the person can allow this, with the button in the task's Pull Request card. If nobody asked for the checks to be changed, put them back; otherwise carry on.";
   }
   return "Fix the cause; do not bypass the project's checks (no --no-verify).";
 }

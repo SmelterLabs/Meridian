@@ -10,6 +10,19 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Security
 
+- **"Ask me" now asks, for every tool.** With **Ask me**, a tool asks before every command, every file edit and any access outside the project. Before, a project's own files could answer for you in Claude Code, Codex and OpenCode, and OpenCode, Grok, Antigravity and Muse could act without asking because of their own settings. Those settings are now left out while a tool is on **Ask me**, a project's hooks and servers among them. In Claude Code that includes a project's own skills and commands; its written instructions (`CLAUDE.md`, `AGENTS.md`) and whatever it forbids still count.
+- **A review can only look.** A reviewer no longer has a shell. It reads files, searches, and sees the task's changes and history through tools Meridian runs itself, so nothing in the code under review can talk it into running, sending or changing something. It also no longer runs tests: its summary says what somebody should run. **Verify live UI** still runs the project, and needs a reviewer whose tool approves automatically.
+- **A new browser signs in with a code.** Any program on the computer, another Windows account's too, could ask Meridian for its key and get it. A browser or phone that has never been here now asks for a one-time code, once: in **Settings → Permissions**, in a file only you can read, or with `pnpm sign-in`. Browsers you use already stay signed in.
+- **A task that changes your commit checks waits for you.** Meridian commits a task's work with your rights, and that runs the project's own checks as the task left them. When a task changed them, or a script they use, the commit now stops and lists the files, with **Allow and commit**.
+- **An approval shows the whole request.** The question used to be cut to one line, or showed the text sent with a web request and not its address. It now has the full command and every field, and says so when something is too long to show.
+- **A new installation keeps asking.** After the first restart with a project added, a new installation switched every tool to automatic approval by itself. If yours did, choose **Ask me** again under **Settings → Permissions**.
+- **Pasting into a terminal cannot press Enter for you.** Hidden control characters are removed from pasted text, and several lines for a program that would run each at once are shown to you first.
+- **More tokens are kept from tools in chats.** With key passing off, `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN` and similar names still reached some tools. They no longer do.
+- **Your local files stay out of a task's commits.** A file from `.seatinclude`, or a shared folder, that Git does not ignore is no longer brought into a task, because the first commit published it. The task names what it did not get. Links that lead out of the project are not followed.
+- **A task cannot hide or excuse its own changes from a review.** Files marked as binary are read as they are, lane rules and review rules come from the branch the task goes into, and a check or test that is renamed away is reported.
+- **Deleting a task's copy never follows a link out of it.** That holds for closing a task, for clean-up after a merge and for the automatic removal of build caches.
+- **Bots do not take orders from a model's text.** A line such as `/deploy` in a review comment or a pull request description that a model wrote is made inert, like `@name` already was in comments.
+- **Meridian's status page says less.** Without the key, `/health` gives only the name, the version and whether Meridian is ready. A script that reads more from it has to send the key.
 - **A repository inside a task's copy can no longer run a program through Meridian.** Git follows the settings of every repository it goes into, and those can name programs to run. A task could leave one in its copy, and Meridian's own look at the copy, when a reply ended, while the task was listed or open, at a review, a merge or a close, would start that program with your rights. Meridian's git now never goes into such a repository. Unsaved work inside a submodule still stops a task from being closed and is still reported at the end of a reply.
 - **Another program on your computer can no longer stop your terminals.** One request that claimed to be huge ended the terminal service, and every terminal with it. About seventy that were never finished made it stop answering. Neither needed Meridian's token. The service now runs on a different web library and gives up on clients that never finish.
 - **More secrets are kept from tools in terminals.** Names that contain `SECRET`, `PASSWORD`, `PASSWD` or `CREDENTIAL`, such as `PGPASSWORD`, are now removed before a coding tool starts in a terminal, as they already were for most of them in chats. **Settings → Permissions** still lets you pass keys on.
@@ -18,6 +31,8 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ### Changed
 
+- **The automatic answer to Claude Code's cost question is gone,** with its setting. Claude Code no longer asks that question.
+- **OpenCode no longer reads provider settings from a project's `shared/opencode.seed.json`,** and tasks no longer get an `opencode.json` written into their copy. Meridian's own provider settings reach OpenCode without a file in your project. A project's own `opencode.json` works as before with automatic approval.
 - **Meridian's pushes and fetches for a task leave submodules alone,** also when your git settings ask for them to be included. If a task commits inside a submodule, push the submodule yourself.
 
 ## [0.4.0] - 2026-12-23

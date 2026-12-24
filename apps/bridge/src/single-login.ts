@@ -3,7 +3,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 import { isRealFile } from "./account-enrollment.js";
 import { museSettingsPath } from "./live-harness-models.js";
-import { acpCommand, type AcpCli } from "./project-chat/acp.js";
+import { acpExecutable, type AcpCli } from "./project-chat/acp.js";
 
 export interface SingleLoginStatus {
   provider: AcpCli;
@@ -12,7 +12,7 @@ export interface SingleLoginStatus {
 }
 
 function installed(provider: AcpCli, env: NodeJS.ProcessEnv): boolean {
-  const { exe } = acpCommand(provider, env);
+  const exe = acpExecutable(provider, env);
   if (isAbsolute(exe)) return isRealFile(exe);
   const names = process.platform === "win32" ? [exe + ".exe"] : [exe];
   return (env.PATH ?? "").split(delimiter).some((dir) =>

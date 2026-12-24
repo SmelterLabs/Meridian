@@ -1,6 +1,10 @@
 import { generatedToolFile } from "./generated-files.js";
 import { runGh, runGit, type GitRunner } from "./git-runner.js";
 import { mergeCommit, nestedLooseWork, stageAll } from "./nested-repos.js";
+import type { ChangedChecks } from "./changed-checks.js";
+import { notIgnored } from "./prepare-task.js";
+import { neutralizeGitHubText } from "./github-text.js";
+import { putLinksBack, standsInside, takeOutLinks } from "./links.js";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -145,12 +149,13 @@ export async function mergePlanStepBranch(
   stepBranch: string,
   message: string,
   git: GitRunner = runGit,
+  noHooks = false,
 ): Promise<
   | { ok: true; commitSha: string; changed: boolean }
   | { ok: false; conflict: boolean; conflicts: string[]; error: string }
 > {
   const before = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
-  const merged = await mergeCommit(parentFolder, stepBranch, { message, noFastForward: true }, git);
+  const merged = await mergeCommit(parentFolder, stepBranch, { message, noFastForward: true, noHooks }, git);
   if (merged.code === 0) {
     const after = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], parentFolder)).stdout.trim();
     return { ok: true, commitSha: after || before, changed: Boolean(after && after !== before) };
@@ -173,9 +178,10 @@ export async function removePlanStepWorktree(
   branch: string,
   git: GitRunner = runGit,
 ): Promise<void> {
-  await git(["worktree", "remove", "--force", folder], root).catch(() => {});
-  if (existsSync(folder)) {
-    try { rmSync(folder, { recursive: true, force: true }); } catch { /* best effort */ }
+  // A folder with a link that cannot be taken out is left where it is.
+  if (existsSync(folder) && !(await takeOutLinks(folder)).stuck.length) {
+    await git(["worktree", "remove", "--force", folder], root).catch(() => {});
+    if (existsSync(folder)) await safeRemovePath(folder);
   }
   await git(["worktree", "prune"], root).catch(() => {});
   await git(["branch", "-D", branch], root).catch(() => {});
@@ -267,9 +273,18 @@ export function readStatus(stdout: string): { head: string; ref: string; entries
   };
 }
 
+/** Git options that run none of the project's hooks. */
+export const NO_HOOKS = ["-c", "core.hooksPath=/dev/null"] as const;
+
+/** Why a commit or a push waits for the person. */
+export function heldChecksReason({ files }: ChangedChecks): string {
+  const names = files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+  return `this task changed the project's own commit checks (${names}). Allow them in the task's Pull Request card, and it goes on.`;
+}
+
 /** What refused a task's commit, for the record kept on the task: which part, everything the commit wrote,
  *  and how many changed files are left loose in the copy. */
-export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number }
+export interface CommitBlock { step: TaskCommitFailureStep; output: string; files: number; checks?: ChangedChecks }
 
 /** Where a worktree's commit hooks and its commit message file are, as git names them (`core.hooksPath`
  *  included). Null when git cannot say. */
@@ -299,8 +314,18 @@ const writtenAt = (path: string): number => {
  *  A copy with unresolved conflicts (a cherry-pick or merge the CLI left half done) is not staged at all:
  *  `git add` would record the conflict-marked files as the resolution and throw the conflict's stages away.
  *
- *  A turn that changed nothing costs three git calls. */
-export async function commitTaskWork(folder: string, before: TaskStand, message: string, git: GitRunner = runGit): Promise<{ files: number } | { failed: string; blocked?: CommitBlock }> {
+ *  `local` names what Meridian brought in from the project's own folder (the person's untracked files and
+ *  shared folders). Git ignored it all when the task was made; when it no longer does, nothing is staged,
+ *  because the commit would carry it to the pull request.
+ *
+ *  `held` is what the task changed in the project's checks and nobody has allowed: the hooks would run it, so
+ *  nothing is staged. `noHooks` commits without them, for a branch that stays on this computer.
+ *
+ *  A turn that changed nothing costs three git calls, and one more when there is anything local. */
+export async function commitTaskWork(
+  folder: string, before: TaskStand, message: string, git: GitRunner = runGit, local: readonly string[] = [],
+  opts: { held?: ChangedChecks | null; noHooks?: boolean } = {},
+): Promise<{ files: number } | { failed: string; blocked?: CommitBlock }> {
   const failed = (step: { stderr: string }) => ({ failed: lastLine(step.stderr) });
   if (!await ownWorktree(folder, git)) return { failed: "its folder is no longer the task's own copy of the project, so nothing was staged." };
   const first = await git(STATUS, folder, 120_000);
@@ -313,6 +338,18 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
   let own = false;
   const inside = await nestedLooseWork(folder, git);
   if (inside === null) return { failed: "the files of its copy could not be listed, so nothing was staged." };
+  const open = now.entries.length ? await notIgnored(folder, local, git) : [];
+  if (open.length) {
+    const names = open.slice(0, 5).join(", ") + (open.length > 5 ? ` and ${open.length - 5} more` : "");
+    const one = open.length === 1;
+    const reason = `${names} came from the project's own folder and Git no longer ignores ${one ? "it" : "them"} here, so nothing was committed. ` +
+      `Add ${one ? "it" : "them"} to .gitignore, or delete ${one ? "it" : "them"} from the task's copy.`;
+    return { failed: reason, blocked: { step: "other", output: reason, files: now.entries.length + inside.length } };
+  }
+  if (opts.held && (now.entries.length || inside.length)) {
+    const { files } = opts.held;
+    return { failed: heldChecksReason(opts.held), blocked: { step: "checks-changed", output: files.join("\n"), files: now.entries.length + inside.length, checks: opts.held } };
+  }
   if (now.entries.length || inside.length) {
     const staged = await stageAll(folder, git);
     if (staged.code !== 0) return failed(staged);
@@ -325,7 +362,7 @@ export async function commitTaskWork(folder: string, before: TaskStand, message:
     if (own) {
       const paths = await commitPaths(folder, git);
       const messageBefore = paths ? writtenAt(paths.message) : 0;
-      const done = await git(["commit", "-q", "-m", message], folder, 300_000);
+      const done = await git([...(opts.noHooks ? NO_HOOKS : []), "commit", "-q", "-m", message], folder, 300_000);
       // A hook's verdict can be on either stream, so both are kept.
       said = [done.stdout, done.stderr].map((text) => text.trim()).filter(Boolean).join("\n");
       if (done.code !== 0) {
@@ -745,7 +782,8 @@ export async function openPullRequest(
   if (refused) return { failed: `its branch could not be pushed: ${refused}` };
   const lines = text.trim().split("\n").map((line) => line.trimEnd());
   const title = (lines[0] ?? "").replace(/^#+\s*/, "").trim().slice(0, 200) || fallbackTitle;
-  const body = lines.slice(1).join("\n").trim().slice(0, 20_000);
+  // The model's words go out under the person's name.
+  const body = neutralizeGitHubText(lines.slice(1).join("\n").trim().slice(0, 20_000));
   const named = originRepo(await pushAddress(place.root, git));
   const repo = named ? ["--repo", named] : [];
   const baseArgs = opts?.base ? ["--base", opts.base] : [];
@@ -813,7 +851,7 @@ export async function prepareRevertWorktree(
     };
   }
   await git(["revert", "--abort"], place.folder, 30_000).catch(() => {});
-  try { rmSync(place.folder, { recursive: true, force: true }); } catch { /* best effort */ }
+  await safeRemovePath(place.folder);
   await forgetTask(place, git);
   return { ok: false, conflicted: false, error: lastLine(reverted.stderr || reverted.stdout) };
 }
@@ -912,14 +950,14 @@ export async function cleanupCommitBlocker(place: TaskPlace, mergedHeadSha?: str
  *  from the moment it was saved, so no CLI ever ran in the folder and nothing in it is anyone's work (git, a
  *  hook and task preparation wrote all of it), and the name was free when the create took it
  *  (`reserveSessionNames`), so the folder and branch by that name are this create's and nobody else's.
- *  The folder is deleted with `rmSync`, which removes a link (a shared folder, the links pnpm's node_modules
+ *  The folder is deleted with `safeRemovePath`, which removes a link (a shared folder, the links pnpm's node_modules
  *  is made of) without following it; the tests hold it to that with a link that leaves the task.
  *  True only when the folder is gone and git was seen to hold nothing of it; false leaves the rest for the
  *  next try. */
 export async function undoSessionWorktree(home: string, place: TaskPlace, git: GitRunner = runGit): Promise<boolean> {
   if (!isTaskFolder(home, place.folder) || !isManagedTaskBranch(place.branch)) return false;
   if (existsSync(place.folder)) {
-    try { rmSync(place.folder, { recursive: true, force: true }); } catch { return false; } // held open by something: tried again later
+    if (!await safeRemovePath(place.folder, { maxAttempts: 1 })) return false; // held open by something: tried again later
   }
   return !existsSync(place.folder) && forgetTask(place, git);
 }
@@ -1249,7 +1287,8 @@ export async function pruneIdleBuildCaches(
   }
   if (opts.shouldAbort?.()) return { pruned: [], failed: [], skipped: "aborted" };
   const git = opts.git ?? runGit;
-  if (!await ownWorktree(folder, git)) return { pruned: [], failed: [], skipped: "not_worktree" };
+  // A copy whose own folder has become a link is some other folder, however much it looks like a worktree.
+  if (!realTaskDirectory(folder) || !await ownWorktree(folder, git)) return { pruned: [], failed: [], skipped: "not_worktree" };
   if (opts.shouldAbort?.()) return { pruned: [], failed: [], skipped: "aborted" };
 
   const status = await git(["-c", "core.longpaths=true", "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal"], folder, 60_000);
@@ -1283,7 +1322,7 @@ export async function pruneIdleBuildCaches(
     const allowed = last === "node_modules"
       ? opts.includeNodeModules === true
       : PRUNABLE_BUILD_CACHE_DIRS.has(last) || Boolean(extraSet?.has(last));
-    if (!allowed) continue;
+    if (!allowed || !await standsInside(folder, rel)) continue;
     candidates.push(rel);
   }
 
@@ -1309,34 +1348,12 @@ export async function pruneIdleBuildCaches(
     const tracked = await git(["ls-files", "--", rel], folder, 30_000);
     if (tracked.code !== 0 || tracked.stdout.trim() !== "") continue;
     if (opts.shouldAbort?.()) return { pruned, failed, skipped: "aborted" };
-    const fullPath = join(folder, rel);
-    try {
-      await rm(fullPath, { recursive: true, force: true });
-      if (!existsSync(fullPath)) {
-        pruned.push(rel);
-      } else {
-        failed.push(rel);
-      }
-    } catch {
-      // Locked file on Windows can fail mid-delete; report explicitly instead of silently ignoring.
-      failed.push(rel);
-    }
+    if (!realTaskDirectory(folder) || !await standsInside(folder, rel)) continue;
+    // A locked file on Windows can fail it halfway; that is reported, not passed over.
+    if (await safeRemovePath(join(folder, rel), { maxAttempts: 1 })) pruned.push(rel);
+    else failed.push(rel);
   }
   return { pruned, failed };
-}
-
-/** Unlinks any nested symlinks or Windows junctions inside `dir` asynchronously without following them. */
-async function unlinkNestedLinksAsync(dir: string): Promise<void> {
-  let entries;
-  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
-    if (entry.isSymbolicLink()) {
-      try { await unlink(path); } catch { /* best-effort */ }
-    } else if (entry.isDirectory()) {
-      await unlinkNestedLinksAsync(path);
-    }
-  }
 }
 
 /** Removes a file, symlink/junction (unfollowed), or directory tree asynchronously with backoff retries
@@ -1359,9 +1376,10 @@ export async function safeRemovePath(
         await unlink(targetPath);
         return true;
       }
-      await unlinkNestedLinksAsync(targetPath);
-      await rm(targetPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
-      if (!existsSync(targetPath)) return true;
+      if (!(await takeOutLinks(targetPath)).stuck.length) {
+        await rm(targetPath, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+        if (!existsSync(targetPath)) return true;
+      }
     } catch {
       // Transient lock or permission error; retry with backoff.
     }
@@ -1884,8 +1902,7 @@ export function cleanupBlocker(found: CloseCheck): string | null {
   return found.extraIgnored.length ? retainedFiles(found.extraIgnored.map(({ path }) => path)) : null;
 }
 
-/** Removes the task's folder: unlinks the shared folders task preparation linked (so nothing behind a link
- *  is touched), pre-clears disposable build/cache directories when `opts.removeCacheDirs` is set (so git
+/** Removes the task's folder: takes out every link in it (so nothing behind a link is touched), pre-clears disposable build/cache directories when `opts.removeCacheDirs` is set (so git
  *  does not choke or time out on multi-GB `target` / `node_modules` / `dist` trees), then runs plain
  *  `git worktree remove`, never forced. If git refuses, the links are put back. One attempt only: the
  *  caller re-checks the folder before trying again. The branch and git's record of a folder that was
@@ -1943,19 +1960,14 @@ export async function removeSessionWorktree(
       return { removed: false, locked: true, reason: "Could not prepare the task folder for cleanup. " + String(error) };
     }
   }
-  const unlinked: Array<{ rel: string; target: string }> = [];
-  for (const rel of linked) {
-    if (!safeParents(folder, normal(rel))) continue;
-    const path = join(folder, rel);
-    try {
-      if (lstatSync(path).isSymbolicLink()) {
-        const target = readlinkSync(path);
-        unlinkSync(path);
-        unlinked.push({ rel, target });
-      }
-    } catch {
-      // Already gone.
-    }
+  // A link the project tracks is part of the copy: Git takes it away itself, and without it would see a change.
+  const listed = await git(["ls-files", "-s", "-z"], folder, 60_000);
+  const tracked = new Set((listed.code === 0 ? listed.stdout : "").split("\0")
+    .filter((entry) => entry.startsWith("120000 ")).map((entry) => join(folder, entry.slice(entry.indexOf("\t") + 1))));
+  const { taken, stuck } = await takeOutLinks(folder, (path) => tracked.has(path));
+  if (stuck.length) {
+    await putLinksBack(taken);
+    return { removed: false, locked: true, reason: `Could not look into or take out ${relative(folder, stuck[0]!) || "the folder"}, so nothing was deleted.` };
   }
   const removed = await git(["worktree", "remove", folder], projectFolder, 120_000);
   if (removed.code === 0) {
@@ -1971,15 +1983,8 @@ export async function removeSessionWorktree(
     }
     return { removed: true };
   }
-  for (const { rel, target } of unlinked) {
-    if (!safeParents(folder, normal(rel))) continue;
-    try {
-      // Back to where it pointed, not where a fresh link would point.
-      symlinkSync(target, join(folder, rel), process.platform === "win32" ? "junction" : "dir");
-    } catch {
-      // The task stays usable without the shared folder; task preparation relinks it.
-    }
-  }
+  // Not after a git that was only stopped waiting for: it may still be deleting.
+  if (!/did not answer in time/.test(removed.stderr)) await putLinksBack(taken);
   return {
     removed: false,
     // A CLI or build helper that just exited can hold the folder for a moment on Windows.

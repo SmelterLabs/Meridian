@@ -26,7 +26,8 @@ use super::OpenCodeInstall;
 pub struct OpencodeAdapter {
     install: OpenCodeInstall,
     // The PTY creates an adapter for each launch and builds argv before applying
-    // the merged caller environment. V2 carries its selected model between those steps.
+    // the merged caller environment. A model that goes in the configuration instead
+    // of on the command line is carried between those steps.
     model: Mutex<String>,
 }
 
@@ -66,7 +67,17 @@ impl OpencodeAdapter {
         }
     }
 
-    fn apply_v2_config(&self, cmd: &mut CommandBuilder) {
+    /// Whether the picked model goes in the configuration. OpenCode 2 has no flag for
+    /// it, and a `.cmd` file is started through a shell, which would read a model id
+    /// (any text a model server chose) as part of a command.
+    fn model_in_config(&self) -> bool {
+        match &self.install {
+            OpenCodeInstall::V1(bin) => super::is_shim(bin),
+            OpenCodeInstall::V2(_) => true,
+        }
+    }
+
+    fn apply_config(&self, cmd: &mut CommandBuilder) {
         const KEY: &str = "OPENCODE_CONFIG_CONTENT";
         let mut config = cmd
             .get_env(KEY)
@@ -77,6 +88,12 @@ impl OpencodeAdapter {
         let model = self.model.lock().unwrap_or_else(|error| error.into_inner());
         if !model.is_empty() {
             config.insert("model".into(), json!(*model));
+        }
+        if matches!(self.install, OpenCodeInstall::V1(_)) {
+            if !config.is_empty() {
+                cmd.env(KEY, Value::Object(config).to_string());
+            }
+            return;
         }
         let permissions = config.entry("permissions").or_insert_with(|| json!([]));
         if !permissions.is_array() {
@@ -186,7 +203,7 @@ impl super::HarnessAdapter for OpencodeAdapter {
         // "default" is Meridian's name for "the model OpenCode itself starts on":
         // nothing is passed, exactly as for an empty model.
         let model = if model == OPENCODE_OWN_DEFAULT { "" } else { model };
-        if matches!(self.install, OpenCodeInstall::V2(_)) {
+        if self.model_in_config() {
             model.clone_into(&mut self.model.lock().unwrap_or_else(|error| error.into_inner()));
             vec![]
         } else if model.is_empty() {
@@ -256,8 +273,8 @@ impl super::HarnessAdapter for OpencodeAdapter {
         cmd.env("XDG_CACHE_HOME", home.join("cache"));
         // OpenCode's own explicit config-dir override, pinned to the same home.
         cmd.env("OPENCODE_CONFIG_DIR", config.join("opencode"));
-        if matches!(self.install, OpenCodeInstall::V2(_)) {
-            self.apply_v2_config(cmd);
+        if self.model_in_config() {
+            self.apply_config(cmd);
         }
     }
 
@@ -441,6 +458,20 @@ mod tests {
             super::super::spawn_via_shell_if_shim("opencode".to_string()),
             ("opencode".to_string(), vec![])
         );
+    }
+
+    #[test]
+    fn a_shim_gets_its_model_in_the_configuration_whatever_its_id_holds() {
+        let adapter = OpencodeAdapter::new(OpenCodeInstall::V1(r"C:\x\opencode.cmd".into()));
+        assert!(adapter.model_args("local/heron-7b(1).gguf&calc").is_empty());
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.env("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"ask"}}"#);
+        adapter.apply_env_policy(&mut cmd);
+        let config: serde_json::Value =
+            serde_json::from_str(cmd.get_env("OPENCODE_CONFIG_CONTENT").unwrap().to_str().unwrap()).unwrap();
+        assert_eq!(config, serde_json::json!({"permission": {"*": "ask"}, "model": "local/heron-7b(1).gguf&calc"}));
+        // The program itself is started directly and takes the flag, as before.
+        assert_eq!(v1_adapter().model_args("a/b(1)"), ["--model", "a/b(1)"]);
     }
 
     #[test]

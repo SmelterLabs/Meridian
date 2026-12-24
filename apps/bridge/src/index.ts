@@ -22,6 +22,7 @@ import {
   hasSavedProjectData,
   readInstallAtStart,
 } from "./project-registry.js";
+import { decideOnce } from "./earlier-install.js";
 import type { RegistryRouteDeps } from "./registry-routes.js";
 import { RegistryWriter } from "./registry-writer.js";
 import { createBridgeServer } from "./server.js";
@@ -108,20 +109,23 @@ async function main(): Promise<void> {
     if (install.created) console.log(`[bridge] first run: created an empty project list at ${registryPath}`);
     if (install.error) console.warn("[bridge] initial project registry load failed:", install.error);
     try {
-      // An install that was already in use keeps creating projects where it always did,
-      // and keeps approving and answering for the person as it always did.
-      if (projectsFolder.keepEarlierFolder(install.existingInstall)) {
-        console.log("[bridge] kept the earlier projects folder as this install's setting");
-      }
-      if (starterDocs.keepEarlierBehaviour(install.existingInstall)) {
-        console.log("[bridge] kept starter documents for existing folders as this install's setting");
-      }
-      if (toolSettings.keepEarlierBehaviour(install.existingInstall)) {
-        console.log("[bridge] kept automatic approval and the cost answer as this install's settings");
-      }
-      if (clockSettings.keepEarlierZones(install.existingInstall)) {
-        console.log("[bridge] kept the two earlier title bar clocks as this install's setting");
-      }
+      const usedChats = install.existingInstall && await hasSavedProjectData(config.appDataDir);
+      decideOnce(config.appDataDir, () => {
+        // An install that was already in use keeps creating projects where it always did.
+        if (projectsFolder.keepEarlierFolder(install.existingInstall)) {
+          console.log("[bridge] kept the earlier projects folder as this install's setting");
+        }
+        if (starterDocs.keepEarlierBehaviour(install.existingInstall)) {
+          console.log("[bridge] kept starter documents for existing folders as this install's setting");
+        }
+        // Approving for the person takes more than a project list: only an install with chats of its own did it.
+        if (toolSettings.keepEarlierBehaviour(usedChats)) {
+          console.log("[bridge] kept automatic approval as this install's setting");
+        }
+        if (clockSettings.keepEarlierZones(install.existingInstall)) {
+          console.log("[bridge] kept the two earlier title bar clocks as this install's setting");
+        }
+      });
     } catch (error) {
       console.warn("[bridge] could not save this install's earlier settings:", error);
     }

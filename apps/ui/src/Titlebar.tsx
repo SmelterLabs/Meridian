@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { buildIdentityMismatch, parseBridgeBuildIdentity, readBuildInfo, readSourceShas, type BuildInfo, type BridgeBuildIdentity, type SourceShas } from "./buildTag";
 import { resolveBridgeUrl } from "./settings/bridgeClient";
+import { bootstrapDaemonToken, requestBridge } from "./transport/http";
 import { closeSettings, getSettingsState, openSettings, subscribeSettings } from "./settings/settingsStore";
 import { AppUpdateTitlebarButton } from "./appUpdate/AppUpdatePanel";
 import type { ContextMenuAction } from "./components/ContextMenu";
@@ -17,7 +18,7 @@ import "./components/dismissiblePanel.css";
 // header carries BOTH, labelled, and the two disagreeing is the diagnosis.
 //
 // The Bridge's sha is only knowable over the wire, so it is an external store:
-// one unauthenticated GET /health on first subscribe, never polled, and silently
+// one GET /health on first subscribe (the build is told only to a signed-in cockpit), never polled, and silently
 // absent if it fails. A header ornament must not retry at a live daemon.
 // ---------------------------------------------------------------------------
 let bridgeSha: string | null = null;
@@ -27,8 +28,8 @@ const bridgeShaListeners = new Set<() => void>();
 
 async function loadBridgeSha(): Promise<void> {
   try {
-    const res = await fetch(`${resolveBridgeUrl()}/health`, { method: "GET" });
-    if (!res.ok) return;
+    await bootstrapDaemonToken();
+    const res = await requestBridge(`${resolveBridgeUrl()}/health`, { method: "GET" });
     bridgeIdentity = parseBridgeBuildIdentity(await res.json());
     const sha = bridgeIdentity.sha;
     if (!sha) return;

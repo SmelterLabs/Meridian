@@ -307,11 +307,33 @@ fn resolve_opencode_install(root: Option<&Path>, override_bin: Option<&str>) -> 
     resolve_opencode_search(&search, override_bin)
 }
 
+pub(crate) fn is_shim(bin: &str) -> bool {
+    let lower = bin.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+/// `cmd.exe /c` reads its whole command line as a command of its own, and quoting
+/// does not stop it: an argument with `&` or `%` in it runs or expands something.
+/// So a start through a shim is refused when anything after the shim's path could
+/// be more than a plain word. A program started directly is not affected.
+pub fn refuse_shell_text(exe: &str, args: &[String]) -> Result<(), String> {
+    if exe != "cmd.exe" || args.first().map(String::as_str) != Some("/c") {
+        return Ok(());
+    }
+    let plain = |arg: &String| arg.chars().all(|c| c.is_alphanumeric() || "-_./:\\@+~=,".contains(c));
+    match args.iter().skip(2).find(|arg| !plain(arg)) {
+        None => Ok(()),
+        Some(arg) => Err(format!(
+            "\"{}\" cannot be passed to a program that is installed as a .cmd file",
+            arg.chars().take(120).filter(|c| !c.is_control()).collect::<String>()
+        )),
+    }
+}
+
 /// A `.cmd`/`.bat` shim cannot be handed to CreateProcess as the program; run
 /// it through `cmd.exe /c`. Anything else is spawned directly.
 pub fn spawn_via_shell_if_shim(bin: String) -> (String, Vec<String>) {
-    let lower = bin.to_ascii_lowercase();
-    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+    if is_shim(&bin) {
         ("cmd.exe".to_string(), vec!["/c".to_string(), bin])
     } else {
         (bin, vec![])
