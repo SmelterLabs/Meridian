@@ -3,7 +3,7 @@ import type { ProjectChatAttachment, ProjectChatMessage } from "../../../../shar
 import { DRAFT_READY } from "../../../../shared/task-preview.js";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
 import { formatModelDisplayName } from "../mc/modelDisplayName";
-import { isProtectedProject, normPath } from "../mc/projectModel";
+import { isProtectedProject, normPath, type Project } from "../mc/projectModel";
 import { ACTIVE_WORKSPACE_EVENT, readStoredActiveWorkspace } from "../mc/workspaceStorage";
 import { DraftStore } from "./draftStore";
 import {
@@ -715,7 +715,7 @@ export function registeredProject(row: unknown): RegisteredProject | null {
     key: given.key, name: given.name, folder: given.folder,
     pinned: Boolean(given.pinned),
     order: typeof given.order === "number" ? given.order : undefined,
-    protected: isProtectedProject(given as { permanent?: boolean }),
+    protected: isProtectedProject(given as Partial<Project>),
     previewCommand: typeof command === "string" && command.trim() ? command : undefined,
   };
 }
