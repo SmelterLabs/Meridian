@@ -64,6 +64,13 @@ export function describeCliExit(
 ): string {
   const wrote = sanitizeCliDiagnostic(ended.stderr ?? "");
   if (ended.spawnError !== undefined) {
+    // A missing program is named in words: the path in the error is where `programPath` sent the start so
+    // that it would fail, not where the CLI belongs. The same error for a program that is there is about the
+    // folder it was to run in, and is shown as it came.
+    const program = /^spawn (.+) ENOENT$/.exec(ended.spawnError)?.[1];
+    if (program !== undefined && !existsSync(program)) {
+      return `${label} could not be started: its program was not found on this computer. Install ${label} again, then retry.`;
+    }
     const why = sanitizeCliDiagnostic(ended.spawnError);
     return `${label} could not be started${why ? `: ${why}` : "."}`;
   }

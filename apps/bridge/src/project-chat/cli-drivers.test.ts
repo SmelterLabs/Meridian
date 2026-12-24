@@ -352,7 +352,15 @@ describe("why a CLI ended reaches the chat", () => {
     expect(sanitizeCliDiagnostic(" \n\t ")).toBe("");
     expect(describeCliExit("Claude", { code: 3, stderr: "boom\n" })).toBe("Claude exited with code 3: boom");
     expect(describeCliExit("Codex", { code: 0 })).toBe("Codex exited with code 0.");
-    expect(describeCliExit("Grok", { spawnError: "spawn grok ENOENT" })).toBe("Grok could not be started: spawn grok ENOENT");
+    expect(describeCliExit("Grok", { spawnError: "spawn grok EACCES" })).toBe("Grok could not be started: spawn grok EACCES");
+  });
+
+  it("says a missing program is missing, without the path the start was sent to", () => {
+    expect(describeCliExit("Claude", { spawnError: `spawn ${join(makeTempDir(), "claude")} ENOENT` }))
+      .toBe("Claude could not be started: its program was not found on this computer. Install Claude again, then retry.");
+    // The program is there, so it is the folder it was to run in that is missing.
+    expect(describeCliExit("Claude", { spawnError: `spawn ${process.execPath} ENOENT` }))
+      .toMatch(/^Claude could not be started: spawn .* ENOENT$/);
   });
 
   it.each([
@@ -430,7 +438,7 @@ describe("why a CLI ended reaches the chat", () => {
     ].join("\n");
     const cases: Array<[string, (req: ChatSpawnRequest) => ReturnType<typeof spawn>, RegExp]> = [
       // The CLI is not installed: nothing was learned about the session.
-      ["missing", (req) => spawn(join(makeTempDir(), "no-such-cli"), [], { stdio: "pipe", cwd: req.cwd }), /^Claude could not be started: spawn .*ENOENT$/],
+      ["missing", (req) => spawn(join(makeTempDir(), "no-such-cli"), [], { stdio: "pipe", cwd: req.cwd }), /^Claude could not be started: its program was not found on this computer\./],
       // Killed before it wrote anything (no exit code on POSIX, a non-zero one on Windows without a word either way).
       ...(process.platform === "win32" ? [] : [["killed", runs(kill), /^Claude was stopped by SIGKILL\.$/] as [string, ReturnType<typeof runs>, RegExp]]),
       // A failed result with no init frame that is not a refusal, then exit 1: a sign-in problem, not the session.
@@ -491,6 +499,6 @@ describe("why a CLI ended reaches the chat", () => {
       callbacks([]),
     ).then(() => null, (error: unknown) => error);
     expect(missing).toBeInstanceOf(ChatExitError);
-    expect((missing as ChatExitError).said).toMatch(/^Codex could not be started: spawn .*no-such-cli ENOENT$/);
+    expect((missing as ChatExitError).said).toMatch(/^Codex could not be started: its program was not found on this computer\./);
   });
 });

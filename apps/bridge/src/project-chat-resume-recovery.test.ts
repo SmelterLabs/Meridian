@@ -245,7 +245,7 @@ describe("ProjectChat: a resumed CLI that fails for another reason keeps its ses
     expect(turn.state).toBe("failed");
     // One start, no retry, and no line claiming the session was replaced.
     expect(starts.map(({ resumeId }) => resumeId)).toEqual([undefined, "session-1"]);
-    expect(errors(turn.events).at(-1)).toBe("Could not complete the turn: Claude could not be started: spawn claude ENOENT");
+    expect(errors(turn.events).at(-1)).toBe("Could not complete the turn: Claude could not be started: its program was not found on this computer. Install Claude again, then retry.");
     expect((await second.transcript()).join("\n")).not.toContain("could not resume");
     // Killed by a signal before a word of output: the same. Nothing was learned about the session.
     setBehave(() => "killed");
