@@ -825,9 +825,15 @@ describe("TaskReviewRunner lifecycle", () => {
     const git: GitRunner = async (args) => {
       if (args[0] === "rev-parse") return { code: 0, stdout: "head999\n", stderr: "" };
       if (args[0] === "rev-list") return { code: 0, stdout: "2\n", stderr: "" };
+      if (args[0] === "diff" && args.includes("--name-status")) {
+        await diffGate;
+        return { code: 0, stdout: "src/a.ts\n", stderr: "" };
+      }
       if (args[0] === "diff") return { code: 0, stdout: "src/a.ts\n", stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     };
+    /** Holds the review in its checks before the reviewer's CLI is started. */
+    let diffGate: Promise<void> = Promise.resolve();
     let spawned = 0;
     let mode = "approve";
     const registry = new CliUseRegistry();
@@ -867,6 +873,20 @@ describe("TaskReviewRunner lifecycle", () => {
       runner.cancel("proj", "sess-1");
       await until("the held review to be cancelled", async () => (await latest()).status === "canceled");
       expect(registry.waitingStarts("claude")).toBe(0);
+      expect(spawned).toBe(0);
+
+      // A cancel that lands before the review has got as far as its CLI: it must not then start waiting
+      // for the update, nor say that it is.
+      let openGate!: () => void;
+      diffGate = new Promise((resolve) => { openGate = resolve; });
+      await runner.start("proj", "sess-1");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      runner.cancel("proj", "sess-1");
+      openGate();
+      diffGate = Promise.resolve();
+      await until("the early-cancelled review to end", async () => (await latest()).status === "canceled");
+      expect(registry.waitingStarts("claude")).toBe(0);
+      expect((await latest()).messages.some((message) => message.text.includes("waiting to update"))).toBe(false);
       expect(spawned).toBe(0);
 
       // Released, a review runs; while it does it is Meridian's own review on that CLI.

@@ -60,7 +60,7 @@ import {
 import { BASE_MAX_AGE_MS, ReviewBaseReader, type ReviewBase } from "./review-base.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
 import { CLI_DISPLAY_NAMES } from "../cli-update-providers.js";
-import { heldText, type CliUseRegistry } from "../cli-use.js";
+import { CliHoldAbortedError, heldText, type CliUseRegistry } from "../cli-use.js";
 import {
   ClaudeReviewOptionsError,
   createChatDriver,
@@ -3265,6 +3265,9 @@ export class TaskReviewRunner {
   ): Promise<ChatDriver> {
     const abort = new AbortController();
     active.holdAbort = abort;
+    // A cancel or a stop that came before this point had no wait to end: the review must not start one now,
+    // nor say it is waiting for an update.
+    if (active.canceling || this.disposed) throw new CliHoldAbortedError();
     const use = await this.deps.cliUse?.begin(ctx.provider, {
       kind: "review",
       signal: abort.signal,
