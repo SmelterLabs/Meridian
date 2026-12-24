@@ -550,7 +550,7 @@ Task buttons use the full displayed task name as their native tooltip so truncat
 | Fast lane, unreviewed PR | PR #n · Fast · check PR | Amber | PR | Optional review, inspect PR before merging |
 | Approved, no open warnings or blockers | Approved · ready to merge | Green | Speech bubble | Approved, Ship & Merge |
 | Same approval, PR confirmed mergeable for this head | PR #n · approved | Green | PR | Approved, Merge PR |
-| Same approval, PR head or mergeability unconfirmed | PR #n · approved · check PR | Amber | PR | Approved locally, check PR status |
+| Same approval, PR head or mergeability unconfirmed | PR #n · approved · check PR | Amber | PR | Approved locally, check PR status. The commit GitHub called mergeable is saved with the task, so a ready pull request is still ready after a Bridge restart; it certifies that commit only |
 | Approved, outstanding warnings | Approved · N warnings | Amber | Speech bubble | Approved with N advisory warnings, ship or send warnings |
 | Approved, only nits, medium or high risk, newer base commits or a note about tests not rerun | Same as the applicable approval above | Unchanged | Same | Context only. Risk and test notes stay in review evidence. Base updates stay in merge guidance |
 | Head changed since review | Review out of date · re-review | Amber | Speech bubble | New commits since Round N, Review updates |

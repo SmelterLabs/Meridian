@@ -392,6 +392,31 @@ describe("ProjectChatStore restart-resume marks", () => {
     expect(again.get("c")).toMatchObject({ restartResumed: true });
   });
 
+  it("keeps the commit a pull request was found ready to merge at, so a ready one stays ready after a restart", () => {
+    const pr = (extra: Record<string, unknown>) => ({ number: 7, url: "https://example.test/o/r/pull/7", state: "open", headSha: "abc1234", ...extra });
+    const { dir, store, index } = load({
+      ready: { ...task("ready"), pr: pr({ mergeableHead: "abc1234" }) },
+      // The mark names a commit, and whoever reads it compares it with the reviewed one: a head that has
+      // moved since does not match, and the pull request needs a new check.
+      moved: { ...task("moved"), pr: pr({ headSha: "def5678", mergeableHead: "abc1234" }) },
+      unchecked: { ...task("unchecked"), pr: pr({}) },
+      damaged: { ...task("damaged"), pr: pr({ mergeableHead: 7 }) },
+      endless: { ...task("endless"), pr: pr({ mergeableHead: "a".repeat(129) }) },
+      empty: { ...task("empty"), pr: pr({ mergeableHead: "" }) },
+    });
+    expect(index.get("ready")!.pr).toMatchObject({ headSha: "abc1234", mergeableHead: "abc1234" });
+    expect(index.get("moved")!.pr).toMatchObject({ headSha: "def5678", mergeableHead: "abc1234" });
+    for (const id of ["unchecked", "damaged", "endless", "empty"]) {
+      expect(index.get(id)!.pr, id).toMatchObject({ number: 7, state: "open" });
+      expect(index.get(id)!.pr!.mergeableHead, id).toBeUndefined();
+    }
+
+    expect(store.saveIndex()).toBe(true);
+    const again = new ProjectChatStore(dir).load();
+    expect(again.get("ready")!.pr!.mergeableHead).toBe("abc1234");
+    expect(again.get("unchecked")!.pr!.mergeableHead).toBeUndefined();
+  });
+
   it("reads a task's automation overrides and pause, a row without them, and damaged ones as nothing turned on", () => {
     const { dir, store, index } = load({
       a: task("a"),
