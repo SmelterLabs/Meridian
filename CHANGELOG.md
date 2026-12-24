@@ -4,8 +4,21 @@ All notable user-facing changes to Meridian are documented here, newest first.
 
 ## [Unreleased]
 
+### Added
+
+- **Update a coding tool while you are working with it.** When a reply, a plan step or a review is running on a tool, its button reads **Update when free**. One click arms the update: what is running finishes normally, nothing new starts on that tool meanwhile, then the update runs. A message you send while it waits is accepted and shown in its chat, and is sent when the update is done. The row says what it is waiting for, with **Cancel**.
+
+### Changed
+
+- **Idle chats no longer block a tool's update.** Meridian closes their tool for the update, and they resume with your next message. A terminal tile or the tool running outside Meridian still blocks, and the row now says which one to close.
+- **While a tool is being updated, new turns on it wait.** A message, a plan step or a review that started during an update used to start the tool while its files were being replaced. It now waits for the update and then starts.
+- **Failed updates say why in plain words** (the exit code, the time limit, or that the installed version could not be read), and keep **Retry**.
+
 ### Fixed
 
+- **The updates pop-up lists only what needs updating, and its number matches.** It kept every tool you had clicked, so a tool that had just been updated, or was already up to date, showed again with an Update button that could not be pressed. A tool is now listed only when an update is available, waiting, running or failed; one you just updated shows "Updated to" its version with no button until you recheck or close the pop-up.
+- **Meridian's own chats are no longer reported as an "external process".** A tool that a Meridian chat, task or review was using was blocked from updating with a message that sent you looking for a program that did not exist. Meridian now tells its own processes from others.
+- **A tool that is up to date says "Up to date"**, in the pop-up and in Settings, instead of "in use" when something happens to be running on it.
 - **Antigravity reviews give a verdict again.** Since reviews became look-only, a review by Antigravity (Gemini) could end after a few seconds with "No verdict: The reviewer returned no text". Gemini opened the task's files with its own file reader, Meridian refused every such read, and Gemini took the refusal for the end of the review. A reviewer's own file reader now works for text files inside the copy of the task under review, and nowhere else. The reviewer is told which tools to use first and that a refusal does not end the review, and one that still goes silent after a refusal is asked once to finish with its verdict. Reading a picture, font or media file with a reviewer's `read_file` tool is now refused, as a search already left such files out.
 - **A review of a large change gives its verdict.** A reviewer could end with no verdict, "The reviewer returned no text", when one of its looks at the change came back long: its tool kept the answer in a file that the reviewer was not allowed to open. Antigravity may now read that one file, and answers stay short enough for Claude Code and OpenCode to hand over whole.
 - **A large profiles file can be saved.** Saving profiles was refused above 64 KB, although the limit for that file is 1 MB.

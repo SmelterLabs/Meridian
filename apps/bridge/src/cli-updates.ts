@@ -1,21 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcessRunner } from "./bounded-spawn.js";
 import { terminalShells } from "./terminal-shells.js";
+import { CliUseRegistry, runningWork, type CliHoldReason, type CliUsage } from "./cli-use.js";
 import {
   ALL_CLI_IDS,
   CLI_DISPLAY_NAMES,
   CLI_NPM_PACKAGES,
+  PROCESS_CHECK_FAILED,
   checkPathExists,
   createDefaultExternalProcessScanner,
   detectCli as defaultDetectCli,
   detectInstalledClis as defaultDetectInstalledClis,
   fetchNpmLatestVersion,
-  isExternalProcessRunningForCli,
+  findCliProcesses,
   isNewerVersion,
+  outsideBlock,
   resolveDetectorDeps,
   type CliDetectorDeps,
   type CliId,
+  type CliUpdateBlocker,
   type CliUpdateRow,
   type CliUpdateState,
   type ExternalProcessInfo,
@@ -46,9 +51,24 @@ export interface CliUpdatesManagerDeps extends CliDetectorDeps {
   readonly fetchLatestVersion?: (packageName: string, signal?: AbortSignal) => Promise<string | null>;
   readonly latestVersionTtlMs?: number;
   readonly now?: () => number;
+  /** What Meridian itself is running on each CLI, and the hold an update puts on new turns. Absent: nothing
+   *  of Meridian's is ever counted or held. */
+  readonly cliUse?: CliUseRegistry | undefined;
+  /** A small file that names the armed updates, so a Bridge that restarts can say they were dropped. */
+  readonly armedNotePath?: string;
+  /** How often an armed update looks whether its CLI is free (default 1 s). */
+  readonly waitPollMs?: number;
+  /** How long closed chats are given to end their processes before the update gives up (default 20 s). */
+  readonly closeWaitMs?: number;
+  /** The least time between two looks at the process list for rows that are blocked (default: none). */
+  readonly busyRecheckMinMs?: number;
 }
 
 const DEFAULT_LATEST_VERSION_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_WAIT_POLL_MS = 1000;
+const DEFAULT_CLOSE_WAIT_MS = 20_000;
+/** How many times the process list is read again for a process of Meridian's own that is still ending. */
+const OWN_EXIT_RECHECKS = 5;
 
 const RUNTIME_KNOWN_HARNESSES = new Set([
   "claude",
@@ -151,6 +171,9 @@ export function validateRunBody(body: unknown): {
   return { ok: true, status: 200, ids: validatedIds };
 }
 
+/** POST /cli-updates/cancel takes the same body as a run: the CLIs to stop waiting for, or none for all. */
+export const validateCancelBody = validateRunBody;
+
 /**
  * Validates the body of POST /cli-updates/refresh
  */
@@ -190,7 +213,9 @@ export async function fetchLiveRuntimeSessions(
   token: string,
   fetchFn: typeof fetch = fetch,
   timeoutMs = 5000,
-): Promise<{ id: string; harness: string }[] | null> {
+  /** Only the CLI updater asks for folder names, to say which tile to close; diagnostics must not carry them. */
+  withFolderNames = false,
+): Promise<{ id: string; harness: string; folder?: string }[] | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -209,13 +234,13 @@ export async function fetchLiveRuntimeSessions(
       return null;
     }
 
-    const live: { id: string; harness: string }[] = [];
+    const live: { id: string; harness: string; folder?: string }[] = [];
 
     for (const item of data) {
       if (typeof item !== "object" || item === null) {
         return null;
       }
-      const record = item as { id?: unknown; alive?: unknown; harness?: unknown };
+      const record = item as { id?: unknown; alive?: unknown; harness?: unknown; folder?: unknown };
       if (typeof record.id !== "string" || record.id.length === 0) {
         return null;
       }
@@ -232,7 +257,11 @@ export async function fetchLiveRuntimeSessions(
       }
 
       if (record.alive) {
-        live.push({ id: record.id, harness: record.harness });
+        // Only the folder's own name is kept: it is shown to say which tile to close.
+        const folder = withFolderNames && typeof record.folder === "string"
+          ? record.folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.slice(0, 60)
+          : undefined;
+        live.push({ id: record.id, harness: record.harness, ...(folder ? { folder } : {}) });
       }
     }
 
@@ -256,6 +285,68 @@ export async function fetchRuntimeSessions(
   return counts;
 }
 
+export const TILE_CHECK_FAILED = "Could not check for open terminal tiles, so the update is blocked for safety.";
+export const MUSE_LOCKED = "Muse is updating itself (its update lock is present). Try again when it has finished.";
+export const DROPPED_BY_RESTART =
+  "Meridian restarted, so the update that was waiting for this CLI was dropped. Choose Update to start it again.";
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function joinParts(parts: readonly string[]): string {
+  if (parts.length <= 1) return parts[0] ?? "";
+  return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
+/** "In use by 2 Meridian chats (1 replying, 1 idle) and 1 Meridian review." */
+export function usageText(usage: CliUsage): string {
+  const chats = usage.replying + usage.idle;
+  const parts: string[] = [];
+  if (chats > 0) {
+    parts.push(usage.replying === 0
+      ? plural(chats, "idle Meridian chat")
+      : `${plural(chats, "Meridian chat")} (${usage.replying} replying, ${usage.idle} idle)`);
+  }
+  if (usage.planSteps > 0) parts.push(plural(usage.planSteps, "Meridian plan step"));
+  if (usage.reviews > 0) parts.push(plural(usage.reviews, "Meridian review"));
+  return `In use by ${joinParts(parts)}.`;
+}
+
+/** What an armed update is waiting for, and what is waiting on it. */
+export function waitingText(usage: CliUsage, heldStarts: number): string {
+  const parts: string[] = [];
+  if (usage.replying > 0) parts.push(plural(usage.replying, "reply", "replies"));
+  if (usage.planSteps > 0) parts.push(plural(usage.planSteps, "plan step"));
+  if (usage.reviews > 0) parts.push(plural(usage.reviews, "review"));
+  const waitingFor = parts.length ? `Waiting for ${joinParts(parts)} to finish.` : "Starting the update…";
+  const held = heldStarts > 0
+    ? ` ${heldStarts === 1 ? "1 new turn is" : `${heldStarts} new turns are`} waiting and ${heldStarts === 1 ? "starts" : "start"} after the update.`
+    : "";
+  return waitingFor + held;
+}
+
+function tileBlock(live: number, folders: readonly string[] | undefined): { detail: string; blocker: CliUpdateBlocker } {
+  const where = folders?.length ? ` (${[...new Set(folders)].slice(0, 3).join(", ")})` : "";
+  return {
+    detail: live === 1
+      ? `Open in a Meridian terminal tile${where}. Close it, then update.`
+      : `Open in ${live} Meridian terminal tiles${where}. Close them, then update.`,
+    blocker: { kind: "tile" },
+  };
+}
+
+interface Inspection {
+  readonly sessions: Map<string, number> | null;
+  /** `null`: the process check failed. `undefined`: this host has no process check. */
+  readonly procs: readonly ExternalProcessInfo[] | null | undefined;
+  readonly museLocked: boolean;
+}
+
+interface Block {
+  readonly detail: string;
+  readonly blocker: CliUpdateBlocker;
+  readonly activeSessions: number | null;
+}
+
 export class CliUpdatesManager {
   private cachedSnapshot: CliUpdatesSnapshot | null = null;
   private latestCheckedAtMs: number | null = null;
@@ -264,6 +355,7 @@ export class CliUpdatesManager {
   private inFlightBusyCheck: Promise<CliUpdatesSnapshot> | null = null;
   private activeRefreshAbortController: AbortController | null = null;
   private activeBusyCheckAbortController: AbortController | null = null;
+  private lastBusyCheckAtMs: number | null = null;
   private snapshotGeneration = 0;
   private uncertainStart = false;
   private activeJob: {
@@ -277,11 +369,24 @@ export class CliUpdatesManager {
   private readonly deps: CliUpdatesManagerDeps;
   private readonly latestVersionTtlMs: number;
   private readonly now: () => number;
+  private readonly cliUse: CliUseRegistry;
+  /** Updates the person asked for that wait for Meridian's own running work on that CLI, oldest first. */
+  private readonly armed = new Set<CliId>();
+  /** Every CLI this manager holds new turns on: the armed ones, and the ones the running job has not finished. */
+  private readonly held = new Set<CliId>();
+  private armedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Armed updates a restart dropped, until the person has been told (a recheck, a new update, or a cancel). */
+  private readonly droppedByRestart = new Set<CliId>();
+  /** Where each CLI's open terminal tiles are, for the line that says which to close. */
+  private tileFolders = new Map<string, string[]>();
 
   constructor(deps: CliUpdatesManagerDeps) {
     this.deps = deps;
     this.latestVersionTtlMs = deps.latestVersionTtlMs ?? DEFAULT_LATEST_VERSION_TTL_MS;
     this.now = deps.now ?? Date.now;
+    this.cliUse = deps.cliUse ?? new CliUseRegistry();
+    for (const id of this.readArmedNote()) this.droppedByRestart.add(id);
+    this.writeArmedNote();
   }
 
   onRunComplete(listener: () => void): () => void {
@@ -321,38 +426,171 @@ export class CliUpdatesManager {
     return this.inFlightPtyStarts;
   }
 
+  // -------------------------------------------------------------------------
+  // The note that lets a restarted Bridge say an armed update was dropped
+  // -------------------------------------------------------------------------
+
+  private readArmedNote(): CliId[] {
+    const path = this.deps.armedNotePath;
+    if (!path) return [];
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+      const ids = (parsed as { armed?: unknown } | null)?.armed;
+      return Array.isArray(ids) ? ids.filter((id): id is CliId => ALL_CLI_IDS.includes(id as CliId)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Written whenever the armed set changes. A Bridge that stops with an update armed leaves the note behind. */
+  private writeArmedNote(): void {
+    const path = this.deps.armedNotePath;
+    if (!path) return;
+    try {
+      if (this.armed.size === 0) rmSync(path, { force: true });
+      else writeFileSync(path, JSON.stringify({ armed: [...this.armed] }), "utf8");
+    } catch {
+      // Without the note a restart only loses the line that says the update was dropped.
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Holds
+  // -------------------------------------------------------------------------
+
+  private holdCli(id: CliId, reason: CliHoldReason): void {
+    this.held.add(id);
+    this.cliUse.hold(id, reason);
+  }
+
+  private releaseCli(id: CliId): void {
+    if (!this.held.delete(id)) return;
+    this.cliUse.release(id);
+  }
+
+  // -------------------------------------------------------------------------
+  // Reading what is running
+  // -------------------------------------------------------------------------
+
   private async getSessions(): Promise<Map<string, number> | null> {
     try {
       if (this.deps.listSessions) {
         return await this.deps.listSessions();
       }
-      return await fetchRuntimeSessions(this.deps.termhostOrigin, this.deps.token);
+      const live = await fetchLiveRuntimeSessions(this.deps.termhostOrigin, this.deps.token, fetch, 5000, true);
+      if (!live) return null;
+      const counts = new Map<string, number>();
+      const folders = new Map<string, string[]>();
+      for (const { harness, folder } of live) {
+        counts.set(harness, (counts.get(harness) ?? 0) + 1);
+        if (folder) folders.set(harness, [...(folders.get(harness) ?? []), folder]);
+      }
+      this.tileFolders = folders;
+      return counts;
     } catch {
       return null;
     }
   }
 
+  private resolveExternalProcessScanner(): ExternalProcessScanner | undefined {
+    return (
+      this.deps.externalProcessScanner ??
+      (this.deps.platform === "win32"
+        ? createDefaultExternalProcessScanner(this.deps.runner, this.deps.env)
+        : undefined)
+    );
+  }
+
+  private ownRoots(): ReadonlySet<number> {
+    return this.deps.ownProcessRoots?.() ?? this.cliUse.ownProcessRoots();
+  }
+
+  private env(): Record<string, string | undefined> {
+    return this.deps.env ?? process.env;
+  }
+
+  private async museLockPresent(): Promise<boolean> {
+    const localappdata = this.env().LOCALAPPDATA;
+    if (!localappdata) return false;
+    try {
+      return await checkPathExists(this.deps.fs, join(localappdata, "Programs", "muse", ".muse-update-lock"));
+    } catch {
+      return true;
+    }
+  }
+
+  /** One look at everything outside Meridian's own work that can stop an update of these CLIs. */
+  private async inspect(ids: readonly CliId[], signal: AbortSignal | undefined): Promise<Inspection> {
+    const sessions = await this.getSessions();
+    const free = sessions !== null && ids.some((id) => (sessions.get(id) ?? 0) === 0);
+    const scanner = free ? this.resolveExternalProcessScanner() : undefined;
+    let procs: readonly ExternalProcessInfo[] | null | undefined;
+    if (scanner) {
+      try {
+        procs = await scanner(signal);
+      } catch {
+        procs = null;
+      }
+    }
+    const museLocked = free && ids.includes("muse") && (sessions.get("muse") ?? 0) === 0
+      ? await this.museLockPresent()
+      : false;
+    return { sessions, procs, museLocked };
+  }
+
+  /** What outside Meridian's own work stops an update of this CLI, or null when nothing does. */
+  private blockFor(id: CliId, { sessions, procs, museLocked }: Inspection): Block | null {
+    if (sessions === null) {
+      return { detail: TILE_CHECK_FAILED, blocker: { kind: "unknown" }, activeSessions: null };
+    }
+    const live = sessions.get(id) ?? 0;
+    if (live > 0) return { ...tileBlock(live, this.tileFolders.get(id)), activeSessions: live };
+    if (procs === null) {
+      return { detail: PROCESS_CHECK_FAILED, blocker: { kind: "unknown" }, activeSessions: 0 };
+    }
+    if (procs) {
+      const outside = findCliProcesses(id, procs, this.env(), this.ownRoots()).outside[0];
+      if (outside) return { ...outsideBlock(outside, procs), activeSessions: 0 };
+    }
+    if (id === "muse" && museLocked) {
+      return { detail: MUSE_LOCKED, blocker: { kind: "unknown" }, activeSessions: 0 };
+    }
+    return null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Rows
+  // -------------------------------------------------------------------------
+
+  /** Settles a row's state from what is known about it and its open tiles. What Meridian's own chats and
+   *  reviews are doing is added when the snapshot is read (`view`), because it changes by the second. */
   private formatRow(
     row: CliUpdateRow,
     liveSessions: number | null,
   ): CliUpdateRow {
-    let state = row.state;
+    let state = row.state === "waiting" ? "ready" : row.state;
     let detail = row.detail;
-    // Detector readiness only means that an updater exists.
-    if (liveSessions !== null && liveSessions > 0) {
-      state = "busy";
-      detail = `${liveSessions} active tile${liveSessions === 1 ? "" : "s"} open`;
-    } else if (state === "ready" || state === "current" || state === "updated") {
-      if (state !== "updated" && row.updateAvailable === false) {
+    let blocker = state === "busy" ? row.blocker : undefined;
+    const settled = state === "ready" || state === "current" || state === "busy";
+    if (row.updateAvailable === false && (settled || state === "updated")) {
+      // Nothing to install: whatever is running, the row says so and offers no update.
+      if (settled) {
         state = "current";
         detail = "Up to date";
-      } else if (state === "current" && row.updateAvailable === true) {
+      }
+      blocker = undefined;
+    } else if (liveSessions !== null && liveSessions > 0) {
+      state = "busy";
+      ({ detail, blocker } = tileBlock(liveSessions, this.tileFolders.get(row.id)));
+    } else if (state === "ready" || state === "current" || state === "updated") {
+      if (state === "current" && row.updateAvailable === true) {
         state = "ready";
       } else if (state === "ready" && row.updateAvailable === undefined) {
         detail = "Latest version unknown";
       }
       if (liveSessions === null && row.updateAvailable === true) {
-        detail = "Runtime sessions unavailable; update blocked for safety";
+        detail = TILE_CHECK_FAILED;
+        blocker = { kind: "unknown" };
       }
     }
     const canUpdate = liveSessions === 0 && row.updateAvailable === true &&
@@ -370,7 +608,54 @@ export class CliUpdatesManager {
       detail,
       canUpdate,
       activeSessions: liveSessions,
+      ...(blocker ? { blocker } : {}),
     };
+  }
+
+  /** A row as it is shown: the settled row, with what Meridian itself is running on the CLI right now. */
+  private shown(row: CliUpdateRow): CliUpdateRow {
+    if (this.armed.has(row.id)) {
+      const { blocker: _blocker, ...rest } = row;
+      return {
+        ...rest,
+        state: "waiting",
+        detail: waitingText(this.cliUse.usage(row.id), this.cliUse.waitingStarts(row.id)),
+        canUpdate: false,
+      };
+    }
+    if (!row.canUpdate) return row;
+    const usage = this.cliUse.usage(row.id);
+    const dropped = this.droppedByRestart.has(row.id);
+    if (runningWork(usage) > 0) {
+      // Not blocked: one click arms the update, which runs when these have finished.
+      const said = row.state === "failed" ? row.detail : usageText(usage);
+      return { ...row, whenFree: true, detail: dropped ? `${DROPPED_BY_RESTART} ${usageText(usage)}` : said };
+    }
+    if (dropped) return { ...row, detail: DROPPED_BY_RESTART };
+    if (usage.idle > 0 && row.state !== "failed") {
+      return {
+        ...row,
+        detail: `${usageText(usage)} ${usage.idle === 1 ? "It is" : "They are"} closed for the update and ${usage.idle === 1 ? "resumes" : "resume"} on the next message.`,
+      };
+    }
+    return row;
+  }
+
+  private view(snapshot: CliUpdatesSnapshot): CliUpdatesSnapshot {
+    return { ...snapshot, rows: snapshot.rows.map((row) => this.shown(row)) };
+  }
+
+  private patchRow(id: CliId, patch: Partial<CliUpdateRow> & { blocker?: CliUpdateBlocker | undefined }): void {
+    if (!this.cachedSnapshot) return;
+    const rows = this.cachedSnapshot.rows.map((r) => {
+      if (r.id !== id) return r;
+      const { blocker: _blocker, ...rest } = r;
+      const { blocker, ...changes } = patch;
+      // A row keeps a blocker only when this change names one.
+      return { ...rest, ...changes, ...(blocker ? { blocker } : {}) };
+    });
+    this.cachedSnapshot = { ...this.cachedSnapshot, rows };
+    this.snapshotGeneration++;
   }
 
   private async fetchLatestVersionsForRows(
@@ -454,15 +739,7 @@ export class CliUpdatesManager {
     return checkPromise;
   }
 
-  private resolveExternalProcessScanner(): ExternalProcessScanner | undefined {
-    return (
-      this.deps.externalProcessScanner ??
-      (this.deps.platform === "win32"
-        ? createDefaultExternalProcessScanner(this.deps.runner, this.deps.env)
-        : undefined)
-    );
-  }
-
+  /** Looks again at every row that something outside Meridian's own work was blocking. */
   private async recheckBusyRows(): Promise<CliUpdatesSnapshot> {
     if (this.inFlightBusyCheck) {
       return this.inFlightBusyCheck;
@@ -480,36 +757,8 @@ export class CliUpdatesManager {
     this.activeBusyCheckAbortController = abortController;
     const checkPromise = (async () => {
       try {
-        const sessions = await this.getSessions();
-        const needsExternalScan =
-          sessions !== null && busyRows.some((r) => (sessions.get(r.id) ?? 0) === 0);
-        const scanner = needsExternalScan ? this.resolveExternalProcessScanner() : undefined;
-        let procs: readonly ExternalProcessInfo[] | null | undefined;
-        if (scanner) {
-          try {
-            procs = await scanner(abortController.signal);
-          } catch {
-            procs = null;
-          }
-        }
-        let museLocked = false;
-        if (
-          sessions !== null &&
-          (sessions.get("muse") ?? 0) === 0 &&
-          busyRows.some((r) => r.id === "muse")
-        ) {
-          const localappdata = this.deps.env?.LOCALAPPDATA ?? process.env.LOCALAPPDATA;
-          if (localappdata) {
-            try {
-              museLocked = await checkPathExists(
-                this.deps.fs,
-                join(localappdata, "Programs", "muse", ".muse-update-lock"),
-              );
-            } catch {
-              museLocked = true;
-            }
-          }
-        }
+        const inspection = await this.inspect(busyRows.map((r) => r.id), abortController.signal);
+        this.lastBusyCheckAtMs = this.now();
 
         if (this.snapshotGeneration !== gen || this.activeJob !== null || !this.cachedSnapshot) {
           return this.cachedSnapshot ?? base;
@@ -517,58 +766,12 @@ export class CliUpdatesManager {
 
         const rows = this.cachedSnapshot.rows.map((r) => {
           if (r.state !== "busy") return r;
-          const live = sessions ? (sessions.get(r.id) ?? 0) : null;
-          if (live === null) {
-            return {
-              ...r,
-              state: "busy" as CliUpdateState,
-              detail: "Runtime sessions unavailable; update blocked for safety",
-              canUpdate: false,
-              activeSessions: null,
-            };
-          }
-          if (live > 0) {
-            return {
-              ...r,
-              state: "busy" as CliUpdateState,
-              detail: `${live} active tile${live === 1 ? "" : "s"} open`,
-              canUpdate: false,
-              activeSessions: live,
-            };
-          }
-          if (scanner) {
-            if (procs === null || procs === undefined) {
-              return {
-                ...r,
-                state: "busy" as CliUpdateState,
-                detail: "External process inspection failed; update blocked",
-                canUpdate: false,
-                activeSessions: 0,
-              };
-            }
-            const matchingPid = isExternalProcessRunningForCli(
-              r.id,
-              procs,
-              this.deps.env ?? process.env,
-            );
-            if (matchingPid !== null) {
-              return {
-                ...r,
-                state: "busy" as CliUpdateState,
-                detail: `External process using this installation is running (PID ${matchingPid})`,
-                canUpdate: false,
-                activeSessions: 0,
-              };
-            }
-          }
-          if (r.id === "muse" && museLocked) {
-            return {
-              ...r,
-              state: "busy" as CliUpdateState,
-              detail: "Muse update lock is present (.muse-update-lock)",
-              canUpdate: false,
-              activeSessions: 0,
-            };
+          const block = this.blockFor(r.id, inspection);
+          if (block) {
+            // Still not something to report when there is nothing to install.
+            if (r.updateAvailable === false) return this.formatRow(r, block.activeSessions);
+            const { blocker: _blocker, ...rest } = r;
+            return { ...rest, state: "busy" as CliUpdateState, ...block, canUpdate: false };
           }
           if (r.installation === null) {
             return { ...r, activeSessions: 0 };
@@ -602,19 +805,29 @@ export class CliUpdatesManager {
         ) {
           await this.refreshLatestVersions();
         }
-        if (this.cachedSnapshot?.rows.some((r) => r.state === "busy")) {
-          return this.recheckBusyRows();
+        // A page that follows an armed update reads every few seconds; the process list is not read that often.
+        const minGap = this.deps.busyRecheckMinMs ?? 0;
+        const due = this.lastBusyCheckAtMs === null || this.now() - this.lastBusyCheckAtMs >= minGap;
+        if (due && this.cachedSnapshot?.rows.some((r) => r.state === "busy")) {
+          return this.view(await this.recheckBusyRows());
         }
       }
-      return this.cachedSnapshot;
+      return this.view(this.cachedSnapshot);
     }
     if (this.inFlightRefresh) {
-      return this.inFlightRefresh;
+      return this.view(await this.inFlightRefresh);
     }
-    return this.refresh();
+    return this.reload();
   }
 
+  /** A fresh look the person asked for (Recheck, Refresh versions). */
   async refresh(): Promise<CliUpdatesSnapshot> {
+    // They have now seen what there was to see about an update a restart dropped.
+    if (!this.isClosed && !this.isUpdateRunning()) this.droppedByRestart.clear();
+    return this.reload();
+  }
+
+  private async reload(): Promise<CliUpdatesSnapshot> {
     if (this.isClosed) {
       const err = new Error("Server is shutting down.") as Error & {
         status: number;
@@ -636,7 +849,7 @@ export class CliUpdatesManager {
     }
 
     if (this.inFlightRefresh) {
-      return this.inFlightRefresh;
+      return this.view(await this.inFlightRefresh);
     }
 
     const gen = this.snapshotGeneration;
@@ -649,11 +862,13 @@ export class CliUpdatesManager {
         const detectFn = this.deps.detectInstalledClis ?? defaultDetectInstalledClis;
         const rawRows = await detectFn({
           ...this.deps,
+          ownProcessRoots: () => this.ownRoots(),
           signal: abortController.signal,
         });
         const sessions = await this.getSessions();
         const latestByCli = await this.fetchLatestVersionsForRows(rawRows, abortController.signal);
         const nowMs = this.now();
+        this.lastBusyCheckAtMs = nowMs;
 
         const rows: CliUpdateRow[] = rawRows.map((r) => {
           const live = sessions ? (sessions.get(r.id) ?? 0) : null;
@@ -701,9 +916,50 @@ export class CliUpdatesManager {
     })();
 
     this.inFlightRefresh = refreshPromise;
-    return refreshPromise;
+    return this.view(await refreshPromise);
   }
 
+  // -------------------------------------------------------------------------
+  // Starting, arming and cancelling
+  // -------------------------------------------------------------------------
+
+  /** Why no update may start right now, or null. */
+  private startRefusal(): { status: number; error: string; code: string } | null {
+    if (this.isClosed) {
+      return { status: 503, error: "Server is shutting down.", code: "shutting_down" };
+    }
+    if (this.isUpdateRunning()) {
+      return { status: 409, error: "CLI update is already in progress.", code: "cli_update_in_progress" };
+    }
+    if (this.inFlightRefresh) {
+      return { status: 409, error: "CLI discovery is in progress; retry.", code: "refresh_in_progress" };
+    }
+    if (this.inFlightPtyStarts > 0) {
+      return { status: 409, error: "Terminal launch is in progress; retry.", code: "pty_start_in_progress" };
+    }
+    if (this.uncertainStart) {
+      return {
+        status: 409,
+        error: "Ambiguous PTY start outcome pending; updates blocked until Bridge restart.",
+        code: "pty_start_uncertain",
+      };
+    }
+    return null;
+  }
+
+  /** Whether an update of this row is worth holding new turns for until Meridian's running work ends. */
+  private worthWaitingFor(row: CliUpdateRow | undefined): boolean {
+    return Boolean(row && row.installation !== null && row.updateAvailable !== false &&
+      (row.state === "ready" || row.state === "current" || row.state === "updated" || row.state === "failed") &&
+      row.activeSessions === 0);
+  }
+
+  /**
+   * Starts updating the given CLIs. From this call on no new turn starts on any of them: the hold is
+   * placed before anything is checked, so nothing can start between the last check and the updater.
+   * A CLI with Meridian's own replies, plan steps or reviews running is armed: it updates when they have
+   * finished. The rest update now.
+   */
   startUpdate(ids?: readonly CliId[]): {
     readonly ok: boolean;
     readonly status: number;
@@ -711,59 +967,89 @@ export class CliUpdatesManager {
     readonly code?: string;
     readonly snapshot?: CliUpdatesSnapshot;
   } {
-    if (this.isClosed) {
-      return {
-        ok: false,
-        status: 503,
-        error: "Server is shutting down.",
-        code: "shutting_down",
-      };
-    }
-
-    if (this.isUpdateRunning()) {
-      return {
-        ok: false,
-        status: 409,
-        error: "CLI update is already in progress.",
-        code: "cli_update_in_progress",
-      };
-    }
-
-    if (this.inFlightRefresh) {
-      return {
-        ok: false,
-        status: 409,
-        error: "CLI discovery is in progress; retry.",
-        code: "refresh_in_progress",
-      };
-    }
-
-    if (this.inFlightPtyStarts > 0) {
-      return {
-        ok: false,
-        status: 409,
-        error: "Terminal launch is in progress; retry.",
-        code: "pty_start_in_progress",
-      };
-    }
-
-    if (this.uncertainStart) {
-      return {
-        ok: false,
-        status: 409,
-        error: "Ambiguous PTY start outcome pending; updates blocked until Bridge restart.",
-        code: "pty_start_uncertain",
-      };
-    }
+    const refusal = this.startRefusal();
+    if (refusal) return { ok: false, ...refusal };
 
     const targetIds = ids && ids.length > 0 ? [...ids] : [...ALL_CLI_IDS];
-    const jobId = randomUUID();
-    const startedAt = new Date().toISOString();
-    this.snapshotGeneration++;
+    const now: CliId[] = [];
+    for (const id of targetIds) {
+      this.droppedByRestart.delete(id);
+      if (this.armed.has(id)) continue;
+      this.holdCli(id, "waiting");
+      const row = this.cachedSnapshot?.rows.find((r) => r.id === id);
+      if (runningWork(this.cliUse.usage(id)) > 0 && this.worthWaitingFor(row)) this.armed.add(id);
+      else now.push(id);
+    }
+    this.writeArmedNote();
+    this.scheduleArmedCheck();
 
-    const baselineRows: readonly CliUpdateRow[] =
-      this.cachedSnapshot?.rows ??
-      ALL_CLI_IDS.map((id) => ({
+    if (now.length === 0) {
+      this.snapshotGeneration++;
+      const snapshot = this.cachedSnapshot ?? this.emptySnapshot(new Date().toISOString());
+      this.cachedSnapshot = snapshot;
+      return { ok: true, status: 202, snapshot: this.view(snapshot) };
+    }
+    return { ok: true, status: 202, snapshot: this.view(this.launchJob(now)) };
+  }
+
+  /** Stops waiting for the given CLIs (all armed ones when none are named). Held turns start at once. */
+  cancelWaiting(ids?: readonly CliId[]): CliUpdatesSnapshot {
+    for (const id of ids && ids.length > 0 ? ids : [...this.armed]) {
+      this.droppedByRestart.delete(id);
+      if (!this.armed.delete(id)) continue;
+      this.releaseCli(id);
+    }
+    this.writeArmedNote();
+    this.snapshotGeneration++;
+    const snapshot = this.cachedSnapshot ?? this.emptySnapshot(new Date().toISOString());
+    this.cachedSnapshot = snapshot;
+    return this.view(snapshot);
+  }
+
+  private scheduleArmedCheck(): void {
+    if (this.armedTimer || this.armed.size === 0 || this.isClosed) return;
+    this.armedTimer = setTimeout(() => {
+      this.armedTimer = null;
+      this.checkArmed();
+      this.scheduleArmedCheck();
+    }, this.deps.waitPollMs ?? DEFAULT_WAIT_POLL_MS);
+    this.armedTimer.unref?.();
+  }
+
+  /** Starts the update of the first armed CLI whose running work has ended. */
+  private checkArmed(): void {
+    if (this.isClosed) return;
+    for (const id of [...this.armed]) {
+      // A chat that has finished its reply is idle now, and is closed like any idle chat.
+      this.cliUse.closeIdle(id);
+      if (runningWork(this.cliUse.usage(id)) > 0) continue;
+      const refusal = this.startRefusal();
+      if (refusal?.code === "pty_start_uncertain") {
+        // Nothing clears this before a restart, so the turns are let go instead of held for good.
+        this.armed.delete(id);
+        this.releaseCli(id);
+        this.writeArmedNote();
+        this.patchRow(id, { state: "failed", detail: "The update could not start: a terminal's start is unconfirmed. Restart the Bridge, then update.", canUpdate: false });
+        continue;
+      }
+      if (refusal) return;
+      this.armed.delete(id);
+      this.writeArmedNote();
+      this.launchJob([id]);
+      return;
+    }
+  }
+
+  private emptySnapshot(at: string): CliUpdatesSnapshot {
+    return {
+      schema: "meridian-cli-updates/v1",
+      checkedAt: at,
+      running: false,
+      jobId: null,
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      rows: ALL_CLI_IDS.map((id) => ({
         id,
         name: CLI_DISPLAY_NAMES[id],
         version: null,
@@ -773,12 +1059,22 @@ export class CliUpdatesManager {
         detail: "Not yet checked",
         canUpdate: false,
         activeSessions: null,
-      }));
+      })),
+    };
+  }
 
-    const claimedRows: CliUpdateRow[] = baselineRows.map((r) => {
+  /** Runs the updater for CLIs that are already held. */
+  private launchJob(targetIds: readonly CliId[]): CliUpdatesSnapshot {
+    const jobId = randomUUID();
+    const startedAt = new Date().toISOString();
+    this.snapshotGeneration++;
+
+    const baseline = this.cachedSnapshot ?? this.emptySnapshot(startedAt);
+    const claimedRows: CliUpdateRow[] = baseline.rows.map((r) => {
       if (targetIds.includes(r.id)) {
+        const { blocker: _blocker, ...rest } = r;
         return {
-          ...r,
+          ...rest,
           state: "queued",
           detail: "Queued for update",
           canUpdate: false,
@@ -792,7 +1088,7 @@ export class CliUpdatesManager {
 
     const snapshot: CliUpdatesSnapshot = {
       schema: "meridian-cli-updates/v1",
-      checkedAt: this.cachedSnapshot?.checkedAt ?? startedAt,
+      checkedAt: baseline.checkedAt ?? startedAt,
       running: true,
       jobId,
       startedAt,
@@ -804,11 +1100,13 @@ export class CliUpdatesManager {
     this.cachedSnapshot = snapshot;
 
     const abortController = new AbortController();
-    const promise = this.runUpdateJob(jobId, targetIds, abortController.signal)
+    const promise = this.runUpdateJob(targetIds, abortController.signal)
       .catch(() => {
         // Detached promise error caught - prevents unhandled rejection
       })
       .finally(() => {
+        // Whatever happened, no turn stays held for a CLI this job was given.
+        for (const id of targetIds) this.releaseCli(id);
         this.activeJob = null;
         if (!this.isClosed) {
           for (const listener of this.runCompleteListeners) {
@@ -818,16 +1116,12 @@ export class CliUpdatesManager {
               // Completion listeners must never break update teardown
             }
           }
+          this.checkArmed();
         }
       });
 
     this.activeJob = { jobId, abortController, promise };
-
-    return {
-      ok: true,
-      status: 202,
-      snapshot,
-    };
+    return snapshot;
   }
 
   private async runUpdateCommand(
@@ -835,21 +1129,143 @@ export class CliUpdatesManager {
     step: string,
     signal: AbortSignal,
   ): Promise<string | null> {
-    if (signal.aborted) return `${step} cancelled`;
+    if (signal.aborted) return `${step} was stopped because Meridian is closing.`;
     const result = await this.deps.runner(command.executable, command.args, {
       cwd: command.cwd,
       env: command.env,
       timeoutMs: command.timeoutMs,
       signal,
     });
-    if (result.timedOut) return `${step} timed out`;
-    if (result.aborted) return `${step} cancelled`;
-    if (result.exitCode !== 0) return `${step} process exited with code ${result.exitCode}`;
+    if (result.timedOut) return `${step} did not finish in ${Math.round(command.timeoutMs / 60_000)} minutes and was stopped.`;
+    if (result.aborted) return `${step} was stopped because Meridian is closing.`;
+    if (result.exitCode !== 0) return `${step} ended with an error (exit code ${result.exitCode}). Nothing else was changed.`;
     return null;
   }
 
+  /** Waits until the Bridge has no process of this CLI left. False: one did not end in time. */
+  private async waitForOwnExit(id: CliId, signal: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + (this.deps.closeWaitMs ?? DEFAULT_CLOSE_WAIT_MS);
+    while (this.cliUse.open(id) > 0) {
+      if (signal.aborted || Date.now() >= deadline) return false;
+      if (runningWork(this.cliUse.usage(id)) > 0) return false;
+      this.cliUse.closeIdle(id);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return true;
+  }
+
+  /** Updates one CLI that is held. Returns after writing the row's outcome; the caller releases the hold. */
+  private async updateOne(id: CliId, signal: AbortSignal): Promise<void> {
+    const detectFn = this.deps.detectCli ?? defaultDetectCli;
+    this.patchRow(id, { state: "running", detail: "Updating...", canUpdate: false });
+
+    // Meridian's own processes first: idle chats are closed, and nothing new can start while the CLI is held.
+    this.cliUse.closeIdle(id);
+    if (!(await this.waitForOwnExit(id, signal))) {
+      if (signal.aborted) return;
+      const usage = this.cliUse.usage(id);
+      this.patchRow(id, {
+        state: "busy",
+        detail: runningWork(usage) > 0
+          ? `${usageText(usage)} Not updated.`
+          : "A Meridian chat on this CLI is still closing. Try again in a moment.",
+        canUpdate: false,
+        blocker: { kind: "unknown" },
+      });
+      return;
+    }
+
+    // Then everything Meridian does not close: terminal tiles, outside programs, another updater.
+    let inspection = await this.inspect([id], signal);
+    let block = this.blockFor(id, inspection);
+    // A process Meridian started can take a moment to go after its chat has closed.
+    for (let attempt = 0; !block && inspection.procs && attempt < OWN_EXIT_RECHECKS; attempt++) {
+      if (findCliProcesses(id, inspection.procs, this.env(), this.ownRoots()).own.length === 0) break;
+      if (attempt === OWN_EXIT_RECHECKS - 1) {
+        block = {
+          detail: "A process Meridian started on this CLI is still closing. Try again in a moment.",
+          blocker: { kind: "unknown" },
+          activeSessions: 0,
+        };
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.deps.waitPollMs ?? DEFAULT_WAIT_POLL_MS));
+      if (signal.aborted) return;
+      inspection = await this.inspect([id], signal);
+      block = this.blockFor(id, inspection);
+    }
+    if (block) {
+      this.patchRow(id, { state: "busy", ...block, canUpdate: false });
+      return;
+    }
+    const liveCount = 0;
+
+    const detected = await detectFn(id, {
+      ...this.deps,
+      ownProcessRoots: () => this.ownRoots(),
+      signal,
+    });
+    if (signal.aborted) return;
+
+    this.patchRow(id, {
+      name: detected.name,
+      version: detected.version ?? this.cachedSnapshot?.rows.find((r) => r.id === id)?.version ?? null,
+      installation: detected.installation ?? this.cachedSnapshot?.rows.find((r) => r.id === id)?.installation ?? null,
+    });
+
+    if (detected.state !== "ready" || !detected.supported || !detected.updateCommand) {
+      this.patchRow(id, {
+        state: detected.state,
+        detail: detected.detail,
+        canUpdate: false,
+        activeSessions: liveCount,
+        ...(detected.state === "busy" ? { blocker: { kind: "unknown" as const } } : {}),
+      });
+      return;
+    }
+
+    // From here the CLI's files are being replaced: what waits on the hold is told so.
+    this.cliUse.hold(id, "updating");
+    const previousVersion = detected.version;
+    let failure = await this.runUpdateCommand(detected.updateCommand, "The update", signal);
+    if (!failure && detected.postinstallCommand) {
+      failure = await this.runUpdateCommand(detected.postinstallCommand, "The step after the install", signal);
+    }
+    // The result is read from the installation again, never taken from the updater's word.
+    const postVersion = failure ? null : await detected.verifyPostUpdate({ ...this.deps, signal });
+    if (!failure && postVersion !== null && detected.cleanupCommand) {
+      failure = await this.runUpdateCommand(detected.cleanupCommand, "Removing the previous package", signal);
+    }
+    if (!failure && postVersion !== null && detected.linkCommand) {
+      failure = await this.runUpdateCommand(detected.linkCommand, "Linking the command", signal);
+    }
+    if (failure || postVersion === null) {
+      this.patchRow(id, {
+        state: "failed",
+        detail: failure ?? "The update ran, but the installed version could not be read afterwards. Choose Recheck to see what is installed.",
+        canUpdate: false,
+        activeSessions: liveCount,
+      });
+      return;
+    }
+
+    const isUpdated = previousVersion !== postVersion;
+    const latest = this.cachedSnapshot?.rows.find((r) => r.id === id)?.latestVersion;
+    this.patchRow(id, {
+      version: postVersion,
+      installation: detected.updatedInstallation ?? this.cachedSnapshot?.rows.find((r) => r.id === id)?.installation ?? null,
+      previousVersion,
+      ...(latest ? { updateAvailable: isNewerVersion(postVersion, latest) } : {}),
+      state: isUpdated ? "updated" : "current",
+      detail: isUpdated
+        ? `Updated from ${previousVersion ?? "unknown"} to ${postVersion}`
+        : `No version change observed (version ${postVersion})`,
+      canUpdate: false,
+      activeSessions: liveCount,
+    });
+  }
+
   private async runUpdateJob(
-    jobId: string,
     targetIds: readonly CliId[],
     signal: AbortSignal,
   ): Promise<void> {
@@ -862,41 +1278,17 @@ export class CliUpdatesManager {
           try {
             const d = await detectFn(row.id, {
               ...this.deps,
+              ownProcessRoots: () => this.ownRoots(),
               signal,
             });
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === row.id
-                  ? {
-                      ...r,
-                      name: d.name,
-                      version: d.version,
-                      installation: d.installation,
-                      ...(targetIds.includes(r.id)
-                        ? {}
-                        : {
-                            state: d.state as CliUpdateState,
-                            detail: d.detail,
-                          }),
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-            }
+            this.patchRow(row.id, {
+              name: d.name,
+              version: d.version,
+              installation: d.installation,
+              ...(targetIds.includes(row.id) ? {} : { state: d.state as CliUpdateState, detail: d.detail }),
+            });
           } catch {
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === row.id
-                  ? {
-                      ...r,
-                      state: "unsupported" as CliUpdateState,
-                      detail: "Discovery failed",
-                      canUpdate: false,
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-            }
+            this.patchRow(row.id, { state: "unsupported", detail: "Discovery failed", canUpdate: false });
           }
         }
       }
@@ -905,245 +1297,17 @@ export class CliUpdatesManager {
         if (signal.aborted) {
           break;
         }
-
         try {
-          // Set row state to running
-          if (this.cachedSnapshot) {
-            const rows = this.cachedSnapshot.rows.map((r) =>
-              r.id === id ? { ...r, state: "running" as CliUpdateState, detail: "Updating...", canUpdate: false } : r,
-            );
-            this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-            this.snapshotGeneration++;
-          }
-
-          // Recheck sessions immediately before running
-          const sessions = await this.getSessions();
-          if (sessions === null) {
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === id
-                  ? {
-                      ...r,
-                      state: "busy" as CliUpdateState,
-                      detail: "Runtime session safety unavailable; update skipped",
-                      canUpdate: false,
-                      activeSessions: null,
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-              this.snapshotGeneration++;
-            }
-            continue;
-          }
-
-          const liveCount = sessions.get(id) ?? 0;
-          if (liveCount > 0) {
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === id
-                  ? {
-                      ...r,
-                      state: "busy" as CliUpdateState,
-                      detail: `${liveCount} active tile${liveCount === 1 ? "" : "s"} open; update skipped`,
-                      canUpdate: false,
-                      activeSessions: liveCount,
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-              this.snapshotGeneration++;
-            }
-            continue;
-          }
-
-          // Check external process scanner before updater child exists
-          const scanner = this.resolveExternalProcessScanner();
-          if (scanner) {
-            const procs = await scanner(signal);
-            if (procs === null) {
-              if (this.cachedSnapshot) {
-                const rows = this.cachedSnapshot.rows.map((r) =>
-                  r.id === id
-                    ? {
-                        ...r,
-                        state: "busy" as CliUpdateState,
-                        detail: "External process inspection failed; update skipped",
-                        canUpdate: false,
-                        activeSessions: liveCount,
-                      }
-                    : r,
-                );
-                this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-                this.snapshotGeneration++;
-              }
-              continue;
-            }
-            const matchingPid = isExternalProcessRunningForCli(id, procs, this.deps.env ?? process.env);
-            if (matchingPid !== null) {
-              if (this.cachedSnapshot) {
-                const rows = this.cachedSnapshot.rows.map((r) =>
-                  r.id === id
-                    ? {
-                        ...r,
-                        state: "busy" as CliUpdateState,
-                        detail: `External process using this installation is running (PID ${matchingPid}); update skipped`,
-                        canUpdate: false,
-                        activeSessions: liveCount,
-                      }
-                    : r,
-                );
-                this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-                this.snapshotGeneration++;
-              }
-              continue;
-            }
-          }
-
-          // Special check for Muse lock file before updater execution
-          if (id === "muse") {
-            const localappdata = this.deps.env?.LOCALAPPDATA ?? process.env.LOCALAPPDATA;
-            if (localappdata) {
-              const lockPath = join(localappdata, "Programs", "muse", ".muse-update-lock");
-              if (await checkPathExists(this.deps.fs, lockPath)) {
-                if (this.cachedSnapshot) {
-                  const rows = this.cachedSnapshot.rows.map((r) =>
-                    r.id === id
-                      ? {
-                          ...r,
-                          state: "busy" as CliUpdateState,
-                          detail: "Muse update lock is present (.muse-update-lock)",
-                          canUpdate: false,
-                          activeSessions: liveCount,
-                        }
-                      : r,
-                  );
-                  this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-                  this.snapshotGeneration++;
-                }
-                continue;
-              }
-            }
-          }
-
-          // Detect target
-          const detected = await detectFn(id, {
-            ...this.deps,
-            signal,
-          });
-          if (signal.aborted) {
-            break;
-          }
-
-          // Populate detected details onto row
-          if (this.cachedSnapshot) {
-            const rows = this.cachedSnapshot.rows.map((r) =>
-              r.id === id
-                ? {
-                    ...r,
-                    name: detected.name,
-                    version: detected.version ?? r.version,
-                    installation: detected.installation ?? r.installation,
-                  }
-                : r,
-            );
-            this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-          }
-
-          if (detected.state !== "ready" || !detected.supported || !detected.updateCommand) {
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === id
-                  ? {
-                      ...r,
-                      state: detected.state,
-                      detail: detected.detail,
-                      canUpdate: false,
-                      activeSessions: liveCount,
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-              this.snapshotGeneration++;
-            }
-            continue;
-          }
-
-          const previousVersion = detected.version;
-          let failure = await this.runUpdateCommand(detected.updateCommand, "Update", signal);
-          if (!failure && detected.postinstallCommand) {
-            failure = await this.runUpdateCommand(detected.postinstallCommand, "Postinstall", signal);
-          }
-          const postVersion = failure ? null : await detected.verifyPostUpdate({ ...this.deps, signal });
-          if (!failure && postVersion !== null && detected.cleanupCommand) {
-            failure = await this.runUpdateCommand(detected.cleanupCommand, "Previous package removal", signal);
-          }
-          if (!failure && postVersion !== null && detected.linkCommand) {
-            failure = await this.runUpdateCommand(detected.linkCommand, "Command link", signal);
-          }
-          if (failure || postVersion === null) {
-            if (this.cachedSnapshot) {
-              const rows = this.cachedSnapshot.rows.map((r) =>
-                r.id === id
-                  ? {
-                      ...r,
-                      state: "failed" as CliUpdateState,
-                      detail: failure ?? "Post-update version verification failed",
-                      canUpdate: false,
-                      activeSessions: liveCount,
-                    }
-                  : r,
-              );
-              this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-              this.snapshotGeneration++;
-            }
-            continue;
-          }
-
-          const isUpdated = previousVersion !== postVersion;
-          const newState: CliUpdateState = isUpdated ? "updated" : "current";
-          const newDetail = isUpdated
-            ? `Updated from ${previousVersion ?? "unknown"} to ${postVersion}`
-            : `No version change observed (version ${postVersion})`;
-
-          if (this.cachedSnapshot) {
-            const rows = this.cachedSnapshot.rows.map((r) =>
-              r.id === id
-                ? {
-                    ...r,
-                    version: postVersion,
-                    installation: detected.updatedInstallation ?? r.installation,
-                    previousVersion: previousVersion,
-                    ...(r.latestVersion
-                      ? {
-                          updateAvailable: isNewerVersion(postVersion, r.latestVersion),
-                        }
-                      : {}),
-                    state: newState,
-                    detail: newDetail,
-                    canUpdate: false,
-                    activeSessions: liveCount,
-                  }
-                : r,
-            );
-            this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-            this.snapshotGeneration++;
-          }
+          await this.updateOne(id, signal);
         } catch {
-          if (this.cachedSnapshot) {
-            const rows = this.cachedSnapshot.rows.map((r) =>
-              r.id === id
-                ? {
-                    ...r,
-                    state: "failed" as CliUpdateState,
-                    detail: "Update failed",
-                    canUpdate: false,
-                  }
-                : r,
-            );
-            this.cachedSnapshot = { ...this.cachedSnapshot, rows };
-            this.snapshotGeneration++;
-          }
+          this.patchRow(id, {
+            state: "failed",
+            detail: "The update stopped on an unexpected error. Choose Recheck to see what is installed.",
+            canUpdate: false,
+          });
+        } finally {
+          // This CLI is done, whatever happened: its turns start now, not when the whole job ends.
+          this.releaseCli(id);
         }
       }
     } finally {
@@ -1163,7 +1327,7 @@ export class CliUpdatesManager {
             row = {
               ...row,
               state: "failed",
-              detail: "Update stopped unexpectedly",
+              detail: "The update was stopped before it finished. Choose Recheck to see what is installed.",
             };
           }
           return this.formatRow(row, live);
@@ -1182,6 +1346,13 @@ export class CliUpdatesManager {
 
   async close(): Promise<void> {
     this.isClosed = true;
+    if (this.armedTimer) {
+      clearTimeout(this.armedTimer);
+      this.armedTimer = null;
+    }
+    // An armed update does not outlive the Bridge. Its note stays on disk, so the next start says so;
+    // the turns it held are let go.
+    this.armed.clear();
     if (this.activeRefreshAbortController) {
       this.activeRefreshAbortController.abort();
     }
@@ -1196,6 +1367,7 @@ export class CliUpdatesManager {
         // Ignore
       }
     }
+    for (const id of [...this.held]) this.releaseCli(id);
     if (this.inFlightRefresh) {
       try {
         await this.inFlightRefresh;
@@ -1220,6 +1392,8 @@ export function createProductionCliUpdatesManager(options: {
   readonly listSessions?: () => Promise<Map<string, number> | null>;
   readonly runner?: ProcessRunner;
   readonly fetchLatestVersion?: (packageName: string, signal?: AbortSignal) => Promise<string | null>;
+  readonly cliUse?: CliUseRegistry | undefined;
+  readonly armedNotePath?: string;
 }): CliUpdatesManager {
   const detectorDeps = resolveDetectorDeps({
     ...(options.nodePath ? { nodePath: options.nodePath } : {}),
@@ -1231,6 +1405,10 @@ export function createProductionCliUpdatesManager(options: {
     termhostOrigin: options.termhostOrigin,
     token: options.token,
     fetchLatestVersion: options.fetchLatestVersion ?? fetchNpmLatestVersion,
+    // The page reads every few seconds while an update waits; the process list is read at most this often.
+    busyRecheckMinMs: 10_000,
     ...(options.listSessions ? { listSessions: options.listSessions } : {}),
+    ...(options.cliUse ? { cliUse: options.cliUse } : {}),
+    ...(options.armedNotePath ? { armedNotePath: options.armedNotePath } : {}),
   });
 }

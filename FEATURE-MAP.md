@@ -225,6 +225,8 @@ A right-click opens a menu in Meridian's own theme. Every item is another way to
 - See when models were last refreshed and whether any installed CLI has an update before refreshing.
 - Reconcile superseded models and inspect recent changes.
 - Check installed CLI versions, update one or all eligible CLIs with a newer version and reconcile uncertain results. After a failed update with an unknown latest version, use **Refresh versions** to check whether you can retry.
+- Update a CLI while Meridian is using it: idle chats are closed and resume later, **Update when free** waits for running replies, plan steps and reviews while new turns on that CLI wait in view, with **Cancel**; a terminal tile or an outside program blocks and is named ([rules](docs/providers.md#cli-updates), [in-use tests](apps/bridge/src/cli-updates-in-use.test.ts), [chat hold tests](apps/bridge/src/project-chat-cli-update-hold.test.ts)).
+- See only the CLIs with an update, a running or waiting update or a failure in the updates pop-up, with a badge that equals the list; verify with `pnpm review:ui cli-updates` ([pop-up tests](apps/ui/src/chat/UpdatesIndicator.test.tsx)).
 - Surface new models and CLI updates separately from Meridian releases; dismiss seen models.
 
 ## Diagnose, maintain and update

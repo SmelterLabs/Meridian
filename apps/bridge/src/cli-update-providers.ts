@@ -18,11 +18,21 @@ export type CliUpdateState =
   | "missing"
   | "unsupported"
   | "busy"
+  | "waiting"
   | "queued"
   | "running"
   | "updated"
   | "current"
   | "failed";
+
+/** What stops an update that Meridian will not close itself. */
+export interface CliUpdateBlocker {
+  /** A Meridian terminal tile, a program outside Meridian, or a check that could not be made. */
+  readonly kind: "tile" | "outside" | "unknown";
+  /** The outside program's name, and its process id as a secondary detail. */
+  readonly program?: string;
+  readonly pid?: number;
+}
 
 export interface CliUpdateRow {
   readonly id: CliId;
@@ -36,6 +46,10 @@ export interface CliUpdateRow {
   readonly detail: string;
   readonly canUpdate: boolean;
   readonly activeSessions: number | null;
+  /** Set on a row that cannot be updated until something Meridian does not close is closed. */
+  readonly blocker?: CliUpdateBlocker;
+  /** Meridian's own replies or reviews are running on this CLI: an update waits for them, then runs. */
+  readonly whenFree?: boolean;
 }
 
 export const CLI_NPM_PACKAGES: Partial<Record<CliId, string>> = {
@@ -70,6 +84,9 @@ export interface FileSystemDeps {
 
 export interface ExternalProcessInfo {
   readonly pid: number;
+  /** The process that started this one, when the listing gives it: how a child of Meridian's own process is told. */
+  readonly parentPid?: number | null;
+  readonly name?: string | null;
   readonly executablePath?: string | null;
   readonly commandLine?: string | null;
 }
@@ -85,6 +102,9 @@ export interface CliDetectorDeps {
   readonly runner: ProcessRunner;
   readonly nodePath?: string;
   readonly externalProcessScanner?: ExternalProcessScanner;
+  /** The processes Meridian itself started. They and their children are never an outside program.
+   *  Default: the Bridge's own process, so everything it started counts as its own. */
+  readonly ownProcessRoots?: () => ReadonlySet<number>;
   readonly signal?: AbortSignal;
 }
 
@@ -178,7 +198,7 @@ export function createDefaultExternalProcessScanner(
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            "$ErrorActionPreference = 'Stop'; ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -or $_.ExecutablePath } | Select-Object ProcessId, ExecutablePath, CommandLine) -Compress",
+            "$ErrorActionPreference = 'Stop'; ConvertTo-Json -InputObject @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -or $_.ExecutablePath } | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine) -Compress",
           ],
           {
             timeoutMs: 8_000,
@@ -207,6 +227,8 @@ export function createDefaultExternalProcessScanner(
           }
           out.push({
             pid: item.ProcessId,
+            parentPid: Number.isSafeInteger(item.ParentProcessId) && item.ParentProcessId > 0 ? item.ParentProcessId : null,
+            name: typeof item.Name === "string" && item.Name ? item.Name : null,
             executablePath: item.ExecutablePath,
             commandLine: item.CommandLine,
           });
@@ -243,6 +265,7 @@ export function resolveDetectorDeps(deps?: Partial<CliDetectorDeps>): CliDetecto
     runner,
     ...(deps?.nodePath !== undefined ? { nodePath: deps.nodePath } : {}),
     ...(scanner !== undefined ? { externalProcessScanner: scanner } : {}),
+    ...(deps?.ownProcessRoots !== undefined ? { ownProcessRoots: deps.ownProcessRoots } : {}),
     ...(deps?.signal !== undefined ? { signal: deps.signal } : {}),
   };
 }
@@ -545,64 +568,158 @@ function npmPrefixes(spec: NpmProviderSpec, env: Record<string, string | undefin
   });
 }
 
+/** Whether a running process is this CLI's: started from its installation, or with its launcher on the command line. */
+function processMatchesCli(
+  spec: ProviderSpec,
+  proc: ExternalProcessInfo,
+  env: Record<string, string | undefined>,
+  root: string,
+): boolean {
+  const exe = proc.executablePath ? normalizePath(proc.executablePath) : "";
+  const cmd = proc.commandLine ? normalizePath(proc.commandLine) : "";
+
+  if (spec.kind === "npm") {
+    // A process started from any folder the CLI may be installed in counts.
+    for (const prefix of npmPrefixes(spec, env).map(normalizePath)) {
+      const pkgRoots = spec.packages.map(
+        (pkg) => `${prefix}/node_modules/${pkg.packageDir.join("/")}`,
+      );
+      const shim = `${prefix}/${spec.shimName}`;
+      const matchesExe =
+        pkgRoots.some((pkgRoot) => pathUnder(exe, pkgRoot)) ||
+        (pathUnder(exe, prefix) &&
+          (exe.endsWith(`/${spec.shimName}.exe`) || exe.endsWith(`/${spec.shimName}.cmd`)));
+      const matchesCmd =
+        pkgRoots.some((pkgRoot) => cmd.includes(pkgRoot)) ||
+        cmdMatchesShim(cmd, shim) ||
+        (spec.extraCmdFragment !== undefined &&
+          cmd.includes(`${prefix}/${spec.extraCmdFragment}`));
+      if (matchesExe || matchesCmd) return true;
+    }
+    return false;
+  }
+  if (spec.kind === "self-update") {
+    const binDir = `${root}/${spec.dirSubpath.join("/")}/bin`;
+    return pathUnder(exe, binDir) || cmd.includes(binDir);
+  }
+  const museDir = `${root}/${spec.dirSubpath.join("/")}`.toLowerCase();
+  const matchesExe =
+    pathUnder(exe, museDir) &&
+    (exe.includes("muse-bin-") || exe.endsWith("/muse.exe"));
+  const matchesCmd =
+    cmd.includes(`${museDir}/.muse-launcher.ps1`) ||
+    cmd.includes(`${museDir}/muse.cmd`) ||
+    pathUnder(cmd, museDir);
+  return matchesExe || matchesCmd;
+}
+
+/** Whether Meridian started the process: it is one of `roots`, or was started by one, however far down. */
+function startedByMeridian(
+  proc: ExternalProcessInfo,
+  byPid: ReadonlyMap<number, ExternalProcessInfo>,
+  roots: ReadonlySet<number>,
+): boolean {
+  const seen = new Set<number>();
+  for (let current: ExternalProcessInfo | undefined = proc; current && !seen.has(current.pid);) {
+    if (roots.has(current.pid)) return true;
+    seen.add(current.pid);
+    const parent: number | null | undefined = current.parentPid;
+    if (typeof parent !== "number") return false;
+    if (roots.has(parent)) return true;
+    current = byPid.get(parent);
+  }
+  return false;
+}
+
+export interface CliProcesses {
+  /** Processes of this CLI that Meridian started (chats, tasks, plan steps, reviews) or their children. */
+  readonly own: readonly ExternalProcessInfo[];
+  /** Processes of this CLI that something else started. Meridian never closes these. */
+  readonly outside: readonly ExternalProcessInfo[];
+}
+
 /**
- * Matches running processes against a CLI's installation prefix or launcher path.
- * Avoids blocking unrelated Codex Desktop by matching node command line with @openai/codex
- * or executable under the npm prefix.
- * Never returns or leaks command lines or raw details.
+ * The running processes of one CLI, told apart by who started them. A process is Meridian's own when it
+ * is one the Bridge started or a descendant of one: what the Bridge knows, never a guess from a name.
+ * Avoids matching unrelated Codex Desktop: a process counts only by the CLI's own install path or launcher.
  */
+export function findCliProcesses(
+  id: CliId,
+  processes: readonly ExternalProcessInfo[],
+  env: Record<string, string | undefined>,
+  ownRoots: ReadonlySet<number> = new Set([process.pid]),
+): CliProcesses {
+  const spec = CLI_PROVIDERS[id];
+  const rawRoot = env[spec.envRoot];
+  if (!rawRoot) return { own: [], outside: [] };
+  const root = normalizePath(rawRoot);
+  const byPid = new Map(processes.map((proc) => [proc.pid, proc]));
+  const own: ExternalProcessInfo[] = [];
+  const outside: ExternalProcessInfo[] = [];
+  for (const proc of processes) {
+    if (proc.pid === process.pid || !processMatchesCli(spec, proc, env, root)) continue;
+    (startedByMeridian(proc, byPid, ownRoots) ? own : outside).push(proc);
+  }
+  return { own, outside };
+}
+
+/** The first process of this CLI that Meridian did not start, or null. Never returns a command line. */
 export function isExternalProcessRunningForCli(
   id: CliId,
   processes: readonly ExternalProcessInfo[],
   env: Record<string, string | undefined>,
+  ownRoots?: ReadonlySet<number>,
 ): number | null {
-  const spec = CLI_PROVIDERS[id];
-  const rawRoot = env[spec.envRoot];
-  if (!rawRoot) return null;
-
-  const root = normalizePath(rawRoot);
-  const currentPid = process.pid;
-
-  for (const proc of processes) {
-    if (proc.pid === currentPid) continue;
-    const exe = proc.executablePath ? normalizePath(proc.executablePath) : "";
-    const cmd = proc.commandLine ? normalizePath(proc.commandLine) : "";
-
-    if (spec.kind === "npm") {
-      // A process started from any folder the CLI may be installed in counts.
-      for (const prefix of npmPrefixes(spec, env).map(normalizePath)) {
-        const pkgRoots = spec.packages.map(
-          (pkg) => `${prefix}/node_modules/${pkg.packageDir.join("/")}`,
-        );
-        const shim = `${prefix}/${spec.shimName}`;
-        const matchesExe =
-          pkgRoots.some((pkgRoot) => pathUnder(exe, pkgRoot)) ||
-          (pathUnder(exe, prefix) &&
-            (exe.endsWith(`/${spec.shimName}.exe`) || exe.endsWith(`/${spec.shimName}.cmd`)));
-        const matchesCmd =
-          pkgRoots.some((pkgRoot) => cmd.includes(pkgRoot)) ||
-          cmdMatchesShim(cmd, shim) ||
-          (spec.extraCmdFragment !== undefined &&
-            cmd.includes(`${prefix}/${spec.extraCmdFragment}`));
-        if (matchesExe || matchesCmd) return proc.pid;
-      }
-    } else if (spec.kind === "self-update") {
-      const binDir = `${root}/${spec.dirSubpath.join("/")}/bin`;
-      if (pathUnder(exe, binDir) || cmd.includes(binDir)) return proc.pid;
-    } else {
-      const museDir = `${root}/${spec.dirSubpath.join("/")}`.toLowerCase();
-      const matchesExe =
-        pathUnder(exe, museDir) &&
-        (exe.includes("muse-bin-") || exe.endsWith("/muse.exe"));
-      const matchesCmd =
-        cmd.includes(`${museDir}/.muse-launcher.ps1`) ||
-        cmd.includes(`${museDir}/muse.cmd`) ||
-        pathUnder(cmd, museDir);
-      if (matchesExe || matchesCmd) return proc.pid;
-    }
-  }
-  return null;
+  return findCliProcesses(id, processes, env, ownRoots).outside[0]?.pid ?? null;
 }
+
+/** The name a person would know a program by: its file name, never its path or command line. */
+export function programName(proc: ExternalProcessInfo): string {
+  const fromPath = proc.executablePath ? proc.executablePath.replace(/\\/g, "/").split("/").pop() : "";
+  const name = (proc.name || fromPath || "").replace(/[^\w .()+-]/g, "").trim().slice(0, 60);
+  return name || "another program";
+}
+
+/** The program that owns Meridian's terminals. A process it started, however far down, runs in a terminal tile. */
+const TERMINAL_HOST = /^meridian-runtime(?:\.exe)?$/i;
+
+function startedInTerminal(proc: ExternalProcessInfo, processes: readonly ExternalProcessInfo[]): boolean {
+  const byPid = new Map(processes.map((each) => [each.pid, each]));
+  const seen = new Set<number>([proc.pid]);
+  for (let parent = proc.parentPid; typeof parent === "number" && !seen.has(parent);) {
+    seen.add(parent);
+    const above = byPid.get(parent);
+    if (!above) return false;
+    if (TERMINAL_HOST.test(programName(above))) return true;
+    parent = above.parentPid;
+  }
+  return false;
+}
+
+/**
+ * The row text and blocker for a CLI that something Meridian did not start is running. With the process
+ * list, one started by hand inside a Meridian terminal (a shell tile, say) is named as that: it is not
+ * "outside Meridian", and the person closes it in the terminal. Either way it blocks, and Meridian closes
+ * neither; the name of the terminal program only chooses the words.
+ */
+export function outsideBlock(
+  proc: ExternalProcessInfo,
+  processes?: readonly ExternalProcessInfo[],
+): { detail: string; blocker: CliUpdateBlocker } {
+  const program = programName(proc);
+  if (processes && startedInTerminal(proc, processes)) {
+    return {
+      detail: `Running in a Meridian terminal (${program}). Close it there, then update.`,
+      blocker: { kind: "tile", program, pid: proc.pid },
+    };
+  }
+  return {
+    detail: `In use by ${program}, outside Meridian. Close it, then update.`,
+    blocker: { kind: "outside", program, pid: proc.pid },
+  };
+}
+
+export const PROCESS_CHECK_FAILED = "Could not check which programs are running, so the update is blocked for safety.";
 
 // ---------------------------------------------------------------------------
 // Strategy Helpers
@@ -1120,29 +1237,14 @@ export async function detectCli(
     try {
       const procs = await resolved.externalProcessScanner(resolved.signal);
       if (procs === null) {
-        return {
-          ...detected,
-          state: "busy",
-          detail: "External process inspection failed; update blocked",
-          supported: false,
-        };
+        return { ...detected, state: "busy", detail: PROCESS_CHECK_FAILED, supported: false };
       }
-      const runningPid = isExternalProcessRunningForCli(id, procs, resolved.env);
-      if (runningPid !== null) {
-        return {
-          ...detected,
-          state: "busy",
-          detail: `External process using this installation is running (PID ${runningPid})`,
-          supported: false,
-        };
+      const outside = findCliProcesses(id, procs, resolved.env, resolved.ownProcessRoots?.()).outside[0];
+      if (outside) {
+        return { ...detected, state: "busy", detail: outsideBlock(outside, procs).detail, supported: false };
       }
     } catch {
-      return {
-        ...detected,
-        state: "busy",
-        detail: "External process inspection failed; update blocked",
-        supported: false,
-      };
+      return { ...detected, state: "busy", detail: PROCESS_CHECK_FAILED, supported: false };
     }
   }
 
@@ -1204,26 +1306,22 @@ export async function detectInstalledClis(
           ? {
               ...r,
               state: "busy" as CliUpdateState,
-              detail: "External process inspection failed; update blocked",
+              detail: PROCESS_CHECK_FAILED,
               canUpdate: false,
+              blocker: { kind: "unknown" as const },
             }
           : r,
       );
     try {
       const procs = await scanner(resolved.signal);
       if (procs === null) return markScanFailed();
+      const ownRoots = resolved.ownProcessRoots?.();
       return rows.map((r) => {
         if (!r.canUpdate) return r;
-        const matchingPid = isExternalProcessRunningForCli(r.id, procs, resolved.env);
-        if (matchingPid !== null) {
-          return {
-            ...r,
-            state: "busy" as CliUpdateState,
-            detail: `External process using this installation is running (PID ${matchingPid})`,
-            canUpdate: false,
-          };
-        }
-        return r;
+        // Meridian's own chats and reviews are not a reason to call the CLI blocked: the update closes
+        // the idle ones and waits for the rest.
+        const outside = findCliProcesses(r.id, procs, resolved.env, ownRoots).outside[0];
+        return outside ? { ...r, state: "busy" as CliUpdateState, ...outsideBlock(outside, procs), canUpdate: false } : r;
       });
     } catch {
       return markScanFailed();

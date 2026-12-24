@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openSettings } from "../settings/settingsStore";
-import { cliUpdatesController, type CliUpdatesController } from "../cliUpdates/controller";
+import { cliUpdatesController, WAITING_POLL_MS, type CliUpdatesController } from "../cliUpdates/controller";
+import { updateActionLabel } from "../cliUpdates/CliUpdatesPanel";
 import {
+  cancelCliUpdates,
   getCliUpdates,
   refreshCliUpdates,
   runCliUpdates,
@@ -35,6 +37,8 @@ export interface UpdatesIndicatorClient {
   getCliUpdates(signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
   refreshCliUpdates(signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
   runCliUpdates(ids: readonly CliId[] | undefined, signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
+  /** Stops waiting for an armed update. Absent on a client that cannot: the row then shows no Cancel. */
+  cancelCliUpdates?(ids: readonly CliId[] | undefined, signal?: AbortSignal): Promise<CliUpdatesSnapshot>;
   getModelFleet(signal?: AbortSignal): Promise<ModelFleetSnapshot>;
   refreshModelFleet(signal?: AbortSignal): Promise<ModelFleetSnapshot>;
 }
@@ -43,12 +47,25 @@ const defaultClient: UpdatesIndicatorClient = {
   getCliUpdates: (signal) => getCliUpdates({ signal }),
   refreshCliUpdates: (signal) => refreshCliUpdates({ signal }),
   runCliUpdates: (ids, signal) => runCliUpdates({ signal }, ids),
+  cancelCliUpdates: (ids, signal) => cancelCliUpdates({ signal }, ids),
   getModelFleet: (signal) => getModelFleet({ signal }),
   refreshModelFleet: (signal) => refreshModelFleet({ signal }),
 };
 
 export function isCliUpdateAvailable(row: CliUpdateRow): boolean {
   return row.updateAvailable === true;
+}
+
+/**
+ * Whether the pop-up lists a CLI. A row is listed when there is something to do or to watch: an update is
+ * available, waiting, queued or running, or it failed. `updatedHere` are the CLIs updated from this open
+ * pop-up: such a row stays, as a result with no button, until Recheck or until the pop-up is closed. A CLI
+ * that needs nothing is never listed, so the list and the badge cannot disagree.
+ */
+export function isCliRowListed(row: CliUpdateRow, updatedHere: ReadonlySet<CliId>): boolean {
+  if (row.state === "updated") return updatedHere.has(row.id) || isCliUpdateAvailable(row);
+  return isCliUpdateAvailable(row) || row.state === "waiting" || row.state === "queued" ||
+    row.state === "running" || row.state === "failed";
 }
 
 export function modelSeenKey(provider: ModelDefaultsHarness, id: string): string {
@@ -247,6 +264,7 @@ export interface UpdatesIndicatorProps {
   readonly cliController?: CliUpdatesController;
   readonly pollIntervalMs?: number;
   readonly runningPollMs?: number;
+  readonly waitingPollMs?: number;
   readonly storage?: Storage | null;
   readonly onOpenSettings?: () => void;
 }
@@ -256,6 +274,7 @@ export function UpdatesIndicator({
   cliController = cliUpdatesController,
   pollIntervalMs = UPDATES_POLL_INTERVAL_MS,
   runningPollMs = RUNNING_POLL_MS,
+  waitingPollMs = WAITING_POLL_MS,
   storage,
   onOpenSettings,
 }: UpdatesIndicatorProps = {}) {
@@ -345,9 +364,30 @@ export function UpdatesIndicator({
     return () => clearInterval(timer);
   }, [cliSnapshot?.running, loadQuietly, pollIntervalMs]);
 
-  // Fast poll while a CLI update job is running, then refresh models when it settles
+  // Fast poll while a CLI update job is running, and a slower one while an update waits for Meridian's own
+  // replies and reviews; refresh models when the job settles
+  const anyWaiting = Boolean(cliSnapshot?.rows.some((row) => row.state === "waiting"));
   useEffect(() => {
     const isRunning = Boolean(cliSnapshot?.running);
+    if (!isRunning && anyWaiting) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        void client.getCliUpdates(controller.signal).then(
+          (snapshot) => {
+            if (mountedRef.current && !controller.signal.aborted) setCliSnapshot(snapshot);
+          },
+          () => {
+            // The next reading says where the update stands.
+          },
+        ).finally(() => {
+          if (mountedRef.current && !controller.signal.aborted) setPollRetryTick((n) => n + 1);
+        });
+      }, waitingPollMs);
+      return () => {
+        clearTimeout(timer);
+        controller.abort();
+      };
+    }
     if (!isRunning) {
       if (wasRunningRef.current) {
         wasRunningRef.current = false;
@@ -387,7 +427,7 @@ export function UpdatesIndicator({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [applyModelFleet, cliSnapshot?.running, client, pollRetryTick, runningPollMs]);
+  }, [anyWaiting, applyModelFleet, cliSnapshot?.running, client, pollRetryTick, runningPollMs, waitingPollMs]);
 
   const updateAnchor = useCallback(() => {
     const el = triggerRef.current;
@@ -440,16 +480,14 @@ export function UpdatesIndicator({
   );
 
   const visibleCliRows = useMemo(() => {
-    const rows = cliSnapshot?.rows ?? [];
-    const recentSet = new Set(recentActionIds);
-    return rows.filter(
-      (row) =>
-        isCliUpdateAvailable(row) ||
-        row.state === "running" ||
-        row.state === "queued" ||
-        recentSet.has(row.id),
-    );
+    const updatedHere = new Set(recentActionIds);
+    return (cliSnapshot?.rows ?? []).filter((row) => isCliRowListed(row, updatedHere));
   }, [cliSnapshot, recentActionIds]);
+
+  // What was updated "here" belongs to one opening of the pop-up, however it was closed.
+  useEffect(() => {
+    if (!open) setRecentActionIds([]);
+  }, [open]);
 
   const updatableOutdatedIds = useMemo(
     () => outdatedCliRows.filter((row) => row.canUpdate).map((row) => row.id),
@@ -462,6 +500,7 @@ export function UpdatesIndicator({
     if (rechecking || mutatingCli || cliSnapshot?.running) return;
     setRechecking(true);
     setActionError(null);
+    setRecentActionIds([]);
     try {
       const [cliRes, fleetRes] = await Promise.allSettled([
         client.refreshCliUpdates(),
@@ -503,6 +542,26 @@ export function UpdatesIndicator({
       }
     },
     [cliSnapshot?.running, client, mutatingCli],
+  );
+
+  const handleCancelWaiting = useCallback(
+    async (id: CliId) => {
+      const cancel = client.cancelCliUpdates;
+      if (!cancel || mutatingCli) return;
+      setMutatingCli(true);
+      setActionError(null);
+      try {
+        const next = await cancel([id]);
+        if (mountedRef.current) setCliSnapshot(next);
+      } catch (err: unknown) {
+        if (mountedRef.current) {
+          setActionError(err instanceof Error ? err.message : "Could not cancel the update.");
+        }
+      } finally {
+        if (mountedRef.current) setMutatingCli(false);
+      }
+    },
+    [client, mutatingCli],
   );
 
   const handleDismissModel = useCallback(
@@ -553,7 +612,6 @@ export function UpdatesIndicator({
   const toggleOpen = useCallback(() => {
     if (open) {
       setOpen(false);
-      setRecentActionIds([]);
       setActionError(null);
     } else {
       setOpen(true);
@@ -637,24 +695,29 @@ export function UpdatesIndicator({
             <ul className="project-chat-updates-list">
               {visibleCliRows.map((row) => {
                 const isUpdating = row.state === "running" || row.state === "queued";
-                const isUpdated = row.state === "updated";
+                const isWaiting = row.state === "waiting";
+                // A result, not an offer: it has no button, and it is gone at the next Recheck or opening.
+                const isUpdated = row.state === "updated" && !isCliUpdateAvailable(row);
                 const isFailed = row.state === "failed";
+                // A CLI that needs no update is never offered one, whatever else the row says.
+                const offersUpdate = isCliUpdateAvailable(row) || isFailed;
                 const canRunRow =
                   !mutatingCli &&
                   !cliSnapshot?.running &&
                   row.canUpdate &&
-                  (isCliUpdateAvailable(row) || isFailed);
+                  offersUpdate;
+                const action = updateActionLabel(row);
                 return (
                   <li
                     key={row.id}
-                    className={`project-chat-updates-item${isFailed ? " is-failed" : ""}${isUpdated ? " is-updated" : ""}`}
+                    className={`project-chat-updates-item${isFailed ? " is-failed" : ""}${isUpdated ? " is-updated" : ""}${isWaiting ? " is-waiting" : ""}`}
                   >
                     <div className="project-chat-updates-item-main">
                       <ProviderIcon model={row.id} size={16} />
                       <div className="project-chat-updates-item-text">
                         <div className="project-chat-updates-item-title">
                           <span>{row.name}</span>
-                          {row.version && (
+                          {row.version && !isUpdated && (
                             <span className="project-chat-updates-version">
                               {row.latestVersion && isCliUpdateAvailable(row)
                                 ? `${row.version} → ${row.latestVersion}`
@@ -662,8 +725,13 @@ export function UpdatesIndicator({
                             </span>
                           )}
                         </div>
-                        {row.detail && (
-                          <div className="project-chat-updates-item-detail">{row.detail}</div>
+                        {row.detail && !isUpdated && !isUpdating && (
+                          <div className="project-chat-updates-item-detail">
+                            {row.detail}
+                            {row.blocker?.kind === "outside" && row.blocker.pid !== undefined && (
+                              <span className="project-chat-updates-item-pid"> Process ID {row.blocker.pid}.</span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -671,19 +739,35 @@ export function UpdatesIndicator({
                       {isUpdating ? (
                         <span className="project-chat-updates-status is-updating">Updating…</span>
                       ) : isUpdated ? (
-                        <span className="project-chat-updates-status is-done">Updated</span>
-                      ) : (
+                        <span className="project-chat-updates-status is-done">
+                          {row.version ? `Updated to ${row.version}` : "Updated"}
+                        </span>
+                      ) : isWaiting ? (
+                        <>
+                          <span className="project-chat-updates-status is-updating">Waiting</span>
+                          {client.cancelCliUpdates && (
+                            <button
+                              type="button"
+                              className="project-chat-updates-run-btn"
+                              aria-label={`Cancel the ${row.name} update`}
+                              disabled={mutatingCli}
+                              onClick={() => void handleCancelWaiting(row.id)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </>
+                      ) : offersUpdate ? (
                         <button
                           type="button"
                           className="project-chat-updates-run-btn"
-                          aria-label={`${isFailed ? "Retry" : "Update"} ${row.name}`}
-                          title={!canRunRow && row.state === "busy" ? row.detail : undefined}
+                          aria-label={`${action} ${row.name}`}
                           disabled={!canRunRow}
                           onClick={() => void handleRunCliUpdates([row.id])}
                         >
-                          {isFailed ? "Retry" : "Update"}
+                          {action}
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   </li>
                 );

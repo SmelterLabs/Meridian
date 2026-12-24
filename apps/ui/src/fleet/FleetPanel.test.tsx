@@ -348,7 +348,7 @@ describe("Fleet panel", () => {
     await render(ui);
     expect(ui.cliUpdates.open).toHaveBeenCalled();
     expect(bodyText()).toContain("Update CLIs");
-    expect(bodyText()).toContain("skip CLIs with open tiles");
+    expect(bodyText()).toContain("blocked by an open terminal tile");
     expect(bodyText()).toContain("Models");
     expect(bodyText()).toContain("Defaults");
     expect(bodyText()).toContain("From the CLI");

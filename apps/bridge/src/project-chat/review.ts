@@ -59,6 +59,8 @@ import {
 } from "./review-resolution.js";
 import { BASE_MAX_AGE_MS, ReviewBaseReader, type ReviewBase } from "./review-base.js";
 import { keepStreamAlive } from "./stream-heartbeat.js";
+import { CLI_DISPLAY_NAMES } from "../cli-update-providers.js";
+import { CliHoldAbortedError, heldText, type CliUseRegistry } from "../cli-use.js";
 import {
   ClaudeReviewOptionsError,
   createChatDriver,
@@ -2016,6 +2018,8 @@ export interface TaskReviewRunnerDeps {
   readonly onReviewFinished?: ((projectKey: string, sessionId: string) => void) | undefined;
   /** Optional hard timeout per review / follow-up run in ms (defaults to `DEFAULT_REVIEW_TIMEOUT_MS`). */
   readonly reviewTimeoutMs?: number | undefined;
+  /** Counts each reviewer's CLI as Meridian's own, and holds a new one while that CLI updates. */
+  readonly cliUse?: CliUseRegistry | undefined;
 }
 
 interface ActiveReview {
@@ -2034,6 +2038,8 @@ interface ActiveReview {
   canceling: boolean;
   timedOut: boolean;
   done: Promise<void>;
+  /** Ends this review's wait for a CLI that is being updated. */
+  holdAbort?: AbortController | undefined;
 }
 
 /** The newest finished review a re-review can build on. A conflict check that ended without a decision
@@ -3298,6 +3304,48 @@ export class TaskReviewRunner {
     };
   }
 
+  /** Starts a reviewer's CLI. While that CLI is waiting to update or updating, the start waits (the review's
+   *  time limit has not begun) and the review says so; the CLI counts as Meridian's own until it is gone. */
+  private async startReviewDriver(
+    active: ActiveReview, key: string, run: TaskReviewRun, ctx: { provider: ChatProvider; modelId: string; task: TaskReviewInfo },
+    req: Parameters<typeof createChatDriver>[0], readOnly: boolean,
+  ): Promise<ChatDriver> {
+    const abort = new AbortController();
+    active.holdAbort = abort;
+    // A cancel or a stop that came before this point had no wait to end: the review must not start one now,
+    // nor say it is waiting for an update.
+    if (active.canceling || this.disposed) throw new CliHoldAbortedError();
+    const use = await this.deps.cliUse?.begin(ctx.provider, {
+      kind: "review",
+      signal: abort.signal,
+      onHeld: (reason) => {
+        const message: ProjectChatMessage = {
+          id: randomUUID(), role: "notice",
+          text: `${heldText(CLI_DISPLAY_NAMES[ctx.provider], reason)}. This review starts when the update is done.`,
+        };
+        run.messages.push(message);
+        this.publish(key, { type: "message", reviewId: run.id, message: { ...message }, mode: "replace" });
+      },
+    });
+    const spawn = this.spawnTracked(active);
+    try {
+      const driver = this.gated(await createChatDriver(
+        req,
+        (request) => {
+          const child = spawn(request);
+          use?.track(child);
+          return child;
+        },
+        this.driverCallbacks(key, active, readOnly, readOnly ? lookHomeOf(ctx.provider, req.env) : null),
+      ), key, run, ctx);
+      if (use) void driver.exited.then(() => use.end(), () => use.end());
+      return driver;
+    } catch (error) {
+      use?.end();
+      throw error;
+    }
+  }
+
   private clearCancelEscalation(active: ActiveReview): void {
     if (!active.cancelEscalationTimer) return;
     clearTimeout(active.cancelEscalationTimer);
@@ -3338,6 +3386,7 @@ export class TaskReviewRunner {
     const active = this.active.get(key);
     if (!active) throw new ProjectChatError(409, "No review is currently running for this task.");
     active.canceling = true;
+    active.holdAbort?.abort();
     active.driver?.cancel();
     // If a wedged CLI ignores session/cancel or hangs during startup, escalate to process-tree kill.
     if (!active.cancelEscalationTimer) {
@@ -3733,17 +3782,13 @@ export class TaskReviewRunner {
       if (tamperWarnings.length > 0) run.tamperWarnings = tamperWarnings;
 
       const readOnly = !ctx.shouldVerifyUi;
-      driver = this.gated(await createChatDriver(
-        {
-          provider: ctx.provider,
-          cwd: ctx.task.folder,
-          env,
-          modelId: ctx.modelId,
-          readOnly,
-        },
-        this.spawnTracked(active),
-        this.driverCallbacks(key, active, readOnly, readOnly ? lookHomeOf(ctx.provider, env) : null),
-      ), key, run, ctx);
+      driver = await this.startReviewDriver(active, key, run, ctx, {
+        provider: ctx.provider,
+        cwd: ctx.task.folder,
+        env,
+        modelId: ctx.modelId,
+        readOnly,
+      }, readOnly);
       active.driver = driver;
 
       if (active.canceling || this.disposed) {
@@ -3978,18 +4023,14 @@ export class TaskReviewRunner {
       }
       attemptedResume = Boolean(resumeId);
 
-      const driver = this.gated(await createChatDriver(
-        {
-          provider: ctx.provider,
-          cwd: ctx.task.folder,
-          env,
-          modelId: ctx.modelId,
-          resumeId,
-          readOnly: true,
-        },
-        this.spawnTracked(active),
-        this.driverCallbacks(key, active, true, lookHomeOf(ctx.provider, env)),
-      ), key, run, ctx);
+      const driver = await this.startReviewDriver(active, key, run, ctx, {
+        provider: ctx.provider,
+        cwd: ctx.task.folder,
+        env,
+        modelId: ctx.modelId,
+        resumeId,
+        readOnly: true,
+      }, true);
       active.driver = driver;
       if (active.canceling || this.disposed) return "interrupted";
 
@@ -4108,6 +4149,7 @@ export class TaskReviewRunner {
     const pending: Promise<void>[] = [];
     for (const active of this.active.values()) {
       active.canceling = true;
+      active.holdAbort?.abort();
       this.clearCancelEscalation(active);
       active.driver?.cancel();
       active.driver?.close();
