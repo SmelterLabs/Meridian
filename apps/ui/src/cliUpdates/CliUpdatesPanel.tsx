@@ -9,7 +9,10 @@ const labels: Record<CliUpdateState, string> = {
   unsupported: "Unsupported", missing: "Not installed", failed: "Failed", running: "Updating", queued: "Queued",
 };
 
-/** What the row's button does: an update that has to wait for Meridian's own replies and reviews says so. */
+/** Said once a CLI that is updated while in use has been updated: what the sessions still running have. */
+export const KEEPS_OLD_VERSION = "Running sessions keep the old version until they are started again.";
+
+/** What the row's button does: an update that has to wait for the CLI to be free says so. */
 export function updateActionLabel(row: CliUpdateRow): string {
   const action = row.state === "failed" ? "Retry" : "Update";
   return row.whenFree ? `${action} when free` : action;
@@ -42,7 +45,7 @@ export function CliUpdatesBody({ controller = cliUpdatesController }: { controll
   }, [controller]);
   return (
     <section className="cli-updates" aria-busy={state.pending || state.mutationPending}>
-      <p className="cli-updates-scope">Updates apply to all projects on this computer. An update closes Meridian's idle chats on that CLI, waits for its running replies and reviews, and is blocked by an open terminal tile or a program outside Meridian.</p>
+      <p className="cli-updates-scope">Updates apply to all projects on this computer. Nothing is closed or stopped for an update. Some tools are updated while they are in use: their running sessions keep the old version until they are started again. The others are updated at the first moment nothing is using them: press Update and Meridian waits for that moment. You can cancel the wait.</p>
       <div className="cli-updates-actions">
           <button type="button" className="mc-insight-button" disabled={state.pending || state.mutationPending || !!state.data?.running} onClick={controller.refresh}>Refresh versions</button>
           <button type="button" className="mc-insight-button" disabled={blocked || !eligible.length} onClick={() => controller.run(eligible)}>Update all</button>

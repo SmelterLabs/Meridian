@@ -20,7 +20,7 @@ export function createAccounts(
   const originalRefreshIdentities = options.refreshIdentities;
   const wrappedRefreshIdentities = originalRefreshIdentities
     ? async (): Promise<void> => {
-        if (cliUpdatesManager.isUpdateRunning()) {
+        if (cliUpdatesManager.holdsStarts()) {
           return;
         }
         cliUpdatesManager.incrementInFlightStarts();
@@ -39,7 +39,7 @@ export function createAccounts(
     maxBodyBytes: config.maxBodyBytes,
     async checkIdentity(account, signIn) {
       const bindings = options.accountBindings;
-      if (!bindings || cliUpdatesManager.isUpdateRunning()) {
+      if (!bindings || cliUpdatesManager.holdsStarts()) {
         throw new PolicyValidationError("Account checks are unavailable. Try again later.");
       }
       cliUpdatesManager.incrementInFlightStarts();

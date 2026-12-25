@@ -25,7 +25,7 @@ export type CliUpdateState =
   | "current"
   | "failed";
 
-/** What stops an update that Meridian will not close itself. */
+/** What an update that needs the CLI free is waiting for, when Meridian will not close it itself. */
 export interface CliUpdateBlocker {
   /** A Meridian terminal tile, a program outside Meridian, or a check that could not be made. */
   readonly kind: "tile" | "outside" | "unknown";
@@ -48,8 +48,10 @@ export interface CliUpdateRow {
   readonly activeSessions: number | null;
   /** Set on a row that cannot be updated until something Meridian does not close is closed. */
   readonly blocker?: CliUpdateBlocker;
-  /** Meridian's own replies or reviews are running on this CLI: an update waits for them, then runs. */
+  /** Something is using this CLI and its update needs it free: pressing Update waits, then runs. */
   readonly whenFree?: boolean;
+  /** This CLI is updated without closing anything: running sessions keep the old version. */
+  readonly whileInUse?: boolean;
 }
 
 export const CLI_NPM_PACKAGES: Partial<Record<CliId, string>> = {
@@ -130,7 +132,25 @@ export interface DetectedCli {
   /** Runs after cleanup: gives the new package the command shims the old one held. */
   readonly linkCommand?: UpdateCommandSpec;
   readonly updatedInstallation?: string;
+  /** Set when the update is made by staging the new version and swapping it in (cli-staged-update.ts). */
+  readonly staged?: StagedUpdateSpec;
   verifyPostUpdate(deps: CliDetectorDeps): Promise<string | null>;
+}
+
+/** How one npm tool is staged and swapped. */
+export interface StagedUpdateSpec {
+  readonly packageName: string;
+  /** The npm prefix the tool is installed under. */
+  readonly prefix: string;
+  /** The package's folder under `node_modules`, and its launch file inside that. */
+  readonly packageDir: readonly string[];
+  readonly launchSubpath: readonly string[];
+  /** The Node that runs npm, and the tool when its launch file is a script. */
+  readonly nodePath: string;
+  readonly npm: (args: readonly string[], cwd?: string) => UpdateCommandSpec;
+  /** Whether sessions that are running can go on with the old files: true when the tool is one program
+   *  file and loads nothing else from its folder later. */
+  readonly whileInUse: boolean;
 }
 
 export const defaultFileSystem: FileSystemDeps = {
@@ -415,6 +435,8 @@ interface NpmProviderSpec extends ProviderBase {
   readonly shimName: string;
   readonly preferPrefixNode: boolean;
   readonly extraCmdFragment?: string;
+  /** See `StagedUpdateSpec.whileInUse`. */
+  readonly swapWhileInUse: boolean;
   readonly migration?: { readonly from: string; readonly to: string };
 }
 
@@ -449,6 +471,8 @@ const CLI_PROVIDERS: Readonly<Record<CliId, ProviderSpec>> = {
     missingDetail: "Claude launch binary not found",
     shimName: "claude",
     preferPrefixNode: false,
+    // One program file (and a copy of it in the platform package); a running session loads nothing more.
+    swapWhileInUse: true,
   },
   codex: {
     id: "codex",
@@ -465,6 +489,9 @@ const CLI_PROVIDERS: Readonly<Record<CliId, ProviderSpec>> = {
     missingDetail: "Codex launch file not found",
     shimName: "codex",
     preferPrefixNode: false,
+    // A script plus a platform package of several programs and libraries. A running session starts the
+    // helpers later, by path, and would get the new version's: so the swap waits for a free moment.
+    swapWhileInUse: false,
   },
   opencode: {
     id: "opencode",
@@ -496,6 +523,8 @@ const CLI_PROVIDERS: Readonly<Record<CliId, ProviderSpec>> = {
     missingDetail: "OpenCode was not found. Install it with npm (npm install -g opencode-ai) and choose Refresh versions.",
     shimName: "opencode",
     preferPrefixNode: true,
+    // One program file, linked into `bin` from the platform package.
+    swapWhileInUse: true,
     extraCmdFragment: "node_modules/opencode",
     migration: { from: "opencode-ai", to: "@opencode/cli" },
   },
@@ -682,6 +711,67 @@ export function programName(proc: ExternalProcessInfo): string {
 
 /** The program that owns Meridian's terminals. A process it started, however far down, runs in a terminal tile. */
 const TERMINAL_HOST = /^meridian-runtime(?:\.exe)?$/i;
+/** Programs that only carry another program: a tool started through one is not "cmd.exe" to the person. */
+const SHELLS = /^(?:cmd|powershell|pwsh|bash|sh|zsh|conhost|openconsole|wsl|winpty-agent)(?:\.exe)?$/i;
+const SCRIPT_HOSTS = /^(?:node|nodejs|bun|deno|python|pythonw|python3|py|wscript|cscript)(?:\.exe)?$/i;
+/** Where Windows itself starts things from: a window the person opened, a scheduled task, a service. */
+const SYSTEM_PARENTS = /^(?:explorer|svchost|services|taskhostw|taskeng|wininit|winlogon|sihost|system)(?:\.exe)?$/i;
+const SCRIPT_FILE = /\.(?:[cm]?js|ts|pyw?|vbs|ps1|cmd|bat)$/i;
+const GENERIC_SCRIPT = /^(?:index|main|cli|app|run|start|server|__main__)$/i;
+const GENERIC_FOLDER = /^(?:dist|bin|lib|src|build|out|scripts?)$/i;
+
+/** The program a script host is running: the script's own name, or its folder's when the script is
+ *  only called `index` or `main`. Only a file name is taken from the command line, never the line itself. */
+function hostedProgram(commandLine: string | null | undefined): string | null {
+  if (!commandLine) return null;
+  const tokens = commandLine.match(/"[^"]*"|\S+/g)?.map((token) => token.replace(/"/g, "")) ?? [];
+  const script = tokens.slice(1).find((token) => !token.startsWith("-") && SCRIPT_FILE.test(token));
+  if (!script) return null;
+  const parts = script.replace(/\\/g, "/").split("/").filter(Boolean);
+  const file = parts.pop() ?? "";
+  let name = file;
+  if (GENERIC_SCRIPT.test(file.replace(SCRIPT_FILE, ""))) {
+    const folder = [...parts].reverse().find((part) => !GENERIC_FOLDER.test(part) && part !== "node_modules");
+    if (folder) name = folder;
+  }
+  name = name.replace(/[^\w .()+@-]/g, "").trim().slice(0, 60);
+  return name || null;
+}
+
+/**
+ * What is using a CLI, by the name the person knows it by. A CLI started through a command shim shows in
+ * the process list as `cmd.exe`, which names nothing they could look for. So the chain of parents is
+ * followed past the CLI's own processes, shells and script hosts to the first real program: an editor, a
+ * terminal program, or the script a script host is running. A chain that ends at Windows itself (a window
+ * opened by hand, a scheduled task) is named by the last shell or host below it.
+ */
+export function usingProgram(
+  proc: ExternalProcessInfo,
+  processes: readonly ExternalProcessInfo[],
+  isCliProcess: (proc: ExternalProcessInfo) => boolean = () => false,
+): string {
+  const byPid = new Map(processes.map((each) => [each.pid, each]));
+  const seen = new Set<number>();
+  let carrier: string | null = null;
+  for (let current: ExternalProcessInfo | undefined = proc; current && !seen.has(current.pid);) {
+    seen.add(current.pid);
+    const name = programName(current);
+    if (current !== proc && SYSTEM_PARENTS.test(name)) break;
+    if (isCliProcess(current)) {
+      // The CLI itself, or the shim that started it: look at what started that.
+    } else if (SCRIPT_HOSTS.test(name)) {
+      const hosted = hostedProgram(current.commandLine);
+      if (hosted) return hosted;
+      carrier ??= name;
+    } else if (SHELLS.test(name)) {
+      carrier ??= name;
+    } else {
+      return name;
+    }
+    current = typeof current.parentPid === "number" ? byPid.get(current.parentPid) : undefined;
+  }
+  return carrier ?? programName(proc);
+}
 
 function startedInTerminal(proc: ExternalProcessInfo, processes: readonly ExternalProcessInfo[]): boolean {
   const byPid = new Map(processes.map((each) => [each.pid, each]));
@@ -697,29 +787,44 @@ function startedInTerminal(proc: ExternalProcessInfo, processes: readonly Extern
 }
 
 /**
- * The row text and blocker for a CLI that something Meridian did not start is running. With the process
- * list, one started by hand inside a Meridian terminal (a shell tile, say) is named as that: it is not
- * "outside Meridian", and the person closes it in the terminal. Either way it blocks, and Meridian closes
- * neither; the name of the terminal program only chooses the words.
+ * What an update of this CLI waits for when something Meridian did not start is running it. One started
+ * by hand inside a Meridian terminal (a shell tile, say) is named as that: it is not "outside Meridian".
+ * Meridian closes neither; the name of the terminal program only chooses the words.
  */
-export function outsideBlock(
+export function outsideBlocker(
+  id: CliId,
   proc: ExternalProcessInfo,
-  processes?: readonly ExternalProcessInfo[],
-): { detail: string; blocker: CliUpdateBlocker } {
-  const program = programName(proc);
-  if (processes && startedInTerminal(proc, processes)) {
-    return {
-      detail: `Running in a Meridian terminal (${program}). Close it there, then update.`,
-      blocker: { kind: "tile", program, pid: proc.pid },
-    };
-  }
-  return {
-    detail: `In use by ${program}, outside Meridian. Close it, then update.`,
-    blocker: { kind: "outside", program, pid: proc.pid },
-  };
+  processes: readonly ExternalProcessInfo[],
+  env: Record<string, string | undefined>,
+): CliUpdateBlocker {
+  if (startedInTerminal(proc, processes)) return { kind: "tile", program: programName(proc), pid: proc.pid };
+  const spec = CLI_PROVIDERS[id];
+  const root = normalizePath(env[spec.envRoot] ?? "");
+  const program = usingProgram(proc, processes, (each) => processMatchesCli(spec, each, env, root));
+  return { kind: "outside", program, pid: proc.pid };
 }
 
-export const PROCESS_CHECK_FAILED = "Could not check which programs are running, so the update is blocked for safety.";
+/** Whether this CLI is updated by swapping files under running sessions, as far as its kind says. */
+export function updatesWhileInUse(id: CliId): boolean {
+  const spec = CLI_PROVIDERS[id];
+  return spec.kind === "npm" && spec.swapWhileInUse;
+}
+
+/** Every folder an npm CLI may be installed under, with its package folders: where leftovers and an
+ *  interrupted swap are looked for at start. Empty for a CLI that is not an npm package. */
+export function npmInstallFolders(
+  id: CliId,
+  env: Record<string, string | undefined>,
+): { readonly prefix: string; readonly packageDirs: readonly string[] }[] {
+  const spec = CLI_PROVIDERS[id];
+  if (spec.kind !== "npm") return [];
+  return npmPrefixes(spec, env).map((prefix) => ({
+    prefix,
+    packageDirs: spec.packages.map((pkg) => join(prefix, "node_modules", ...pkg.packageDir)),
+  }));
+}
+
+export const PROCESS_CHECK_FAILED = "Could not check which programs are running.";
 
 // ---------------------------------------------------------------------------
 // Strategy Helpers
@@ -846,10 +951,10 @@ async function detectNpmProvider(
   const expectedPkgName = matched.packageName;
   const launchFile = matched.launchFile;
   const env = sanitizeEnv(deps.env);
-  const npmCommand = (args: readonly string[]): UpdateCommandSpec => ({
+  const npmCommand = (args: readonly string[], cwd: string = prefix): UpdateCommandSpec => ({
     executable: nodePath,
     args: [npmCli, ...args],
-    cwd: prefix,
+    cwd,
     env,
     timeoutMs: UPDATE_TIMEOUT_MS,
   });
@@ -890,6 +995,19 @@ async function detectNpmProvider(
       // removing V1 deletes them. Without this the prefix has no `opencode` command at all.
       linkCommand: npmCommand(["rebuild", "--global", "--prefix", prefix, target.packageName, "--ignore-scripts"]),
       updatedInstallation: target.launchFile,
+    } : {}),
+    // The package the latest version was looked up for is staged and swapped. A migration replaces one
+    // package with another and re-links the command, so it keeps npm's own in-place install.
+    ...(!migrating && CLI_NPM_PACKAGES[id] === matched.packageName ? {
+      staged: {
+        packageName: matched.packageName,
+        prefix,
+        packageDir: matched.packageDir,
+        launchSubpath: matched.launchSubpath,
+        nodePath,
+        npm: npmCommand,
+        whileInUse: spec.swapWhileInUse,
+      },
     } : {}),
     verifyPostUpdate: async (verifyDeps) => {
       try {
@@ -1226,34 +1344,21 @@ async function detectProvider(spec: ProviderSpec, deps: CliDetectorDeps): Promis
   }
 }
 
+/** Reads one CLI's installation. What is running on it is not looked at here: the update itself checks. */
 export async function detectCli(
   id: CliId,
   deps?: Partial<CliDetectorDeps>,
 ): Promise<DetectedCli> {
-  const resolved = resolveDetectorDeps(deps);
-  const detected = await detectProvider(CLI_PROVIDERS[id], resolved);
-
-  if (detected.supported && resolved.externalProcessScanner) {
-    try {
-      const procs = await resolved.externalProcessScanner(resolved.signal);
-      if (procs === null) {
-        return { ...detected, state: "busy", detail: PROCESS_CHECK_FAILED, supported: false };
-      }
-      const outside = findCliProcesses(id, procs, resolved.env, resolved.ownProcessRoots?.()).outside[0];
-      if (outside) {
-        return { ...detected, state: "busy", detail: outsideBlock(outside, procs).detail, supported: false };
-      }
-    } catch {
-      return { ...detected, state: "busy", detail: PROCESS_CHECK_FAILED, supported: false };
-    }
-  }
-
-  return detected;
+  return detectProvider(CLI_PROVIDERS[id], resolveDetectorDeps(deps));
 }
 
 /**
  * Production detector exported read-only for acceptance and discovery.
  * Checks all six CLIs in fixed order without side effects or mutations.
+ *
+ * A CLI whose update needs it free gets a `blocker` when something Meridian did not start is running it,
+ * or when that could not be checked. The row stays `ready` and updatable: pressing Update waits for a
+ * free moment. A CLI that is updated while in use is not looked at.
  */
 export async function detectInstalledClis(
   deps?: Partial<CliDetectorDeps>,
@@ -1261,16 +1366,11 @@ export async function detectInstalledClis(
   const resolved = resolveDetectorDeps(deps);
   const rows: CliUpdateRow[] = [];
 
-  const depsWithoutScanner: CliDetectorDeps = {
-    ...resolved,
-    externalProcessScanner: async () => [],
-  };
-
   for (const id of ALL_CLI_IDS) {
     if (resolved.signal?.aborted) break;
     let detected: DetectedCli;
     try {
-      detected = await detectCli(id, depsWithoutScanner);
+      detected = await detectCli(id, resolved);
     } catch {
       rows.push({
         id,
@@ -1295,38 +1395,25 @@ export async function detectInstalledClis(
       detail: detected.detail,
       canUpdate: detected.supported,
       activeSessions: null,
+      ...(detected.staged?.whileInUse ? { whileInUse: true } : {}),
     });
   }
 
   const scanner = resolved.externalProcessScanner;
-  if (scanner) {
-    const markScanFailed = (): readonly CliUpdateRow[] =>
-      rows.map((r) =>
-        r.canUpdate
-          ? {
-              ...r,
-              state: "busy" as CliUpdateState,
-              detail: PROCESS_CHECK_FAILED,
-              canUpdate: false,
-              blocker: { kind: "unknown" as const },
-            }
-          : r,
-      );
-    try {
-      const procs = await scanner(resolved.signal);
-      if (procs === null) return markScanFailed();
-      const ownRoots = resolved.ownProcessRoots?.();
-      return rows.map((r) => {
-        if (!r.canUpdate) return r;
-        // Meridian's own chats and reviews are not a reason to call the CLI blocked: the update closes
-        // the idle ones and waits for the rest.
-        const outside = findCliProcesses(r.id, procs, resolved.env, ownRoots).outside[0];
-        return outside ? { ...r, state: "busy" as CliUpdateState, ...outsideBlock(outside, procs), canUpdate: false } : r;
-      });
-    } catch {
-      return markScanFailed();
-    }
+  if (!scanner || !rows.some((r) => r.canUpdate && !r.whileInUse)) return rows;
+  let procs: readonly ExternalProcessInfo[] | null;
+  try {
+    procs = await scanner(resolved.signal);
+  } catch {
+    procs = null;
   }
-
-  return rows;
+  const ownRoots = resolved.ownProcessRoots?.();
+  return rows.map((r) => {
+    if (!r.canUpdate || r.whileInUse) return r;
+    if (procs === null) return { ...r, blocker: { kind: "unknown" as const } };
+    // Meridian's own chats and reviews are not counted here: the update closes the idle ones and waits
+    // for the rest.
+    const outside = findCliProcesses(r.id, procs, resolved.env, ownRoots).outside[0];
+    return outside ? { ...r, blocker: outsideBlocker(r.id, outside, procs, resolved.env) } : r;
+  });
 }
