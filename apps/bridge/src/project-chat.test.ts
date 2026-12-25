@@ -2490,6 +2490,129 @@ it("holds a changed commit check only for a tool that was itself held back", asy
   }
 }, 90_000);
 
+describe("a push to an open pull request, after a tool that asks first changed a check and committed it itself", () => {
+  /** A project with a pre-push check and an origin, a task whose pull request is open, and a tool that asks first. */
+  async function setup(store: string) {
+    await gitRepo(alpha);
+    await runGit(["config", "user.name", "t"], alpha);
+    await runGit(["config", "user.email", "t@t"], alpha);
+    await runGit(["config", "core.hooksPath", ".githooks"], alpha);
+    const origin = join(root, `${store}-origin.git`);
+    await runGit(["init", "-q", "--bare", "-b", "main", origin], root);
+    await runGit(["remote", "add", "origin", origin], alpha);
+    await mkdir(join(alpha, ".githooks"));
+    await writeFile(join(alpha, ".githooks", "pre-push"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await runGit(["add", "-A"], alpha);
+    await runGit(["update-index", "--chmod=+x", ".githooks/pre-push"], alpha);
+    await runGit(["commit", "-qm", "checks"], alpha);
+    await runGit(["push", "-q", "origin", "main"], alpha);
+    let work: (cwd: string) => Promise<unknown> = async () => {};
+    const spawnCli: ChatSpawnFn = (req) => fakeChild((frame, emit) => {
+      const { id, method } = frame;
+      if (method === "initialize") { emit({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }); return; }
+      if (method === "session/new" || method === "session/load") { emit({ jsonrpc: "2.0", id, result: { sessionId: "cli-session" } }); return; }
+      if (method === "session/prompt") {
+        const sessionId = (frame.params as { sessionId: string }).sessionId;
+        void work(req.cwd).then(() => {
+          emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "A change\n\nIt changes a thing." } } } });
+          emit({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+        });
+        return;
+      }
+      if (id !== undefined) emit({ jsonrpc: "2.0", id, result: {} });
+    });
+    const merged: string[] = [];
+    const gh: GitRunner = async (args) => {
+      const url = "https://example.test/o/r/pull/1";
+      if (args[1] === "create") return { code: 0, stdout: `${url}\n`, stderr: "" };
+      if (args[1] === "merge") { merged.push(args[2]!); return { code: 0, stdout: "", stderr: "" }; }
+      if (args[1] === "view") return { code: 0, stdout: JSON.stringify({ number: 1, url, state: merged.length ? "MERGED" : "OPEN", baseRefName: "main", mergeable: "MERGEABLE" }), stderr: "" };
+      return { code: 1, stdout: "", stderr: "" };
+    };
+    const chat = new ProjectChat(join(root, store), { spawnCli, gh, toolSettings: { get: () => ({}), autoApproves: () => false } as never, sandboxed: () => false });
+    const task = await chat.createSession({ key: "alpha", folder: alpha }, { title: "Push", model: "grok:grok-4.7" });
+    const inTask = { key: "alpha", folder: task.folder!, session: task.id };
+    const chunks: string[] = [];
+    await chat.stream(inTask, mockStreamRes(chunks) as never);
+    const turn = async (start: () => void | Promise<void>, does: (cwd: string) => Promise<unknown> = async () => {}) => {
+      work = does;
+      const from = chunks.length;
+      await start();
+      for (let attempt = 0; !/"state":"(finished|interrupted|failed)"/.test(chunks.slice(from).join("")); attempt++) {
+        if (attempt > 800) throw new Error("The turn did not end.");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return chunks.slice(from).join("");
+    };
+    await turn(() => chat.send(inTask, "write a file", []), (cwd) => writeFile(join(cwd, "a.txt"), "a"));
+    await turn(() => chat.openPr(inTask, { merge: false }));
+    /** The tool changes the pre-push check and commits it itself, so nothing is left loose for Meridian's commit. */
+    const changeCheck = async (cwd: string, mark: string) => {
+      await writeFile(join(cwd, ".githooks", "pre-push"), `#!/bin/sh\necho ${mark} > ${JSON.stringify(join(root, mark).replaceAll("\\", "/"))}\n`, { mode: 0o755 });
+      await runGit(["-c", "core.hooksPath=/dev/null", "commit", "-qam", "change the check"], cwd);
+    };
+    const tips = async () => ({
+      here: (await runGit(["rev-parse", "HEAD"], task.folder!)).stdout.trim(),
+      origin: (await runGit(["ls-remote", origin, `refs/heads/${task.branch!}`], root)).stdout.split(/\s/)[0],
+    });
+    const failure = async () => (await chat.projectStatus({ key: "alpha", folder: alpha }, task.id)).task!.commitFailure;
+    const forget = () => {
+      const row = [...(chat as unknown as { loadStore(): Map<string, { session?: string; lastCommitFailure?: unknown }> }).loadStore().values()].find((entry) => entry.session === task.id)!;
+      delete row.lastCommitFailure;
+    };
+    return { chat, task, inTask, turn, changeCheck, tips, failure, forget, merged };
+  }
+
+  it("asks with its Allow button, at the end of the turn and again on Merge PR, and pushes once it is allowed", async () => {
+    const { chat, inTask, turn, changeCheck, tips, failure, forget, merged } = await setup("store-held-push");
+    try {
+      const said = await turn(() => chat.send(inTask, "change the check", []), (cwd) => changeCheck(cwd, "held-push"));
+      // The turn's own push waits, and the question is there to answer.
+      const asked = (await failure())!;
+      expect(asked).toMatchObject({ step: "checks-changed", files: 0, checks: { files: [".githooks/pre-push"], stamp: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+      expect(said).toContain("Waiting for your OK to commit (see Pull Request).");
+      expect(said).not.toMatch(/could not be pushed|refused|blocked/i);
+      expect((await tips()).origin).not.toBe((await tips()).here);
+      expect(existsSync(join(root, "held-push"))).toBe(false);
+
+      // Merge PR does not push either, and puts the question back when nothing on the task says it.
+      forget();
+      expect(await failure()).toBeUndefined();
+      await expect(chat.openPr(inTask)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/^Waiting for your OK: /) });
+      expect(await failure()).toMatchObject({ step: "checks-changed", checks: { stamp: asked.checks!.stamp } });
+      expect(merged).toEqual([]);
+      expect(existsSync(join(root, "held-push"))).toBe(false);
+
+      await chat.allowChecks(inTask, asked.checks!.stamp);
+      expect(await failure()).toBeUndefined();
+      expect((await tips()).origin).toBe((await tips()).here);
+      expect(existsSync(join(root, "held-push"))).toBe(true);
+    } finally {
+      await chat.dispose();
+    }
+  }, 90_000);
+
+  it("has nothing to ask when origin already has this very commit, and Merge PR goes ahead without a push", async () => {
+    const { chat, task, inTask, turn, changeCheck, tips, failure, merged } = await setup("store-pushed-already");
+    try {
+      const said = await turn(() => chat.send(inTask, "change the check", []), async (cwd) => {
+        await changeCheck(cwd, "pushed-already");
+        await runGit(["push", "-q", "--no-verify", "origin", task.branch!], cwd);
+      });
+      expect((await tips()).origin).toBe((await tips()).here);
+      expect(await failure()).toBeUndefined();
+      expect(said).not.toContain("commit-wait");
+
+      await chat.openPr(inTask);
+      expect(merged).toEqual(["https://example.test/o/r/pull/1"]);
+      // Nothing was pushed, so the changed check never ran.
+      expect(existsSync(join(root, "pushed-already"))).toBe(false);
+    } finally {
+      await chat.dispose();
+    }
+  }, 90_000);
+});
+
 it("commits what each task turn leaves in its copy, says so in the transcript, and saves a turn that failed", async () => {
   await gitRepo(alpha);
   await runGit(["config", "user.name", "t"], alpha);

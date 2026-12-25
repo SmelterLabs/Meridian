@@ -425,10 +425,15 @@ export async function pushTaskBranch(
   const args = ["push", ...(opts?.noVerify ? ["--no-verify"] : []), "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`];
   const pushed = await git(args, folder, 900_000);
   if (pushed.code === 0) return null;
+  return await originHasBranchTip({ root, folder, branch }, git) ? null : pushReason(pushed.stderr);
+}
+
+/** Whether `origin` already has the task's branch at the very commit the copy has: then there is nothing to
+ *  push. Asked of origin itself, never of the copy's own note of where origin is, which a tool can write. */
+export async function originHasBranchTip({ root, folder, branch }: TaskPlace, git: GitRunner = runGit): Promise<boolean> {
   const here = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], folder);
   const there = await git(["ls-remote", await pushAddress(root, git) || "origin", `refs/heads/${branch}`], folder);
-  const same = here.code === 0 && there.code === 0 && here.stdout.trim() !== "" && there.stdout.split(/\s/)[0] === here.stdout.trim();
-  return same ? null : pushReason(pushed.stderr);
+  return here.code === 0 && there.code === 0 && here.stdout.trim() !== "" && there.stdout.split(/\s/)[0] === here.stdout.trim();
 }
 
 /** A task's pull request, as its row keeps it. */

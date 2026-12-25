@@ -76,7 +76,7 @@ import {
 import {
   branchBehindCount, checkSessionClose, cleanupBlocker, cleanupCommitBlocker, commitTaskWork, createFolderInUseChecker, createPlanStepWorktree, createSessionWorktree,
   DEFAULT_MANUAL_SWEEP_RECENT_WRITE_MS, DEFAULT_PRUNE_RECENT_WRITE_MS, deleteRemoteBranch, detectConflictingFiles,
-  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, NO_HOOKS, isMergeConflict, mergePlanStepBranch, mergePullRequest,
+  fastForwardFolder, findProcessesInFolder, forgetTask, formatProcessesInFolder, heldChecksReason, NO_HOOKS, originHasBranchTip, isMergeConflict, mergePlanStepBranch, mergePullRequest,
   openPullRequest, parseUnmergedPaths, prepareRevertWorktree, pruneIdleBuildCaches, pullRequestChecks, pullRequestState, pushTaskBranch, type PullRequestChecks, readProjectCleanupPaths, readProjectPruneConfig, readStatus,
   recordSeeded, relinkShared, removePlanStepWorktree, removeSessionWorktree, reserveSessionNames, runGit, settleClosedFolder, syncBranchWithBase,
   taskBranchTip, taskFolderUnreachable, taskOnlyCommits, taskStand, undoSessionWorktree, copyBranch, findBranchPullRequests,
@@ -714,6 +714,15 @@ function pullRequestBrief({ base, branch }: { base?: string | undefined; branch:
 /** What a task's session is told, before the person's next message, about the commit that was refused when
  *  its last reply ended. Without it the session does not know its work never reached the branch, and asked
  *  what is wrong it can only guess. */
+/** The record of a push that waits for the person's OK: the tool committed its change to a check itself, so
+ *  nothing is loose in the copy, and the question is the same one a waiting commit asks. */
+function pushQuestion(held: ChangedChecks): TaskCommitFailure {
+  return {
+    at: new Date().toISOString(), step: "checks-changed", reason: heldChecksReason(held), files: 0, output: held.lines.join("\n"),
+    checks: { files: held.files, lines: held.lines, stamp: held.stamp },
+  };
+}
+
 /** A listed changed check that is a file of the copy. The line that says Git's hooks moved is not one. */
 function existsOrTracked(file: string): boolean {
   return !file.startsWith("Git's hooks") && !isAbsolute(file) && !file.split(/[\\/]/).includes("..");
@@ -3194,7 +3203,7 @@ export class ProjectChat {
             let waits: TaskCommitFailure | undefined;
             const wait = (first = "") => {
               if (!held) return;
-              waits = { at: new Date().toISOString(), step: "checks-changed", reason: heldChecksReason(held), files: 0, output: held.lines.join("\n"), checks: { files: held.files, lines: held.lines, stamp: held.stamp } };
+              waits = pushQuestion(held);
               say(`${first ? `${first} ` : ""}${COMMIT_WAITING}`, "commit-wait");
             };
             const committed = "failed" in done || !done.files ? "" : `Committed ${done.files} file${done.files === 1 ? "" : "s"}.`;
@@ -3232,7 +3241,12 @@ export class ProjectChat {
                   turn.resolveClosing = "pushing";
                   turn.resolveStep = `Pushing to PR #${open.number}…`;
                 }
-                if (held) return wait(first);
+                if (held) {
+                  // Origin already has this very commit: nothing is pushed, so there is nothing to ask about.
+                  if (!await originHasBranchTip(task, this.deps.git)) return wait(first);
+                  pushedOpen = true;
+                  return first ? say(first, failed ? "failed" : undefined) : 0;
+                }
                 const refused = await pushTaskBranch(task, this.deps.git);
                 if (refused) return say(`${first ? `${first} ` : ""}The task's branch could not be pushed to pull request #${open.number}: ${refused}`, "failed");
                 pushedOpen = true;
@@ -3591,8 +3605,19 @@ export class ProjectChat {
           const expected = await resolveSyncBaseBranch(task.root, pr.base || task.baseBranch, git);
           this.assertSameTarget(key, pr.number, expected, existing?.base);
           const heldPush = await this.checksToAllow(key, task);
-          if (heldPush) throw new ProjectChatError(409, heldChecksReason(heldPush));
-          const pushedBeforeSync = await pushTaskBranch(task, this.deps.git);
+          // A push would run the task's changed pre-push check, so it waits for the person. When origin already
+          // has this very commit there is no push, no check runs, and the merge goes ahead.
+          const pushedAlready = heldPush !== null && await originHasBranchTip(task, this.deps.git);
+          if (heldPush && !pushedAlready) {
+            // Asked where it can be answered: the question with its Allow button, in the Pull Request card.
+            const asked = this.loadStore().get(key);
+            if (asked && asked.lastCommitFailure?.checks?.stamp !== heldPush.stamp) {
+              asked.lastCommitFailure = pushQuestion(heldPush);
+              this.trySave();
+            }
+            throw new ProjectChatError(409, heldChecksReason(heldPush), { needsOk: true });
+          }
+          const pushedBeforeSync = pushedAlready ? null : await pushTaskBranch(task, this.deps.git);
           if (pushedBeforeSync) throw new ProjectChatError(409, `Could not push the task's branch: ${pushedBeforeSync}`);
           const baseBranch = existing?.base || expected;
           const synced = baseBranch

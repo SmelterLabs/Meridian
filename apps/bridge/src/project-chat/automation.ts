@@ -570,6 +570,11 @@ export class TaskAutomation {
         this.notify(projectKey, session);
         return;
       }
+      // The push waits for the person's OK: the task's own screen asks, and nothing failed.
+      if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) {
+        this.notify(projectKey, session);
+        return;
+      }
       await this.stopOnce(projectKey, session, head, `Could not merge pull request #${pr}: ${oneLine(error instanceof Error ? error.message : String(error))}`);
       return;
     }
@@ -584,6 +589,9 @@ export class TaskAutomation {
     try {
       await call();
     } catch (error) {
+      // A push that waits for the person's OK is a question the task's own screen already asks: nothing failed,
+      // so automation is not paused over it and says nothing of its own.
+      if ((error as { detail?: { needsOk?: unknown } } | null)?.detail?.needsOk === true) return;
       await this.pause(projectKey, session, `Could not ${what}: ${oneLine(error instanceof Error ? error.message : String(error))}`);
     }
   }
