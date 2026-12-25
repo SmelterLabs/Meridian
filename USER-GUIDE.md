@@ -445,4 +445,6 @@ A phone shows one screen at a time. The bar along the bottom moves between **Tas
 
 **Settings** on a phone is a page of its own that fills the screen. It opens on the list of sections; tap one to open it, **Back** (the arrow at the top left) to return to the list and the **X** at the top right to close. Every setting the desktop has is there, laid out in one column. The version you are running is under the list. The phone's own Back button is not part of this: it leaves Meridian, as it does on every other screen.
 
+On a phone or tablet, **Attach files** asks where the file comes from: **Gallery** opens your photos, **Camera** takes one photo, and **Files** opens the file browser for anything else. The limit is still six files and 4 MB in total, so a full-size camera photo can be too large; pick a smaller one or a screenshot.
+
 When you return from another app, give the connection time to catch up. The browser can restore your selection and locally saved draft text after a reload. Unsent attachments outside saved task drafts must be selected again, and clearing site data can remove unsent text. Check the transcript before resending. If an older home-screen installation still opens at the wrong location or orientation, preserve unsent work and reinstall the shortcut from the correct address.
